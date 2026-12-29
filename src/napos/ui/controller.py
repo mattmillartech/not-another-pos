@@ -29,10 +29,11 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
+from ..devices.serial_scale import SerialScale
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
@@ -483,6 +484,10 @@ class Controller(
         self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
         self._retired_backup_executors: list[DaemonPool] = []
         self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
+        self._scale_executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
+        self._scale_lock = threading.Lock()
+        self._scale_generation = 0
+        self._opened_scale: SerialScale | None = None
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -918,12 +923,7 @@ class Controller(
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
-            product = self._weighing_product()
-            weighing = product is not None and product.weighed
-            if self.scale is None or not (weighing or self._screen == "devices"):
-                self._poll.stop()
-            elif not self._poll.isActive():
-                self._poll.start()
+            self._sync_scale_poll()
         self._live = self._sample()
         self._emitting = True
         try:
@@ -4329,6 +4329,15 @@ class Controller(
         self._weigh_by("scale")
         self._emit()
 
+    def _sync_scale_poll(self) -> None:
+        if QCoreApplication.instance() is not None:
+            product = self._weighing_product()
+            weighing = product is not None and product.weighed
+            if self.scale is None or not (weighing or self._screen == "devices"):
+                self._poll.stop()
+            elif not self._poll.isActive():
+                self._poll.start()
+
     @Slot()
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
@@ -4972,8 +4981,71 @@ class Controller(
         assert self.hardware is not None
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
+        with self._scale_lock:
+            self._opened_scale = self._devices.scale
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
+
+    def _reopen_printer(self, settings: DeviceSettings) -> None:
+        """Rebuild only the printer and drawer, keeping the active scale untouched."""
+        assert self.hardware is not None
+        printer, drawer = self.hardware.open_printer(settings)
+        current_scale = self._devices.scale if self._devices is not None else None
+        self._devices = Devices(printer, drawer, current_scale)
+        self.printer = printer
+        self.till.use_drawer(drawer)
+
+    def _reopen_scale(self, settings: DeviceSettings) -> None:
+        """Close the previous scale and open the new one on a serialized background worker."""
+        hardware = self.hardware
+        assert hardware is not None
+        with self._scale_lock:
+            self._scale_generation += 1
+            generation = self._scale_generation
+        if self._devices is not None:
+            self._devices = Devices(self._devices.printer, self._devices.drawer, None)
+        self.scale = None
+        self._line_shown = ""
+
+        def swap() -> SerialScale | None:
+            with self._scale_lock:
+                previous = self._opened_scale
+                self._opened_scale = None
+            if previous is not None:
+                previous.close()
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    return None
+            opened = hardware.open_scale(settings)
+            if opened is None:
+                return None
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    keep = False
+                else:
+                    self._opened_scale = opened
+                    keep = True
+            if not keep:
+                opened.close()
+                return None
+            return opened
+
+        def done(opened: Any, error: Exception | None) -> None:
+            with self._scale_lock:
+                stale = self._closed or self._scale_generation != generation
+            if stale:
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not open the scale: %s", error)
+                self.scale = None
+            else:
+                self.scale = opened
+                if self._devices is not None:
+                    self._devices = Devices(self._devices.printer, self._devices.drawer, opened)
+            self._sync_scale_poll()
+            self.refreshScale()
+
+        self._run_off_thread(swap, done, executor=self._scale_executor)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
@@ -4987,6 +5059,8 @@ class Controller(
         if self._closed:
             return
         self._closed = True
+        with self._scale_lock:
+            self._scale_generation += 1
         self.stop_timers()
         self._cancel_pending_bg_jobs()
         self._backups.take_last_copy()
@@ -5003,9 +5077,10 @@ class Controller(
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        self._scale_executor.shutdown(wait=False, cancel_futures=True)
         # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
         deadline = monotonic() + BG_CLOSE_WAIT
-        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
+        pools = [self._drawer_executor, self._scale_executor, self._passcode_executor, self._bg_executor]
         if not self._backups.timed_out:
             pools.append(self._backup_executor)
         for pool in pools:
@@ -5017,12 +5092,17 @@ class Controller(
         self._close_devices()
 
     def _close_devices(self) -> None:
-        if self._devices is not None:
-            with suppress(RuntimeError):  # shut down already, which waited for them
-                # One worker, so the pulses submitted before this are done once it is.
-                self._drawer_executor.submit(lambda: None).result()
-            self._devices.close()
-            self._devices = None
+        with self._scale_lock:
+            self._scale_generation += 1
+            opened_scale = self._opened_scale
+            self._opened_scale = None
+        devices = self._devices
+        self._devices = None
+        self.scale = None
+        if opened_scale is not None:
+            opened_scale.close()
+        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
+            devices.close()
 
     def _scale_line(self) -> str:
         if self.scale is None:
@@ -5043,10 +5123,15 @@ class Controller(
         before = self.till.devices
         settings = replace(before, **changes)
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+        printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
+        scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
-            self._open_devices()
+            if printer_or_drawer_changed:
+                self._reopen_printer(settings)
+            if scale_changed:
+                self._reopen_scale(settings)
             self._emit()
 
     @Slot()

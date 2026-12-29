@@ -117,7 +117,7 @@ def test_the_choices_are_kept(tmp_path: Path, app: QCoreApplication) -> None:
     controller.nextScalePort()
     controller.nextScaleSpeed()
     controller.toggleWeightUnit()
-    assert controller.scaleLine == "Scale reads 1.5 lb, steady."
+    until(lambda: controller.scaleLine == "Scale reads 1.5 lb, steady.")
     controller.till.close()
     controller.close()
     assert all(scale.closed for scale in hardware.scales)
@@ -143,6 +143,7 @@ def test_a_scale_in_pounds_weighs_an_item_priced_in_pounds(tmp_path: Path, app: 
     admin(controller, "devices")
     until(lambda: not controller.view["devices"]["scanning"])
     controller.nextScalePort()
+    until(lambda: controller.scale is not None)
     controller.toggleWeightUnit()
     admin(controller, "admin")
     controller.pick("cheese")
@@ -761,5 +762,229 @@ def test_entering_devices_preserves_unsaved_warning_across_initial_scan(
         assert controller.view["messageGood"] is False
     finally:
         release.set()
+        controller.till.close()
+        controller.close()
+
+
+def test_printer_paper_and_drawer_toggles_do_not_block_on_drawer_or_reopen_scale(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    scale_opens: list[tuple[str, int]] = []
+
+    class TrackingHardware(MadeUp):
+        def open(self, settings: DeviceSettings) -> Devices:
+            if settings.scale_port:
+                scale_opens.append((settings.scale_port, settings.scale_baud))
+            return super().open(settings)
+
+    hardware = TrackingHardware()
+    till, _ = open_past_setup(tmp_path)
+    till.set_devices(DeviceSettings(printer="Counter printer", columns=48, drawer=False, scale_port="COM7"))
+    controller = controller_for(till, hardware)
+    drawer_started = threading.Event()
+    release_drawer = threading.Event()
+
+    def blocked_drawer_job() -> None:
+        drawer_started.set()
+        release_drawer.wait(timeout=5)
+
+    try:
+        assert len(scale_opens) == 1
+        initial_scale = controller.scale
+        assert initial_scale is not None
+
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+
+        controller._drawer_executor.submit(blocked_drawer_job)
+        assert drawer_started.wait(timeout=5)
+
+        before = time.monotonic()
+        controller.togglePaper()
+        controller.toggleDrawerPluggedIn()
+        controller.nextPrinter()
+        elapsed = time.monotonic() - before
+
+        assert elapsed < 0.5
+        assert not release_drawer.is_set()
+        assert len(scale_opens) == 1
+        assert controller.scale is initial_scale
+        assert hardware.scales == [initial_scale]
+        assert not hardware.scales[0].closed
+        assert controller.till.devices.columns == 32
+        assert controller.till.devices.drawer is True
+        assert controller.till.devices.printer == ""
+    finally:
+        release_drawer.set()
+        controller.till.close()
+        controller.close()
+    assert hardware.scales[0].closed
+
+
+def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swaps(
+    tmp_path: Path, app: QCoreApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[tuple[str, str, int]] = []
+    worker_threads: list[int] = []
+    close_started = threading.Event()
+    release_close = threading.Event()
+    open_started = threading.Event()
+    release_open = threading.Event()
+    block_next_close = False
+    block_next_open = False
+
+    class TrackedScale(Scale):
+        def __init__(self, port: str, baud: int) -> None:
+            super().__init__()
+            self.port = port
+            self.baud = baud
+
+        def close(self) -> None:
+            nonlocal block_next_close
+            if block_next_close:
+                block_next_close = False
+                close_started.set()
+                release_close.wait(timeout=5)
+            events.append(("close", self.port, self.baud))
+            super().close()
+
+    class MultiPortHardware(MadeUp):
+        def ports(self) -> list[str]:
+            return ["COM7", "COM9"]
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            printer = EscposPrinter(self.sink, settings.columns) if settings.printer else None
+            drawer = PrinterDrawer(self.sink) if printer and settings.drawer else None
+            scale = None
+            if settings.scale_port:
+                worker_threads.append(threading.get_ident())
+                nonlocal block_next_open
+                if block_next_open:
+                    block_next_open = False
+                    open_started.set()
+                    release_open.wait(timeout=5)
+                events.append(("open", settings.scale_port, settings.scale_baud))
+                scale = TrackedScale(settings.scale_port, settings.scale_baud)
+                self.scales.append(scale)
+            return Devices(printer, drawer, scale)  # type: ignore[arg-type]
+
+    hardware = MultiPortHardware()
+    controller = open_app(tmp_path, hardware)
+    main_thread = threading.get_ident()
+    drawer_started = threading.Event()
+    release_drawer = threading.Event()
+
+    def blocked_drawer_job() -> None:
+        drawer_started.set()
+        release_drawer.wait(timeout=5)
+
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+        controller.nextPrinter()
+        existing_printer = controller.printer
+        assert existing_printer is not None
+
+        use_drawer_calls = 0
+        original_use_drawer = controller.till.use_drawer
+
+        def spy_use_drawer(drawer: object) -> None:
+            nonlocal use_drawer_calls
+            use_drawer_calls += 1
+            original_use_drawer(drawer)  # type: ignore[arg-type]
+
+        monkeypatch.setattr(controller.till, "use_drawer", spy_use_drawer)
+
+        controller._drawer_executor.submit(blocked_drawer_job)
+        assert drawer_started.wait(timeout=5)
+
+        # First scale port selection runs off the UI thread without touching drawer or printer.
+        before = time.monotonic()
+        controller.nextScalePort()
+        assert time.monotonic() - before < 0.5
+        until(lambda: controller.scale is not None)
+        assert controller._poll.isActive()
+        assert worker_threads[-1] != main_thread
+        assert use_drawer_calls == 0
+        assert controller.printer is existing_printer
+        assert events == [("open", "COM7", 9600)]
+
+        # Changing baud rate returns immediately on the UI thread and closes old scale before opening new one.
+        block_next_close = True
+        before = time.monotonic()
+        controller.nextScaleSpeed()
+        assert time.monotonic() - before < 0.5
+        assert close_started.wait(timeout=5)
+        assert events == [("open", "COM7", 9600)]
+        release_close.set()
+        until(lambda: controller.scale is not None and getattr(controller.scale, "baud", None) == 2400)
+        assert events == [("open", "COM7", 9600), ("close", "COM7", 9600), ("open", "COM7", 2400)]
+        assert use_drawer_calls == 0
+
+        # Rapid toggles while an open is in flight close the superseded scale before opening the latest one.
+        block_next_open = True
+        controller.nextScalePort()  # COM9 @ 2400 (blocks in open)
+        assert open_started.wait(timeout=5)
+        controller.nextScaleSpeed()  # COM9 @ 4800 (supersedes the in-flight open)
+        release_open.set()
+        until(lambda: controller.scale is not None and getattr(controller.scale, "baud", None) == 4800)
+        assert getattr(controller.scale, "port", None) == "COM9"
+        assert events == [
+            ("open", "COM7", 9600),
+            ("close", "COM7", 9600),
+            ("open", "COM7", 2400),
+            ("close", "COM7", 2400),
+            ("open", "COM9", 2400),
+            ("close", "COM9", 2400),
+            ("open", "COM9", 4800),
+        ]
+        assert all(scale.closed for scale in hardware.scales[:-1])
+        assert not hardware.scales[-1].closed
+    finally:
+        release_close.set()
+        release_open.set()
+        release_drawer.set()
+        controller.till.close()
+        controller.close()
+    assert all(scale.closed for scale in hardware.scales)
+
+
+def test_controller_close_closes_in_flight_scale_and_ignores_late_completion(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    open_started = threading.Event()
+    release_open = threading.Event()
+
+    class SlowScaleHardware(MadeUp):
+        def open(self, settings: DeviceSettings) -> Devices:
+            if settings.scale_port:
+                open_started.set()
+                release_open.wait(timeout=5)
+            return super().open(settings)
+
+    hardware = SlowScaleHardware()
+    controller = open_app(tmp_path, hardware)
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+        controller.nextScalePort()
+        assert open_started.wait(timeout=5)
+
+        def release_once_closing() -> None:
+            deadline = time.monotonic() + 5
+            while not controller._closed and time.monotonic() < deadline:
+                time.sleep(0.01)
+            release_open.set()
+
+        releaser = threading.Thread(target=release_once_closing, daemon=True)
+        releaser.start()
+        controller.close()
+        releaser.join(timeout=5)
+        assert not releaser.is_alive()
+        assert controller.scale is None
+        assert len(hardware.scales) == 1
+        assert hardware.scales[0].closed
+    finally:
+        release_open.set()
         controller.till.close()
         controller.close()
