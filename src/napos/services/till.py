@@ -1051,8 +1051,20 @@ class Till:
 
     # ----- stored value (gift cards & store credit) -----
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep related queries on a single snapshot without taking a write lock."""
+        with self.store.stored_value.read_snapshot():
+            yield
+
+    def gift_card(self, code: str) -> StoredValueCard | None:
+        return self.store.stored_value.card(code)
+
     def gift_card_summary(self, code: str) -> CardSummary | None:
         return self.store.stored_value.summary(code)
+
+    def gift_card_entries_page(self, code: str, limit: int = 50, offset: int = 0) -> tuple[list[StoredValueEntry], int]:
+        return self.store.stored_value.entries_page(code, limit, offset)
 
     def gift_card_balance(self, code: str) -> int:
         return self.store.stored_value.balance(code)
