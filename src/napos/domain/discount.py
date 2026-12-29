@@ -40,13 +40,16 @@ def code_in(label: str) -> str:
 
 def shares(off: int, totals: Sequence[int]) -> list[int]:
     """Split `off` over the lines in proportion to their totals, assigning spare cents by largest remainder."""
+    if not off:
+        return [0] * len(totals)
     whole = sum(totals)
     if not whole:
         return [0] * len(totals)
     pairs = [divmod(off * total, whole) for total in totals]
     out = [base for base, _ in pairs]
     spare = off - sum(out)
-    order = sorted(range(len(totals)), key=lambda i: (-pairs[i][1], i))
-    for i in order[:spare]:
-        out[i] += 1
+    if spare:
+        order = sorted(range(len(totals)), key=lambda i: (-pairs[i][1], i))
+        for i in order[:spare]:
+            out[i] += 1
     return out
