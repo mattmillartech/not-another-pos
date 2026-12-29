@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Customer directory: search, contact details, active status, and purchase history.
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var v: screen.app.view
     property var c: v.customers || ({})
     property var one: c.one || ({})
@@ -61,6 +62,8 @@ Item {
         Repeater {
             model: screen.c.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
                 objectName: "customerRow_" + modelData.id
                 width: 496
                 height: 68
@@ -69,15 +72,15 @@ Item {
                 Label {
                     x: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    width: modelData.detail ? 276 : 464
+                    width: delegateItem.modelData.detail ? 276 : 464
                     font.pixelSize: Theme.fontBody
                     font.bold: true
                     elide: Text.ElideRight
-                    color: modelData.active ? Theme.textPrimary : Theme.textMuted
-                    text: modelData.name || ""
+                    color: delegateItem.modelData.active ? Theme.textPrimary : Theme.textMuted
+                    text: delegateItem.modelData.name || ""
                 }
                 Label {
-                    visible: !!modelData.detail
+                    visible: !!delegateItem.modelData.detail
                     x: 300
                     anchors.verticalCenter: parent.verticalCenter
                     width: 180
@@ -85,7 +88,7 @@ Item {
                     font.pixelSize: Theme.fontBodySm
                     elide: Text.ElideRight
                     color: Theme.textMuted
-                    text: modelData.detail || ""
+                    text: delegateItem.modelData.detail || ""
                 }
             }
         }
@@ -102,6 +105,7 @@ Item {
     }
 
     Pager {
+        objectName: "customersPager"
         x: 8
         y: 704
         buttonWidth: 160
@@ -112,12 +116,47 @@ Item {
         onTurned: function(delta) { screen.app.customersTurn(delta) }
     }
 
-    // ----- Right pane: selected customer profile and purchase history -----
+    // ----- Right pane: empty state or selected customer profile and purchase history -----
+    Rectangle {
+        objectName: "customerEmptyState"
+        x: 520
+        y: 64
+        width: 496
+        height: 584
+        visible: !screen.picked
+        radius: Theme.radiusMd
+        color: Theme.surface
+        border.color: Theme.borderSubtle
+        border.width: 1
+
+        Column {
+            anchors.centerIn: parent
+            width: 360
+            spacing: Theme.spaceSm
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontTitle
+                font.bold: true
+                color: Theme.textPrimary
+                text: "Select a customer"
+            }
+            Label {
+                width: parent.width
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontBodySm
+                color: Theme.textMuted
+                text: "Choose a customer from the directory to view details and purchase history, or tap New customer to add one."
+            }
+        }
+    }
+
     Item {
         x: 520
         y: 64
         width: 496
-        height: 596
+        height: 592
         visible: screen.picked
 
         Label {
@@ -171,19 +210,29 @@ Item {
             spacing: 8
             Btn {
                 objectName: "customerNoteBtn"
-                width: 312
+                width: 392
                 height: 52
                 size: Theme.fontMd
                 text: screen.one.note ? "Note: " + screen.one.note : "Add note"
                 onTapped: screen.app.customerEditNote()
             }
-            Btn {
-                objectName: "customerActiveStatusBtn"
-                width: 176
-                height: 52
-                size: Theme.fontMd
-                text: screen.one.active ? "Active: yes" : "Active: no"
-                onTapped: screen.app.customerToggleActive()
+            Rectangle {
+                objectName: "customerStatusPill"
+                width: 96
+                height: 32
+                y: 10
+                radius: height / 2
+                color: screen.one.active ? Theme.successSurface : Theme.surfaceMuted
+                border.color: screen.one.active ? Theme.successBorder : Theme.borderSubtle
+                border.width: 1
+                Label {
+                    objectName: "customerStatusLabel"
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                    color: screen.one.active ? Theme.successText : Theme.textMuted
+                    text: screen.one.active ? "Active" : "Inactive"
+                }
             }
         }
 
@@ -214,6 +263,8 @@ Item {
             Repeater {
                 model: screen.one.history || []
                 Rectangle {
+                    id: delegateItem2
+                    required property var modelData
                     width: 496
                     height: 68
                     radius: Theme.radiusMd
@@ -226,7 +277,7 @@ Item {
                         font.pixelSize: Theme.fontBodySm
                         elide: Text.ElideRight
                         color: Theme.textPrimary
-                        text: modelData.label || ""
+                        text: delegateItem2.modelData.label || ""
                     }
                     Label {
                         x: 306
@@ -237,17 +288,17 @@ Item {
                         font.bold: true
                         font.features: ({ "tnum": 1 })
                         color: Theme.textPrimary
-                        text: modelData.amount || ""
+                        text: delegateItem2.modelData.amount || ""
                     }
                     Btn {
-                        objectName: "customerOpenSale_" + modelData.saleId
+                        objectName: "customerOpenSale_" + delegateItem2.modelData.saleId
                         x: 406
                         y: 10
                         width: 80
                         height: 48
                         size: Theme.fontMd
                         text: "Open"
-                        onTapped: screen.app.customerOpenSale(modelData.saleId)
+                        onTapped: screen.app.customerOpenSale(delegateItem2.modelData.saleId)
                     }
                 }
             }
@@ -263,8 +314,9 @@ Item {
         }
 
         Pager {
+            objectName: "customerHistoryPager"
             x: 0
-            y: 548
+            y: 544
             visible: (screen.one.historyPages || 1) > 1
             buttonWidth: 120
             labelWidth: 240
@@ -278,33 +330,38 @@ Item {
     }
 
     Message {
+        objectName: "customersMessage"
         app: screen.app
         x: 520
-        y: 658
+        y: 656
         width: 496
-        height: 34
+        height: 44
+        verticalAlignment: Text.AlignBottom
         font.pixelSize: Theme.fontBodySm
-        maximumLineCount: 1
+        maximumLineCount: 2
+        elide: Text.ElideRight
     }
 
-    Btn {
-        objectName: "customerNewBtn"
+    Row {
+        objectName: "customersFooterRow"
         x: 520
-        y: 696
-        width: 204
-        height: 64
-        primary: true
-        text: "New customer"
-        onTapped: screen.app.customerNew()
-    }
-    Btn {
-        objectName: "customerToggleActiveBtn"
-        x: 840
-        y: 696
-        width: 176
-        height: 64
-        visible: screen.picked
-        text: screen.one.active ? "Deactivate" : "Reactivate"
-        onTapped: screen.app.customerToggleActive()
+        y: 704
+        spacing: 8
+        Btn {
+            objectName: "customerNewBtn"
+            width: 244
+            height: 56
+            selected: true
+            text: "New customer"
+            onTapped: screen.app.customerNew()
+        }
+        Btn {
+            objectName: "customerToggleActiveBtn"
+            width: 244
+            height: 56
+            visible: screen.picked
+            text: screen.one.active ? "Deactivate" : "Reactivate"
+            onTapped: screen.app.customerToggleActive()
+        }
     }
 }

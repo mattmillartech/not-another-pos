@@ -1,29 +1,62 @@
-"""Settings > Other payment methods: what its buttons do, mixed into the controller. See services/methods.py."""
+"""Settings > Other payment methods as a composed QObject sub-controller. See services/methods.py."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
+from ..domain.sale import Sale
 from ..services.methods import MethodDesk
 from ..services.till import SaveFailed
-from .state import ControllerHost
+from .state import ShellHost
+
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
 
-class SettingUpMethods(ControllerHost):
-    """The part of the controller behind MethodScreen.qml."""
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
+class MethodsController(QObject):
+    """Composed QObject behind MethodScreen.qml."""
 
-    def _new_methods(self) -> None:
-        self._methods = MethodDesk(self.till)
-        self._entry = ""
+    changed = Signal()
 
-    def _methods_view(self) -> dict[str, Any]:
-        return self._methods.view()
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        sale: Callable[[], Sale],
+        get_entry: Callable[[], str],
+        set_entry: Callable[[str], None],
+        take_marks: Callable[[], list[str]],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._sale = sale
+        self._get_entry = get_entry
+        self._set_entry = set_entry
+        self._take_marks = take_marks
+        self.desk = MethodDesk(host.till)
 
-    def _sync_methods(self) -> None:
-        self.sale.methods = self.till.methods  # what has been paid on it keeps the rules it had
+    def reset(self) -> None:
+        self.desk = MethodDesk(self._host.till)
+        self._set_entry("")
+
+    def build_view(self) -> dict[str, Any]:
+        return self.desk.view()
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        if self._host.screen() != "methods" or not self._host.elevated():
+            return {}
+        return {**self.build_view(), "entry": self._get_entry()}
+
+    def sync_methods(self) -> None:
+        self._sale().methods = self._host.till.methods  # what has been paid on it keeps the rules it had
         self._take_marks()
 
     def _change_method(self, act: Callable[[], None]) -> str:
@@ -35,78 +68,78 @@ class SettingUpMethods(ControllerHost):
         except ValueError as error:
             return str(error)
         finally:
-            self._sync_methods()
+            self.sync_methods()
         return ""
 
     def _method_does(self, act: Callable[[], None]) -> None:
-        self._run_action("methods", act, after=self._sync_methods)
+        self._host.run_action("methods", act, after=self.sync_methods)
 
     def _method_types(self, title: str, text: str, done: Callable[[str], None]) -> None:
-        if self._elevated and self._screen == "methods":
+        if self._host.elevated() and self._host.screen() == "methods":
 
             def take(name: str) -> str:
                 return self._change_method(lambda: done(name))
 
-            self._open_naming("method", text, title=title, done=take)
+            self._host.open_naming("method", text, title=title, done=take)
 
     @Slot(int)
     def methodTurn(self, by: int) -> None:
-        self._method_does(lambda: self._methods.turn(by))
+        self._method_does(lambda: self.desk.turn(by))
 
     @Slot(str)
     def methodPick(self, key: str) -> None:
-        self._entry = ""
-        self._method_does(lambda: self._methods.pick(key))
+        self._set_entry("")
+        self._method_does(lambda: self.desk.pick(key))
 
     @Slot()
     def methodAdd(self) -> None:
-        self._method_types("Name of the new payment method", "", self._methods.add)
+        self._method_types("Name of the new payment method", "", self.desk.add)
 
     @Slot()
     def methodRename(self) -> None:
-        if self._methods.one:
-            self._method_types("New name", self._methods.one.name, self._methods.rename)
+        if self.desk.one:
+            self._method_types("New name", self.desk.one.name, self.desk.rename)
 
     @Slot(str)
     def methodToggle(self, rule: str) -> None:
-        self._method_does(lambda: self._methods.toggle(rule))
+        self._method_does(lambda: self.desk.toggle(rule))
 
     @Slot()
     def methodAnyAmount(self) -> None:
-        self._method_does(self._methods.any_amount)
+        self._method_does(self.desk.any_amount)
 
     @Slot()
     def methodTypeFace(self) -> None:
-        self._entry = ""
-        self._method_does(self._methods.type_face)
+        self._set_entry("")
+        self._method_does(self.desk.type_face)
 
     @Slot()
     def methodSaveFace(self) -> None:
-        self._method_does(lambda: self._methods.set_face(self._entry))
-        if not self._methods.pricing:
-            self._entry = ""
+        self._method_does(lambda: self.desk.set_face(self._get_entry()))
+        if not self.desk.pricing:
+            self._set_entry("")
 
     @Slot()
     def methodOpenMarking(self) -> None:
-        self._entry = ""
-        self._method_does(self._methods.open_marking)
+        self._set_entry("")
+        self._method_does(self.desk.open_marking)
 
     @Slot()
     def methodCloseMarking(self) -> None:
-        self._method_does(self._methods.close_marking)
+        self._method_does(self.desk.close_marking)
 
     @Slot(str)
     def methodToggleCategory(self, category: str) -> None:
-        self._method_does(lambda: self._methods.toggle_category(category))
+        self._method_does(lambda: self.desk.toggle_category(category))
 
     @Slot(str)
     def methodToggleProduct(self, key: str) -> None:
-        self._method_does(lambda: self._methods.toggle_product(key))
+        self._method_does(lambda: self.desk.toggle_product(key))
 
     @Slot(int)
     def methodTurnProducts(self, by: int) -> None:
-        self._method_does(lambda: self._methods.turn_products(by))
+        self._method_does(lambda: self.desk.turn_products(by))
 
     @Slot(int)
     def methodTurnCategories(self, by: int) -> None:
-        self._method_does(lambda: self._methods.turn_categories(by))
+        self._method_does(lambda: self.desk.turn_categories(by))

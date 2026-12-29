@@ -1,12 +1,13 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: componentRoot
-    required property var app
+    required property Controller app
     width: 400
     height: 696
-    property var v: componentRoot.app.view
-    property var p: v.pay
+    property var p: componentRoot.app.pay
+    property var c: componentRoot.app.cart
 
     Rectangle {
         id: summaryCard
@@ -31,13 +32,13 @@ Item {
 
             Label {
                 objectName: "summaryCustomerLabel"
-                visible: !!(p.customerName)
+                visible: !!(componentRoot.p.customerName)
                 width: 368
                 font.pixelSize: Theme.fontMd
                 font.bold: true
                 color: Theme.selected
                 elide: Text.ElideRight
-                text: "Customer: " + (p.customerName || "")
+                text: "Customer: " + (componentRoot.p.customerName || "")
             }
 
             Item {
@@ -57,7 +58,7 @@ Item {
                     width: Math.max(0, 360 - origTotalAmount.width)
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textMuted
-                    text: p.itemCountText
+                    text: componentRoot.p.itemCountText
                 }
                 Label {
                     id: origTotalAmount
@@ -69,7 +70,7 @@ Item {
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
-                    text: p.total
+                    text: componentRoot.p.total
                 }
             }
 
@@ -85,30 +86,32 @@ Item {
                     text: "RECORDED PAYMENTS"
                 }
                 Label {
-                    visible: p.payments.length === 0 && !p.hasPending
+                    visible: (componentRoot.p.payments || []).length === 0 && !componentRoot.p.hasPending
                     font.pixelSize: Theme.fontMd
                     color: Theme.textSubtle
                     text: "No payments taken yet"
                 }
                 Label {
-                    visible: p.earlier > 0
+                    visible: (componentRoot.p.earlier || 0) > 0
                     width: 368
                     font.pixelSize: Theme.fontMd
                     color: Theme.textMuted
-                    text: "and " + p.earlier + " earlier, " + p.earlierTotal
+                    text: "and " + componentRoot.p.earlier + " earlier, " + componentRoot.p.earlierTotal
                 }
                 Repeater {
-                    model: p.payments.slice(p.earlier)
+                    model: (componentRoot.p.payments || []).slice(componentRoot.p.earlier || 0)
                     Item {
+                        id: delegateItem
+                        required property var modelData
                         width: 368
                         height: 24
-                        Label { width: Math.max(0, 360 - paymentAmount.width); text: modelData.method }
-                        Label { id: paymentAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; text: "\u2212" + modelData.amount }
+                        Label { width: Math.max(0, 360 - paymentAmount.width); text: delegateItem.modelData.method }
+                        Label { id: paymentAmount; anchors.right: parent.right; width: Math.min(implicitWidth, 160); horizontalAlignment: Text.AlignRight; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 13; font.bold: true; text: "\u2212" + delegateItem.modelData.amount }
                     }
                 }
                 Rectangle {
                     objectName: "pendingPaymentRow"
-                    visible: p.hasPending
+                    visible: componentRoot.p.hasPending
                     width: 368
                     height: 36
                     radius: Theme.radiusMd
@@ -120,7 +123,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: Math.max(0, 340 - pendingAmount.width)
                         color: Theme.warningText
-                        text: p.pendingMethod + " (pending)"
+                        text: componentRoot.p.pendingMethod + " (pending)"
                     }
                     Label {
                         id: pendingAmount
@@ -134,7 +137,7 @@ Item {
                         minimumPixelSize: 13
                         font.bold: true
                         color: Theme.warningText
-                        text: p.pending
+                        text: componentRoot.p.pending
                     }
                 }
             }
@@ -142,9 +145,9 @@ Item {
             Rectangle { width: 368; height: 1; color: Theme.divider }
 
             Item {
-                readonly property bool cashPrimary: p.cashRounded && p.mode === "cash" && !p.reversing
+                readonly property bool cashPrimary: componentRoot.p.cashRounded && componentRoot.p.mode === "cash" && !componentRoot.p.reversing
                 width: 368
-                height: p.cashRounded ? 56 : 34
+                height: componentRoot.p.cashRounded ? 56 : 34
                 Label {
                     objectName: "summaryPrimaryDueLabel"
                     y: 4
@@ -166,18 +169,18 @@ Item {
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 16
                     font.bold: true
-                    text: parent.cashPrimary ? p.cashDue : p.remainingDue
+                    text: parent.cashPrimary ? componentRoot.p.cashDue : componentRoot.p.remainingDue
                 }
                 Label {
                     objectName: "summarySecondaryDueLabel"
-                    visible: p.cashRounded
+                    visible: componentRoot.p.cashRounded
                     y: 34
                     width: 368
                     font.pixelSize: Theme.fontBodySm
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 12
                     color: Theme.textMuted
-                    text: parent.cashPrimary ? "Balance due: " + p.remainingDue : "Cash due (rounded): " + p.cashDue
+                    text: parent.cashPrimary ? "Balance due: " + componentRoot.p.remainingDue : "Cash due (rounded): " + componentRoot.p.cashDue
                 }
             }
         }
@@ -187,24 +190,24 @@ Item {
         y: summaryCard.height + 12
         x: 4
         width: 392
-        visible: p.locked
+        visible: componentRoot.p.locked
         wrapMode: Text.WordWrap
         font.pixelSize: Theme.fontMd
         font.bold: true
         color: Theme.danger
-        text: p.lockReason
+        text: componentRoot.p.lockReason
     }
 
     // One place for both, so a second tap on Reverse payment lands on the safe choice.
     Btn {
         y: 556
-        visible: p.canReverse
+        visible: componentRoot.p.canReverse
         width: 400
         height: 64
         size: 20
-        danger: !p.reversing
-        text: p.reversing ? "Keep payments" : "Reverse payment"
-        onTapped: p.reversing ? componentRoot.app.cancelReverse() : componentRoot.app.startReverse()
+        danger: !componentRoot.p.reversing
+        text: componentRoot.p.reversing ? "Keep payments" : "Reverse payment"
+        onTapped: componentRoot.p.reversing ? componentRoot.app.cancelReverse() : componentRoot.app.startReverse()
     }
 
     Btn {
@@ -214,8 +217,8 @@ Item {
         height: 64
         size: 24
         text: "Back to the sale"
-        enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
-        reason: p.unsaved ? "Save sale first" : p.locked ? "Reverse payments first" : v.entering ? "Finish entry first" : "Basket is empty"
+        enabled: componentRoot.c.count > 0 && !componentRoot.c.entering && !componentRoot.p.locked && !componentRoot.p.unsaved
+        reason: componentRoot.p.unsaved ? "Save sale first" : componentRoot.p.locked ? "Reverse payments first" : componentRoot.c.entering ? "Finish entry first" : "Basket is empty"
         onTapped: componentRoot.app.go("sell")
     }
 }

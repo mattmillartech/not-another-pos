@@ -11,6 +11,7 @@ import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
@@ -39,15 +40,17 @@ from ..data.store import (
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
+from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.money import money
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import CardSummary, StoredValueCard, StoredValueEntry
-from ..domain.tax import TaxSettings
+from ..domain.tax import NO_TAX, TaxSettings
 from .access import Attempt, check, hash_passcode
 from .backups import Backups
 
@@ -161,13 +164,25 @@ class Till:
         # all but the one on the sale screen, or in the unfinished checkout
         self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
 
-    def close(self) -> None:
+    def close(self, *, before_unlock: Callable[[], None] | None = None) -> None:
         """Close the database and let another copy of the till open its folder."""
         try:
             close_database(self.store.db)
         finally:
-            if self._lock:
-                self._lock.release()
+            try:
+                if before_unlock:
+                    before_unlock()
+            finally:
+                if self._lock:
+                    self._lock.release()
+
+    @contextmanager
+    def open_readonly_store(self) -> Iterator[Store]:
+        """Open a short-lived read-only Store for off-thread readers on a file-backed till."""
+        if self.backups is None:
+            raise RuntimeError("in-memory till has no file database to open read-only")
+        with self.backups.open_readonly_store() as store:
+            yield store
 
     @property
     def needs_setup(self) -> bool:
@@ -533,6 +548,82 @@ class Till:
             self.products[product.key] = product  # still right if the read below fails
         self._reload(tuple(product.key for product in changed))
 
+    def bulk_update_products(
+        self,
+        keys: Iterable[str],
+        *,
+        category: str | None = None,
+        tax: str | None = None,
+        supplier: str | None = None,
+        hidden: bool | None = None,
+        price_percent: float | Decimal | None = None,
+        price_delta_cents: int | None = None,
+        actor: str = "",
+    ) -> int:
+        """Update selected products atomically, validating every field and price before writing."""
+        if price_percent is not None and price_delta_cents is not None:
+            raise ValueError("Choose either a percentage or a fixed price adjustment.")
+        clean_category: str | None = None
+        if category is not None:
+            clean_category = " ".join(category.split())
+            if not clean_category:
+                raise ValueError("Category cannot be blank.")
+            if clean_category.casefold() == "favourites":
+                raise ValueError("Favourites is the till's own tab. Choose another name.")
+        if tax is not None:
+            valid_tax = {"", NO_TAX, *(rate.key for rate in self.tax.rates)}
+            if tax not in valid_tax:
+                raise ValueError(f"There is no tax rate called {tax!r}.")
+        clean_supplier: str | None = None
+        if supplier is not None:
+            clean_supplier = " ".join(supplier.split())
+            if problem := supplier_problem(clean_supplier):
+                raise ValueError(problem)
+        percent_factor: Decimal | None = None
+        if price_percent is not None:
+            percent_factor = (Decimal(100) + Decimal(str(price_percent))) / Decimal(100)
+
+        selected = [product for key in dict.fromkeys(keys) if (product := self.products.get(key)) is not None]
+        if not selected:
+            return 0
+
+        changed: list[Product] = []
+        for product in selected:
+            new_price = product.price
+            if percent_factor is not None:
+                new_price = int((Decimal(product.price) * percent_factor).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            elif price_delta_cents is not None:
+                new_price = product.price + price_delta_cents
+            if new_price > MAX_PRICE and (percent_factor is not None or price_delta_cents is not None):
+                raise ValueError(f"{product.display_name} would exceed {money(MAX_PRICE)}.")
+            if (percent_factor is not None or price_delta_cents is not None) and new_price <= 0:
+                raise ValueError(
+                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                )
+            updated = replace(
+                product,
+                category=product.category if clean_category is None else clean_category,
+                tax=product.tax if tax is None else tax,
+                supplier=product.supplier if clean_supplier is None else clean_supplier,
+                hidden=product.hidden if hidden is None else bool(hidden),
+                price=new_price,
+            )
+            if updated != product:
+                changed.append(updated)
+
+        if not changed:
+            return 0
+
+        before = self._marked_methods()
+        with writing():
+            self.store.bulk_update_products(changed, actor=actor)
+        for product in changed:
+            self.catalog_revisions[product.key] = uuid4().hex
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+        self._switch_off_unmarked(before)
+        return len(changed)
+
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
@@ -615,11 +706,6 @@ class Till:
     def cash_step(self) -> int:
         return self.shop_profile.cash_step
 
-    def set_cash_step(self, step: int) -> None:
-        with writing():
-            self.store.put_cash_step(step)
-        self.shop_profile = replace(self.shop_profile, cash_step=step)
-
     @property
     def invoice_default_terms(self) -> str:
         return self.store.invoice_default_terms()
@@ -657,10 +743,6 @@ class Till:
     def has_drawer(self) -> bool:
         """Whether the till has a drawer to open, unplugged or not. One that fails to open says so itself."""
         return self._drawer is not None
-
-    @property
-    def opens_drawer(self) -> bool:
-        return self._drawer is not None and self._drawer.connected
 
     @contextmanager
     def defer_drawer(self, schedule: Callable[[Callable[[], str]], None]) -> Iterator[None]:
@@ -798,6 +880,11 @@ class Till:
         except sqlcipher.Error:
             logging.getLogger(__name__).exception("the day's totals could not be read again")
         return self._day
+
+    def day_totals_current(self) -> bool:
+        """Refresh dirty totals and report whether the ledger read succeeded."""
+        self.day_totals()
+        return not self._day_stale
 
     def drawer_count(self) -> DrawerCount | None:
         """The drawer count saved for the open day, if any."""
@@ -980,6 +1067,9 @@ class Till:
     def sale_refund_ids(self, number: int) -> tuple[int, ...]:
         return self.store.sale_refund_ids(number)
 
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        return self.store.sale_refund_summaries(number)
+
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         return self.store.refund_receipt(refund_id)
 
@@ -1051,8 +1141,20 @@ class Till:
 
     # ----- stored value (gift cards & store credit) -----
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep related queries on a single snapshot without taking a write lock."""
+        with self.store.stored_value.read_snapshot():
+            yield
+
+    def gift_card(self, code: str) -> StoredValueCard | None:
+        return self.store.stored_value.card(code)
+
     def gift_card_summary(self, code: str) -> CardSummary | None:
         return self.store.stored_value.summary(code)
+
+    def gift_card_entries_page(self, code: str, limit: int = 50, offset: int = 0) -> tuple[list[StoredValueEntry], int]:
+        return self.store.stored_value.entries_page(code, limit, offset)
 
     def gift_card_balance(self, code: str) -> int:
         return self.store.stored_value.balance(code)
@@ -1159,7 +1261,7 @@ def _open_locked(
     log = database.with_name(f"{DATABASE}-wal")
     if (folder / RESTORING).exists():
         raise FileNotFoundError(
-            f"A restore into {folder} did not finish. Run the restore again, and do not move or delete any files there."
+            f"A restore into {folder} did not finish. Run napos --resume DIR. Keep all files in place."
         )
     # What to do with the log and its index before a database is put back beside them.
     aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."

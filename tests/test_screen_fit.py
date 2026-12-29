@@ -62,23 +62,23 @@ def pay_every_way(shop: ScreenHarness) -> list[str]:
     app.go("pay")
     app.payMode("others")
     for number in range(8):
-        app.payOther(f"m{number}")
+        app.paying.payOther(f"m{number}")
         shop.press("1.25")
-        app.acceptOther()
+        app.paying.acceptOther()
         app.payMode("others")
     for card in ("Debit", "Credit"):
         app.payMode("others")
         shop.press("1")
-        app.stageCard(card)
-        app.startCard()
-        app.takeException()
+        app.paying.stageCard(card)
+        app.paying.startCard()
+        app.paying.takeException()
         app.cardResult("approved")
     app.payMode("others")
     shop.press("2")
-    app.payInvoice()
-    app.invoiceTypeCustomer()
+    app.paying.payInvoice()
+    app.paying.invoiceTypeCustomer()
     shop.write("ash")
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     app.quickCash(0)
     app.acceptCash()
     assert app.view["screen"] == "saved"
@@ -322,6 +322,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         app.newSale()
     shop.admin("invoices")
     for number, customer in ((1, LONG_CUSTOMER), (2, "W" * 12 + " " + "M" * 12 + " Ash")):
+        app.invoicesTab("unpaid")
         app.invoiceLook(number)
         shop.clear()
         named = [words for words in shop.words() if words.text == customer]
@@ -337,6 +338,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
+        assert app.view["invoices"]["tab"] == "paid"
 
 
 def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
@@ -382,7 +384,7 @@ def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
     shop.admin("payouts")
     app.payoutPayee(1)
     app.payoutRate(1)  # by the hour
-    shop.read("Hours, or hours:minutes")
+    shop.read("Hours, or H:MM (for example, 7:20)")
     shop.read("Type the hours, then : and the minutes.")
     app.payoutRate(2)
     unit = app._payout_service.rates[2].unit
@@ -395,13 +397,13 @@ def test_vouchers_stop_at_what_they_can_pay_for(shop: Shop) -> None:
     app.tap("juice")
     app.go("pay")
     app.payMode("others")
-    app.payOther("")
+    app.paying.payOther("")
     assert app.view["pay"]["other"]["canMore"] is False
     for _ in range(2):
         shop.tap_at(250, 328)  # +
     other = app.view["pay"]["other"]
     assert (other["count"], other["applied"], other["ready"]) == (1, "$4.50", True)
-    app.acceptOther()
+    app.paying.acceptOther()
     assert app.view["screen"] == "saved"
     assert app.till.store.db.execute("SELECT vouchers, received FROM payment").fetchall() == [(1, 500)]
 
@@ -412,14 +414,14 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.sale.methods = app.till.methods
     app.tap("coffee")  # $2.75
     app.go("pay")
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("150")
     shop.read("Change above $100.00 needs the admin passcode.")
-    app.acceptOther()
+    app.paying.acceptOther()
     assert app.view["lock"]["message"] == "Give $147.25 in change for Gift certificate" and not app.sale.payments
     app.lockCancel()
     assert not app.sale.payments and app.view["pay"]["other"]["typed"] == "$150.00"
-    app.acceptOther()
+    app.paying.acceptOther()
     app.lockKey("9")
     app.lockOk()
     wait_for_passcode(app)
@@ -432,11 +434,11 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.newSale()
     app.tap("coffee")
     app.go("pay")
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("99999")
     other = app.view["pay"]["other"]
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
-    app.acceptOther()
+    app.paying.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
 
 
@@ -652,13 +654,13 @@ def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
     app.reportCloseCalendar()
 
     shop.admin("methods")
-    app.methodPick("Voucher")
+    app.methods.methodPick("Voucher")
     shop.clear()
-    app.methodOpenMarking()
+    app.methods.methodOpenMarking()
     shop.clear()
-    app.methodTurnProducts(1)
+    app.methods.methodTurnProducts(1)
     shop.clear()
-    app.methodCloseMarking()
+    app.methods.methodCloseMarking()
 
 
 def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop) -> None:
@@ -1064,7 +1066,7 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         shop.read("Use this folder")
         shop.clear()
         shop.tap("Cancel")
-        app._backup_timer.stop()
+        app.backups._backup_timer.stop()
         till.backups.folder = Path("/media") / ("a long name " * 12) / "napos-backups-3f9a2c"
         till.backups.error = "The backup drive is not connected: " + str(till.backups.folder) + " is not there."
         app.changed.emit()
@@ -1142,6 +1144,132 @@ def test_saved_screen_adapts_hero_and_aligns_receipt_columns(shop: Shop) -> None
     assert hero.size == 60
     assert not any(words.text in ("Paid in full", "Invoice recorded") for words in shop.words())
     shop.clear()
+
+
+def test_saved_screen_pins_actions_and_scrolls_overflowing_receipt(shop: Shop) -> None:
+    app = shop.app
+    canvas = QRectF(0, 0, 1024, 768)
+
+    def find_item(name: str) -> QQuickItem:
+        QTest.qWait(50)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if item.objectName() == name:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        look(root)
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def scene_rect(item: QQuickItem) -> QRectF:
+        return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+    # 1. Short 1-item sale fits without overflowing or showing idle scroll cues.
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    flickable = find_item("savedFlickable")
+    thumb = find_item("savedScrollThumb")
+    divider = find_item("savedFooterDivider")
+    assert flickable.clip() is True
+    assert float(flickable.property("contentHeight")) <= float(flickable.property("height"))
+    assert not thumb.isVisible()
+    assert not divider.isVisible()
+    shop.clear()
+    app.newSale()
+
+    # 2. Overflowing 6-item cash sale with per-line notes, sale note, customer, alerts, and status message.
+    for index, key in enumerate(("bread", "pie", "sandwich", "coffee", "lemonade", "jam")):
+        app.tap(key)
+        app.editLineNote(index)
+        shop.write(f"Pack item {index + 1} separately")
+    app.editSaleNote()
+    shop.write("Call customer when order is ready for pickup")
+    app.sale.customer_name = "Harbour Bakery Wholesale"
+    app.go("pay")
+    tender = ((app.sale.due // 1000) + 2) * 1000
+    app.quickCash(tender)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is True
+    assert len(app.view["saved"]["items"]) == 6
+
+    app._saved = {
+        **app._saved,
+        "canReprint": True,
+        "printing": False,
+        "printerAlert": "The receipt did not print. The sale is saved.",
+        "drawerAlert": "Cash drawer did not open. Check the cable and open with the key.",
+    }
+    app._emit("Printer offline - reconnect and tap Reprint receipt.")
+
+    flickable = find_item("savedFlickable")
+    footer = find_item("savedFooter")
+    thumb = find_item("savedScrollThumb")
+    divider = find_item("savedFooterDivider")
+    message = find_item("savedMessage")
+    reprint_btn = shop.button("Reprint receipt")
+    new_sale_btn = shop.button("New sale")
+
+    flick_rect = scene_rect(flickable)
+    footer_rect = scene_rect(footer)
+    reprint_rect = scene_rect(reprint_btn)
+    new_sale_rect = scene_rect(new_sale_btn)
+    message_rect = scene_rect(message)
+
+    # Actions and status message stay pinned inside the 1024x768 canvas without overlapping.
+    assert flick_rect.top() == pytest.approx(56.0)
+    assert flick_rect.bottom() <= footer_rect.top()
+    assert canvas.contains(footer_rect)
+    assert canvas.contains(reprint_rect)
+    assert canvas.contains(new_sale_rect)
+    assert canvas.contains(message_rect)
+    assert not reprint_rect.intersects(new_sale_rect)
+    assert reprint_rect.bottom() < message_rect.top()
+    assert new_sale_rect.bottom() < message_rect.top()
+
+    # Body overflows, starts at top, and shows both scroll cues.
+    content_height = float(flickable.property("contentHeight"))
+    viewport_height = float(flickable.property("height"))
+    assert content_height > viewport_height
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert thumb.isVisible()
+    assert divider.isVisible()
+    thumb_y_top = thumb.y()
+    shop.tap("Sale down")
+    assert float(flickable.property("contentY")) > 0
+    shop.tap("Sale up")
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+
+    # Scrolling to the bottom reveals the sale note, moves the thumb, hides the bottom divider, and keeps footer pinned.
+    max_scroll = content_height - viewport_height
+    flickable.setProperty("contentY", max_scroll)
+    QTest.qWait(50)
+    assert float(flickable.property("contentY")) == pytest.approx(max_scroll, abs=1.0)
+    assert thumb.y() > thumb_y_top
+    assert not divider.isVisible()
+    sale_note = find_item("savedSaleNote")
+    sale_note_rect = scene_rect(sale_note)
+    assert sale_note_rect.top() >= flick_rect.top()
+    assert sale_note_rect.bottom() <= flick_rect.bottom()
+    assert scene_rect(reprint_btn) == reprint_rect
+    assert scene_rect(new_sale_btn) == new_sale_rect
+    assert scene_rect(message) == message_rect
+
+    # Changing the saved receipt resets scroll position to the top.
+    next_receipt = str(int(app._saved["receipt"]) + 1)
+    app._saved = {**app._saved, "receipt": next_receipt}
+    app.changed.emit()
+    QTest.qWait(50)
+    assert float(flickable.property("contentY")) == pytest.approx(0.0, abs=1.0)
+    assert divider.isVisible()
 
 
 def test_drawer_screen_uses_interactive_reason_buttons_and_aligned_footer(shop: Shop) -> None:
@@ -1532,7 +1660,7 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         open_from_the_warning()
 
         # 5. Positive v.message is hidden when screen.b.error is non-empty.
-        app._backup_timer.stop()
+        app.backups._backup_timer.stop()
         till.backups.error = "The backup drive is not connected."
         app._emit(Good("Backup folder chosen."))
         shop.read("Last error: The backup drive is not connected.")
@@ -1557,8 +1685,8 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         app.tap("coffee")
         app.go("pay")
         app.payMode("others")
-        app.stageCard("Debit")
-        app.startCard()
+        app.paying.stageCard("Debit")
+        app.paying.startCard()
         assert app.sale.pending
         shop.clear()
         shop.tap("NO BACKUP SET UP")
@@ -1800,4 +1928,105 @@ def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypat
     shop.tap("Group: none")
     shop.tap("Gifts")
     shop.read(app.view["message"])
+    shop.clear()
+
+
+def _assert_btn_note_clearance(btn: QQuickItem) -> None:
+    """Assert visible clearance between a Btn's main label, secondary note, and bottom bevel edge."""
+    label = btn.findChild(QQuickItem, "btnLabel")
+    note = btn.findChild(QQuickItem, "btnNote")
+    edge = btn.findChild(QQuickItem, "btnEdge")
+    assert label is not None and note is not None and edge is not None
+    assert label.isVisible() and note.isVisible() and edge.isVisible()
+    assert not bool(label.property("truncated")), label.property("text")
+    assert not bool(note.property("truncated")), note.property("text")
+    label_rect = label.mapRectToScene(QRectF(0, 0, label.width(), label.height()))
+    note_rect = note.mapRectToScene(QRectF(0, 0, note.width(), note.height()))
+    edge_rect = edge.mapRectToScene(QRectF(0, 0, edge.width(), edge.height()))
+    assert label_rect.bottom() < note_rect.top(), (label_rect, note_rect)
+    assert note_rect.bottom() < edge_rect.top(), (note_rect, edge_rect)
+
+
+def test_button_note_spacing_and_overlay_footer_layouts(shop: Shop) -> None:
+    app = shop.app
+    long_group = "Artisanal Seasonal Holiday Bakery and Specialty Pastry Selection"
+    wrapped_name = "Deep dish apple and blackcurrant family pie, extra large"
+    app.till.put_product(replace(app.products["cheese"], tare=150))
+    app.till.put_product(replace(app.products["bread"], group_name=long_group))
+    app.till.put_product(replace(app.products["pie"], name=wrapped_name, group_name=long_group))
+
+    # 48px Cart buttons with note (weighed net/tare + sale note)
+    app.tap("cheese")
+    app.useManualWeight()
+    shop.press("0.57")
+    app.acceptEntry()
+    app.editSaleNote()
+    shop.write("call customer")
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("0.42 kg net"))
+    _assert_btn_note_clearance(shop.button("Sale note"))
+
+    # SellScreen 2-option group: barcode hint sits directly below the option cards, not at y: 656
+    app.tap(f"__group__:{long_group}")
+    shop.clear()
+    hint = shop.read("Or scan its barcode to add it directly.")
+    assert hint.at.top() < 320, hint.at
+    assert hint.at.right() <= 608, hint.at
+    app.closeSizes()
+
+    # 48px CloseScreen denomination buttons with note
+    shop.admin("close")
+    app.setCloseMode("denominations")
+    app.stepDenomination(2000, 3)
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("$20 \u00d7 3"))
+
+    # 54px AdminScreen rows with note + ChoicePicker left-aligned footer
+    app.go("admin")
+    app.pick("bread")
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("Bread loaf"))
+    app.openPicker("category")
+    shop.clear()
+    new_cat = shop.button("New category")
+    new_cat_rect = new_cat.mapRectToScene(QRectF(0, 0, new_cat.width(), new_cat.height()))
+    assert new_cat_rect.left() == 8
+
+    # GroupEditor: 64px header (primary Done >= 64px), eliding name + non-eliding count,
+    # 64px tile note clearance, left-docked helper when Pager is hidden, and Keep it at exact Remove group coordinates
+    app.openPicker("groups")
+    app.choose(long_group)
+    shop.clear()
+    root = shop.view.rootObject()
+    assert root is not None
+    assert shop.button("Search").height() == 64
+    assert shop.button("Done").height() == 64
+    heading_name = root.findChild(QQuickItem, "groupHeadingName")
+    heading_count = root.findChild(QQuickItem, "groupHeadingCount")
+    assert heading_name is not None and heading_count is not None
+    assert bool(heading_name.property("truncated"))
+    assert not bool(heading_count.property("truncated"))
+    assert heading_count.property("text") == "2 products"
+    _assert_btn_note_clearance(shop.button(wrapped_name))
+    helper = root.findChild(QQuickItem, "groupHelperLabel")
+    assert helper is not None
+    helper_rect = helper.mapRectToScene(QRectF(0, 0, helper.width(), helper.height()))
+    assert helper_rect.left() == 8
+
+    remove_btn = shop.button("Remove group")
+    remove_rect = remove_btn.mapRectToScene(QRectF(0, 0, remove_btn.width(), remove_btn.height()))
+    shop.tap("Remove group")
+    keep_btn = shop.button("Keep it")
+    keep_rect = keep_btn.mapRectToScene(QRectF(0, 0, keep_btn.width(), keep_btn.height()))
+    assert keep_rect == remove_rect
+    shop.tap("Keep it")
+
+    # With >21 products so Pager is visible, helper shifts beside Pager at x: 620
+    for idx in range(25):
+        app.till.put_product(replace(app.products["cookie"], key=f"extra-{idx}", name=f"Extra item {idx}", barcode=""))
+    app.closeGroup()
+    app.choose(long_group)
+    QTest.qWait(50)
+    helper_paged = helper.mapRectToScene(QRectF(0, 0, helper.width(), helper.height()))
+    assert helper_paged.left() == 620
     shop.clear()

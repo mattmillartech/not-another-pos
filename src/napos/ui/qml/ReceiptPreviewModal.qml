@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Centered monospace receipt preview modal for saved sales and invoices.
 Rectangle {
     id: modal
-    required property var app
+    required property Controller app
     property var p: modal.app.view.receiptPreview || ({})
     color: Theme.scrimBusy
     MouseArea { anchors.fill: parent }  // block taps behind the modal
@@ -42,20 +43,36 @@ Rectangle {
                 anchors.fill: parent
                 anchors.margins: 16
                 contentWidth: width
-                contentHeight: receiptText.implicitHeight
+                contentHeight: receiptCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
-                Text {
-                    id: receiptText
+                Column {
+                    id: receiptCol
                     width: parent.width
-                    font.family: "monospace"
-                    font.pixelSize: Theme.fontBodySm
-                    lineHeight: 1.4
-                    color: Theme.textPrimary
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    text: modal.p.text || ""
+                    spacing: 14
+
+                    Text {
+                        id: receiptText
+                        width: parent.width
+                        objectName: "modalReceiptPaper"
+                        font.family: Theme.receiptFamily
+                        font.pixelSize: Theme.fontBodySm
+                        lineHeight: 1.4
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: modal.p.text || ""
+                    }
+
+                    BarcodePreview {
+                        objectName: "modalReceiptBarcode"
+                        width: parent.width
+                        code: modal.p.barcode || ""
+                        bars: modal.p.barcodeBars || []
+                        totalModules: modal.p.barcodeModules || 0
+                        barHeight: 44
+                    }
                 }
             }
         }

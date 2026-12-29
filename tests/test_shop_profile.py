@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -243,6 +244,19 @@ def test_shop_screen_edits_preview_and_printed_receipts(tmp_path: Path) -> None:
     assert controller.view["shopSettings"]["headerLine1"] == "(555) 014-2890"
     assert controller.view["shopSettings"]["headerLine2"] == ""
 
+    # Blank shop name is rejected and leaves the modal open and name unchanged
+    controller.editShopName()
+    _type_name(controller, "")
+    assert controller.view["naming"]["title"] == "Shop name"
+    assert controller.view["naming"]["message"] == "Type a shop name."
+    assert controller.till.shop_profile.name == "Maple Street Bakery"
+    assert controller.view["shopSettings"]["name"] == "Maple Street Bakery"
+    _type_name(controller, "   ")
+    assert controller.view["naming"]["message"] == "Type a shop name."
+    assert controller.till.shop_profile.name == "Maple Street Bakery"
+    controller.nameCancel()
+    assert controller.view["naming"] == {}
+
     # Complete a real sale and inspect printed receipt
     controller.go("sell")
     controller.tap("coffee")
@@ -293,10 +307,10 @@ def test_one_cent_rounding_allows_exact_cent_cash_across_workflows(tmp_path: Pat
     controller.tap("soap")
     controller.go("pay")
     controller.payMode("others")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     _type_name(controller, "Pat")
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     if controller.view["lock"]:
         _type_lock(controller, "1234")
     assert controller.view["screen"] == "saved"
@@ -358,7 +372,7 @@ def test_changing_cash_step_mid_day_preserves_active_checkout_and_updates_servic
     # A sale with money on it keeps the rounding it was started with
     controller.tap("soap")
     controller.sale.start_card("Debit", 100)
-    controller.till.set_cash_step(10)
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, cash_step=10))
     controller._apply_cash_step()
     assert controller.sale.cash_step == 1
     till.close()

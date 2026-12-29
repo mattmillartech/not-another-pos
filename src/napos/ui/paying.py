@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Any, Protocol
 
 from PySide6.QtCore import QObject, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..data.customers import CustomerStore
 from ..data.invoices import InvoiceStore
@@ -19,10 +20,18 @@ from ..domain.sale import Payment, Sale
 from ..domain.stored_value import check_redemption, validate_code
 from ..services.customers import CustomerService
 from ..services.invoices import short_note
-from ..services.till import SaveFailed, Till
+from ..services.till import SaveFailed
+from .state import ShellHost
 
 MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 4  # saved customers on one page
+
+
+def split_error(amount: int, due: int) -> str:
+    """Plain-language validation message when a typed split exceeds the remaining balance."""
+    if due > 0 and amount > due:
+        return f"Split amount cannot exceed {money(due)}."
+    return ""
 
 
 @dataclass
@@ -42,15 +51,10 @@ class Billing:
 
 
 class PayingSession(Protocol):
-    """Explicit checkout boundary required by PayingController."""
-
-    @property
-    def till(self) -> Till: ...
+    """Narrow checkout-only state required by PayingController beyond ShellHost."""
 
     @property
     def sale(self) -> Sale: ...
-
-    def now(self) -> float: ...
 
     @property
     def pay_mode(self) -> str: ...
@@ -80,17 +84,6 @@ class PayingSession(Protocol):
     def unsaved(self) -> int | None: ...
 
     def note_drawer_activity(self) -> None: ...
-    def emit(self, message: str = "") -> None: ...
-    def open_naming(
-        self,
-        purpose: str,
-        text: str = "",
-        *,
-        title: str = "",
-        hint: str = "",
-        done: Callable[[str], str] | None = None,
-    ) -> None: ...
-    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None: ...
     def split_amount(self) -> int: ...
     def typed_cents(self) -> int | None: ...
     def gc_guess(self, code: str) -> str: ...
@@ -98,11 +91,18 @@ class PayingSession(Protocol):
     def finish_or_stay(self, change: int) -> None: ...
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class PayingController(QObject):
     """Composed QObject behind the panels of PayScreen.qml that open from Other payment methods."""
 
-    def __init__(self, session: PayingSession, parent: QObject | None = None) -> None:
+    def __init__(self, host: ShellHost, session: PayingSession, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._host = host
         self._session = session
         self.reset()
 
@@ -111,6 +111,12 @@ class PayingController(QObject):
         self._vouchers = 1
         self._billing: Billing | None = None
         self._gc_code = ""
+        self._gc_amount_edited = False
+
+    def note_gift_card_edit(self) -> None:
+        """Record that the clerk explicitly edited or cleared the gift card split amount."""
+        if self._session.pay_mode == "giftcard":
+            self._gc_amount_edited = True
 
     # ----- cards -----
 
@@ -125,7 +131,7 @@ class PayingController(QObject):
 
     def _settle_first(self) -> bool:
         if self._session.sale.pending:
-            self._session.emit("Settle the card payment first.")
+            self._host.emit("Settle the card payment first.")
         return self._session.sale.pending is not None
 
     @Slot(str)
@@ -140,9 +146,12 @@ class PayingController(QObject):
         if self._session.pay_mode != "others":
             self._session.pay_mode = "others"
             self._session.entry = ""
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._host.emit(problem)
+            return
         self._session.staged_card = method
         self._session.reversing = False
-        self._session.emit()
+        self._host.emit()
 
     @Slot()
     def cancelCard(self) -> None:
@@ -150,17 +159,20 @@ class PayingController(QObject):
             self._session.staged_card = ""
             if self._session.pay_mode == "exception":
                 self._session.pay_mode = "others"
-            self._session.emit()
+            self._host.emit()
 
     @Slot()
     def startCard(self) -> None:
         """Start the card payment, once a card that is an exception has been agreed to."""
         if self._settle_first() or not self._can_stage:
             return
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._host.emit(problem)
+            return
         method = self._session.staged_card or CARDS[0]
         if method in EXCEPTIONS:
             self._session.pay_mode = "exception"
-            self._session.emit()
+            self._host.emit()
         else:
             self._start_card(method)
 
@@ -171,20 +183,23 @@ class PayingController(QObject):
 
     def _start_card(self, method: str) -> None:
         amount = self._session.split_amount()
+        if problem := split_error(amount, self._session.sale.due):
+            self._host.emit(problem)
+            return
         problem = self._session.pay_step(lambda: self._session.sale.start_card(method, amount))
         if problem:  # nothing may go into the terminal that a restart would not know of
-            self._session.emit(f"Card payment not started, because it could not be saved: {problem}")
+            self._host.emit(f"Card payment not started, because it could not be saved: {problem}")
             return
         self._session.pay_mode = "card"
         self._session.staged_card = ""
         self._session.reversing = False
         self._session.entry = ""
-        self._session.emit()
+        self._host.emit()
 
     # ----- the methods the owner set up -----
 
     def in_use(self) -> list[OtherMethod]:
-        return [method for method in self._session.till.others.values() if method.active]
+        return [method for method in self._host.till.others.values() if method.active]
 
     @Slot(str)
     def payOther(self, key: str) -> None:
@@ -207,12 +222,12 @@ class PayingController(QObject):
             self.reset()
             self._other = key
             self._session.pay_mode = "voucher" if by_count else "amount"
-        self._session.emit()
+        self._host.emit()
 
     @Slot(int)
     def voucherStep(self, by: int) -> None:
         self._vouchers = max(1, min(self._vouchers + by, self._most_vouchers()))
-        self._session.emit()
+        self._host.emit()
 
     def _most_vouchers(self) -> int:
         """As many as one payment may have, and none that would pay for nothing."""
@@ -250,7 +265,7 @@ class PayingController(QObject):
         sale, rules = self._session.sale, self._session.sale.rules_for(self._other)
         offer, problem = self._offered()
         applied = offer.applied if offer else 0
-        name = self._session.till.method_name(self._other)
+        name = self._host.till.method_name(self._other)
         typed = self._session.typed_cents() or sale.due_for(self._other)
         face = self._vouchers * rules.denomination if rules.denomination else typed
         if offer and offer.change > FREE_CHANGE:
@@ -281,8 +296,8 @@ class PayingController(QObject):
         if offer is None:
             return
         if offer.change > FREE_CHANGE:
-            question = f"Give {money(offer.change)} in change for {self._session.till.method_name(self._other)}"
-            self._session.ask_admin("", question, act=lambda admin: self._take_other(offer, admin=True))
+            question = f"Give {money(offer.change)} in change for {self._host.till.method_name(self._other)}"
+            self._host.ask_admin("", question, act=lambda admin: self._take_other(offer, admin=True))
         else:
             self._take_other(offer)
 
@@ -294,7 +309,7 @@ class PayingController(QObject):
             what = "Vouchers not recorded. Hand them back"
             if offer.rules and not offer.rules.denomination:
                 what = "Payment not recorded. Hand it back"
-            self._session.emit(f"{what} or try again: {problem}")
+            self._host.emit(f"{what} or try again: {problem}")
             return
         if offer.change:
             self._session.note_drawer_activity()
@@ -315,7 +330,7 @@ class PayingController(QObject):
         self._session.staged_card = ""
         self._session.reversing = False
         self._session.entry = ""
-        self._session.emit()
+        self._host.emit()
 
     @Slot()
     def giftCardPayEnterCode(self) -> None:
@@ -329,10 +344,12 @@ class PayingController(QObject):
                 return str(error)
             if problem := self._session.gc_guess(code):
                 return problem
+            if self._gc_code and code != self._gc_code and not self._session.entry:
+                self._gc_amount_edited = False
             self._gc_code = code
             return ""
 
-        self._session.open_naming(
+        self._host.open_naming(
             "gc_pay_code",
             self._gc_code,
             title="Gift card code",
@@ -348,13 +365,15 @@ class PayingController(QObject):
         try:
             code = validate_code(code)
         except ValueError as error:
-            self._session.emit(str(error))
+            self._host.emit(str(error))
             return
         if problem := self._session.gc_guess(code):
-            self._session.emit(problem)
+            self._host.emit(problem)
             return
+        if self._gc_code and code != self._gc_code and not self._session.entry:
+            self._gc_amount_edited = False
         self._gc_code = code
-        self._session.emit()
+        self._host.emit()
 
     def _gift_card_offer(self) -> tuple[str, int, int, str]:
         """Return (code, balance, applying, problem) for the gift card redemption panel."""
@@ -364,14 +383,15 @@ class PayingController(QObject):
         code = self._gc_code
         if not code:
             return "", 0, 0, ""
-        summary = self._session.till.gift_card_summary(code)
+        summary = self._host.till.gift_card_summary(code)
         if summary is None:
             return code, 0, 0, f"Gift card {code} was not found."
         balance = summary.balance
         if balance <= 0:
             return code, 0, 0, f"Gift card {code} has $0.00 remaining."
+        entry = self._session.entry
         typed = self._session.typed_cents()
-        applying = typed if typed is not None and typed > 0 else min(balance, sale.due)
+        applying = (typed if typed is not None else 0) if entry or self._gc_amount_edited else min(balance, sale.due)
         try:
             check_redemption(balance, applying, sale.due)
         except ValueError as error:
@@ -385,14 +405,29 @@ class PayingController(QObject):
         found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
         ready = found and applying > 0 and not problem
         remaining = max(balance - applying, 0) if found else 0
+        entry = self._session.entry
+        typed_cents = self._session.typed_cents()
+        typed_text = (
+            money(typed_cents) if typed_cents is not None else ("$0.00" if (entry or self._gc_amount_edited) else "")
+        )
+        if ready:
+            reason = ""
+        elif not found:
+            reason = "Enter a gift card code"
+        elif balance <= 0:
+            reason = "Card has no balance"
+        else:
+            reason = "Check amount"
         return {
             "code": code,
             "found": found,
+            "typed": typed_text,
             "balance": money(balance),
             "applying": money(applying),
             "remaining": money(remaining),
             "ready": ready,
-            "action": f"Redeem {money(applying)} from gift card" if ready else "Enter a gift card code",
+            "action": f"Redeem {money(applying)} from gift card" if ready else "Redeem gift card",
+            "reason": reason,
             "problem": problem,
         }
 
@@ -402,13 +437,13 @@ class PayingController(QObject):
             return
         code, balance, applying, problem = self._gift_card_offer()
         if problem or not code or applying <= 0:
-            self._session.emit(problem or "Enter a gift card code.")
+            self._host.emit(problem or "Enter a gift card code.")
             return
         self._session.reversing = False
         self._session.staged_card = ""
         err = self._session.pay_step(lambda: self._session.sale.pay_gift_card(code, applying, balance))
         if err:
-            self._session.emit(f"Gift card payment not recorded: {err}")
+            self._host.emit(f"Gift card payment not recorded: {err}")
             return
         self._session.pay_mode = "cash"
         self._session.entry = ""
@@ -423,27 +458,30 @@ class PayingController(QObject):
         if self._settle_first() or not self._can_stage:
             return
         if self._session.sale.invoice:
-            self._session.emit("This sale has an invoice already. Reverse the payments to change it.")
+            self._host.emit("This sale has an invoice already. Reverse the payments to change it.")
             return
         amount = self._session.split_amount() if self._session.pay_mode == "others" else self._session.sale.due
+        if problem := split_error(amount, self._session.sale.due):
+            self._host.emit(problem)
+            return
         self.reset()
         self._session.pay_mode = "invoice"
         self._billing = Billing(
             amount,
-            term=self._session.till.invoice_default_terms,
+            term=self._host.till.invoice_default_terms,
             customer=self._session.sale.customer_name,
             customer_id=self._session.sale.customer_id,
         )
         self._session.staged_card = ""
         self._session.reversing = False
         self._session.entry = ""
-        self._session.emit()
+        self._host.emit()
 
     def _customer_page(self, bill: Billing) -> tuple[tuple[str, ...], int]:
         key = (bill.query, bill.page)
         if bill.cached_key == key:
             return bill.cached_names, bill.cached_total
-        names, total = InvoiceStore(self._session.till.store).customer_page(
+        names, total = InvoiceStore(self._host.till.store).customer_page(
             bill.query,
             limit=CUSTOMERS,
             offset=bill.page * CUSTOMERS,
@@ -456,7 +494,7 @@ class PayingController(QObject):
         return bill.cached_names, bill.cached_total
 
     def _invoice_today(self) -> datetime:
-        return datetime.fromtimestamp(self._session.now()).astimezone()
+        return datetime.fromtimestamp(self._host.now()).astimezone()
 
     def invoice_view(self) -> dict[str, Any]:
         bill = self._billing
@@ -484,17 +522,17 @@ class PayingController(QObject):
     def invoiceTerm(self, term: str) -> None:
         if self._billing and self._session.pay_mode == "invoice" and term in TERM_DAYS:
             self._billing.term = term
-            self._session.emit()
+            self._host.emit()
 
     @Slot(str)
     def invoiceCustomer(self, name: str) -> None:
         if not self._billing:
             return
-        found = CustomerStore(self._session.till.store).find_by_name(name)
+        found = CustomerStore(self._host.till.store).find_by_name(name)
         if found is not None and found.active and found.name == name:
             self._billing.customer = found.name
             self._billing.customer_id = found.id
-            self._session.emit()
+            self._host.emit()
 
     @Slot(int)
     def invoiceCustomersTurn(self, by: int) -> None:
@@ -502,7 +540,7 @@ class PayingController(QObject):
             _, total = self._customer_page(self._billing)
             last = max(total - 1, 0) // CUSTOMERS
             self._billing.page = max(0, min(self._billing.page + by, last))
-            self._session.emit()
+            self._host.emit()
 
     @Slot()
     def invoiceFilterCustomers(self) -> None:
@@ -523,7 +561,7 @@ class PayingController(QObject):
         if self._billing and self._session.pay_mode == "invoice":
             self._billing.query = ""
             self._billing.page = 0
-            self._session.emit()
+            self._host.emit()
 
     @Slot()
     def invoiceTypeCustomer(self) -> None:
@@ -534,10 +572,10 @@ class PayingController(QObject):
                 return f"Use {CUSTOMER_LENGTH} letters or fewer."
             if self._billing:
                 # Someone in the directory stays one customer, however their name is typed.
-                customers = CustomerStore(self._session.till.store)
+                customers = CustomerStore(self._host.till.store)
                 found = customers.find_by_name(name)
                 if found is None and not name.isascii():
-                    canonical = InvoiceStore(self._session.till.store).canonical_customer(name)
+                    canonical = InvoiceStore(self._host.till.store).canonical_customer(name)
                     if canonical is not None:
                         found = customers.find_by_name(canonical)
                 if found is not None:
@@ -561,7 +599,7 @@ class PayingController(QObject):
 
     def _invoice_types(self, title: str, take: Callable[[str], str], text: str = "") -> None:
         if self._billing and self._session.pay_mode == "invoice":
-            self._session.open_naming("invoice", text, title=title, done=take)
+            self._host.open_naming("invoice", text, title=title, done=take)
 
     @Slot()
     def acceptInvoice(self) -> None:
@@ -572,18 +610,18 @@ class PayingController(QObject):
         customer_name = bill.customer
         if customer_id is None:
             try:
-                ensured = CustomerService(self._session.till).ensure(customer_name)
+                ensured = CustomerService(self._host.till).ensure(customer_name)
                 customer_id = ensured.id
                 customer_name = ensured.name
             except (SaveFailed, ValueError) as error:
-                self._session.emit(f"Invoice not recorded. Try again: {error}")
+                self._host.emit(f"Invoice not recorded. Try again: {error}")
                 return
         due_at = due_date_for(self._invoice_today().date(), bill.term)
         problem = self._session.pay_step(
             lambda: self._session.sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
         )
         if problem:
-            self._session.emit(f"Invoice not recorded. Try again: {problem}")
+            self._host.emit(f"Invoice not recorded. Try again: {problem}")
             return
         self._session.pay_mode = "cash"
         self._session.entry = ""

@@ -24,7 +24,19 @@ repos:
     hooks:
       - id: mypy
         name: mypy
-        entry: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py
+        entry: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
         language: system
         types: [python]
+        pass_filenames: false
+      - id: qmllint
+        name: Check Qt Quick screens
+        entry: uv run --locked python scripts/lint_qml.py
+        language: system
+        files: '(^src/napos/ui/|^scripts/lint_qml\.py$|^\.qmllint\.ini$)'
+        pass_filenames: false
+      - id: actionlint
+        name: Lint GitHub Actions workflows
+        entry: uv run --locked actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
         pass_filenames: false

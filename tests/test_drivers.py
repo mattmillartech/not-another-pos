@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import sys
+import threading
 import time
 from functools import reduce
 from operator import xor
@@ -21,7 +22,7 @@ from napos.devices.printer import EscposPrinter
 from napos.devices.serial_scale import SerialScale, list_serial_ports, reading_of, take_frames
 from napos.devices.transport import DeviceFile, list_printers, transport_for
 from napos.domain.devices import DeviceSettings
-from napos.domain.scale import check_reading
+from napos.domain.scale import check_reading, scale_time
 from napos.services import till
 
 
@@ -167,6 +168,41 @@ def test_the_scale_listens_and_gives_the_port_back() -> None:
     now[0] += 60  # what it heard is too old to sell by
     assert scale.read() is None and not scale.connected
     assert scale.status().message == "Nothing heard on COM9."
+
+
+def test_serial_scale_defaults_to_monotonic_clock_and_rejects_negative_age() -> None:
+    port = Port(frame("01.250"))
+    before = scale_time()
+    default_scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert default_scale._clock is scale_time
+        until(lambda: default_scale.connected)
+        reading = default_scale.read()
+        after = scale_time()
+        assert reading is not None
+        assert reading.weight == 1250
+        assert before <= reading.at <= after
+    finally:
+        default_scale.close()
+
+    frozen_port = Port(frame("01.250"))
+    clock = [100.0]
+    scale = SerialScale("COM9", 9600, clock=lambda: clock[0], opener=lambda name, baud: frozen_port)
+    try:
+        until(lambda: scale.connected)
+        reading = scale.read()
+        assert reading is not None and reading.weight == 1250
+    finally:
+        scale.close()
+
+    # Negative age (reading timestamp in the future relative to clock) is rejected as stale.
+    clock[0] = 99.0
+    assert scale.read() is None and not scale.connected
+    # Age within [0, MAX_READING_AGE] is accepted; beyond MAX_READING_AGE is rejected.
+    clock[0] = 105.0
+    assert scale.read() is not None and scale.connected
+    clock[0] = 105.01
+    assert scale.read() is None and not scale.connected
 
 
 def test_a_port_another_program_holds_is_said() -> None:
@@ -476,6 +512,20 @@ def test_device_file_open_errors_are_classified(
     assert expected_text in str(failure.value).lower()
 
 
+def test_open_port_requests_exclusive_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, int, dict[str, object]]] = []
+    fake_port = Port(b"")
+
+    def fake_serial(port: str, baud: int, **kwargs: object) -> Port:
+        calls.append((port, baud, kwargs))
+        return fake_port
+
+    monkeypatch.setattr(serial_scale.serial, "Serial", fake_serial)
+    opened = serial_scale.open_port("/dev/ttyUSB0", 9600)
+    assert opened is fake_port
+    assert calls == [("/dev/ttyUSB0", 9600, {"timeout": serial_scale.READ_WAIT, "exclusive": True})]
+
+
 @pytest.mark.parametrize(
     ("make_error", "expected_terms"),
     [
@@ -485,6 +535,20 @@ def test_device_file_open_errors_are_classified(
         (lambda: OSError(errno.ENODEV, "No such device"), ("not found", "unplugged")),
         (lambda: OSError(errno.EIO, "Input/output error"), ("not found", "unplugged")),
         (lambda: OSError(errno.EBUSY, "Resource busy"), ("Another program",)),
+        (
+            lambda: serial.SerialException(
+                errno.EAGAIN,
+                "Could not exclusively lock port /dev/ttyUSB99: [Errno 11] Resource temporarily unavailable",
+            ),
+            ("Another program",),
+        ),
+        (
+            lambda: serial.SerialException(
+                errno.EWOULDBLOCK,
+                "Could not exclusively lock port /dev/ttyUSB99: [Errno 11] Resource temporarily unavailable",
+            ),
+            ("Another program",),
+        ),
         (
             lambda: serial.SerialException("could not open port 'COM3': FileNotFoundError(2, 'Missing', None, 2)"),
             ("not found", "unplugged"),
@@ -703,3 +767,145 @@ def test_list_printers_includes_valid_linux_symlinks_and_ignores_others(
 
     monkeypatch.setattr(transport, "_DEV_DIR", tmp_path / "missing")
     assert list_printers() == []
+
+
+def test_linux_paper_warning_precedes_writing(tmp_path, monkeypatch) -> None:
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("Linux printer status")
+    import fcntl
+
+    def paper_out(number, operation, buffer, mutate):
+        buffer[0] = 0x38
+        return 0
+
+    monkeypatch.setattr(fcntl, "ioctl", paper_out)
+    path = tmp_path / "printer"
+    path.touch()
+    with pytest.raises(DeviceError, match="out of paper"):
+        DeviceFile(str(path)).send(b"receipt")
+    assert path.read_bytes() == b""
+
+
+def test_serial_scale_close_calls_cancel_read_and_exits_promptly() -> None:
+    read_started = threading.Event()
+    cancelled = threading.Event()
+
+    class BlockingPort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.closed = False
+            self.cancel_calls = 0
+
+        def read(self, size: int = 1) -> bytes:
+            read_started.set()
+            cancelled.wait(timeout=5.0)
+            return b""
+
+        def cancel_read(self) -> None:
+            self.cancel_calls += 1
+            cancelled.set()
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = BlockingPort()
+    scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert read_started.wait(timeout=5.0)
+        before = time.monotonic()
+        scale.close()
+        elapsed = time.monotonic() - before
+        assert elapsed < 0.5
+        assert port.cancel_calls == 1
+        assert port.closed
+        assert not scale._thread.is_alive()
+    finally:
+        cancelled.set()
+        scale.close()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("bad file descriptor"),
+        serial.SerialException("port closed"),
+        ValueError("I/O operation on closed file"),
+    ],
+)
+def test_serial_scale_close_suppresses_cancel_read_errors(error: Exception) -> None:
+    read_started = threading.Event()
+    release_read = threading.Event()
+
+    class FailingCancelPort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.closed = False
+            self.cancel_calls = 0
+
+        def read(self, size: int = 1) -> bytes:
+            read_started.set()
+            release_read.wait(timeout=5.0)
+            return b""
+
+        def cancel_read(self) -> None:
+            self.cancel_calls += 1
+            release_read.set()
+            raise error
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = FailingCancelPort()
+    scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert read_started.wait(timeout=5.0)
+        scale.close()
+        assert port.cancel_calls == 1
+        assert port.closed
+        assert not scale._thread.is_alive()
+    finally:
+        release_read.set()
+        scale.close()
+
+
+def test_serial_scale_closes_late_opened_link_without_reading() -> None:
+    opener_entered = threading.Event()
+    release_opener = threading.Event()
+
+    class LatePort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.read_calls = 0
+            self.closed = False
+
+        def read(self, size: int = 1) -> bytes:
+            self.read_calls += 1
+            return b""
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = LatePort()
+
+    def slow_opener(name: str, baud: int) -> LatePort:
+        opener_entered.set()
+        release_opener.wait(timeout=5.0)
+        return port
+
+    scale = SerialScale("COM9", 9600, opener=slow_opener)
+    try:
+        assert opener_entered.wait(timeout=5.0)
+        closer = threading.Thread(target=scale.close)
+        closer.start()
+        until(lambda: scale._stop.is_set())
+        release_opener.set()
+        closer.join(timeout=5.0)
+        assert not closer.is_alive()
+        assert port.closed
+        assert port.read_calls == 0
+        assert not scale._thread.is_alive()
+    finally:
+        release_opener.set()
+        scale.close()

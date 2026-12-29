@@ -17,7 +17,7 @@ from ..domain.stored_value import (
     entry_kind_label,
     validate_code,
 )
-from .state import ControllerHost, Good
+from .state import ControllerHost, Good, SellPanel
 
 GC_LIST_ROWS = 7
 GC_HISTORY_ROWS = 6
@@ -29,7 +29,6 @@ class GiftCards(ControllerHost):
 
     def _init_gift_cards(self) -> None:
         self._gc_unknown, self._gc_wait_until = 0, 0.0
-        self._gc_sell_open = False
         self._gc_sell_action = "issue"
         self._gc_sell_code = ""
         self._gc_query = ""
@@ -54,19 +53,22 @@ class GiftCards(ControllerHost):
     # ----- Sell screen: issue / reload gift card -----
 
     def _reset_gc_sell(self) -> None:
-        self._gc_sell_open = False
         self._gc_sell_action = "issue"
         self._gc_sell_code = ""
 
     def _gc_sell_view(self) -> dict[str, Any]:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return {"open": False}
         typed = self._typed_cents() or 0
         code = self._gc_sell_code
         existing = self.till.gift_card_summary(code) if code else None
         problem = ""
         if not code:
-            problem = "Enter or generate a card code."
+            problem = (
+                "Scan or enter an existing card code."
+                if self._gc_sell_action == "reload"
+                else "Enter or generate a card code."
+            )
         elif self._gc_sell_action == "issue" and existing is not None:
             problem = f"Card {code} already exists. Switch to Reload."
         elif self._gc_sell_action == "reload" and existing is None:
@@ -92,7 +94,7 @@ class GiftCards(ControllerHost):
     def openGiftCardSell(self) -> None:
         if self.sale.frozen:
             return
-        self._gc_sell_open = True
+        self._set_sell_panel(SellPanel.GIFT_CARD_SELL)
         self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._entry = ""
@@ -100,15 +102,14 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def cancelGiftCardSell(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
-        self._reset_gc_sell()
-        self._entry = ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(str)
     def giftCardSellMode(self, action: str) -> None:
-        if not self._gc_sell_open or action not in ("issue", "reload"):
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or action not in ("issue", "reload"):
             return
         self._gc_sell_action = action
         if action == "issue" and (not self._gc_sell_code or self.till.gift_card_summary(self._gc_sell_code)):
@@ -119,15 +120,14 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or self._gc_sell_action != "issue":
             return
-        self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._emit()
 
     @Slot()
     def giftCardSellEnterCode(self) -> None:
-        if not self._gc_sell_open:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
 
         def take(text: str) -> str:
@@ -150,7 +150,7 @@ class GiftCards(ControllerHost):
 
     @Slot(int)
     def giftCardSellQuick(self, cents: int) -> None:
-        if not self._gc_sell_open or cents <= 0 or cents > MAX_LOAD:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or cents <= 0 or cents > MAX_LOAD:
             return
         whole, part = divmod(cents, 100)
         self._entry = f"{whole}.{part:02d}" if part else str(whole)
@@ -158,7 +158,7 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def acceptGiftCardSell(self) -> None:
-        if not self._gc_sell_open or self.sale.frozen:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or self.sale.frozen:
             return
         typed = self._typed_cents() or 0
         try:
@@ -181,8 +181,7 @@ class GiftCards(ControllerHost):
             self._emit(f"Card {code} is in a held basket. Finish or discard that one first.")
             return
         self.sale.add_gift_card(typed, code, reload=(self._gc_sell_action == "reload"))
-        self._reset_gc_sell()
-        self._entry = ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     # ----- Admin screen: Gift cards & store credit ledger -----
@@ -190,6 +189,10 @@ class GiftCards(ControllerHost):
     def _gift_cards_view(self) -> dict[str, Any]:
         if self._screen != "gift_cards" or not self._elevated:
             return {}
+        with self.till.read_snapshot():
+            return self._gift_cards_snapshot()
+
+    def _gift_cards_snapshot(self) -> dict[str, Any]:
         total_cards = self.till.gift_card_count(self._gc_query)
         pages = max((total_cards - 1) // GC_LIST_ROWS + 1, 1)
         page = min(self._gc_page, pages - 1)
@@ -197,21 +200,40 @@ class GiftCards(ControllerHost):
         rows = self.till.gift_cards(self._gc_query, GC_LIST_ROWS, page * GC_LIST_ROWS)
         if not self._gc_selected and rows:
             self._gc_selected = rows[0][0].code
-        summary = self.till.gift_card_summary(self._gc_selected) if self._gc_selected else None
-        entries_all = list(reversed(summary.entries)) if summary is not None else []
-        entry_pages = max((len(entries_all) - 1) // GC_HISTORY_ROWS + 1, 1)
-        entry_page = min(self._gc_entry_page, entry_pages - 1)
-        self._gc_entry_page = entry_page
-        shown_entries = entries_all[entry_page * GC_HISTORY_ROWS : (entry_page + 1) * GC_HISTORY_ROWS]
+        selected_card = self.till.gift_card(self._gc_selected) if self._gc_selected else None
+        selected_balance = 0
+        if selected_card is not None:
+            listed_balance = next((bal for listed_card, bal in rows if listed_card.code == selected_card.code), None)
+            selected_balance = (
+                listed_balance if listed_balance is not None else self.till.gift_card_balance(selected_card.code)
+            )
+            shown_entries, total_entries = self.till.gift_card_entries_page(
+                selected_card.code, GC_HISTORY_ROWS, self._gc_entry_page * GC_HISTORY_ROWS
+            )
+            entry_pages = max((total_entries - 1) // GC_HISTORY_ROWS + 1, 1)
+            entry_page = min(self._gc_entry_page, entry_pages - 1)
+            if entry_page != self._gc_entry_page:
+                self._gc_entry_page = entry_page
+                shown_entries, _ = self.till.gift_card_entries_page(
+                    selected_card.code, GC_HISTORY_ROWS, entry_page * GC_HISTORY_ROWS
+                )
+        else:
+            shown_entries = []
+            entry_pages = 1
+            entry_page = 0
+            self._gc_entry_page = 0
 
         adjust_typed = self._typed_cents() if self._gc_adjust_open else None
         adjust_delta = (adjust_typed or 0) * self._gc_adjust_sign
         adjust_problem = ""
-        if self._gc_adjust_open and summary is not None and adjust_typed and summary.balance + adjust_delta < 0:
-            adjust_problem = "Balance cannot go below $0.00."
+        if self._gc_adjust_open and selected_card is not None and adjust_typed:
+            if abs(adjust_delta) > MAX_LOAD:
+                adjust_problem = f"Adjustment amount cannot exceed {money(MAX_LOAD)}."
+            elif selected_balance + adjust_delta < 0:
+                adjust_problem = "Balance cannot go below $0.00."
         adjust_ready = (
             self._gc_adjust_open
-            and summary is not None
+            and selected_card is not None
             and bool(adjust_typed)
             and bool(self._gc_adjust_reason.strip())
             and not adjust_problem
@@ -228,17 +250,17 @@ class GiftCards(ControllerHost):
                     "kind": "Store credit" if card.kind == KIND_STORE_CREDIT else "Gift card",
                     "balance": money(bal),
                     "created": datetime.fromisoformat(card.created_at).astimezone().strftime("%b %d, %Y"),
-                    "on": card.code == (summary.card.code if summary else ""),
+                    "on": card.code == (selected_card.code if selected_card else ""),
                 }
                 for card, bal in rows
             ],
             "selected": {
-                "code": summary.card.code,
-                "kind": "Store credit" if summary.card.kind == KIND_STORE_CREDIT else "Gift card",
-                "balance": money(summary.balance),
-                "initial": money(summary.card.initial_amount),
-                "created": datetime.fromisoformat(summary.card.created_at).astimezone().strftime("%b %d, %Y · %H:%M"),
-                "clerk": summary.card.clerk,
+                "code": selected_card.code,
+                "kind": "Store credit" if selected_card.kind == KIND_STORE_CREDIT else "Gift card",
+                "balance": money(selected_balance),
+                "initial": money(selected_card.initial_amount),
+                "created": datetime.fromisoformat(selected_card.created_at).astimezone().strftime("%b %d, %Y · %H:%M"),
+                "clerk": selected_card.clerk,
                 "entries": [
                     {
                         "when": datetime.fromisoformat(entry.at).astimezone().strftime("%b %d, %H:%M"),
@@ -261,14 +283,14 @@ class GiftCards(ControllerHost):
                 "entryPage": entry_page,
                 "entryPages": entry_pages,
             }
-            if summary is not None
+            if selected_card is not None
             else {},
             "adjust": {
                 "open": self._gc_adjust_open,
                 "sign": self._gc_adjust_sign,
                 "amount": money(adjust_typed or 0),
                 "reason": self._gc_adjust_reason,
-                "after": money(max((summary.balance if summary else 0) + adjust_delta, 0)) if summary else "$0.00",
+                "after": money(max(selected_balance + adjust_delta, 0)) if selected_card else "$0.00",
                 "problem": adjust_problem,
                 "ready": adjust_ready,
             },
@@ -325,10 +347,11 @@ class GiftCards(ControllerHost):
     def giftCardHistoryTurn(self, by: int) -> None:
         if self._screen != "gift_cards" or not self._elevated or not self._gc_selected:
             return
-        summary = self.till.gift_card_summary(self._gc_selected)
-        if summary is None:
+        card = self.till.gift_card(self._gc_selected)
+        if card is None:
             return
-        pages = max((len(summary.entries) - 1) // GC_HISTORY_ROWS + 1, 1)
+        _, total_entries = self.till.gift_card_entries_page(card.code, 0, 0)
+        pages = max((total_entries - 1) // GC_HISTORY_ROWS + 1, 1)
         self._gc_entry_page = max(0, min(self._gc_entry_page + by, pages - 1))
         self._emit()
 
