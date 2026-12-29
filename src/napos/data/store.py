@@ -15,7 +15,7 @@ from ..domain.methods import OtherMethod
 from ..domain.money import CASH_STEPS
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.refunds import Plan
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
+from ..domain.sale import DeliveryLine, ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import StoredValueSummary
@@ -307,6 +307,9 @@ class Store:
 
     def receive(self, key: str, quantity: int, note: str) -> int:
         return self.catalog.receive(key, quantity, note)
+
+    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "", *, actor: str = "") -> list[int]:
+        return self.catalog.receive_batch(lines, note, actor=actor)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
         return self.catalog._movement(key, kind, quantity, sale_id, note)

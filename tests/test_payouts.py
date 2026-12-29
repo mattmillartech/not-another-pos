@@ -637,3 +637,14 @@ def test_failed_payout_transaction_rolls_back_unpaid_stock_receipt_trigger_write
     with pytest.raises(SaveFailed, match="not paid for"):
         pay(service, Order(2, 2000, OTHER, received=(("jam", 1000),), receipts=(r1,)), "p3")
     assert [r.id for r in service.book.unpaid_receipts()] == [r2]
+
+
+def test_delivery_review_includes_older_selected_receipts(till: Till, service: PayoutService) -> None:
+    ids = {till.store.receive("jam", 1000, "shipment") for _ in range(101)}
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+    desk.prepare_delivery_payout("", sorted(ids))
+    desk.receipts = ids.copy()
+    assert {receipt.id for receipt in desk._available_receipts()} == ids
+    assert len(desk._stock_lines()) == 101
+    desk.receipts.remove(min(ids))
+    assert {receipt.id for receipt in desk._available_receipts()} == ids

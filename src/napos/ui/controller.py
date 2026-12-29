@@ -54,6 +54,7 @@ from ..domain.sale import (
     MAX_CUSTOM,
     MAX_NOTE,
     MAX_PACK_NAME,
+    DeliveryLine,
     Line,
     Payment,
     Product,
@@ -155,7 +156,18 @@ NOTICE_ROWS = 6  # things listed on one page about a resumed basket
 FAVOURITES = "Favourites"  # pinned favourites in tile order, or every product when none are pinned
 TABS = 5  # category buttons on the sale screen, Favourites and More included
 ADMIN_ROWS = 7  # products on one page of the admin list
+DELIVERY_PRODUCT_ROWS = 5  # counted products on one page of Receive delivery
+DELIVERY_BATCH_ROWS = 3  # batch lines on one page of Receive delivery
 HISTORY_ROWS = 7  # stock movement rows on one page of inline stock history
+
+
+@dataclass
+class _DeliveryDraft:
+    key: str
+    quantity: int  # thousandths
+    cost: int | None  # cents, or None if unknown
+
+
 _MOVEMENT_LABELS = {
     "received": "Received",
     "sold": "Sold",
@@ -592,6 +604,16 @@ class Controller(
         self._admin_category = ""
         self._admin_low_stock = False
         self._admin_group = ""  # a group to show, or UNGROUPED
+        self._delivery_open = False
+        self._delivery_supplier = ""
+        self._delivery_query = ""
+        self._delivery_low_stock = False
+        self._delivery_product_page = 0
+        self._delivery_batch_page = 0
+        self._delivery_lines: list[_DeliveryDraft] = []
+        self._delivery_edit_key = ""
+        self._delivery_edit_field = ""
+        self._delivery_done: dict[str, Any] | None = None
         self._choosing: Picking | None = None
         self._picture_for = ""
         self._picture_busy = False
@@ -1676,7 +1698,8 @@ class Controller(
             "upper": naming.shift
             or (
                 not naming.cursor
-                and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit", "pack_name")
+                and naming.purpose
+                not in ("search", "admin_search", "delivery_search", "pick_search", "barcode", "unit", "pack_name")
             ),
             "shift": naming.shift,
             "hint": "Scan it, or type it here."
@@ -3193,6 +3216,156 @@ class Controller(
             "exportFiles": self._admin_export_picker.folder_view() if self._admin_export_picker is not None else None,
             "exportKind": self._admin_export_kind,
             "exportFileName": self._admin_export_file_name(),
+            "delivery": self._delivery_view(),
+        }
+
+    def _reset_delivery(self) -> None:
+        self._delivery_open = False
+        self._delivery_supplier = ""
+        self._delivery_query = ""
+        self._delivery_low_stock = False
+        self._delivery_product_page = 0
+        self._delivery_batch_page = 0
+        self._delivery_lines = []
+        self._delivery_edit_key = ""
+        self._delivery_edit_field = ""
+        self._delivery_done = None
+
+    def _delivery_keypad_active(self) -> bool:
+        return (
+            self._screen == "admin"
+            and self._delivery_open
+            and self._delivery_done is None
+            and bool(self._delivery_edit_key)
+        )
+
+    def _delivery_products(self) -> list[Product]:
+        items: Iterable[Product] = (p for p in self.products.values() if p.stock is not None)
+        if self._delivery_supplier:
+            wanted = self._delivery_supplier.casefold()
+            items = (p for p in items if p.supplier.casefold() == wanted)
+        if self._delivery_low_stock:
+            items = (p for p in items if p.is_low_stock)
+        return filter_products(items, self._delivery_query, include_hidden=True)
+
+    def _delivery_low_stock_count(self) -> int:
+        items: Iterable[Product] = (p for p in self.products.values() if p.stock is not None)
+        if self._delivery_supplier:
+            wanted = self._delivery_supplier.casefold()
+            items = (p for p in items if p.supplier.casefold() == wanted)
+        return sum(1 for p in items if p.is_low_stock)
+
+    def _delivery_view(self) -> dict[str, Any]:
+        if not self._delivery_open:
+            return {"open": False}
+        every = self._delivery_products()
+        product_pages = max((len(every) - 1) // DELIVERY_PRODUCT_ROWS + 1, 1)
+        product_page = min(self._delivery_product_page, product_pages - 1)
+        shown_products = every[product_page * DELIVERY_PRODUCT_ROWS : (product_page + 1) * DELIVERY_PRODUCT_ROWS]
+
+        valid_lines = [
+            d for d in self._delivery_lines if d.key in self.products and self.products[d.key].stock is not None
+        ]
+        in_batch = {d.key for d in valid_lines}
+        batch_pages = max((len(valid_lines) - 1) // DELIVERY_BATCH_ROWS + 1, 1)
+        batch_page = min(self._delivery_batch_page, batch_pages - 1)
+        shown_lines = valid_lines[batch_page * DELIVERY_BATCH_ROWS : (batch_page + 1) * DELIVERY_BATCH_ROWS]
+
+        complete = all(d.cost is not None for d in valid_lines)
+        total_cents = sum(line_total(d.cost, d.quantity) for d in valid_lines if d.cost is not None) if complete else 0
+        cost_updates = sum(1 for d in valid_lines if d.cost is not None and d.cost != self.products[d.key].cost)
+        if not valid_lines:
+            summary_note = "Tap products on the left to build a delivery batch"
+        elif cost_updates == 0:
+            summary_note = "Updates stock in one save"
+        elif cost_updates == 1:
+            summary_note = "Updates stock and 1 unit cost in one save"
+        else:
+            summary_note = f"Updates stock and {cost_updates} unit costs in one save"
+
+        editing: dict[str, Any] | None = None
+        if self._delivery_edit_key and (ep := self.products.get(self._delivery_edit_key)) is not None:
+            field = self._delivery_edit_field
+            if field == "cost":
+                typed_cost = self._typed_cents()
+                cost_invalid = self._entry != "" and (typed_cost is None or typed_cost < 0)
+                editing = {
+                    "field": "cost",
+                    "key": ep.key,
+                    "name": ep.display_name,
+                    "unit": ep.unit,
+                    "allowDecimal": True,
+                    "title": f"Unit cost \u00b7 {ep.display_name}",
+                    "subtitle": f"Current saved cost: {money(ep.cost) if self._elevated and ep.cost is not None else 'none'}",
+                    "readout": f"${self._entry or '0'}",
+                    "canSave": typed_cost is not None and typed_cost >= 0,
+                    "saveLabel": "Save cost",
+                    "reason": "Enter a unit cost",
+                    "hint": "Unit cost must be $0.00 or more." if cost_invalid else "",
+                }
+            else:
+                editing = {
+                    "field": "qty",
+                    "key": ep.key,
+                    "name": ep.display_name,
+                    "unit": ep.unit,
+                    "allowDecimal": ep.weighed or ep.decimals,
+                    "title": f"Receive \u00b7 {ep.display_name}",
+                    "subtitle": (f"In stock: {quantity_text(ep.stock or 0)}" + (f" {ep.unit}" if ep.unit else "")),
+                    "readout": (self._entry or "0") + (f" {ep.unit}" if ep.unit else ""),
+                    "canSave": self._entry != "",
+                    "saveLabel": "Save quantity" if ep.key in in_batch else "Add to batch",
+                    "reason": "Enter a quantity",
+                    "hint": "",
+                }
+
+        return {
+            "open": True,
+            "supplier": self._delivery_supplier,
+            "search": self._delivery_query,
+            "lowStock": self._delivery_low_stock,
+            "lowStockCount": self._delivery_low_stock_count(),
+            "filtered": bool(self._delivery_supplier or self._delivery_query or self._delivery_low_stock),
+            "products": [
+                {
+                    "key": p.key,
+                    "name": p.display_name + (" (hidden)" if p.hidden else ""),
+                    "stockText": "Out" if (p.stock or 0) <= 0 else f"{quantity_text(p.stock or 0)} left",
+                    "outOfStock": (p.stock or 0) <= 0,
+                    "lowStock": p.is_low_stock,
+                    "costText": (
+                        f"Unit cost {money(p.cost)}" if self._elevated and p.cost is not None else "Unit cost none"
+                    ),
+                    "inBatch": p.key in in_batch,
+                }
+                for p in shown_products
+            ],
+            "productPage": product_page,
+            "productPages": product_pages,
+            "lines": [
+                {
+                    "key": d.key,
+                    "name": self.products[d.key].display_name,
+                    "qtyText": quantity_text(d.quantity)
+                    + (f" {self.products[d.key].unit}" if self.products[d.key].unit else ""),
+                    "costText": money(d.cost) if self._elevated and d.cost is not None else "none",
+                    "costUpdated": d.cost is not None and d.cost != self.products[d.key].cost,
+                    "lineTotalText": (
+                        money(line_total(d.cost, d.quantity)) if self._elevated and d.cost is not None else "\u2014"
+                    ),
+                }
+                for d in shown_lines
+            ],
+            "batchPage": batch_page,
+            "batchPages": batch_pages,
+            "lineCount": len(valid_lines),
+            "costUpdates": cost_updates,
+            "summaryNote": summary_note,
+            "total": (money(total_cents) if complete else "Cost missing") if self._elevated else "",
+            "totalCents": total_cents,
+            "canReceive": len(valid_lines) > 0,
+            "editing": editing,
+            "done": self._delivery_done,
         }
 
     def _picture_view(self) -> dict[str, Any]:
@@ -3606,6 +3779,7 @@ class Controller(
         self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._admin_export_picker, self._admin_export_kind = None, ""
+        self._reset_delivery()
         self._drawer_action = None
         self._receipt_preview = {}
         self._confirming_close = False
@@ -4286,7 +4460,8 @@ class Controller(
         if self._screen == "sell":
             product = self._weighing_product()
         elif self._screen == "admin":
-            product = self.products.get(self._admin)
+            key = self._delivery_edit_key if self._delivery_keypad_active() else self._admin
+            product = self.products.get(key)
         elif self._screen == "payouts":
             product = self.products.get(self._payouts.counting)
         elif self._screen == "refund" and self._desk.typing is not None and self._desk.past is not None:
@@ -4329,7 +4504,8 @@ class Controller(
                 self._sell_panel == SellPanel.WEIGH
                 or self._screen == "refund"
                 or (self._screen == "payouts" and self._payouts.wants_quantity)
-                or self._admin_panel in ADMIN_QUANTITY_PANELS
+                or (self._delivery_keypad_active() and self._delivery_edit_field == "qty")
+                or (not self._delivery_open and self._admin_panel in ADMIN_QUANTITY_PANELS)
             )
             places = self._quantity_places() if quantity else 2
             try:
@@ -5470,7 +5646,9 @@ class Controller(
         if screen == "close":
             return True
         if screen == "admin":
-            return self._admin_panel in ADMIN_KEYPAD_PANELS
+            return self._delivery_keypad_active() or (
+                not self._delivery_open and self._admin_panel in ADMIN_KEYPAD_PANELS
+            )
         if screen == "settings":
             return self._new_code is not None
         if screen == "tax":
@@ -5522,7 +5700,7 @@ class Controller(
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search")
+            return self._naming.purpose in ("search", "admin_search", "delivery_search")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -6620,6 +6798,12 @@ class Controller(
             self._naming = None
             self._emit()
             return
+        if naming.purpose == "delivery_search":
+            self._delivery_query = name
+            self._delivery_product_page = 0
+            self._naming = None
+            self._emit()
+            return
         if naming.purpose == "category":
             if not name:
                 naming.message = "Type a category name."
@@ -6946,6 +7130,251 @@ class Controller(
         if self._save(lambda: self.till.receive_stock(self._admin, quantity)):
             self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
+
+    @Slot()
+    def openDelivery(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._admin_export_picker is None):
+            return
+        self._reset_delivery()
+        self._set_admin_panel(AdminPanel.DETAIL)
+        self._delivery_open = True
+        self._emit()
+
+    @Slot()
+    def closeDelivery(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open):
+            return
+        self._reset_delivery()
+        self._entry = ""
+        self._emit()
+
+    @Slot()
+    def openDeliverySearch(self) -> None:
+        if self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None:
+            self._naming = Naming(
+                "delivery_search",
+                self._delivery_query,
+                title="Search counted products",
+                hint="Name, code, category, supplier or group. Blank shows all.",
+            )
+            self._emit()
+
+    @Slot()
+    def toggleDeliveryLowStock(self) -> None:
+        if self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None:
+            self._delivery_low_stock = not self._delivery_low_stock
+            self._delivery_product_page = 0
+            self._emit()
+
+    @Slot()
+    def clearDeliveryFilters(self) -> None:
+        if self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None:
+            if not self._delivery_lines and not self._delivery_edit_key:
+                self._delivery_supplier = ""
+            self._delivery_query = ""
+            self._delivery_low_stock = False
+            self._delivery_product_page = 0
+            self._emit()
+
+    @Slot(int)
+    def turnDeliveryProducts(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        last = max((len(self._delivery_products()) - 1) // DELIVERY_PRODUCT_ROWS, 0)
+        self._delivery_product_page = max(0, min(min(self._delivery_product_page, last) + by, last))
+        self._emit()
+
+    @Slot(int)
+    def turnDeliveryBatch(self, by: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        last = max((len(self._delivery_lines) - 1) // DELIVERY_BATCH_ROWS, 0)
+        self._delivery_batch_page = max(0, min(min(self._delivery_batch_page, last) + by, last))
+        self._emit()
+
+    @Slot(str)
+    def editDeliveryQty(self, key: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        product = self.products.get(key)
+        if product is None or product.stock is None:
+            return
+        self._delivery_edit_key = key
+        self._delivery_edit_field = "qty"
+        self._entry = ""
+        self._emit()
+
+    @Slot(str)
+    def editDeliveryCost(self, key: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        if not any(d.key == key for d in self._delivery_lines) or key not in self.products:
+            return
+        self._delivery_edit_key = key
+        self._delivery_edit_field = "cost"
+        self._entry = ""
+        self._emit()
+
+    @Slot()
+    def cancelDeliveryEntry(self) -> None:
+        if self._delivery_edit_key:
+            self._delivery_edit_key = ""
+            self._delivery_edit_field = ""
+            self._entry = ""
+            self._emit()
+
+    @Slot()
+    def saveDeliveryEntry(self) -> None:
+        if not self._delivery_keypad_active():
+            return
+        product = self.products.get(self._delivery_edit_key)
+        if product is None or product.stock is None:
+            self.cancelDeliveryEntry()
+            return
+        if self._delivery_edit_field == "cost":
+            typed = self._typed_cents()
+            if typed is None or typed < 0:
+                self._emit("Unit cost must be $0.00 or more.")
+                return
+            for draft in self._delivery_lines:
+                if draft.key == product.key:
+                    draft.cost = typed
+                    break
+            self._delivery_edit_key = ""
+            self._delivery_edit_field = ""
+            self._entry = ""
+            self._emit()
+            return
+        try:
+            quantity = parse_decimal(self._entry, 3)
+        except ValueError:
+            self._emit("Type a quantity.")
+            return
+        if quantity <= 0:
+            self._emit("Type a quantity above zero.")
+            return
+        if part_of_a_piece(quantity, product.weighed, product.decimals):
+            self._emit("Use at most two decimal places." if product.decimals else "Receive whole items.")
+            return
+        existing_idx = next((i for i, d in enumerate(self._delivery_lines) if d.key == product.key), None)
+        if existing_idx is not None:
+            self._delivery_lines[existing_idx].quantity = quantity
+            self._delivery_batch_page = existing_idx // DELIVERY_BATCH_ROWS
+        else:
+            self._delivery_lines.append(_DeliveryDraft(product.key, quantity, product.cost))
+            self._delivery_batch_page = (len(self._delivery_lines) - 1) // DELIVERY_BATCH_ROWS
+        self._delivery_edit_key = ""
+        self._delivery_edit_field = ""
+        self._entry = ""
+        self._emit()
+
+    @Slot(str)
+    def removeDeliveryLine(self, key: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        self._delivery_lines = [d for d in self._delivery_lines if d.key != key]
+        if self._delivery_edit_key == key:
+            self._delivery_edit_key = ""
+            self._delivery_edit_field = ""
+            self._entry = ""
+        last = max((len(self._delivery_lines) - 1) // DELIVERY_BATCH_ROWS, 0)
+        self._delivery_batch_page = min(self._delivery_batch_page, last)
+        self._emit()
+
+    @Slot()
+    def clearDeliveryBatch(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is None):
+            return
+        self._delivery_lines = []
+        self._delivery_batch_page = 0
+        self._delivery_edit_key = ""
+        self._delivery_edit_field = ""
+        self._entry = ""
+        self._emit()
+
+    def _open_delivery_payout(self, supplier: str, movement_ids: list[int], total_cents: int) -> None:
+        self._reset_delivery()
+        self._new_payouts()
+        self._payouts.prepare_delivery_payout(supplier, movement_ids, total_cents)
+        self._screen = "payouts"
+        self._entry = self._payouts.typed
+        self._emit()
+
+    @Slot(bool)
+    def receiveDeliveryBatch(self, and_payout: bool) -> None:
+        if not (
+            self._elevated
+            and self._screen == "admin"
+            and self._delivery_open
+            and self._delivery_done is None
+            and self._delivery_lines
+        ):
+            return
+        valid = [d for d in self._delivery_lines if d.key in self.products]
+        if len(valid) != len(self._delivery_lines):
+            self._emit("Remove unavailable items before receiving.")
+            return
+        supplier = self._delivery_supplier
+        batch_lines: list[DeliveryLine] = []
+        summary_lines: list[dict[str, Any]] = []
+        cost_updates = 0
+        total_cents = 0
+        for d in valid:
+            product = self.products[d.key]
+            changed = d.cost is not None and d.cost != product.cost
+            if changed:
+                cost_updates += 1
+            if d.cost is not None:
+                total_cents += line_total(d.cost, d.quantity)
+            batch_lines.append(DeliveryLine(d.key, d.quantity, d.cost if changed else None))
+            summary_lines.append(
+                {
+                    "name": product.display_name,
+                    "qtyText": quantity_text(d.quantity) + (f" {product.unit}" if product.unit else ""),
+                    "costText": money(d.cost) if d.cost is not None else "none",
+                    "costUpdated": changed,
+                    "lineTotalText": money(line_total(d.cost, d.quantity)) if d.cost is not None else "\u2014",
+                }
+            )
+        complete = all(d.cost is not None for d in valid)
+        if not complete:
+            total_cents = 0
+        movement_ids: list[int] = []
+
+        def commit() -> None:
+            movement_ids.extend(self.till.receive_batch(batch_lines, supplier, actor=self._admin_actor))
+
+        if not self._save(commit):
+            return
+        if and_payout:
+            self._open_delivery_payout(supplier, movement_ids, total_cents)
+            return
+        self._delivery_lines = []
+        self._delivery_edit_key = ""
+        self._delivery_edit_field = ""
+        self._entry = ""
+        self._delivery_done = {
+            "supplier": supplier,
+            "lineCount": len(batch_lines),
+            "costUpdates": cost_updates,
+            "total": money(total_cents) if complete else "Cost missing",
+            "totalCents": total_cents,
+            "movementIds": movement_ids,
+            "lines": summary_lines[:6],
+            "moreLines": max(0, len(summary_lines) - 6),
+        }
+        self._emit()
+
+    @Slot()
+    def deliveryRecordPayout(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._delivery_open and self._delivery_done is not None):
+            return
+        done = self._delivery_done
+        self._open_delivery_payout(
+            str(done.get("supplier", "")),
+            [int(mid) for mid in done.get("movementIds", [])],
+            int(done.get("totalCents", 0)),
+        )
 
     @Slot()
     def startCorrection(self) -> None:
