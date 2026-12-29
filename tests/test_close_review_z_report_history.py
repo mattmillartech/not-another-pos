@@ -951,3 +951,147 @@ def test_historical_z_report_keeps_merchandise_refunds_without_gift_card_activit
         assert not any("Card sales refunded" in line for line in hist_lines)
     finally:
         app.till.close()
+
+
+def test_report_save_here_closes_emits_busy_before_csv_and_avoids_main_db_on_worker(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    import threading
+
+    from napos.services import reports as reports_svc
+
+    assert qt_app
+    till_dir = tmp_path / "till"
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir()
+    app, _now = _trial_controller(till_dir)
+    csv_started = threading.Event()
+    csv_release = threading.Event()
+    try:
+        assert app.till.backups is not None
+        # Record a day close so Day closes history has a row
+        _admin(app, "close")
+        _type_and_save_count(app, "0.00")
+        app.finishDay()
+        app.confirmClose()
+        assert app.view["screen"] == "close_done"
+        app.closeDone()
+
+        _admin(app, "reports")
+        app.reportTab("closes")
+        expected_name, expected_csv = app._reports.export()
+
+        app.set_import_folder(export_dir)
+        app.reportExport()
+        assert app.view["reports"]["mode"] == "files"
+
+        main_thread = threading.get_ident()
+        busy_emitted_before_csv: list[bool] = []
+        csv_threads: list[int] = []
+        original_export_csv = reports_svc.export_csv
+
+        def on_changed() -> None:
+            if not csv_started.is_set():
+                files = app.view["reports"].get("files") or {}
+                if files.get("busy") is True:
+                    busy_emitted_before_csv.append(True)
+
+        app.changed.connect(on_changed)
+
+        def slow_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            csv_started.set()
+            csv_release.wait(timeout=5)
+            return original_export_csv(table, about)
+
+        def forbid_main_db(*args, **kwargs):
+            raise AssertionError("worker must not touch till.store.db on file-backed till")
+
+        monkeypatch.setattr(reports_svc, "export_csv", slow_export_csv)
+        monkeypatch.setattr(app._reports.book, "close_history", forbid_main_db)
+
+        app.reportSaveHere()
+        assert csv_started.wait(timeout=3)
+        assert busy_emitted_before_csv == [True]
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+        assert app.view["reports"]["files"]["busy"] is True
+
+        csv_release.set()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
+        exported = export_dir / expected_name
+        assert exported.exists()
+        assert exported.read_bytes() == expected_csv.encode("utf-8-sig")
+    finally:
+        csv_release.set()
+        app.close()
+        app.till.close()
+
+
+def test_report_save_here_demo_in_memory_and_error_handling(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    import threading
+
+    from napos.services import reports as reports_svc
+
+    assert qt_app
+    now = datetime(2026, 12, 27, 13, 0)
+    app = Controller()
+    app.now = lambda: now.timestamp()
+    try:
+        assert app.till.backups is None
+        app.start("Alex")
+        _admin(app, "reports")
+
+        main_thread = threading.get_ident()
+        csv_threads: list[int] = []
+        original_export_csv = reports_svc.export_csv
+
+        def track_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            return original_export_csv(table, about)
+
+        monkeypatch.setattr(reports_svc, "export_csv", track_export_csv)
+
+        # 1. Demo SALES report exports off-thread with identical CSV bytes
+        sales_dir = tmp_path / "sales"
+        sales_dir.mkdir()
+        app.reportShow()
+        expected_sales_name, expected_sales_csv = app._reports.export()
+        csv_threads.clear()
+        app.set_import_folder(sales_dir)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "table")
+        assert (sales_dir / expected_sales_name).read_bytes() == expected_sales_csv.encode("utf-8-sig")
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+
+        # 2. Demo CLOSES report snapshots rows on UI thread and exports off-thread with identical bytes
+        closes_dir = tmp_path / "closes"
+        closes_dir.mkdir()
+        app.reportTab("closes")
+        expected_closes_name, expected_closes_csv = app._reports.export()
+        csv_threads.clear()
+        app.set_import_folder(closes_dir)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
+        assert (closes_dir / expected_closes_name).read_bytes() == expected_closes_csv.encode("utf-8-sig")
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+
+        # 3. Off-thread error clears busy, displays error, and keeps picker open
+        def fail_export_csv(table, about) -> str:
+            raise RuntimeError("boom during report csv")
+
+        monkeypatch.setattr(reports_svc, "export_csv", fail_export_csv)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and bool(app.view["reports"]["files"]["error"]))
+        assert app.view["reports"]["mode"] == "files"
+        assert app.view["reports"]["files"]["busy"] is False
+        assert "boom during report csv" in app.view["reports"]["files"]["error"]
+    finally:
+        app.close()

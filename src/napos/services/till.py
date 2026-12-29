@@ -169,6 +169,14 @@ class Till:
             if self._lock:
                 self._lock.release()
 
+    @contextmanager
+    def open_readonly_store(self) -> Iterator[Store]:
+        """Open a short-lived read-only Store for off-thread readers on a file-backed till."""
+        if self.backups is None:
+            raise RuntimeError("in-memory till has no file database to open read-only")
+        with self.backups.open_readonly_store() as store:
+            yield store
+
     @property
     def needs_setup(self) -> bool:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
