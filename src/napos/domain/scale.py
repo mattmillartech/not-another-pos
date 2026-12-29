@@ -6,10 +6,18 @@ Nothing here imports Qt.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from time import time
 from typing import Protocol
+
+
+def scale_time() -> float:
+    """Elapsed seconds including suspend on platforms with a boot clock."""
+    if hasattr(time, "CLOCK_BOOTTIME"):
+        return time.clock_gettime(time.CLOCK_BOOTTIME)
+    return time.monotonic()
+
 
 TARE_NONE = ""
 TARE_PRESET = "preset"
@@ -62,7 +70,8 @@ def check_reading(
     """
     if reading is None:
         return None, "No reading from the scale."
-    if now - reading.at > max_age:
+    age = now - reading.at
+    if age < 0 or age > max_age:
         return None, "Scale reading is stale."
     if reading.overloaded:
         return None, "Too heavy for the scale."
@@ -88,7 +97,7 @@ class Scale(Protocol):
 class ScaleSimulator:
     """In-memory serial scale simulator for tests and training."""
 
-    def __init__(self, connected: bool = True, clock: Callable[[], float] = time, live: bool = False) -> None:
+    def __init__(self, connected: bool = True, clock: Callable[[], float] = scale_time, live: bool = False) -> None:
         self._connected = connected
         self._clock = clock
         self._live = live

@@ -68,6 +68,7 @@ from ..domain.scale import (
     TARE_SCALE,
     Scale,
     check_reading,
+    scale_time,
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
@@ -424,6 +425,7 @@ class Controller(
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
         self.monotonic: Callable[[], float] = monotonic
+        self.scale_clock: Callable[[], float] = scale_time
         self._locked_monotonic: dict[str, float] = {}
         self._lock: Lock | None = None
         self._elevated = False  # the admin passcode has been given
@@ -2577,7 +2579,7 @@ class Controller(
         product = self._weighing_product()
         if product is None or not product.weighed or self.scale is None or not self.scale.connected:
             return False, None, ""
-        return True, *check_reading(self.scale.read(), product.unit, self.now())
+        return True, *check_reading(self.scale.read(), product.unit, self.scale_clock())
 
     def _weigh_by(self, mode: str) -> None:
         """Start a weighing, or start it again from the scale or the keypad, with the tare it opened with."""
