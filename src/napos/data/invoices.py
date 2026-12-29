@@ -106,7 +106,7 @@ def _invoices_sql(where: str, source: str, order_base: str, order_outer: str) ->
     """
 
 
-_CUSTOMER_ORDER = "coalesce((SELECT max(s.id) FROM sale s WHERE s.customer_id = c.id), 0) DESC, c.name COLLATE NOCASE"
+_CUSTOMER_ORDER = "c.last_sale_id DESC, c.name COLLATE NOCASE ASC"
 
 
 class InvoiceStore:
@@ -189,8 +189,12 @@ class InvoiceStore:
                 offset = ((total - 1) // limit) * limit
             return matched[offset : offset + limit], total
         where, params = self._customer_where(cleaned)
-        sql = f"SELECT c.name, COUNT(*) OVER() FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
-        rows = self.db.execute(sql, (*params, limit, offset)).fetchall()
+        page_sql = f"SELECT c.name FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
+        sql = (
+            f"SELECT c.name, (SELECT count(*) FROM customer c {where})"
+            f" FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
+        )
+        rows = self.db.execute(sql, (*params, *params, limit, offset)).fetchall()
         if rows:
             return [str(name) for name, _ in rows], int(rows[0][1])
         if offset == 0:
@@ -199,8 +203,8 @@ class InvoiceStore:
         if total == 0:
             return [], 0
         last_offset = ((total - 1) // limit) * limit
-        rows = self.db.execute(sql, (*params, limit, last_offset)).fetchall()
-        return [str(name) for name, _ in rows], total
+        rows = self.db.execute(page_sql, (*params, limit, last_offset)).fetchall()
+        return [str(name) for (name,) in rows], total
 
     def canonical_customer(self, name: str) -> str | None:
         """Return the canonical active directory name matching `name` case-insensitively, or None."""

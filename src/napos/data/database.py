@@ -1080,6 +1080,23 @@ MIGRATIONS = (
     END;
     CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
     """,
+    # 47: trigger-maintained customer recency (last_sale_id) and partial covering index for
+    # active customer ordering without correlated subqueries or temporary B-tree sorts.
+    """
+    ALTER TABLE customer ADD COLUMN last_sale_id INTEGER NOT NULL DEFAULT 0;
+    UPDATE customer
+    SET last_sale_id = coalesce((SELECT max(s.id) FROM sale s WHERE s.customer_id = customer.id), 0);
+    CREATE INDEX customer_by_active_recency
+        ON customer(last_sale_id DESC, name COLLATE NOCASE ASC)
+        WHERE active = 1;
+    CREATE TRIGGER sale_after_insert_customer_recency AFTER INSERT ON sale
+    WHEN NEW.customer_id IS NOT NULL
+    BEGIN
+        UPDATE customer
+        SET last_sale_id = max(last_sale_id, NEW.id)
+        WHERE id = NEW.customer_id;
+    END;
+    """,
 )
 
 
