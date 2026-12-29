@@ -631,6 +631,9 @@ class Controller(
         self.changed.connect(self._staff_ctrl.changed)
         self.changed.connect(self._backups.changed)
         self._emitting = False
+        self._sell_rev = 0
+        self._sell_cache_rev = -1
+        self._sell_cache: dict[str, Any] | None = None
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
@@ -880,6 +883,10 @@ class Controller(
             self.till.saves,
         )
 
+    def _invalidate_sell_cache(self) -> None:
+        self._sell_rev += 1
+        self._sell_cache = None
+
     def _sync_scoped_signals(self, *, cart_only: bool = False) -> None:
         prev_screen = self._last_screen
         self._last_screen = self._screen
@@ -894,6 +901,8 @@ class Controller(
             self._last_status = status_now
             self.statusChanged.emit()
 
+        if not cart_only:
+            self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
@@ -903,6 +912,7 @@ class Controller(
 
     def _on_external_changed(self) -> None:
         if not self._emitting:
+            self._invalidate_sell_cache()
             self._sync_scoped_signals()
 
     def _emit(self, message: str = "", *, cart_only: bool = False) -> None:
@@ -920,7 +930,13 @@ class Controller(
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._methods_ctrl.sync_methods()
             message = f"{message} {names} is now switched off: no product is marked for it.".strip()
+        prev_status = (str(self._message), isinstance(self._message, Good))
         self._message = message
+        next_status = (str(self._message), isinstance(self._message, Good))
+        if message or next_status != prev_status:
+            cart_only = False
+        if not cart_only:
+            self._invalidate_sell_cache()
         if self._admin not in self.products:  # a till that started with no products has some after an import
             self._admin = next(iter(self.products), "")
         if message:
@@ -2140,8 +2156,12 @@ class Controller(
         }
 
     def _sell_view(self) -> dict[str, Any]:
-        visible_groups = self._visible_groups()
-        shown = self._shown(visible_groups)
+        categories, visible_groups = self._sell_catalog_index()
+        tab = self._tab_for(categories)
+        tab_pages = self._tab_pages(categories)
+        tab_page_now = self._tab_page_now(categories)
+        tabs_shown = self._tabs_shown(categories)
+        shown = self._shown(visible_groups, categories)
         pages = self._pages(shown)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
         parked_open = self._sell_panel == SellPanel.PARKED
@@ -2160,9 +2180,9 @@ class Controller(
             "search": self._query,
             "frozen": not self._can_edit(),
             "customerName": self.sale.customer_name,
-            "categories": self._tabs_shown(),
-            "moreCategories": f"More ({self._tab_page_now() + 1}/{self._tab_pages()})" if self._tab_pages() > 1 else "",
-            "category": self._tab,
+            "categories": tabs_shown,
+            "moreCategories": f"More ({tab_page_now + 1}/{tab_pages})" if tab_pages > 1 else "",
+            "category": tab,
             "unknownCode": self._unknown_code,
             "page": page,
             "pages": pages,
@@ -2194,7 +2214,14 @@ class Controller(
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
-        return self._sell_view()
+        if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
+            self._sell_cache = self._sell_view()
+            self._sell_cache_rev = self._sell_rev
+        else:
+            problem = self._scanner_problem()
+            if self._sell_cache["scannerProblem"] != problem:
+                self._sell_cache = {**self._sell_cache, "scannerProblem": problem}
+        return self._sell_cache
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
@@ -2299,30 +2326,48 @@ class Controller(
             "todo": f"Settle it before selling again: {who}.",
         }
 
+    def _sell_catalog_index(self) -> tuple[list[str], dict[str, list[Product]]]:
+        """Scan visible products once to collect category tabs and folded product groups."""
+        found_categories: dict[str, None] = {}
+        groups: dict[str, list[Product]] = {}
+        for product in self.products.values():
+            if product.hidden:
+                continue
+            if product.category and product.category != FAVOURITES:
+                found_categories[product.category] = None
+            if product.group_name:
+                groups.setdefault(product.group_name.casefold(), []).append(product)
+        return list(found_categories), groups
+
     def _categories(self) -> list[str]:
         """The categories of the products on sale, each a tab on the sale screen beside Favourites."""
         found = dict.fromkeys(p.category for p in self.products.values() if not p.hidden)
         return [category for category in found if category and category != FAVOURITES]
 
-    def _tab_pages(self) -> int:
-        count = len(self._categories())
+    def _tab_pages(self, categories: list[str] | None = None) -> int:
+        count = len(self._categories() if categories is None else categories)
         return 1 if count < TABS else (count - 1) // (TABS - 2) + 1
 
-    def _tab_page_now(self) -> int:
-        return min(self._tab_page, self._tab_pages() - 1)  # a category goes with its last product
+    def _tab_page_now(self, categories: list[str] | None = None) -> int:
+        return min(self._tab_page, self._tab_pages(categories) - 1)  # a category goes with its last product
 
-    def _tabs_shown(self) -> list[str]:
+    def _tabs_shown(self, categories: list[str] | None = None) -> list[str]:
         """Favourites and the categories beside it: all of them, or one page when More is needed."""
-        categories = self._categories()
-        if self._tab_pages() > 1:
-            first = self._tab_page_now() * (TABS - 2)
-            categories = categories[first : first + TABS - 2]
-        return [FAVOURITES, *categories]
+        resolved = self._categories() if categories is None else categories
+        if self._tab_pages(resolved) > 1:
+            first = self._tab_page_now(resolved) * (TABS - 2)
+            resolved = resolved[first : first + TABS - 2]
+        return [FAVOURITES, *resolved]
+
+    def _tab_for(self, categories: list[str] | None = None) -> str:
+        """The chosen tab, or Favourites once the category has no products on sale."""
+        resolved = self._categories() if categories is None else categories
+        return self._category if self._category in resolved else FAVOURITES
 
     @property
     def _tab(self) -> str:
         """The chosen tab, or Favourites once the category has no products on sale."""
-        return self._category if self._category in self._categories() else FAVOURITES
+        return self._tab_for()
 
     def _visible_groups(self) -> dict[str, list[Product]]:
         """Non-hidden products with a group name, indexed by folded group name."""
@@ -2336,13 +2381,17 @@ class Controller(
         """The products on sale in this group, whatever their categories."""
         return [p for p in self._members(group) if not p.hidden]
 
-    def _shown(self, visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
+    def _shown(
+        self,
+        visible_groups: dict[str, list[Product]] | None = None,
+        categories: list[str] | None = None,
+    ) -> list[list[Product]]:
         """The sell-grid tiles on the chosen tab or search query, one for each group.
 
         A category's tile for a group holds the whole group. A search or a pinned favourite holds the members
         found, so that one alone is added with one tap.
         """
-        tab = self._tab
+        tab = self._tab_for(categories)
         filtered = filter_products(
             self.products.values(),
             self._query,
@@ -4147,6 +4196,18 @@ class Controller(
             name = product.display_name if product else "This product"
             self._emit(f"{name} is not on sale. Nothing was added.")
             return
+        cart_only = (
+            product.stock is None
+            and not close_sizes
+            and self._size_group is None
+            and self._sell_panel == SellPanel.GRID
+            and self._query == ""
+            and self._unknown_code == ""
+            and self._page == 0
+            and self._sell_cache is not None
+            and self._sell_cache["scannerProblem"] == self._scanner_problem()
+            and self._message == ""
+        )
         if self._sell_panel == SellPanel.CUSTOM:
             self._set_sell_panel(SellPanel.GRID)
         if not close_sizes:
@@ -4167,7 +4228,7 @@ class Controller(
             self._search_for("")
             return self._clear_admin_discount()
 
-        self._within_stock(key, self.sale.in_basket(key, product) + ONE, add)
+        self._within_stock(key, self.sale.in_basket(key, product) + ONE, add, cart_only=cart_only)
 
     @Slot(str)
     def tap(self, key: str) -> None:
@@ -4178,7 +4239,7 @@ class Controller(
             return
         self._add_product(key)
 
-    def _within_stock(self, key: str, wanted: int, change: Callable[[], str]) -> None:
+    def _within_stock(self, key: str, wanted: int, change: Callable[[], str], *, cart_only: bool = False) -> None:
         """Make the change, asking first if it takes a counted item past its count."""
         product = self.products.get(key)
         stock = product.stock if product is not None else None
@@ -4186,7 +4247,7 @@ class Controller(
             self._ask = (key, change)
             self._emit()
         else:
-            self._emit(change())
+            self._emit(change(), cart_only=cart_only)
 
     @Slot(bool)
     def answer(self, sell: bool) -> None:
@@ -4353,6 +4414,7 @@ class Controller(
         line = self._scale_line() if self._screen == "devices" else self._scale_warning(live[0])
         if live != self._live or line != self._line_shown:
             self._live, self._line_shown = live, line
+            self._invalidate_sell_cache()
             self.weighingChanged.emit()
 
     @Slot()
