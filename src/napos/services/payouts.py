@@ -163,9 +163,7 @@ class PayoutService:
             return None, attempt, problem
         by = attempt.person
         # A repeat of a payout already recorded is not counted against the limit a second time.
-        if not by.admin and (
-            by.name != clerk or (not self.book.recorded(request) and self.refusal(clerk, order.amount))
-        ):
+        if not by.admin and (by.name != clerk or (not self.book.recorded(request) and self.refusal(clerk, paid))):
             raise ValueError("an admin has to allow this payout")
         with writing():
             payout, new = self.book.save(request, order, paid, clerk, attempt.person.name)
@@ -177,7 +175,7 @@ class PayoutService:
         """What this clerk has paid out today on their own passcode, reversed payouts left out."""
         today = local(self.till.store.clock()).date()
         return sum(
-            payout.amount
+            payout.paid
             for payout in self.book.all_between(period("day", today).bounds())
             if payout.authorised_by == clerk and not payout.reverses and not payout.reversed_by
         )
@@ -484,7 +482,7 @@ class PayoutDesk:
     def amount_due(self) -> int:
         """What the payout under review comes to, or 0 when none is."""
         order = self._order()[0] if self.reviewing and not self.reversing else None
-        return order.amount if order else 0
+        return paid_out(order.amount, order.source, self.service.cash_step) if order else 0
 
     def question(self) -> str:
         """What the admin is asked to allow, or nothing when there is nothing to pay or reverse."""
