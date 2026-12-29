@@ -598,6 +598,13 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         enter(shop.app)
         assert cast(dict[str, Any], shop.app.view)["taxExemptOpen"] is True
 
+        # Verify all five preset reason buttons render without clipping, including the full-width fifth button.
+        words = shop.words()
+        for reason in TAX_EXEMPT_REASONS:
+            assert any(w.text == reason and not w.cut for w in words), reason
+        shop.tap("Other")
+        assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["reason"] == "Other"
+
         # Select a reason and apply via QML buttons.
         shop.tap("Reseller")
         assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["reason"] == "Reseller"
