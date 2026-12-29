@@ -232,6 +232,7 @@ def test_reports_need_the_passcode_and_lock_again(screen) -> None:
     controller.reportExport()
     assert controller.view["lock"] and controller.view["reports"] == {}
     enter(controller)
+    assert reports(controller)["mode"] == "table"
     controller.reportExport()
     assert reports(controller)["mode"] == "files"
 
