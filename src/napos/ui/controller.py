@@ -116,8 +116,29 @@ from .pictures import (
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import Reporting
 from .staff import StaffController
-from .state import Good, Naming
+from .state import AdminPanel, Good, InputMode, Naming, SellPanel
 from .workers import DaemonPool
+
+SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
+ADMIN_KEYPAD_PANELS = frozenset(
+    {
+        AdminPanel.PRICING,
+        AdminPanel.COST,
+        AdminPanel.RECEIVING,
+        AdminPanel.CORRECTING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+        AdminPanel.SELLING,
+    }
+)
+ADMIN_QUANTITY_PANELS = frozenset(
+    {
+        AdminPanel.CORRECTING,
+        AdminPanel.RECEIVING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+    }
+)
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -524,13 +545,14 @@ class Controller(
         self._query = ""  # what the product tiles are narrowed to
         self._unknown_code = ""  # scanned just now and no product's
         self._page = 0
+        self._sell_panel: SellPanel = SellPanel.GRID
+        self._admin_panel: AdminPanel = AdminPanel.DETAIL
         self._size_group: str | None = None  # the group whose choices are open on Sell
         self._size_page = 0
         self._cart_back = 0  # how many lines before the newest the cart view ends
         self._entry = ""
         self._weigh: str | None = None
         self._line: int | None = None  # cart line whose quantity is being typed
-        self._custom = False  # custom amount keypad is open
         self._custom_label = ""
         self._custom_tax = ""  # "", NO_TAX, or a rate key
         self._weigh_mode = "manual"  # "scale" or "manual"
@@ -539,17 +561,11 @@ class Controller(
         self._entering_tare = False
         self._tare_admin_ok = False
         self._weight_admin_ok = False
-        self._pricing = False
-        self._editing_cost = False
-        self._editing_tare = False
-        self._editing_threshold = False
-        self._editing_selling = False  # the panel for decimal quantities and the pack
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
         self._confirm_discard_pack = False  # armed second tap on Done to discard unsaved pack edits
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
-        self._viewing_history = False
         self._history_page = 0
         self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
         self._allowed: set[str] = set()  # items already allowed past their count in this sale
@@ -591,33 +607,24 @@ class Controller(
         self._start_correcting()
         self._new_methods()
         self._staff_ctrl = StaffController(
-            till=self.till,
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
-            clerk=lambda: self._clerk,
+            self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
             rename_owner=self._rename_pending_owner,
-            open_naming=self._set_naming,
-            emit=self._emit,
             parent=self,
         )
         self._new_reports()
         self._backups = BackupController(
-            till=self.till,
-            now=lambda: self.now(),
-            screen=lambda: self._screen,
-            elevated=lambda: self._elevated,
+            self._shell,
             clear_good_message=self._clear_good_message,
             default_folder=lambda: self._importer.default_folder,
-            emit=self._emit,
             notify_changed=self.changed.emit,
-            run_action=self._run_action,
-            run_off_thread=self._run_off_thread,
             backup_executor=lambda: self._backup_executor,
             bg_executor=lambda: self._bg_executor,
             rotate_backup_executor=self._rotate_backup_executor,
             parent=self,
         )
+        self.changed.connect(self._staff_ctrl.changed)
+        self.changed.connect(self._backups.changed)
         self._emitting = False
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
@@ -632,7 +639,6 @@ class Controller(
         self._bg_jobs: dict[int, tuple[int, threading.Event]] = {}
         self._admin_notice = ""  # non-error status message on Admin Products (e.g. export saved)
         self._discounting = ""  # "", "staff", "code" or "admin"
-        self._tax_exempt_open = False
         self._tax_exempt_line: int | None = None  # cart line being exempted, or None for whole sale
         self._tax_exempt_reason = TAX_EXEMPT_REASONS[0]
         self._tax_exempt_ref = ""
@@ -652,9 +658,6 @@ class Controller(
         self._new_barcode = ""  # optional barcode pre-filled for a new product
         self._attaching = ""  # a scanned code waiting for the product it belongs to
         self._attach_picked = False  # and whether that product has been picked
-        self._receiving = False
-        self._marking = False  # which methods may pay for a product is being chosen
-        self._correcting = False
         self._correction_reason = ""
         self._recorded = False  # the sale on screen is saved, so its cash is already in the day's total
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
@@ -677,7 +680,6 @@ class Controller(
         self._close_done_method_page = 0
         self._close_done_from_history = False
         self._undo: tuple[list[Line], dict[str, Any]] | None = None  # basket before the last removal
-        self._parked_open = False
         self._parked_page = 0
         self._active: int | None = None  # the parked cart that the sale on screen was resumed from
         self._resuming = 0  # the parked cart waiting for the admin passcode
@@ -889,10 +891,10 @@ class Controller(
             self._sync_scoped_signals()
 
     def _emit(self, message: str = "", *, cart_only: bool = False) -> None:
-        if self._picture_for and (not self._elevated or self._screen != "admin" or self._picture_for != self._admin):
-            self._picture_for = ""
-            self._picture_choices = []
-            self._picture_batch_id += 1
+        if self._admin_panel == AdminPanel.PICTURES and (
+            not self._elevated or self._screen != "admin" or self._picture_for != self._admin
+        ):
+            self._set_admin_panel(AdminPanel.DETAIL)
         if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
@@ -911,9 +913,9 @@ class Controller(
         if QCoreApplication.instance() is not None:
             if (
                 self._elevated
-                or self._discounting == "admin"
-                or self._tax_exempt_open
-                or (self._custom and self.till.custom_passcode)
+                or (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
+                or self._sell_panel == SellPanel.TAX_EXEMPT
+                or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
             ):
                 self._idle.start()  # every action puts the lock off again
             else:
@@ -1531,8 +1533,11 @@ class Controller(
         if screen in ADMIN_SCREENS:
             self._elevated = True
         if screen == "discount":  # the admin allows a discount without opening the admin screens
-            self._entry = self._entry if self._discounting == "staff" else ""
-            self._discounting, self._by_amount, self._discount_kind = "admin", False, "percent"
+            keep_entry = self._entry if self._sell_panel == SellPanel.DISCOUNT and self._discounting == "staff" else ""
+            keep_line = self._discount_line if self._sell_panel == SellPanel.DISCOUNT else None
+            self._set_sell_panel(SellPanel.DISCOUNT)
+            self._discounting, self._discount_line, self._entry = "admin", keep_line, keep_entry
+            self._by_amount, self._discount_kind = False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
         elif screen == "type_tare":
@@ -1550,16 +1555,12 @@ class Controller(
     @Slot()
     def idle(self) -> None:
         """Lock an admin screen or panel nobody has touched for a while."""
-        if self._discounting == "admin":
-            self._discounting, self._discount_line, self._entry = "", None, ""
-            self._emit()
-        if self._tax_exempt_open:
-            self._close_tax_exempt_panel()
-            self._emit()
-        if self._custom and self.till.custom_passcode:
-            self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
-            if self._naming and self._naming.purpose == "custom":
-                self._naming = None
+        if (
+            (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
+            or self._sell_panel == SellPanel.TAX_EXEMPT
+            or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
+        ):
+            self._set_sell_panel(SellPanel.GRID)
             self._emit()
         if not self._elevated:
             return
@@ -1569,14 +1570,11 @@ class Controller(
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
-        self._pricing, self._editing_cost, self._editing_tare, self._entry = False, False, False, ""
+        self._set_admin_panel(AdminPanel.DETAIL)
+        self._entry = ""
         self._new_code = None
-        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
-        self._editing_selling = False
         self._naming, self._new_name, self._new_barcode = None, "", ""
-        self._attaching, self._attach_picked = "", False
-        self._receiving, self._correcting, self._correction_reason = False, False, ""
-        self._drawer_action, self._marking, self._choosing = None, False, None
+        self._drawer_action = None
         self._confirming_close = False
         self._lock = Lock("admin", then=self._screen)
         self._screen = "locked"
@@ -1696,7 +1694,7 @@ class Controller(
         }
 
     def _custom_view(self) -> dict[str, Any]:
-        if not self._custom:
+        if self._sell_panel != SellPanel.CUSTOM:
             return {}
         typed = self._typed_cents()
         amount = typed if typed is not None else 0
@@ -1847,7 +1845,7 @@ class Controller(
         return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit)
 
     def _discount_view(self) -> dict[str, Any]:
-        if not self._discounting:
+        if self._sell_panel != SellPanel.DISCOUNT or not self._discounting:
             return {}
         sale = self.sale
         label = self._discount_label()
@@ -1981,7 +1979,7 @@ class Controller(
         return {"code": self._new_code, "title": f"Code {self._new_code} takes off", "byAmount": self._by_amount}
 
     def _tax_exempt_view(self) -> dict[str, Any]:
-        if not self._tax_exempt_open:
+        if self._sell_panel != SellPanel.TAX_EXEMPT:
             return {}
         line_index = self._tax_exempt_line
         if line_index is not None and 0 <= line_index < len(self.sale.lines):
@@ -2066,6 +2064,19 @@ class Controller(
                 return self._picture_choices[index][1]
         return b""
 
+    def can_apply_web_changes(self) -> bool:
+        """Commit administrative batches only between clerk sessions."""
+        return (
+            self._screen == "start"
+            and self._lock is None
+            and self._drawer_action is None
+            and self._naming is None
+            and not self._elevated
+            and not self._clerk
+            and not self.till.pending
+            and not self.sale.lines
+        )
+
     def _navigation_view(self) -> dict[str, Any]:
         return {
             "screen": self._screen,
@@ -2099,14 +2110,14 @@ class Controller(
             "canUndo": self._undo is not None and self._can_edit(),
             "count": count,
             "lines": f"Lines {first + 1}-{end} of {count}" if count > ROWS else "",
-            "entering": bool(self._weigh) or self._line is not None or self._custom or self._gc_sell_open,
+            "entering": self._sell_panel in (SellPanel.WEIGH, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL),
             "frozen": not self._can_edit(),
             "subtotal": money(self._shown_subtotal()),
             "total": money(sale.total),
             "saleNote": sale.note,
             "taxText": self._tax_text(),
             "taxExempt": sale.tax_exempt,
-            "taxExemptOpen": self._tax_exempt_open,
+            "taxExemptOpen": self._sell_panel == SellPanel.TAX_EXEMPT,
             "taxSettings": {"enabled": self.tax.enabled},
             "discountText": self._discount_text(),
             "confirmClear": self._confirm_clear,
@@ -2118,13 +2129,15 @@ class Controller(
         shown = self._shown(visible_groups)
         pages = self._pages(shown)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
+        parked_open = self._sell_panel == SellPanel.PARKED
         return {
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
             "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
-            "parkedOpen": self._parked_open,
+            "activePanel": self._sell_panel.value,
+            "parkedOpen": parked_open,
             "parkedCount": len(self.till.parked),
-            "parked": self._parked_view() if self._parked_open else [],
+            "parked": self._parked_view() if parked_open else [],
             "parkedPage": min(self._parked_page, self._parked_pages() - 1),
             "parkedPages": self._parked_pages(),
             "agentPending": len(self._agent.desk.proposals) if self._agent else 0,
@@ -2184,7 +2197,7 @@ class Controller(
             **self._cart_view(),
             **self._sell_view(),
             "setup": self._setup_view(),
-            **self._backups.view(),
+            **self._backups.shell_view(),
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
             "clerkRows": clerks[clerk_page * CLERK_PAGE : (clerk_page + 1) * CLERK_PAGE],
@@ -2237,7 +2250,7 @@ class Controller(
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" and self._elevated else {},
+            "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
             "devices": (
@@ -3018,18 +3031,27 @@ class Controller(
         shown = every[page * ADMIN_ROWS : (page + 1) * ADMIN_ROWS]
         pinned = self._pinned_products()
         pinned_at = next((i for i, q in enumerate(pinned) if q.key == p.key), None)
-        price_typed = self._typed_cents() if self._pricing else None
-        price_invalid = self._pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
-        cost_typed = self._typed_cents() if self._editing_cost else None
-        cost_invalid = self._editing_cost and self._entry != "" and (cost_typed is None or cost_typed < 0)
+        pricing = self._admin_panel == AdminPanel.PRICING
+        editing_cost = self._admin_panel == AdminPanel.COST
+        viewing_history = self._admin_panel == AdminPanel.HISTORY and p.stock is not None
+        active_panel = (
+            AdminPanel.DETAIL.value
+            if self._admin_panel == AdminPanel.HISTORY and p.stock is None
+            else self._admin_panel.value
+        )
+        price_typed = self._typed_cents() if pricing else None
+        price_invalid = pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
+        cost_typed = self._typed_cents() if editing_cost else None
+        cost_invalid = editing_cost and self._entry != "" and (cost_typed is None or cost_typed < 0)
         return {
+            "activePanel": active_panel,
             "list": [
                 {
                     "key": q.key,
                     "name": q.display_name + (" (hidden)" if q.hidden else ""),
                     "price": money(q.price),
                     "note": f"Group: {q.group_name}" if q.group_name else "",
-                    "on": q.key == p.key and (self._attach_picked or not self._attaching),
+                    "on": q.key == p.key and (self._attach_picked or self._admin_panel != AdminPanel.ATTACHING),
                     "lowStock": q.is_low_stock,
                     "outOfStock": q.stock is not None and q.stock <= 0,
                     "badge": self._low_stock_badge(q),
@@ -3044,7 +3066,7 @@ class Controller(
             "filtered": bool(self._admin_query or self._admin_category or self._admin_group or self._admin_low_stock),
             "newName": self._new_name,
             "newBarcode": self._new_barcode,
-            "attaching": self._attaching,
+            "attaching": self._attaching if self._admin_panel == AdminPanel.ATTACHING else "",
             "attachPicked": self._attach_picked,
             "barcode": p.barcode,
             "groupName": p.group_name,
@@ -3052,21 +3074,21 @@ class Controller(
             "supplier": p.supplier,
             "picker": self._picker_view(),
             "groupEdit": self._group_view(),
-            "receiving": self._receiving,
-            "correcting": self._correcting,
+            "receiving": self._admin_panel == AdminPanel.RECEIVING,
+            "correcting": self._admin_panel == AdminPanel.CORRECTING,
             "correctionReason": self._correction_reason,
             "correctionReasons": list(CORRECTION_REASONS),
             "category": p.category,
             "weighed": p.weighed,
             "unit": p.unit,
             "tareText": f"{quantity_text(p.tare)} {p.unit}" if p.tare else "none",
-            "editingTare": self._editing_tare,
+            "editingTare": self._admin_panel == AdminPanel.TARE,
             "sellingText": f"Pack: {p.pack_size} a {p.pack_name}"
             if p.pack_size
             else "Decimal quantities"
             if p.decimals
             else "Whole numbers",
-            "editingSelling": self._editing_selling,
+            "editingSelling": self._admin_panel == AdminPanel.SELLING,
             "decimals": p.decimals,
             "hasPack": bool(p.pack_size),
             "packName": self._pack_name,
@@ -3077,12 +3099,12 @@ class Controller(
             "packNotice": self._pack_notice,
             "confirmDiscardPack": self._confirm_discard_pack,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
-            "editingThreshold": self._editing_threshold,
-            "viewingHistory": self._viewing_history and p.stock is not None,
+            "editingThreshold": self._admin_panel == AdminPanel.THRESHOLD,
+            "viewingHistory": viewing_history,
             "history": self._stock_history_view(p)
-            if self._viewing_history and p.stock is not None
+            if viewing_history
             else {"rows": [], "page": 0, "pages": 1, "total": 0},
-            "marking": self._marking,
+            "marking": self._admin_panel == AdminPanel.MARKING,
             "marks": [{"key": k, "name": name, "on": k in p.eligible} for k, name in self.till.markable.items()],
             "marksText": self._marks_text(p),
             "hidden": p.hidden,
@@ -3095,14 +3117,14 @@ class Controller(
             "name": p.name,
             "picture": self._product_picture_url(p),
             "price": money(p.price),
-            "pricing": self._pricing,
+            "pricing": pricing,
             # The screens' data is built whoever is at the till, so the cost goes in only for an admin.
             "cost": money(p.cost) if self._elevated and p.cost is not None else "",
-            "editingCost": self._editing_cost,
-            "canSaveCost": self._editing_cost and cost_typed is not None and cost_typed >= 0,
+            "editingCost": editing_cost,
+            "canSaveCost": editing_cost and cost_typed is not None and cost_typed >= 0,
             "costHint": "Unit cost must be $0.00 or more." if cost_invalid else "",
             "pictures": self._picture_view(),
-            "canSavePrice": self._pricing and price_typed is not None and price_typed > 0,
+            "canSavePrice": pricing and price_typed is not None and price_typed > 0,
             "priceHint": "Price must be more than $0.00." if price_invalid else "",
             "taxOn": self.tax.enabled,
             "taxChoice": "Tax: " + self._choice_name(p.tax),
@@ -3116,7 +3138,7 @@ class Controller(
     def _picture_view(self) -> dict[str, Any]:
         start = self._picture_page * PICTURES_PER_PAGE
         return {
-            "open": bool(self._picture_for),
+            "open": self._admin_panel == AdminPanel.PICTURES,
             "busy": self._picture_busy,
             "page": self._picture_page,
             "pages": max(1, (len(self._picture_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE),
@@ -3130,14 +3152,10 @@ class Controller(
     @Slot()
     def openPictures(self) -> None:
         if not (
-            self._elevated
-            and self._screen == "admin"
-            and not self._new_name
-            and not self._pricing
-            and not self._editing_cost
-            and not self._choosing
+            self._elevated and self._screen == "admin" and not self._new_name and self._admin_panel == AdminPanel.DETAIL
         ):
             return
+        self._set_admin_panel(AdminPanel.PICTURES)
         self._picture_for = self._admin
         self._picture_choices = []
         self._picture_batch_id += 1
@@ -3147,7 +3165,7 @@ class Controller(
 
     @Slot()
     def lookForPictures(self) -> None:
-        if not self._elevated or self._screen != "admin" or not self._picture_for:
+        if not self._elevated or self._screen != "admin" or self._admin_panel != AdminPanel.PICTURES:
             return
         if self._picture_busy:
             self._emit()
@@ -3161,7 +3179,7 @@ class Controller(
 
         def done(result: Any, error: Exception | None) -> None:
             self._picture_busy = False
-            if self._picture_for and self._elevated and self._screen == "admin":
+            if self._admin_panel == AdminPanel.PICTURES and self._elevated and self._screen == "admin":
                 if error is None:
                     self._picture_choices = result
                     self._picture_batch_id += 1
@@ -3173,9 +3191,7 @@ class Controller(
 
     @Slot()
     def closePictures(self) -> None:
-        self._picture_for = ""
-        self._picture_choices = []
-        self._picture_batch_id += 1
+        self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot(int)
@@ -3189,6 +3205,7 @@ class Controller(
         if (
             self._elevated
             and self._screen == "admin"
+            and self._admin_panel == AdminPanel.PICTURES
             and self._picture_for == self._admin
             and 0 <= index < len(self._picture_choices)
         ):
@@ -3517,19 +3534,15 @@ class Controller(
         marks = self._take_marks() if screen == "pay" and self._screen != "pay" else []
         if screen == "start":
             self._clerk, self._settling, self._clerk_page = "", "", 0
-        if self._screen in ADMIN_SCREENS:
-            self._entry = ""  # a number half typed in Admin is not carried to the next screen
-        self._reset_weighing()
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._entry = ""  # a number half typed on one screen is not carried to the next
+        self._close_sell_panels()
+        self._set_admin_panel(AdminPanel.DETAIL)
         self._drop_new_rate()
         self._ask = None
-        self._discounting, self._discount_line, self._new_code = "", None, None
-        self._tax_exempt_open = False
+        self._new_code = None
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
-        self._attaching, self._attach_picked = "", False
-        self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._admin_export_picker, self._admin_export_kind = None, ""
         self._drawer_action = None
         self._receipt_preview = {}
@@ -3541,16 +3554,10 @@ class Controller(
             self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
             self._close_done_from_history = False
         self._search_for("")
-        self._size_group, self._size_page = None, 0
-        self._pay, self._pricing = "card" if self.sale.pending else "cash", False
-        self._editing_cost, self._editing_tare = False, False
-        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
-        self._editing_selling = False
+        self._pay = "card" if self.sale.pending else "cash"
         self._staged_card, self._reversing = "", False
-        self._parked_open, self._confirm_discard, self._note_for = False, None, None
-        self._reset_sell_customer()
-        self._confirm_clear = False
-        self._notice, self._short, self._marking, self._choosing = [], set(), False, None
+        self._note_for = None
+        self._notice, self._short = [], set()
         self._paying_ctrl.reset()
         if screen != "refund" or self._screen != "refund":
             self._refund_return = ""
@@ -3612,7 +3619,8 @@ class Controller(
 
     def _search_for(self, text: str) -> None:
         self._query, self._unknown_code, self._page = text, "", 0
-        self._size_group, self._size_page = None, 0
+        if self._sell_panel == SellPanel.SIZES:
+            self._set_sell_panel(SellPanel.GRID)
 
     @Slot()
     def clearSearch(self) -> None:
@@ -3649,27 +3657,29 @@ class Controller(
         def open_list(by: str) -> None:
             self._unknown_code = ""
             self._elevated, self._approver, self._screen = True, by, "admin"
+            self._set_admin_panel(AdminPanel.ATTACHING)
             self._attaching, self._attach_picked = code, False
 
         self._ask_admin("admin", f"To give the code {code[:20]} to a product.", open_list)
 
     @Slot()
     def cancelAttach(self) -> None:
-        self._attaching, self._attach_picked = "", False
+        if self._admin_panel == AdminPanel.ATTACHING:
+            self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot()
     def saveAttached(self) -> None:
         """Save the scanned code as the barcode of the product picked for it."""
         code = self._attaching
-        if not self._elevated or not code or not self._attach_picked:
+        if not self._elevated or self._admin_panel != AdminPanel.ATTACHING or not code or not self._attach_picked:
             return
         if taken := self._code_taken(code):
             self._emit(taken)
             return
         changed = replace(self.products[self._admin], barcode=code)
         if self._save(lambda: self.till.put_product(changed)):
-            self._attaching, self._attach_picked = "", False
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
             self._admin_notice = f"{changed.name} has the barcode {code[:20]} now."
             self.changed.emit()
@@ -3705,7 +3715,7 @@ class Controller(
     @Slot()
     def openDiscount(self) -> None:
         if self._can_edit() and self.sale.lines:
-            self._close_sell_panels()
+            self._set_sell_panel(SellPanel.DISCOUNT)
             self._start_discount(None)
             self._emit()
 
@@ -3713,7 +3723,7 @@ class Controller(
     def openLineDiscount(self) -> None:
         if self._can_edit() and self._line is not None and 0 <= self._line < len(self.sale.lines):
             index = self._line
-            self._close_sell_panels()
+            self._set_sell_panel(SellPanel.DISCOUNT)
             self._start_discount(index)
             self._emit()
 
@@ -3724,13 +3734,18 @@ class Controller(
 
     @Slot()
     def discountCode(self) -> None:
-        if self._discounting == "staff" and self._can_edit():
+        if self._sell_panel == SellPanel.DISCOUNT and self._discounting == "staff" and self._can_edit():
             self._discounting, self._entry = "code", ""
             self._emit()
 
     @Slot()
     def discountStaff(self) -> None:
-        if self._discounting == "code" and self.till.staff_discount_limit and self._can_edit():
+        if (
+            self._sell_panel == SellPanel.DISCOUNT
+            and self._discounting == "code"
+            and self.till.staff_discount_limit
+            and self._can_edit()
+        ):
             self._discounting, self._entry = "staff", ""
             self._emit()
 
@@ -3738,19 +3753,19 @@ class Controller(
     def discountCustom(self, index: int) -> None:
         """A custom amount has no quantity to tap, so its discount opens from the cart."""
         if self._can_edit() and self.sale.lines[index].custom:
-            self._line = index
-            self._custom, self._custom_label, self._custom_tax = False, "", ""
-            self.openLineDiscount()
+            self._set_sell_panel(SellPanel.DISCOUNT)
+            self._start_discount(index)
+            self._emit()
 
     @Slot()
     def closeDiscount(self) -> None:
-        self._discounting, self._discount_line, self._entry = "", None, ""
+        if self._sell_panel == SellPanel.DISCOUNT:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     # ----- tax exemption -----
 
     def _close_tax_exempt_panel(self) -> None:
-        self._tax_exempt_open = False
         self._tax_exempt_line = None
         self._tax_exempt_approver = ""
         if self._naming and self._naming.purpose == "tax_exempt_ref":
@@ -3776,18 +3791,12 @@ class Controller(
                 return
             reason = self.sale.tax_exempt_reason or TAX_EXEMPT_REASONS[0]
             ref = self.sale.tax_exempt_ref
-        self._confirm_clear = False
-        self._reset_weighing()
-        self._size_group, self._size_page = None, 0
-        self._discounting, self._discount_line, self._entry = "", None, ""
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._parked_open, self._confirm_discard = False, None
+        self._set_sell_panel(SellPanel.TAX_EXEMPT)
         self._tax_exempt_line = line_index
         self._tax_exempt_reason = reason
         self._tax_exempt_ref = ref
         self._tax_exempt_approver = by
         self._approver = by
-        self._tax_exempt_open = True
 
     @Slot()
     def openTaxExempt(self) -> None:
@@ -3799,24 +3808,25 @@ class Controller(
 
     @Slot()
     def closeTaxExempt(self) -> None:
-        self._close_tax_exempt_panel()
+        if self._sell_panel == SellPanel.TAX_EXEMPT:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(str)
     def selectTaxExemptReason(self, reason: str) -> None:
-        if self._tax_exempt_open and self._can_edit() and reason in TAX_EXEMPT_REASONS:
+        if self._sell_panel == SellPanel.TAX_EXEMPT and self._can_edit() and reason in TAX_EXEMPT_REASONS:
             self._tax_exempt_reason = reason
             self._emit()
 
     @Slot()
     def editTaxExemptRef(self) -> None:
-        if self._tax_exempt_open and self._can_edit():
+        if self._sell_panel == SellPanel.TAX_EXEMPT and self._can_edit():
             self._naming = Naming("tax_exempt_ref", self._tax_exempt_ref)
             self._emit()
 
     @Slot()
     def applyTaxExempt(self) -> None:
-        if not self._tax_exempt_open or not self._can_edit() or not self.sale.lines:
+        if self._sell_panel != SellPanel.TAX_EXEMPT or not self._can_edit() or not self.sale.lines:
             return
         if not self._tax_exempt_reason:
             return
@@ -3829,7 +3839,7 @@ class Controller(
             )
         else:
             self.sale.set_tax_exempt(True, self._tax_exempt_reason, self._tax_exempt_ref, by)
-        self._close_tax_exempt_panel()
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot()
@@ -3838,24 +3848,28 @@ class Controller(
             return
         if self._tax_exempt_line is not None and 0 <= self._tax_exempt_line < len(self.sale.lines):
             if not self.sale.lines[self._tax_exempt_line].tax_exempt:
-                self._close_tax_exempt_panel()
+                if self._sell_panel == SellPanel.TAX_EXEMPT:
+                    self._set_sell_panel(SellPanel.GRID)
                 self._emit()
                 return
             self._confirm_clear = False
             self._undo = None  # an older basket would take the tax off again, unasked
             self.sale.set_line_tax_exempt(self._tax_exempt_line, False)
-            self._close_tax_exempt_panel()
+            if self._sell_panel == SellPanel.TAX_EXEMPT:
+                self._set_sell_panel(SellPanel.GRID)
             self._tax_exempt_ref = ""
             self._emit()
             return
         if not self.sale.tax_exempt:
-            self._close_tax_exempt_panel()
+            if self._sell_panel == SellPanel.TAX_EXEMPT:
+                self._set_sell_panel(SellPanel.GRID)
             self._emit()
             return
         self._confirm_clear = False
         self._undo = None  # an older basket would take the tax off again, unasked
         self.sale.set_tax_exempt(False)
-        self._close_tax_exempt_panel()
+        if self._sell_panel == SellPanel.TAX_EXEMPT:
+            self._set_sell_panel(SellPanel.GRID)
         self._tax_exempt_ref = ""
         self._emit()
 
@@ -3908,28 +3922,32 @@ class Controller(
             kind = "percent" if discount.points else "amount"
             value = discount.points if discount.points else discount.amount
             self.sale.set_line_discount(self._discount_line, kind, value, discount.label)
-            self._discounting, self._discount_line = "", None
+            self._set_sell_panel(SellPanel.GRID)
         else:
             self.sale.set_discount(discount)
             self._undo = None  # an older basket would bring its older discount
-            self._discounting = ""
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(bool)
     def discountByAmount(self, by_amount: bool) -> None:
-        if self._discounting == "admin" or self._new_code:
+        if (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin") or self._new_code:
             self._by_amount, self._entry = by_amount, ""
             self._emit()
 
     @Slot(str)
     def discountKind(self, kind: str) -> None:
-        if self._discounting == "admin" and kind in ("percent", "amount", "override"):
+        if (
+            self._sell_panel == SellPanel.DISCOUNT
+            and self._discounting == "admin"
+            and kind in ("percent", "amount", "override")
+        ):
             self._discount_kind, self._entry = kind, ""
             self._emit()
 
     @Slot()
     def applyDiscount(self) -> None:
-        if not self._can_edit() or self._lock:
+        if self._sell_panel != SellPanel.DISCOUNT or not self._can_edit() or self._lock:
             return
         if self._discounting == "staff":
             candidate, problem, _ = self._staff_discount()
@@ -3947,12 +3965,12 @@ class Controller(
             return
         self._undo = self._basket_before_discount(self._discount_line) if self._discount_line is not None else None
         self.sale.lines, self.sale.discount = candidate.lines, candidate.discount
-        self._discounting, self._discount_line, self._entry = "", None, ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit(STAFF_DISCOUNTS_CLEARED if cleared else "")
 
     @Slot()
     def removeDiscount(self) -> None:
-        if not self._discounting or not self._can_edit() or self._lock:
+        if self._sell_panel != SellPanel.DISCOUNT or not self._discounting or not self._can_edit() or self._lock:
             return
         label = self._discount_label()
         if self._discounting != "admin" and label is not None and admin_discount_label(label):
@@ -3961,12 +3979,12 @@ class Controller(
         if self._discount_line is not None and 0 <= self._discount_line < len(self.sale.lines):
             self._undo = self._basket_before_discount(self._discount_line)
             self.sale.set_line_discount(self._discount_line)
-            self._discounting, self._discount_line, self._entry = "", None, ""
+            self._set_sell_panel(SellPanel.GRID)
             self._emit()
             return
         self.sale.set_discount(None)
         self._undo = None  # an older basket would bring its older discount
-        self._discounting, self._entry = "", ""
+        self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     def _ask_admin(
@@ -4014,8 +4032,8 @@ class Controller(
         self._cart_back = 0
 
     def _start_custom(self) -> None:
-        self._close_sell_panels()
-        self._custom = True
+        self._entry = ""
+        self._set_sell_panel(SellPanel.CUSTOM)
         self._custom_label = ""
         self._custom_tax = ""
 
@@ -4032,20 +4050,19 @@ class Controller(
 
     @Slot()
     def cancelCustomAmount(self) -> None:
-        self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
-        if self._naming and self._naming.purpose == "custom":
-            self._naming = None
+        if self._sell_panel == SellPanel.CUSTOM:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot()
     def editCustomLabel(self) -> None:
-        if self._custom and self._can_edit():
+        if self._sell_panel == SellPanel.CUSTOM and self._can_edit():
             self._naming = Naming("custom", self._custom_label)
             self._emit()
 
     @Slot()
     def toggleCustomTax(self) -> None:
-        if not self._custom or not self.tax.enabled:
+        if self._sell_panel != SellPanel.CUSTOM or not self.tax.enabled:
             return
         current = self.tax.rate_for(self._custom_tax)
         if current is not None:
@@ -4069,11 +4086,11 @@ class Controller(
     @Slot()
     def acceptCustomAmount(self) -> None:
         typed = self._typed_cents()
-        if not self._custom or not self._can_edit() or not typed or typed > MAX_CUSTOM:
+        if self._sell_panel != SellPanel.CUSTOM or not self._can_edit() or not typed or typed > MAX_CUSTOM:
             return
         self._confirm_clear = False
         self.sale.add_custom(typed, self._custom_label, self._custom_tax)
-        self._custom, self._entry, self._custom_label, self._custom_tax = False, "", "", ""
+        self._set_sell_panel(SellPanel.GRID)
         self._undo = None
         self._show_last()
         self._emit(self._clear_admin_discount())
@@ -4088,19 +4105,20 @@ class Controller(
     def _open_sizes(self, group: str) -> None:
         if not self._can_edit():
             return
-        self._close_sell_panels()
+        self._set_sell_panel(SellPanel.SIZES)
         self._unknown_code = ""
         self._size_group, self._size_page = group, 0
         self._emit()
 
     @Slot()
     def closeSizes(self) -> None:
-        self._size_group, self._size_page = None, 0
+        if self._sell_panel == SellPanel.SIZES:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(int)
     def turnSizes(self, by: int) -> None:
-        if self._size_group is None:
+        if self._sell_panel != SellPanel.SIZES or self._size_group is None:
             return
         last = self._size_pages() - 1
         self._size_page = max(0, min(self._size_page + by, last))
@@ -4120,12 +4138,14 @@ class Controller(
             name = product.display_name if product else "This product"
             self._emit(f"{name} is not on sale. Nothing was added.")
             return
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        if self._sell_panel == SellPanel.CUSTOM:
+            self._set_sell_panel(SellPanel.GRID)
         if not close_sizes:
             self._search_for("")  # found, so the next item starts from all of them
         if product.weighed:
             self._search_for("")
-            self._weigh, self._line, self._entry, self._discounting, self._discount_line = key, None, "", "", None
+            self._set_sell_panel(SellPanel.WEIGH)
+            self._weigh, self._line, self._entry = key, None, ""
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if self._scale_connected() else "manual")
             self._emit()
@@ -4180,7 +4200,7 @@ class Controller(
         if self._screen == "sell" and self._line is not None:
             product = self._weighing_product()
             return product is not None and not product.weighed and not product.decimals
-        if self._screen == "admin" and self._editing_selling:
+        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
             return self._pack_field == "size"
         if self._screen == "refund":
             return not self._desk.typing_allows_decimal()
@@ -4207,12 +4227,15 @@ class Controller(
             return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
-        if self._screen == "admin" and self._editing_selling:
+        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
             p = self.products.get(self._admin)
             if p is not None and p.decimals:
                 return
         before = self._entry
-        prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
+        prefilled, self._threshold_prefilled = (
+            self._admin_panel == AdminPanel.THRESHOLD and self._threshold_prefilled,
+            False,
+        )
         if pressed == "back":
             self._entry = self._entry[:-1]
         else:
@@ -4231,19 +4254,15 @@ class Controller(
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
-                    if self._screen == "admin" and self._editing_selling and self._entry != before:
+                    if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
                         self._pack_notice, self._confirm_discard_pack = "", False
                     self._emit()
                 return
             quantity = self._drawer_action is None and (
-                self._weigh
-                or self._line is not None
+                self._sell_panel == SellPanel.WEIGH
                 or self._screen == "refund"
                 or (self._screen == "payouts" and self._payouts.wants_quantity)
-                or self._correcting
-                or self._receiving
-                or self._editing_tare
-                or self._editing_threshold
+                or self._admin_panel in ADMIN_QUANTITY_PANELS
             )
             places = self._quantity_places() if quantity else 2
             try:
@@ -4252,7 +4271,7 @@ class Controller(
                 return
             if len(candidate) <= 8:
                 self._entry = candidate
-        if self._screen == "admin" and self._editing_selling and self._entry != before:
+        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
             self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
@@ -4347,7 +4366,7 @@ class Controller(
             if not self._entry_view().get("valid"):
                 return
             quantity = parse_decimal(self._entry, 3)
-            self._reset_weighing()
+            self._set_sell_panel(SellPanel.GRID)
             if index is not None:
 
                 def change() -> str:
@@ -4368,7 +4387,7 @@ class Controller(
             return
         tare_weight, tare_source = self._tare_weight, self._tare_source
         typed = mode == "manual"
-        self._reset_weighing()
+        self._set_sell_panel(SellPanel.GRID)
         if index is not None:
 
             def change_weighed() -> str:
@@ -4403,7 +4422,7 @@ class Controller(
     def typeQuantity(self, index: int) -> None:
         if self._can_edit() and not (self.sale.lines[index].custom or self.sale.lines[index].is_gift_card):
             line = self.sale.lines[index]
-            self._close_sell_panels()
+            self._set_sell_panel(SellPanel.WEIGH)
             self._line, self._weigh, self._entry = index, None, ""
             self._tare_admin_ok, self._weight_admin_ok = False, False
             self._weigh_by("scale" if line.product.weighed and self._scale_connected() else "manual")
@@ -4411,7 +4430,8 @@ class Controller(
 
     @Slot()
     def cancelEntry(self) -> None:
-        self._reset_weighing()
+        if self._sell_panel == SellPanel.WEIGH:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(int, int)
@@ -4493,21 +4513,18 @@ class Controller(
         if len(self.sale.lines) == 1 and not self._let_go():
             return
         self._undo = self._basket()
-        if self._line is not None:
-            self._reset_weighing()
-        if self._discount_line is not None:
-            self._discounting, self._discount_line, self._entry = "", None, ""
+        if self._line is not None or self._discount_line is not None:
+            self._set_sell_panel(SellPanel.GRID)
         self.sale.remove(index)
         message = ""
-        if not self.sale.lines:  # a discount, note or customer does not carry over to the next customer
-            self.sale.discount, self._discounting = None, ""
         if not self.sale.lines:  # nothing said about this basket carries over to the next customer
-            self.sale.discount, self._discounting = None, ""
+            self.sale.discount = None
+            if self._sell_panel in (SellPanel.DISCOUNT, SellPanel.TAX_EXEMPT):
+                self._set_sell_panel(SellPanel.GRID)
             self.sale.note = ""
             self._note_line = None
             self.sale.set_customer(None)
             self.sale.set_tax_exempt(False)
-            self._tax_exempt_open = False
             self._checkout = uuid4().hex
             self._allowed = set()  # nor does the answer to "Sell anyway"
         else:
@@ -4526,16 +4543,15 @@ class Controller(
         if not self._let_go():
             return
         self._undo = self._basket()
-        if self._line is not None:
-            self._reset_weighing()
+        if self._line is not None or self._sell_panel in (SellPanel.DISCOUNT, SellPanel.TAX_EXEMPT):
+            self._set_sell_panel(SellPanel.GRID)
         self.sale.lines.clear()
         self.sale.note = ""
         self._note_line = None
         self._checkout = uuid4().hex  # a reversal recorded so far belongs to this customer, not the next
-        self.sale.discount, self._discounting, self._discount_line = None, "", None
+        self.sale.discount = None
         self.sale.set_customer(None)
         self.sale.set_tax_exempt(False)
-        self._tax_exempt_open = False
         self._allowed = set()
         self._emit()
 
@@ -4556,17 +4572,14 @@ class Controller(
             for name, value in kept.items():
                 setattr(self.sale, name, value)
             self._note_line = None
-            if self._line is not None:  # its position in the old list means nothing now
-                self._reset_weighing()
-            if self._discount_line is not None:
-                self._discounting, self._discount_line, self._entry = "", None, ""
-            self._tax_exempt_open = False
+            if self._line is not None or self._discount_line is not None or self._sell_panel == SellPanel.TAX_EXEMPT:
+                self._set_sell_panel(SellPanel.GRID)
             self._emit()
 
     # ----- parked carts -----
 
     def _can_hold(self) -> bool:
-        busy = self._weigh or self._line is not None or self._custom
+        busy = self._sell_panel in (SellPanel.WEIGH, SellPanel.CUSTOM)
         return self._can_edit() and self.sale.can_park and not busy
 
     def _let_go(self) -> bool:
@@ -4607,18 +4620,18 @@ class Controller(
     def toggleParked(self) -> None:
         if self._screen != "sell" or self._ask or self._notice:
             return
-        opening = not self._parked_open
-        if opening:
-            self._close_sell_panels()
-            self._parked_open = True
+        if self._sell_panel != SellPanel.PARKED:
+            self._set_sell_panel(SellPanel.PARKED)
             self._parked_page = 0
         else:
-            self._parked_open, self._confirm_discard, self._confirm_clear = False, None, False
+            self._confirm_clear = False
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot()
     def closeParked(self) -> None:
-        self._parked_open, self._confirm_discard = False, None
+        if self._sell_panel == SellPanel.PARKED:
+            self._set_sell_panel(SellPanel.GRID)
         self._emit()
 
     @Slot(int)
@@ -4767,7 +4780,7 @@ class Controller(
 
     @Slot(int)
     def askDiscardParked(self, parked_id: int) -> None:
-        if self._parked_open:
+        if self._sell_panel == SellPanel.PARKED:
             self._confirm_discard = parked_id
             self._emit()
 
@@ -5284,9 +5297,9 @@ class Controller(
             return not action.done and not action.asking and action.kind != "no_sale"
         screen = self._screen
         if screen == "sell":
-            if self._ask is not None or self._notice or self._parked_open or self._sell_customer_open:
+            if self._ask is not None or self._notice or self._sell_panel not in SELL_KEYPAD_PANELS:
                 return False
-            if self._discounting or self._custom:
+            if self._sell_panel in (SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL):
                 return True
             product = self._weighing_product()
             if product is None:
@@ -5299,21 +5312,7 @@ class Controller(
         if screen == "close":
             return True
         if screen == "admin":
-            return (
-                (
-                    self._pricing
-                    or self._editing_cost
-                    or self._receiving
-                    or self._correcting
-                    or self._editing_tare
-                    or self._editing_threshold
-                    or self._editing_selling
-                )
-                and not self._attaching
-                and not self._marking
-                and not self._choosing
-                and not self._picture_for
-            )
+            return self._admin_panel in ADMIN_KEYPAD_PANELS
         if screen == "settings":
             return self._new_code is not None
         if screen == "tax":
@@ -5341,23 +5340,23 @@ class Controller(
         return False
 
     @property
-    def input_mode(self) -> str:
+    def input_mode(self) -> InputMode:
         """What kind of physical keyboard input the active screen expects."""
         if self._lock is not None:
-            return "lock"
+            return InputMode.LOCK
         if self._naming is not None:
             if self._naming.purpose == "barcode" and self._elevated:
-                return "barcode"
-            return "name"
+                return InputMode.BARCODE
+            return InputMode.NAME
         if self._drawer_action is not None:
-            return "keypad" if self._keypad_active() else "none"
+            return InputMode.KEYPAD if self._keypad_active() else InputMode.NONE
         if self._screen == "setup":
-            return "setup"
+            return InputMode.SETUP
         if self._scan_active():
-            return "scan"
+            return InputMode.SCAN
         if self._keypad_active():
-            return "keypad"
-        return "none"
+            return InputMode.KEYPAD
+        return InputMode.NONE
 
     @property
     def field_takes_scan(self) -> bool:
@@ -5388,7 +5387,7 @@ class Controller(
             self._emit("Scan not used: a discount code is up to 8 digits.")
 
     def _typing_code(self) -> bool:
-        return (self._discounting == "code" and self._screen == "sell") or (
+        return (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "code" and self._screen == "sell") or (
             self._new_code == "" and self._screen == "settings"
         )
 
@@ -5399,12 +5398,7 @@ class Controller(
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
-            and self._weigh is None
-            and self._line is None
-            and not self._discounting
-            and not self._custom
-            and not self._parked_open
-            and not self._sell_customer_open
+            and self._sell_panel in (SellPanel.GRID, SellPanel.SIZES)
         )
 
     def _scanner_problem(self) -> str:
@@ -5422,18 +5416,7 @@ class Controller(
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
-            and not self._pricing
-            and not self._editing_cost
-            and not self._receiving
-            and not self._correcting
-            and not self._editing_tare
-            and not self._editing_threshold
-            and not self._editing_selling
-            and not self._viewing_history
-            and not self._attaching
-            and not self._marking
-            and not self._choosing
-            and not self._picture_for
+            and self._admin_panel == AdminPanel.DETAIL
         )
 
     def scan_not_read(self) -> None:
@@ -5453,7 +5436,12 @@ class Controller(
         if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
             self._paying_ctrl.giftCardPayLookup(code)
             return
-        if self._screen == "sell" and self._gc_sell_open and not self._lock and not self._naming:
+        if (
+            self._screen == "sell"
+            and self._sell_panel == SellPanel.GIFT_CARD_SELL
+            and not self._lock
+            and not self._naming
+        ):
             try:
                 self._gc_sell_code = validate_code(code)
                 self._emit()
@@ -6089,14 +6077,12 @@ class Controller(
     def pick(self, key: str) -> None:
         if not self._elevated or self._screen != "admin":
             return
-        self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
-        self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
-        self._editing_selling = False
-        self._pack_notice, self._confirm_discard_pack = "", False
-        self._attach_picked = bool(self._attaching)
-        self._new_name, self._new_barcode, self._receiving = "", "", False
-        self._correcting, self._correction_reason, self._admin_notice = False, "", ""
-        self._choosing = None
+        self._admin = key
+        self._admin_notice = ""
+        if self._admin_panel == AdminPanel.ATTACHING:
+            self._attach_picked = True
+        elif self._admin_panel != AdminPanel.MARKING:
+            self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot(int)
@@ -6136,53 +6122,37 @@ class Controller(
     def editPrice(self) -> None:
         if not self._elevated or self._screen != "admin":
             return
-        self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting, self._entry = (
-            True,
-            False,
-            False,
-            False,
-            False,
-            "",
-        )
-        self._editing_threshold, self._viewing_history = False, False
-        self._editing_selling = False
+        self._set_admin_panel(AdminPanel.PRICING)
+        self._new_name, self._new_barcode, self._entry = "", "", ""
         self._emit()
 
     @Slot()
     def editCost(self) -> None:
         if self._elevated and self._screen == "admin" and self._admin in self.products:
-            self._editing_cost, self._pricing, self._editing_tare, self._receiving, self._correcting = (
-                True,
-                False,
-                False,
-                False,
-                False,
-            )
-            self._editing_threshold, self._viewing_history = False, False
-            self._editing_selling = False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._set_admin_panel(AdminPanel.COST)
+            self._entry = ""
             self._emit()
 
     @Slot()
     def saveCost(self) -> None:
         typed = self._typed_cents()
-        if not self._elevated or not self._editing_cost or self._admin not in self.products:
+        if not self._elevated or self._admin_panel != AdminPanel.COST or self._admin not in self.products:
             return
         if typed is None or typed < 0:
             self._emit("Unit cost must be $0.00 or more.")
             return
         changed = replace(self.products[self._admin], cost=typed)
         if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
-            self._editing_cost, self._entry = False, ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
     def clearCost(self) -> None:
-        if not self._elevated or not self._editing_cost or self._admin not in self.products:
+        if not self._elevated or self._admin_panel != AdminPanel.COST or self._admin not in self.products:
             return
         changed = replace(self.products[self._admin], cost=None)
         if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
-            self._editing_cost, self._entry = False, ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
@@ -6218,21 +6188,13 @@ class Controller(
     @Slot()
     def editTare(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].weighed:
-            self._editing_tare, self._pricing, self._editing_cost, self._receiving, self._correcting = (
-                True,
-                False,
-                False,
-                False,
-                False,
-            )
-            self._editing_threshold, self._viewing_history = False, False
-            self._editing_selling = False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._set_admin_panel(AdminPanel.TARE)
+            self._entry = ""
             self._emit()
 
     @Slot()
     def saveTare(self) -> None:
-        if not self._elevated or not self._editing_tare:
+        if not self._elevated or self._admin_panel != AdminPanel.TARE:
             return
         try:
             tare = parse_decimal(self._entry, 3)
@@ -6240,25 +6202,21 @@ class Controller(
             return
         changed = replace(self.products[self._admin], tare=tare)
         if self._save(lambda: self.till.put_product(changed)):
-            self._editing_tare, self._entry = False, ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
     def editThreshold(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
             p = self.products[self._admin]
-            self._editing_threshold, self._viewing_history = True, False
-            self._editing_selling = False
-            self._pricing, self._editing_tare, self._receiving, self._correcting = False, False, False, False
-            self._editing_cost = False
-            self._new_name, self._new_barcode, self._correction_reason = "", "", ""
+            self._set_admin_panel(AdminPanel.THRESHOLD)
             self._entry = "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold)
             self._threshold_prefilled = bool(self._entry)
             self._emit()
 
     @Slot()
     def saveThreshold(self) -> None:
-        if not self._elevated or not self._editing_threshold or self._admin not in self.products:
+        if not self._elevated or self._admin_panel != AdminPanel.THRESHOLD or self._admin not in self.products:
             return
         if self._entry == "":
             threshold: int | None = None
@@ -6279,40 +6237,34 @@ class Controller(
             threshold = parsed
         changed = replace(self.products[self._admin], low_stock_threshold=threshold)
         if self._save(lambda: self.till.put_product(changed)):
-            self._editing_threshold, self._entry = False, ""
-            self._editing_selling = False
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
     def clearThreshold(self) -> None:
-        if not self._elevated or not self._editing_threshold or self._admin not in self.products:
+        if not self._elevated or self._admin_panel != AdminPanel.THRESHOLD or self._admin not in self.products:
             return
         changed = replace(self.products[self._admin], low_stock_threshold=None)
         if self._save(lambda: self.till.put_product(changed)):
-            self._editing_threshold, self._entry = False, ""
-            self._editing_selling = False
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
     def openStockHistory(self) -> None:
         if self._elevated and self._admin in self.products and self.products[self._admin].stock is not None:
-            self._viewing_history, self._history_page = True, 0
-            self._pricing, self._editing_tare, self._editing_threshold = False, False, False
-            self._editing_selling = False
-            self._editing_cost = False
-            self._receiving, self._correcting, self._marking = False, False, False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._set_admin_panel(AdminPanel.HISTORY)
+            self._history_page = 0
             self._emit()
 
     @Slot()
     def closeStockHistory(self) -> None:
-        if self._viewing_history:
-            self._viewing_history, self._history_page = False, 0
+        if self._admin_panel == AdminPanel.HISTORY:
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot(int)
     def turnStockHistory(self, by: int) -> None:
-        if not (self._elevated and self._viewing_history and self._admin in self.products):
+        if not (self._elevated and self._admin_panel == AdminPanel.HISTORY and self._admin in self.products):
             return
         _, total = self.till.stock_history(self._admin, limit=0, offset=0)
         last = max((total - 1) // HISTORY_ROWS, 0)
@@ -6322,7 +6274,7 @@ class Controller(
     @Slot()
     def savePrice(self) -> None:
         typed = self._typed_cents()
-        if not self._elevated or not self._pricing:
+        if not self._elevated or self._admin_panel != AdminPanel.PRICING:
             return
         if typed is None or typed <= 0:
             self._emit("Price must be more than $0.00.")
@@ -6335,13 +6287,13 @@ class Controller(
         else:
             changed = replace(self.products[self._admin], price=typed)
         if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
-            self._admin, self._new_name, self._new_barcode = changed.key, "", ""
+            self._admin = changed.key
             keys = [item.key for item in self._admin_products()]
             if changed.key not in keys:
                 self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
                 keys = [item.key for item in self._admin_products()]
             self._admin_page = keys.index(changed.key) // ADMIN_ROWS
-            self._pricing, self._entry = False, ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
@@ -6360,18 +6312,8 @@ class Controller(
     @Slot()
     def newProduct(self) -> None:
         if self._elevated and self._screen == "admin":
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._naming = Naming("new")
-            self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting = (
-                False,
-                False,
-                False,
-                False,
-                False,
-            )
-            self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
-            self._editing_selling = False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
-            self._marking = False
             self._emit()
 
     @Slot()
@@ -6534,7 +6476,8 @@ class Controller(
             category = next((c for c in known if c.casefold() == name.casefold()), name)
             if self._change_product(category=category):
                 self._known_categories = list(dict.fromkeys([*known, category]))
-                self._naming, self._choosing = None, None
+                self._naming = None
+                self._set_admin_panel(AdminPanel.DETAIL)
                 self._emit()
             else:
                 naming.message = self._message
@@ -6575,7 +6518,8 @@ class Controller(
                 )
             changed = replace(self.products[self._admin], supplier=supplier)
             if self._save(lambda: self.till.put_product(changed)):
-                self._naming, self._choosing = None, None
+                self._naming = None
+                self._set_admin_panel(AdminPanel.DETAIL)
             else:
                 naming.message = self._message
             self._emit()
@@ -6594,7 +6538,9 @@ class Controller(
                  for p in self.products.values()):  # fmt: skip
             naming.message = f"There is already a product called {name}."
         elif naming.purpose == "new":
-            self._naming, self._new_name, self._pricing, self._entry = None, name, True, ""
+            self._naming = None
+            self._set_admin_panel(AdminPanel.PRICING)
+            self._new_name, self._entry = name, ""
         else:
             changed = replace(self.products[self._admin], name=name)
             if self._save(lambda: self.till.put_product(changed)):
@@ -6651,16 +6597,7 @@ class Controller(
         p = self.products[self._admin]
         if p.weighed:
             return
-        self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting = (
-            False,
-            False,
-            False,
-            False,
-            False,
-        )
-        self._editing_threshold, self._viewing_history = False, False
-        self._editing_selling = True
-        self._new_name, self._new_barcode, self._correction_reason = "", "", ""
+        self._set_admin_panel(AdminPanel.SELLING)
         self._pack_name = p.pack_name
         self._pack_size = str(p.pack_size) if p.pack_size else ""
         self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
@@ -6674,7 +6611,7 @@ class Controller(
         return self._pack_name, size, price
 
     def _pack_dirty(self, p: Product) -> bool:
-        if not self._editing_selling or p.decimals:
+        if self._admin_panel != AdminPanel.SELLING or p.decimals:
             return False
         saved_size = str(p.pack_size) if p.pack_size else ""
         saved_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
@@ -6682,7 +6619,7 @@ class Controller(
 
     @Slot(bool)
     def setDecimals(self, decimals: bool) -> None:
-        if not (self._elevated and self._editing_selling):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
         if decimals and p.pack_size:
@@ -6706,7 +6643,7 @@ class Controller(
 
     @Slot(str)
     def pickPackField(self, field: str) -> None:
-        if not (self._elevated and self._editing_selling) or field not in ("size", "price"):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING) or field not in ("size", "price"):
             return
         if self.products[self._admin].decimals:
             return
@@ -6724,7 +6661,7 @@ class Controller(
 
     @Slot()
     def editPackName(self) -> None:
-        if not (self._elevated and self._editing_selling):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         if self.products[self._admin].decimals:
             return
@@ -6746,7 +6683,7 @@ class Controller(
 
     @Slot()
     def savePack(self) -> None:
-        if not (self._elevated and self._editing_selling):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
         self._pack_notice, self._confirm_discard_pack = "", False
@@ -6777,7 +6714,7 @@ class Controller(
 
     @Slot()
     def removePack(self) -> None:
-        if not (self._elevated and self._editing_selling):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
             self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
@@ -6787,7 +6724,7 @@ class Controller(
 
     @Slot()
     def closeSelling(self) -> None:
-        if not (self._elevated and self._editing_selling):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products.get(self._admin)
         if p is not None and self._pack_dirty(p) and not self._confirm_discard_pack:
@@ -6806,12 +6743,13 @@ class Controller(
         if len(methods) == 1:
             self.markProduct(methods[0])
         elif methods and self._elevated and self._screen == "admin":
-            self._marking = True
+            self._set_admin_panel(AdminPanel.MARKING)
             self._emit()
 
     @Slot()
     def closeMarks(self) -> None:
-        self._marking = False
+        if self._admin_panel == AdminPanel.MARKING:
+            self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot(str)
@@ -6880,21 +6818,13 @@ class Controller(
     @Slot()
     def startReceive(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._receiving, self._pricing, self._editing_cost, self._editing_tare, self._correcting = (
-                True,
-                False,
-                False,
-                False,
-                False,
-            )
-            self._editing_threshold, self._viewing_history = False, False
-            self._editing_selling = False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._set_admin_panel(AdminPanel.RECEIVING)
+            self._entry = ""
             self._emit()
 
     @Slot()
     def saveReceive(self) -> None:
-        if not self._elevated or not self._receiving:
+        if not self._elevated or self._admin_panel != AdminPanel.RECEIVING:
             return
         try:
             quantity = parse_decimal(self._entry, 3)
@@ -6908,39 +6838,31 @@ class Controller(
             self._emit("Use at most two decimal places." if product.decimals else "Receive whole items.")
             return
         if self._save(lambda: self.till.receive_stock(self._admin, quantity)):
-            self._receiving, self._entry = False, ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
     def startCorrection(self) -> None:
         if self._elevated and self.products[self._admin].stock is not None:
-            self._correcting, self._receiving, self._pricing, self._editing_cost, self._editing_tare = (
-                True,
-                False,
-                False,
-                False,
-                False,
-            )
-            self._editing_threshold, self._viewing_history = False, False
-            self._editing_selling = False
-            self._entry, self._new_name, self._new_barcode, self._correction_reason = "", "", "", ""
+            self._set_admin_panel(AdminPanel.CORRECTING)
+            self._entry, self._correction_reason = "", ""
             self._emit()
 
     @Slot(str)
     def setCorrectionReason(self, reason: str) -> None:
-        if self._elevated and self._correcting:
+        if self._elevated and self._admin_panel == AdminPanel.CORRECTING:
             self._correction_reason = " ".join(reason.split())
             self._emit()
 
     @Slot()
     def editCorrectionReason(self) -> None:
-        if self._elevated and self._correcting:
+        if self._elevated and self._admin_panel == AdminPanel.CORRECTING:
             self._naming = Naming("correction_reason", self._correction_reason)
             self._emit()
 
     @Slot()
     def saveCorrection(self) -> None:
-        if not self._elevated or not self._correcting:
+        if not self._elevated or self._admin_panel != AdminPanel.CORRECTING:
             return
         try:
             counted = parse_decimal(self._entry, 3)
@@ -6958,7 +6880,7 @@ class Controller(
             self._emit("Choose or type a reason.")
             return
         if self._save(lambda: self.till.correct_stock(self._admin, counted, reason)):
-            self._correcting, self._correction_reason, self._entry = False, "", ""
+            self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     @Slot()
@@ -7048,7 +6970,7 @@ class Controller(
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
-        name = str(self._staff_ctrl.view().get("one", {}).get("name", ""))
+        name = str(self._staff_ctrl.build_view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
 
@@ -7202,9 +7124,14 @@ class Controller(
         p = self.products[self._admin]
         changed = replace(p, stock=0 if p.stock is None else None)
         if self._save(lambda: self.till.put_product(changed)):
-            if changed.stock is None:
-                self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
-                self._editing_selling = False
+            if changed.stock is None and self._admin_panel in (
+                AdminPanel.THRESHOLD,
+                AdminPanel.HISTORY,
+                AdminPanel.SELLING,
+                AdminPanel.RECEIVING,
+                AdminPanel.CORRECTING,
+            ):
+                self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
     # ----- past sales and refunds -----
@@ -7271,17 +7198,66 @@ class Controller(
             view["paid"] += " (corrected)"
         return view
 
+    def _set_sell_panel(self, panel: SellPanel) -> None:
+        """Switch the active Sell left-hand panel, clearing outgoing panel payloads."""
+        previous = self._sell_panel
+        self._confirm_clear = False
+        if not self._naming or self._naming.purpose != "line_note":
+            self._note_line = None
+        if previous == SellPanel.WEIGH:
+            self._reset_weighing()
+        elif previous == SellPanel.SIZES:
+            self._size_group, self._size_page = None, 0
+        elif previous == SellPanel.DISCOUNT:
+            self._discounting, self._discount_line = "", None
+        elif previous == SellPanel.CUSTOM:
+            if self._naming and self._naming.purpose == "custom":
+                self._naming = None
+            self._custom_label, self._custom_tax = "", ""
+        elif previous == SellPanel.TAX_EXEMPT:
+            self._close_tax_exempt_panel()
+        elif previous == SellPanel.PARKED:
+            self._confirm_discard = None
+        elif previous == SellPanel.CUSTOMER:
+            self._reset_sell_customer()
+        elif previous == SellPanel.GIFT_CARD_SELL:
+            self._reset_gc_sell()
+        if previous != panel:
+            self._entry = ""
+        self._sell_panel = panel
+
+    def _set_admin_panel(self, panel: AdminPanel) -> None:
+        """Switch the active Admin sub-panel, clearing outgoing panel payloads."""
+        previous = self._admin_panel
+        if previous == AdminPanel.PICKER and self._choosing and self._choosing.covered is not None:
+            previous = self._choosing.covered
+            self._choosing = None
+        if panel != AdminPanel.PRICING:
+            self._new_name, self._new_barcode = "", ""
+        if previous == AdminPanel.THRESHOLD:
+            self._threshold_prefilled = False
+        elif previous == AdminPanel.HISTORY:
+            self._history_page = 0
+        elif previous == AdminPanel.SELLING:
+            self._pack_notice, self._confirm_discard_pack = "", False
+        elif previous == AdminPanel.CORRECTING:
+            self._correction_reason = ""
+        elif previous == AdminPanel.ATTACHING:
+            self._attaching, self._attach_picked = "", False
+        elif previous == AdminPanel.PICKER:
+            self._choosing = None
+        elif previous == AdminPanel.PICTURES:
+            self._picture_choices = []
+            self._picture_batch_id += 1
+            self._picture_for = ""
+            self._picture_page = 0
+        if previous != panel:
+            self._entry = ""
+        self._admin_panel = panel
+
     def _close_sell_panels(self) -> None:
         """Close every left-hand panel on the Sell screen before opening another."""
-        self._confirm_clear = False
-        self._reset_weighing()
-        self._size_group, self._size_page = None, 0
-        self._discounting, self._discount_line = "", None
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
-        self._parked_open, self._confirm_discard = False, None
-        self._reset_sell_customer()
-        self._note_line = None
-        self._tax_exempt_open = False
+        self._set_sell_panel(SellPanel.GRID)
 
     def _open_sale_from_customers(self, number: int) -> None:
         self._desk = self._new_desk()
@@ -7584,10 +7560,8 @@ class Controller(
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        self._reset_weighing()  # the panel uses the same keypad
-        self._confirm_clear = False
-        self._discounting, self._discount_line = "", None
-        self._custom, self._custom_label, self._custom_tax = False, "", ""
+        self._set_sell_panel(SellPanel.GRID)  # the panel uses the same keypad
+        self._entry = ""
         self._confirming_close = False
         self._reset_close_typing()
         self._drawer_action = DrawerAction(kind)

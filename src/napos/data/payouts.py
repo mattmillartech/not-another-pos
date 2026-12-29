@@ -204,6 +204,16 @@ class PayoutStore:
         ).fetchall()
         return [Payout(*row) for row in rows]
 
+    def paid_by(self, clerk: str, bounds: tuple[int, int]) -> int:
+        """Apply the current owner of each limit to immutable, unreversed payouts."""
+        row = self.db.execute(
+            "SELECT coalesce(sum(p.paid), 0) FROM payout_limit_owner o JOIN payout p ON p.id = o.payout_id"
+            f" WHERE o.name = ? AND {IN_PERIOD} AND p.reverses IS NULL"
+            " AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = p.id)",
+            (clerk, *bounds),
+        ).fetchone()
+        return int(row[0])
+
     def all_between(
         self,
         bounds: tuple[int, int],
