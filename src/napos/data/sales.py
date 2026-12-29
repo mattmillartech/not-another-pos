@@ -936,7 +936,12 @@ class SaleStore:
         return allocations
 
     def _to_cards(
-        self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool, to_store_credit: bool = False
+        self,
+        context: _RefundContext,
+        choice: Choice,
+        quantities: list[int],
+        cash_instead_of_card: bool,
+        to_store_credit: bool = False,
     ) -> dict[tuple[str, int, str], int]:
         """What goes back on each card payment, or each way an invoice was paid, by the method key,
         the payment's position on the sale, and the way.
@@ -951,7 +956,25 @@ class SaleStore:
                 given = min(part_amount, left)
                 amounts[part.key, part.payment, via] = amounts.get((part.key, part.payment, via), 0) + given
                 left -= given
+        # A fully returned cash-paid invoice can have collected more than its
+        # principal. Credit the remaining rounding even if an earlier return
+        # exhausted the invoice portion of a mixed sale.
+        if (
+            to_store_credit
+            and 0
+            < left
+            <= context.past.invoice_rounding + context.past.rounding + context.cash_before - context.paid_before
+            and self._all_returned(context, quantities)
+        ):
+            invoice = next((t for t in context.past.tenders if t.method.key == INVOICE), None)
+            if invoice is not None:
+                key = (INVOICE, invoice.payment, GIFT_CARD)
+                amounts[key] = amounts.get(key, 0) + left
         return amounts
+
+    @staticmethod
+    def _all_returned(context: _RefundContext, quantities: list[int]) -> bool:
+        return all(line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities, strict=True))
 
     def _hand(
         self,
@@ -978,7 +1001,7 @@ class SaleStore:
 
         allocations = self._money_allocations(context, choice, cash_instead_of_card, to_store_credit)
         cash_now = sum(part_amount for _, via, part_amount in allocations if via == CASH_KEY)
-        to_cards = self._to_cards(context, choice, cash_instead_of_card, to_store_credit)
+        to_cards = self._to_cards(context, choice, quantities, cash_instead_of_card, to_store_credit)
         other: list[Back] = []
         if to_store_credit:
             other = [back(part.key, amount, part.payment, via) for part, via, amount in allocations if via == INVOICE]
@@ -1002,13 +1025,14 @@ class SaleStore:
             cash = max(0, min(round_cash(context.cash_before + cash_now, cash_step), most) - context.paid_before)
         # Each cash payment of an invoice was rounded on its own, which the sale's one rounding says nothing
         # about. With everything back, what is left of the money taken goes back.
-        everything = all(
-            line.returned + q == line.quantity for line, q in zip(context.past.lines, quantities, strict=True)
-        )
-        if everything and any(one.way == CASH_KEY for one in context.past.invoice_parts):
+        if (
+            not to_store_credit
+            and self._all_returned(context, quantities)
+            and any(one.way == CASH_KEY for one in context.past.invoice_parts)
+        ):
             left = self._taken(context) - on_cards - context.paid_before
             if abs(left - cash) < abs(context.past.invoice_rounding) + max(CASH_STEPS):
-                cash = max(left, 0)
+                cash = max(left // cash_step * cash_step, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(
@@ -1129,7 +1153,7 @@ class SaleStore:
                         clerk=clerk,
                         refund_id=int(refund_id),
                     )
-            to_cards = self._to_cards(context, confirmed.choice, cash_instead_of_card, to_store_credit)
+            to_cards = self._to_cards(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit)
             rows = [(part, 1, part.key, part.amount) for part in confirmed.choice.methods]
             rows += [
                 (part, 0, via, part_amount)
@@ -1137,6 +1161,12 @@ class SaleStore:
                     context, confirmed.choice, cash_instead_of_card, to_store_credit
                 )
             ]
+            if to_store_credit:
+                # Rounding may be all that remains of an earlier invoice tender.
+                allocated = {(part.key, part.payment, via) for part, held, via, _ in rows if not held}
+                for (method, payment, via), value in to_cards.items():
+                    if (method, payment, via) not in allocated:
+                        rows.append((MethodReturn(method, value, payment=payment), 0, via, value))
             for part, held, by, part_amount in rows:
                 as_paid = held or by in (CASH_KEY, INVOICE)
                 amount = part_amount if as_paid else to_cards.get((part.key, part.payment, by), 0)

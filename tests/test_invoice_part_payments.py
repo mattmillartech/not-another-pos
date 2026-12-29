@@ -866,3 +866,39 @@ def test_detail_heavy_custom_amount_scrolls_and_clears_message(tmp_path: Path) -
             assert key.bottom() < msg.at.top(), (key, msg)
     finally:
         shop.close()
+
+
+def test_full_credit_includes_invoice_cash_rounding_without_opening_drawer(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    code = till.store.stored_value.generate_unique_code("SC")
+    before = dict(till.day_totals().refunds_by_method).get(CASH, 0)
+    quote = till.store.quotes(number, [2000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 405
+    assert dict(till.day_totals().refunds_by_method).get(CASH, 0) == before
+
+
+def test_mixed_invoice_cash_refund_never_requires_unavailable_coins(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 203), ("Debit", 201))
+    assert _given_back(till, number, [2000], cash=True) == (405, {})
+
+
+def test_final_credit_reconciles_previous_rounded_cash_refund(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    assert _given_back(till, number, [1000]) == (200, {})
+    code = till.store.stored_value.generate_unique_code("SC")
+    quote = till.store.quotes(number, [1000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 205
