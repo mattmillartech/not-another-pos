@@ -751,6 +751,52 @@ Module {
         }
         Method { name: "giftCardAdjustReason" }
         Method { name: "giftCardAdjustSave" }
+        Method { name: "stocktakeSelectAll" }
+        Method {
+            name: "stocktakePickScope"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "stocktakeStart" }
+        Method {
+            name: "stocktakeResume"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "stocktakePause" }
+        Method {
+            name: "stocktakeDraftTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "stocktakeFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "stocktakeTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "stocktakeScanInput" }
+        Method {
+            name: "stocktakeEditLine"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "stocktakeCancelEdit" }
+        Method {
+            name: "stocktakeStepEdit"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "stocktakeClearEdit" }
+        Method { name: "stocktakeSaveEdit" }
+        Method {
+            name: "stocktakeReason"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "stocktakeTypeReason" }
+        Method {
+            name: "stocktakeAskDiscard"
+            Parameter { name: "a1"; type: "bool" }
+        }
+        Method { name: "stocktakeDiscard" }
+        Method { name: "stocktakeCommit" }
         Method {
             name: "payoutTab"
             Parameter { name: "a1"; type: "QString" }
@@ -1008,6 +1054,10 @@ Module {
         Method { name: "reportMoreLines" }
         Method {
             name: "reportOpenClose"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "reportOpenStocktake"
             Parameter { name: "a1"; type: "int" }
         }
         Method {

@@ -146,6 +146,10 @@ class Reporting(ControllerHost):
     def reportOpenClose(self, close_id: int) -> None:
         self._report_does(lambda: self._open_close_history(close_id))
 
+    @Slot(int)
+    def reportOpenStocktake(self, session_id: int) -> None:
+        self._report_does(lambda: self._reports.open_stocktake(session_id))
+
     @Slot(str)
     def reportClosesDatePreset(self, preset: str) -> None:
         self._report_does(lambda: self._reports.set_closes_date_preset(preset))

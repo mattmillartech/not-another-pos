@@ -101,11 +101,17 @@ class ControllerHost:
         now: Callable[[], float]
         _screen: str
         _elevated: bool
+        _admin_actor: str
         _clerk_payouts: bool
         _clerk: str
+        _lock: Any
+        _naming: Naming | None
+        _drawer_action: Any
         _drawer_activity: int
         _message: str
         _entry: str
+        _st_scope_kind: str
+        _st_scope_value: str
         _sell_panel: SellPanel
         _admin_panel: AdminPanel
         _attaching: str
@@ -194,6 +200,9 @@ class ControllerHost:
         def _set_admin_panel(self, panel: AdminPanel) -> None: ...
         def _close_sell_panels(self) -> None: ...
         def _open_sale_from_customers(self, number: int) -> None: ...
+        def _stocktake_apply_scope(self, scope_kind: str, scope_value: str) -> None: ...
+        def _picker_view(self) -> dict[str, Any]: ...
+        def openPicker(self, purpose: str) -> None: ...
 
 
 class ShellHost(Protocol):

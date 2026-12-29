@@ -29,6 +29,7 @@ Rectangle {
     Component { id: shopScreenComponent; ShopScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: devicesScreenComponent; DevicesScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: giftCardScreenComponent; GiftCardScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: stocktakeScreenComponent; StocktakeScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
     Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
@@ -89,6 +90,7 @@ Rectangle {
                 case "devices": return devicesScreenComponent
                 case "backups": return backupScreenComponent
                 case "gift_cards": return giftCardScreenComponent
+                case "stocktake": return stocktakeScreenComponent
                 default: return sellScreenComponent
                 }
             }

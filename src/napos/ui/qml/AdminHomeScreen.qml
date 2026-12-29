@@ -9,6 +9,7 @@ Item {
     property var lines: v.adminHome || ({})
     readonly property var sections: [
         { to: "admin", name: "Products" },
+        { to: "stocktake", name: "Stocktake" },
         { to: "refund", name: "Sales & refunds" },
         { to: "invoices", name: "Invoices" },
         { to: "payouts", name: "Payouts" },

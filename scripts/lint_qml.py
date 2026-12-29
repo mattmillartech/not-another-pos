@@ -30,6 +30,7 @@ CONTROLLER_SOURCES = (
 
 CONTROLLER_MIXIN_SOURCES = (
     "src/napos/ui/gift_cards.py",
+    "src/napos/ui/stocktake.py",
     "src/napos/ui/paying_out.py",
     "src/napos/ui/invoicing.py",
     "src/napos/ui/customers.py",

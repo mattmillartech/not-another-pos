@@ -1080,6 +1080,58 @@ MIGRATIONS = (
     END;
     CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
     """,
+    # stocktake sessions: resumable drafts and immutable committed variance records
+    """
+    CREATE TABLE stocktake_session (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        status TEXT NOT NULL CHECK (status IN ('draft', 'committed')),
+        scope_kind TEXT NOT NULL CHECK (scope_kind IN ('all', 'category', 'supplier')),
+        scope_value TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        committed_at TEXT NOT NULL DEFAULT '',
+        started_by TEXT NOT NULL DEFAULT '',
+        committed_by TEXT NOT NULL DEFAULT '',
+        reason TEXT NOT NULL DEFAULT '',
+        note TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE stocktake_line (
+        session_id INTEGER NOT NULL REFERENCES stocktake_session(id) ON DELETE CASCADE,
+        product_key TEXT NOT NULL REFERENCES product(key),
+        product_name TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT '',
+        supplier TEXT NOT NULL DEFAULT '',
+        weighed INTEGER NOT NULL DEFAULT 0,
+        unit TEXT NOT NULL DEFAULT '',
+        decimals INTEGER NOT NULL DEFAULT 0,
+        snapshot_qty INTEGER NOT NULL,
+        counted_qty INTEGER CHECK (counted_qty IS NULL OR counted_qty >= 0),
+        unit_cost INTEGER CHECK (unit_cost IS NULL OR unit_cost >= 0),
+        committed_expected_qty INTEGER,
+        variance_qty INTEGER,
+        cost_impact INTEGER,
+        movement_id INTEGER REFERENCES stock_movement(id),
+        PRIMARY KEY (session_id, product_key)
+    );
+    CREATE INDEX stocktake_session_by_status ON stocktake_session(status, updated_at DESC, id DESC);
+    CREATE INDEX stocktake_line_by_session ON stocktake_line(session_id);
+    CREATE INDEX stocktake_line_by_movement ON stocktake_line(movement_id) WHERE movement_id IS NOT NULL;
+    CREATE TRIGGER stocktake_session_committed_no_update BEFORE UPDATE ON stocktake_session
+    WHEN OLD.status = 'committed'
+    BEGIN SELECT RAISE(ABORT, 'committed stocktakes are never changed'); END;
+    CREATE TRIGGER stocktake_session_committed_no_delete BEFORE DELETE ON stocktake_session
+    WHEN OLD.status = 'committed'
+    BEGIN SELECT RAISE(ABORT, 'committed stocktakes are never deleted'); END;
+    CREATE TRIGGER stocktake_line_committed_no_update BEFORE UPDATE ON stocktake_line
+    WHEN EXISTS (SELECT 1 FROM stocktake_session WHERE id = OLD.session_id AND status = 'committed')
+    BEGIN SELECT RAISE(ABORT, 'committed stocktake lines are never changed'); END;
+    CREATE TRIGGER stocktake_line_committed_no_delete BEFORE DELETE ON stocktake_line
+    WHEN EXISTS (SELECT 1 FROM stocktake_session WHERE id = OLD.session_id AND status = 'committed')
+    BEGIN SELECT RAISE(ABORT, 'committed stocktake lines are never deleted'); END;
+    CREATE TRIGGER stocktake_line_committed_no_insert BEFORE INSERT ON stocktake_line
+    WHEN EXISTS (SELECT 1 FROM stocktake_session WHERE id = NEW.session_id AND status = 'committed')
+    BEGIN SELECT RAISE(ABORT, 'committed stocktake lines are never added'); END;
+    """,
 )
 
 

@@ -117,6 +117,7 @@ from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-expor
 from .reporting import Reporting
 from .staff import StaffController
 from .state import AdminPanel, Good, InputMode, Naming, SellPanel
+from .stocktake import Stocktaking
 from .workers import DaemonPool
 
 SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
@@ -183,6 +184,7 @@ ADMIN_SCREENS = (
     "reports",
     "backups",
     "gift_cards",
+    "stocktake",
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
 MOST_OF_A_DENOMINATION = 9999  # notes or coins of one kind in a drawer count
@@ -451,6 +453,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 @QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class Controller(
     GiftCards,
+    Stocktaking,
     PayingOut,
     Invoicing,
     ManagingCustomers,
@@ -576,6 +579,7 @@ class Controller(
         self._shell = _ShellBridge(self)
         self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
         self._init_gift_cards()
+        self._init_stocktake()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
         self._refund_print: dict[str, Any] = {}
@@ -2245,6 +2249,7 @@ class Controller(
                 self._payouts_view() if self._screen == "payouts" and (self._elevated or self._clerk_payouts) else {}
             ),
             "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
+            "stocktake": self._stocktake_view() if self._screen == "stocktake" and self._elevated else {},
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
@@ -3004,6 +3009,14 @@ class Controller(
         waiting = len(self._agent.desk.proposals) if self._agent else 0
         active_customers = self._customer_service.count_customers("", active_only=True)
         liability = self.till.gift_card_liability()
+        drafts = self.till.stocktake_drafts()
+        if drafts:
+            first_draft = drafts[0]
+            stocktake_line = (
+                f"Draft #{first_draft.id} \u00b7 {first_draft.counted_lines} of {first_draft.total_lines} counted"
+            )
+        else:
+            stocktake_line = "Count stock and review variance"
         return {
             "admin": f"{len(self.products)} products",
             "refund": "Refund or correct a past sale",
@@ -3014,6 +3027,7 @@ class Controller(
             "settings": "No backup set up" if self._backups.warning() else "Staff, shop, devices, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
+            "stocktake": stocktake_line,
         }
 
     def _admin_view(self) -> dict[str, Any]:
@@ -3587,6 +3601,8 @@ class Controller(
             self._staff_ctrl.reset()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
+        if screen == "stocktake" and self._screen != "stocktake":
+            self._reset_stocktake_screen()
         self._admin_notice = ""
         self._screen = screen
         self._emit(" ".join(marks))
@@ -4207,6 +4223,8 @@ class Controller(
             product = self.products.get(self._admin)
         elif self._screen == "payouts":
             product = self.products.get(self._payouts.counting)
+        elif self._screen == "stocktake":
+            product = self.products.get(self._st_selected_key)
         elif self._screen == "refund" and self._desk.typing is not None and self._desk.past is not None:
             return 2 if self._desk.past.decimals[self._desk.typing] else 3
         return 2 if product is not None and product.decimals else 3
@@ -4248,6 +4266,7 @@ class Controller(
                 or self._screen == "refund"
                 or (self._screen == "payouts" and self._payouts.wants_quantity)
                 or self._admin_panel in ADMIN_QUANTITY_PANELS
+                or self._stocktake_keypad_active()
             )
             places = self._quantity_places() if quantity else 2
             try:
@@ -5320,6 +5339,8 @@ class Controller(
             return False
         if screen == "methods":
             return self._methods.pricing
+        if screen == "stocktake":
+            return self._stocktake_keypad_active()
         return False
 
     @property
@@ -5347,7 +5368,7 @@ class Controller(
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search")
+            return self._naming.purpose in ("search", "admin_search", "stocktake_scan")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -5411,7 +5432,9 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+        elif self._stocktake_scan_active() or (
+            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        ):
             self._emit(message)
 
     def _on_scan(self, code: str) -> None:
@@ -5434,6 +5457,9 @@ class Controller(
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
+            return
+        if self._stocktake_scan_active():
+            self._stocktake_on_scan(code)
             return
         if self._admin_scan_active():
             product = scanned(self.products.values(), code)

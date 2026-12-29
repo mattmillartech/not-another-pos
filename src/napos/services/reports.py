@@ -25,6 +25,7 @@ from ..domain.reports import (
     PERIODS,
     SALES,
     SINCE_CLOSE,
+    STOCKTAKES,
     VOUCHERS,
     Column,
     Layout,
@@ -34,12 +35,16 @@ from ..domain.reports import (
     columns_for,
     dates,
     export_csv,
+    format_stocktake_cost,
     payout_table,
     sales_table,
     shown,
     step_month,
+    stocktake_detail_table,
+    stocktakes_table,
     voucher_table,
 )
+from ..domain.stocktake import StocktakeSummary
 from .day_close import DEMO_PAYOUTS, DEMO_SALES
 from .till import Till, writing
 
@@ -83,12 +88,15 @@ class ReportDesk:
         self.closes_net_variance = 0
         self.closes_date_preset = "all"
         self.closes_variance_only = False
+        self.stocktake_records: list[StocktakeSummary] = []  # visible page of completed stocktakes
+        self.stocktakes_count = 0
+        self.stocktake_session_id = 0  # opened session detail when report == STOCKTAKES and table is not None
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
     @property
     def can_export(self) -> bool:
-        return self.report == CLOSES or self.table is not None
+        return self.report in (CLOSES, STOCKTAKES) or self.table is not None
 
     # ----- choosing -----
 
@@ -96,13 +104,50 @@ class ReportDesk:
         if report == CLOSES:
             self.report = CLOSES
             self.table = None
+            self.stocktake_session_id = 0
             self.picked, self.removing = 0, False
             self.page, self.line_page = 0, 0
             self.closes_date_preset = "all"
             self.closes_variance_only = False
             self.refresh_closes()
+        elif report == STOCKTAKES:
+            self.report = STOCKTAKES
+            self.table = None
+            self.stocktake_session_id = 0
+            self.picked, self.removing = 0, False
+            self.page, self.line_page = 0, 0
+            self.refresh_stocktakes()
         elif report in GROUPS:
             self._new(report)
+
+    def refresh_stocktakes(self) -> None:
+        """Load the current page of completed stocktakes newest first."""
+        records, total = self.till.completed_stocktakes(limit=CLOSES_ROWS, offset=self.page * CLOSES_ROWS)
+        self.stocktakes_count = total
+        pages = _pages(total, CLOSES_ROWS)
+        if self.page >= pages:
+            self.page = pages - 1
+            records, total = self.till.completed_stocktakes(limit=CLOSES_ROWS, offset=self.page * CLOSES_ROWS)
+            self.stocktakes_count = total
+        self.stocktake_records = records
+        self.table = None
+        self.stocktake_session_id = 0
+        self.label = "All completed stocktakes, newest first"
+        self.file_name = f"stocktakes-{self.now():%Y-%m-%d}.csv"
+
+    def open_stocktake(self, session_id: int) -> None:
+        """Open one completed stocktake session as a line-by-line variance table."""
+        if self.report != STOCKTAKES:
+            return
+        session = self.till.stocktake_session(session_id)
+        if session is None or session.status != "committed":
+            raise ValueError("That completed stocktake was not found.")
+        self.stocktake_session_id = session.id
+        self.table = stocktake_detail_table(session, local)
+        self.page, self.line_page = 0, 0
+        when = local(session.committed_at) if session.committed_at else self.now()
+        self.label = f"{session.scope_label} \u00b7 {session.reason}"
+        self.file_name = f"stocktake-{session.id}-{when:%Y-%m-%d}.csv"
 
     def _closes_seconds(self) -> tuple[int, int] | None:
         today = self.now().date()
@@ -327,7 +372,7 @@ class ReportDesk:
 
     def show(self) -> None:
         """Make the report from what is saved now."""
-        if self.report == CLOSES:
+        if self.report in (CLOSES, STOCKTAKES):
             return
         try:
             self._make()
@@ -350,6 +395,10 @@ class ReportDesk:
 
     def change(self) -> None:
         """Back from the report to what it was made from."""
+        if self.report == STOCKTAKES:
+            self.page = 0
+            self.refresh_stocktakes()
+            return
         self.table = None
 
     def turn(self, by: int) -> None:
@@ -360,6 +409,14 @@ class ReportDesk:
                 self.close_records = self.book.close_history(
                     seconds=self._closes_seconds(),
                     variance_only=self.closes_variance_only,
+                    limit=CLOSES_ROWS,
+                    offset=self.page * CLOSES_ROWS,
+                )
+        elif self.report == STOCKTAKES and self.table is None:
+            new_page = max(0, min(self.page + by, _pages(self.stocktakes_count, CLOSES_ROWS) - 1))
+            if new_page != self.page:
+                self.page = new_page
+                self.stocktake_records, self.stocktakes_count = self.till.completed_stocktakes(
                     limit=CLOSES_ROWS,
                     offset=self.page * CLOSES_ROWS,
                 )
@@ -407,7 +464,7 @@ class ReportDesk:
 
     def prepare_export(self) -> Callable[[], tuple[str, str]]:
         """Validate readiness, snapshot metadata on the UI thread, and return a worker callable to build the CSV."""
-        if self.report != CLOSES and self.table is None:
+        if self.report not in (CLOSES, STOCKTAKES) and self.table is None:
             raise ValueError("there is no report to export")
         file_name = self.file_name
         label = self.label
@@ -423,6 +480,23 @@ class ReportDesk:
             if demo_note:
                 about.append(("Demo", demo_note))
             return about
+
+        if self.report == STOCKTAKES and self.table is None:
+            till = self.till
+            sessions_snapshot: list[StocktakeSummary] | None = (
+                till.completed_stocktakes()[0] if till.backups is None else None
+            )
+
+            def build_stocktakes() -> tuple[str, str]:
+                if sessions_snapshot is not None:
+                    sessions = sessions_snapshot
+                else:
+                    with till.open_readonly_store() as store:
+                        sessions, _ = store.completed_stocktakes()
+                table = stocktakes_table(sessions, local)
+                return file_name, export_csv(table, build_about(table.title))
+
+            return build_stocktakes
 
         if self.report == CLOSES:
             seconds = self._closes_seconds()
@@ -470,8 +544,38 @@ class ReportDesk:
     def view(self) -> dict[str, Any]:
         if self.report == CLOSES:
             return {"report": CLOSES, "mode": "closes"} | self._closes_view()
+        if self.report == STOCKTAKES and self.table is None:
+            return {"report": STOCKTAKES, "mode": "stocktakes"} | self._stocktakes_view()
         view: dict[str, Any] = {"report": self.report, "mode": "setup" if self.table is None else "table"}
         return view | (self._setup_view() if self.table is None else self._table_view(self.table))
+
+    def _stocktakes_view(self) -> dict[str, Any]:
+        count = self.stocktakes_count
+        all_sessions, _ = self.till.completed_stocktakes()
+        total_cost = sum(s.net_cost_impact for s in all_sessions)
+        return {
+            "rows": [
+                {
+                    "id": s.id,
+                    "when": _moment(s.committed_at),
+                    "session": f"#{s.id}",
+                    "scope": s.scope_label,
+                    "reason": s.reason,
+                    "counted": f"{s.counted_lines}/{s.total_lines}",
+                    "changed": str(s.changed_lines),
+                    "costImpact": format_stocktake_cost(s.net_cost_impact),
+                    "costNegative": s.net_cost_impact < 0,
+                    "costPositive": s.net_cost_impact > 0,
+                }
+                for s in self.stocktake_records
+            ],
+            "totalLabel": f"{count} stocktake" if count == 1 else f"{count} stocktakes",
+            "totalCostImpact": format_stocktake_cost(total_cost),
+            "totalCostNegative": total_cost < 0,
+            "totalCostPositive": total_cost > 0,
+            "page": self.page,
+            "pages": _pages(count, CLOSES_ROWS),
+        }
 
     def _closes_view(self) -> dict[str, Any]:
         net_variance = self.closes_net_variance

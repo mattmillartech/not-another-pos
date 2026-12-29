@@ -47,6 +47,8 @@ TITLES = {
     "group": "Group for {}",
     "filter_group": "Show one group",
     "groups": "Groups: tap one to change it",
+    "stocktake_category": "Stocktake one category",
+    "stocktake_supplier": "Stocktake one supplier",
 }
 # What a picker of each sort offers beside the names: to choose none, and to type a new one.
 BESIDE = {
@@ -56,8 +58,17 @@ BESIDE = {
     "group": ("No group", "New group"),
     "filter_group": ("All groups", ""),
     "groups": ("", "New group"),
+    "stocktake_category": ("All counted products", ""),
+    "stocktake_supplier": ("All counted products", ""),
 }
-NO_KEY = ("filter_category", "filter_group", "groups")  # not about one product
+NO_KEY = (
+    "filter_category",
+    "filter_group",
+    "groups",
+    "stocktake_category",
+    "stocktake_supplier",
+)  # not about one product
+STOCKTAKE_PURPOSES = ("stocktake_category", "stocktake_supplier")
 
 
 def counted(number: int) -> str:
@@ -69,6 +80,11 @@ class Choosing(ControllerHost):
 
     def _in_products(self) -> bool:
         return self._elevated and self._screen == "admin"
+
+    def _picker_allowed(self, purpose: str) -> bool:
+        if purpose in STOCKTAKE_PURPOSES:
+            return self._elevated and self._screen == "stocktake"
+        return self._in_products()
 
     def _category_names(self) -> list[str]:
         """Those products are in, and those one has moved out of since the till started."""
@@ -99,6 +115,20 @@ class Choosing(ControllerHost):
             found = [(name, name, "") for name in alphabetical(p.category for p in self.products.values())]
         elif picking.purpose == "supplier":
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
+        elif picking.purpose == "stocktake_category":
+            counted_products = [p for p in self.products.values() if p.stock is not None]
+            by_cat: dict[str, list[Product]] = {}
+            for p in counted_products:
+                if p.category:
+                    by_cat.setdefault(p.category.casefold(), []).append(p)
+            found = [(by_cat[k][0].category, by_cat[k][0].category, counted(len(by_cat[k]))) for k in sorted(by_cat)]
+        elif picking.purpose == "stocktake_supplier":
+            counted_products = [p for p in self.products.values() if p.stock is not None]
+            by_sup: dict[str, list[Product]] = {}
+            for p in counted_products:
+                if p.supplier:
+                    by_sup.setdefault(p.supplier.casefold(), []).append(p)
+            found = [(by_sup[k][0].supplier, by_sup[k][0].supplier, counted(len(by_sup[k]))) for k in sorted(by_sup)]
         else:
             groups = self._groups_by_key()
             found = [
@@ -115,6 +145,10 @@ class Choosing(ControllerHost):
             return self._admin_category
         if picking.purpose == "filter_group":
             return self._admin_group
+        if picking.purpose == "stocktake_category":
+            return self._st_scope_value if self._st_scope_kind == "category" else ""
+        if picking.purpose == "stocktake_supplier":
+            return self._st_scope_value if self._st_scope_kind == "supplier" else ""
         product = self.products.get(picking.key)
         if product is None:
             return ""
@@ -123,7 +157,7 @@ class Choosing(ControllerHost):
 
     @Slot(str)
     def openPicker(self, purpose: str) -> None:
-        if not self._in_products() or purpose not in TITLES:
+        if purpose not in TITLES or not self._picker_allowed(purpose):
             return
         key = "" if purpose in NO_KEY else self._admin
         if purpose not in NO_KEY and key not in self.products:
@@ -135,6 +169,10 @@ class Choosing(ControllerHost):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
+        if picking.purpose in STOCKTAKE_PURPOSES:
+            self._choosing = picking
+            self._emit()
+            return
         if picking.purpose in ("filter_category", "filter_group"):
             if self._admin_panel == AdminPanel.PICKER:
                 return
@@ -148,7 +186,11 @@ class Choosing(ControllerHost):
     @Slot()
     def closePicker(self) -> None:
         picking = self._choosing
-        if picking is None or not self._in_products():
+        if picking is None or not self._picker_allowed(picking.purpose):
+            return
+        if picking.purpose in STOCKTAKE_PURPOSES:
+            self._choosing = None
+            self._emit()
             return
         if picking.covered is None:
             self._set_admin_panel(AdminPanel.DETAIL)
@@ -170,7 +212,15 @@ class Choosing(ControllerHost):
     @Slot(str)
     def choose(self, value: str) -> None:
         picking = self._choosing
-        if picking is None or not self._in_products():
+        if picking is None or not self._picker_allowed(picking.purpose):
+            return
+        if picking.purpose == "stocktake_category":
+            self._stocktake_apply_scope("category", value)
+            self.closePicker()
+            return
+        if picking.purpose == "stocktake_supplier":
+            self._stocktake_apply_scope("supplier", value)
+            self.closePicker()
             return
         if picking.purpose == "filter_category":
             self._admin_category, self._admin_page = value, 0
@@ -366,7 +416,7 @@ class Choosing(ControllerHost):
     @Slot()
     def searchPicker(self) -> None:
         picking = self._choosing
-        if picking is None or not self._in_products():
+        if picking is None or not self._picker_allowed(picking.purpose):
             return
         if picking.query:
             picking.query, picking.page = "", 0
