@@ -43,7 +43,7 @@ class Scale:
         return True
 
     def read(self) -> ScaleReading:
-        return ScaleReading(self.weight, "lb", True, time.time())
+        return ScaleReading(self.weight, "lb", True, time.monotonic())
 
     def close(self) -> None:
         self.closed = True

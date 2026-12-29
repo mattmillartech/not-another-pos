@@ -19,7 +19,7 @@ from functools import reduce
 from operator import xor
 from pathlib import Path
 from sys import platform
-from time import time
+from time import monotonic
 from typing import Protocol
 
 import serial
@@ -131,7 +131,7 @@ class SerialScale:
         self,
         port: str,
         baud: int,
-        clock: Callable[[], float] = time,
+        clock: Callable[[], float] = monotonic,
         opener: Callable[[str, int], Link] = open_port,
     ) -> None:
         self.port = port
@@ -175,7 +175,10 @@ class SerialScale:
 
     def read(self) -> ScaleReading | None:
         reading = self._reading
-        return reading if reading and self._clock() - reading.at <= MAX_READING_AGE else None
+        if reading is None:
+            return None
+        age = self._clock() - reading.at
+        return reading if 0 <= age <= MAX_READING_AGE else None
 
     def status(self) -> DeviceStatus:
         if self.connected:

@@ -169,6 +169,41 @@ def test_the_scale_listens_and_gives_the_port_back() -> None:
     assert scale.status().message == "Nothing heard on COM9."
 
 
+def test_serial_scale_defaults_to_monotonic_clock_and_rejects_negative_age() -> None:
+    port = Port(frame("01.250"))
+    before = time.monotonic()
+    default_scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert default_scale._clock is time.monotonic
+        until(lambda: default_scale.connected)
+        reading = default_scale.read()
+        after = time.monotonic()
+        assert reading is not None
+        assert reading.weight == 1250
+        assert before <= reading.at <= after
+    finally:
+        default_scale.close()
+
+    frozen_port = Port(frame("01.250"))
+    clock = [100.0]
+    scale = SerialScale("COM9", 9600, clock=lambda: clock[0], opener=lambda name, baud: frozen_port)
+    try:
+        until(lambda: scale.connected)
+        reading = scale.read()
+        assert reading is not None and reading.weight == 1250
+    finally:
+        scale.close()
+
+    # Negative age (reading timestamp in the future relative to clock) is rejected as stale.
+    clock[0] = 99.0
+    assert scale.read() is None and not scale.connected
+    # Age within [0, MAX_READING_AGE] is accepted; beyond MAX_READING_AGE is rejected.
+    clock[0] = 105.0
+    assert scale.read() is not None and scale.connected
+    clock[0] = 105.01
+    assert scale.read() is None and not scale.connected
+
+
 def test_a_port_another_program_holds_is_said() -> None:
     def refused(name: str, baud: int) -> Port:
         raise serial.SerialException("in use")

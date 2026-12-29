@@ -15,6 +15,7 @@ import gc
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
@@ -62,7 +63,7 @@ class MadeUpScale:
     connected = True
 
     def read(self) -> ScaleReading:
-        return ScaleReading(350, "lb", True, OPENED.timestamp())
+        return ScaleReading(350, "lb", True, time.monotonic())
 
     def close(self) -> None:
         pass

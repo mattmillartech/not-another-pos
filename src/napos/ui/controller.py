@@ -2577,7 +2577,7 @@ class Controller(
         product = self._weighing_product()
         if product is None or not product.weighed or self.scale is None or not self.scale.connected:
             return False, None, ""
-        return True, *check_reading(self.scale.read(), product.unit, self.now())
+        return True, *check_reading(self.scale.read(), product.unit, self.monotonic())
 
     def _weigh_by(self, mode: str) -> None:
         """Start a weighing, or start it again from the scale or the keypad, with the tare it opened with."""

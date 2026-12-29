@@ -38,6 +38,7 @@ def scale_screen(app, qt_messages: list[str]):
     scale = ScaleSimulator(connected=True, clock=lambda: clock[0])
     controller = Controller(scale=scale)
     controller.now = lambda: clock[0]
+    controller.monotonic = lambda: clock[0]
     view = make_view(controller)
     view.show()
     QTest.qWait(40)
@@ -457,3 +458,42 @@ def test_offline_scale_status_message_surfaces_and_renders_on_disconnect(
         view.close()
     errors = [m for m in qt_messages if ".qml" in m]
     assert not errors, errors
+
+
+def test_scale_freshness_ignores_wall_clock_jumps(app: QGuiApplication) -> None:
+    wall = [1_700_000_000.0]
+    mono = [1000.0]
+    scale = ScaleSimulator(connected=True, clock=lambda: mono[0])
+    controller = Controller(scale=scale)
+    controller.now = lambda: wall[0]
+    controller.monotonic = lambda: mono[0]
+    controller.start("Alex")
+    controller.tap("nuts")
+
+    # Live reading captured at mono = 1000.0.
+    scale.set_reading(1250, unit="kg", stable=True)
+    controller.refreshScale()
+    assert controller.view["weigh"]["valid"]
+    assert controller.view["weigh"]["netText"] == "1.25 kg"
+
+    # Forward wall-clock jump (+60s) must not mark a fresh monotonic reading stale.
+    wall[0] += 60.0
+    controller.refreshScale()
+    assert controller.view["weigh"]["valid"]
+    assert controller.view["weigh"]["blocked"] == ""
+
+    # Backward wall-clock jump (-60s) must not keep a frozen reading fresh past MAX_READING_AGE.
+    wall[0] -= 60.0
+    mono[0] += 6.0
+    controller.refreshScale()
+    assert not controller.view["weigh"]["valid"]
+    assert "stale" in controller.view["weigh"]["blocked"].lower()
+
+    # Fresh reading again, then acceptEntry succeeds even after another +60s wall-clock step.
+    scale.set_reading(1250, unit="kg", stable=True)
+    controller.refreshScale()
+    assert controller.view["weigh"]["valid"]
+    wall[0] += 60.0
+    controller.acceptEntry()
+    assert controller.view["count"] == 1
+    assert controller.sale.lines[0].quantity == 1250

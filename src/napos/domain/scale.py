@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from time import time
+from time import monotonic
 from typing import Protocol
 
 TARE_NONE = ""
@@ -62,7 +62,8 @@ def check_reading(
     """
     if reading is None:
         return None, "No reading from the scale."
-    if now - reading.at > max_age:
+    age = now - reading.at
+    if age < 0 or age > max_age:
         return None, "Scale reading is stale."
     if reading.overloaded:
         return None, "Too heavy for the scale."
@@ -88,7 +89,7 @@ class Scale(Protocol):
 class ScaleSimulator:
     """In-memory serial scale simulator for tests and training."""
 
-    def __init__(self, connected: bool = True, clock: Callable[[], float] = time, live: bool = False) -> None:
+    def __init__(self, connected: bool = True, clock: Callable[[], float] = monotonic, live: bool = False) -> None:
         self._connected = connected
         self._clock = clock
         self._live = live
