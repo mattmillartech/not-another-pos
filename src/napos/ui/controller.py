@@ -5103,7 +5103,7 @@ class Controller(
                 return
             keep = carried if carried and self._message == carried else ""
             if error is not None:
-                problem = "Could not scan for devices."
+                problem = str(error) if isinstance(error, DeviceError) else "Could not scan for devices."
                 self._emit(f"{keep} {problem}" if keep else problem)
                 return
             printers, ports = result

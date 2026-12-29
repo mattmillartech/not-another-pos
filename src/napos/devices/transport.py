@@ -192,8 +192,12 @@ if sys.platform == "win32":
         ctypes.POINTER(wintypes.DWORD),
     ]
 
+    _ACCESS_DENIED = 5  # ERROR_ACCESS_DENIED
     _INVALID_PARAMETER = 87  # ERROR_INVALID_PARAMETER, returned for a job ID that has left the queue
     _INSUFFICIENT_BUFFER = 122  # ERROR_INSUFFICIENT_BUFFER
+    _RPC_SERVER_UNAVAILABLE = 1722  # RPC_S_SERVER_UNAVAILABLE
+    _RPC_SERVER_TOO_BUSY = 1723  # RPC_S_SERVER_TOO_BUSY
+    _INVALID_PRINTER_NAME = 1801  # ERROR_INVALID_PRINTER_NAME
     _DELETE_JOB = 5  # JOB_CONTROL_DELETE
     _PRINTED = 0x80  # JOB_STATUS_PRINTED: done, on a queue that keeps finished jobs
     # Paused, error, deleting, offline, out of paper, deleted, blocked or awaiting intervention.
@@ -202,6 +206,32 @@ if sys.platform == "win32":
     # GetPrinter level 6. Allow normal activity, warm-up, low toner and power saving.
     # Stop on faults (including server offline), or any state we cannot interpret.
     _NORMAL_PRINTER_STATES = 0x100 | 0x200 | 0x400 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x1000000
+
+    def _win_spooler_error(error: int, *, permission_message: str, fallback_message: str) -> DeviceError:
+        if error in (_RPC_SERVER_UNAVAILABLE, _RPC_SERVER_TOO_BUSY):
+            return DeviceError(
+                "The Windows Print Spooler is not available. Check that the Print Spooler service is running.",
+                code="printer_spooler_unavailable",
+            )
+        if error == _ACCESS_DENIED:
+            return DeviceError(permission_message, code="printer_permission")
+        return DeviceError(fallback_message, code="printer_failed")
+
+    def _win_open_error(name: str, error: int) -> DeviceError:
+        if error == _INVALID_PRINTER_NAME:
+            return DeviceError(f"Windows has no printer named {name}.", code="printer_missing")
+        return _win_spooler_error(
+            error,
+            permission_message=f"Permission denied for printer {name}. Check Windows printer permissions.",
+            fallback_message=f"Windows could not open printer {name}.",
+        )
+
+    def _win_enum_error(error: int) -> DeviceError:
+        return _win_spooler_error(
+            error,
+            permission_message="Permission denied listing Windows printers. Check Windows printer permissions.",
+            fallback_message="Windows could not list printers.",
+        )
 
     class WindowsQueue:
         """A printer installed in Windows, sent its own bytes, past the driver (the RAW data type)."""
@@ -219,7 +249,7 @@ if sys.platform == "win32":
                 _time_left(deadline)
                 handle = wintypes.HANDLE()
                 if not _spooler.OpenPrinterW(self.name, ctypes.byref(handle), None):
-                    raise DeviceError(f"Windows has no printer named {self.name}.", code="printer_missing")
+                    raise _win_open_error(self.name, ctypes.get_last_error())
                 try:
                     _time_left(deadline)
                     status, needed = wintypes.DWORD(), wintypes.DWORD()
@@ -370,12 +400,24 @@ def list_printers() -> list[str]:
     if sys.platform == "win32":
         flags = 2 | 4  # PRINTER_ENUM_LOCAL and PRINTER_ENUM_CONNECTIONS
         needed, count = wintypes.DWORD(), wintypes.DWORD()
-        _spooler.EnumPrintersW(flags, None, 4, None, 0, ctypes.byref(needed), ctypes.byref(count))
-        if not needed.value:
-            return []
-        buffer = ctypes.create_string_buffer(needed.value)
-        if not _spooler.EnumPrintersW(flags, None, 4, buffer, needed, ctypes.byref(needed), ctypes.byref(count)):
-            return []
-        found = (_PrinterInfo * count.value).from_buffer(buffer)
-        return sorted(str(printer.name) for printer in found)
+        ok = _spooler.EnumPrintersW(flags, None, 4, None, 0, ctypes.byref(needed), ctypes.byref(count))
+        if ok:
+            if not needed.value:
+                return []
+        else:
+            error = ctypes.get_last_error()
+            if error != _INSUFFICIENT_BUFFER or not needed.value:
+                raise _win_enum_error(error)
+        retried = False
+        while True:
+            size = needed.value
+            buffer = ctypes.create_string_buffer(size)
+            if _spooler.EnumPrintersW(flags, None, 4, buffer, size, ctypes.byref(needed), ctypes.byref(count)):
+                found = (_PrinterInfo * count.value).from_buffer(buffer)
+                return sorted(str(printer.name) for printer in found)
+            error = ctypes.get_last_error()
+            if not retried and error == _INSUFFICIENT_BUFFER and needed.value > size:
+                retried = True
+                continue
+            raise _win_enum_error(error)
     return _linux_printers(_DEV_DIR)

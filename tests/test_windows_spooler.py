@@ -16,9 +16,12 @@ from napos.devices import DeviceError
 from napos.devices.drawer import PrinterDrawer
 from napos.services.till import open_demo
 
+ACCESS_DENIED = 5
 INVALID_PARAMETER = 87
 INSUFFICIENT_BUFFER = 122
 RPC_UNAVAILABLE = 1722
+RPC_TOO_BUSY = 1723
+INVALID_PRINTER_NAME = 1801
 PAUSED = 0x1
 DELETING = 0x4
 PRINTER_OFFLINE = 0x20
@@ -272,3 +275,143 @@ def test_available_windows_queues_accept_jobs(spooler, flags) -> None:
     report_job(driver, api, last_error, PRINTED)
     driver.WindowsQueue("fake").send(b"receipt")
     api.StartDocPrinterW.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "fragment"),
+    [
+        (RPC_UNAVAILABLE, "printer_spooler_unavailable", "Print Spooler"),
+        (RPC_TOO_BUSY, "printer_spooler_unavailable", "Print Spooler"),
+        (ACCESS_DENIED, "printer_permission", "Permission denied"),
+        (INVALID_PRINTER_NAME, "printer_missing", "Windows has no printer named Receipt Printer."),
+        (13, "printer_failed", "could not open"),
+    ],
+)
+def test_open_printer_errors_are_classified_from_last_error(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], error: int, code: str, fragment: str
+) -> None:
+    driver, api, last_error = spooler
+    api.OpenPrinterW.return_value = False
+    last_error.return_value = error
+    with pytest.raises(DeviceError) as failure:
+        driver.WindowsQueue("Receipt Printer").send(b"receipt")
+    assert failure.value.code == code
+    assert fragment in str(failure.value)
+    api.ClosePrinter.assert_not_called()
+
+
+def test_list_printers_returns_empty_when_windows_has_no_printers(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, api, _ = spooler
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def enum_printers(
+        flags: int, name: object, level: int, buffer: object, size: int, needed: object, count: object
+    ) -> bool:
+        ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents.value = 0
+        ctypes.cast(count, ctypes.POINTER(wintypes.DWORD)).contents.value = 0
+        return True
+
+    api.EnumPrintersW.side_effect = enum_printers
+    assert driver.list_printers() == []
+    assert api.EnumPrintersW.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("error", "code"),
+    [
+        (RPC_UNAVAILABLE, "printer_spooler_unavailable"),
+        (RPC_TOO_BUSY, "printer_spooler_unavailable"),
+        (ACCESS_DENIED, "printer_permission"),
+        (13, "printer_failed"),
+    ],
+)
+def test_list_printers_classifies_spooler_errors(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch, error: int, code: str
+) -> None:
+    driver, api, last_error = spooler
+    monkeypatch.setattr(sys, "platform", "win32")
+
+    def enum_printers(*args: object) -> bool:
+        last_error.return_value = error
+        return False
+
+    api.EnumPrintersW.side_effect = enum_printers
+    with pytest.raises(DeviceError) as failure:
+        driver.list_printers()
+    assert failure.value.code == code
+
+
+def test_list_printers_retries_once_when_buffer_grows(
+    spooler: tuple[ModuleType, MagicMock, MagicMock], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    driver, api, last_error = spooler
+    monkeypatch.setattr(sys, "platform", "win32")
+    entry_size = ctypes.sizeof(driver._PrinterInfo)
+    names = ["Zebra Receipt", "Back Kitchen"]
+    keep_alive: list[object] = []
+
+    def enum_printers(
+        flags: int, name: object, level: int, buffer: object, size: int, needed: object, count: object
+    ) -> bool:
+        needed_ptr = ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents
+        count_ptr = ctypes.cast(count, ctypes.POINTER(wintypes.DWORD)).contents
+        if buffer is None:
+            needed_ptr.value = entry_size
+            last_error.return_value = INSUFFICIENT_BUFFER
+            return False
+        if size < entry_size * len(names):
+            needed_ptr.value = entry_size * len(names)
+            last_error.return_value = INSUFFICIENT_BUFFER
+            return False
+        entries = (driver._PrinterInfo * len(names)).from_buffer(buffer)
+        for entry, printer_name in zip(entries, names, strict=True):
+            text = ctypes.create_unicode_buffer(printer_name)
+            keep_alive.append(text)
+            entry.name = ctypes.cast(text, wintypes.LPWSTR)
+        keep_alive.append(entries)
+        count_ptr.value = len(names)
+        return True
+
+    api.EnumPrintersW.side_effect = enum_printers
+    assert driver.list_printers() == ["Back Kitchen", "Zebra Receipt"]
+    assert api.EnumPrintersW.call_count == 3
+
+
+@pytest.mark.parametrize(
+    ("error", "code", "expected_calls"),
+    [
+        (RPC_UNAVAILABLE, "printer_spooler_unavailable", 2),
+        (INSUFFICIENT_BUFFER, "printer_failed", 3),
+    ],
+)
+def test_list_printers_raises_when_read_call_fails(
+    spooler: tuple[ModuleType, MagicMock, MagicMock],
+    monkeypatch: pytest.MonkeyPatch,
+    error: int,
+    code: str,
+    expected_calls: int,
+) -> None:
+    driver, api, last_error = spooler
+    monkeypatch.setattr(sys, "platform", "win32")
+    entry_size = ctypes.sizeof(driver._PrinterInfo)
+
+    def enum_printers(
+        flags: int, name: object, level: int, buffer: object, size: int, needed: object, count: object
+    ) -> bool:
+        needed_ptr = ctypes.cast(needed, ctypes.POINTER(wintypes.DWORD)).contents
+        if buffer is None:
+            needed_ptr.value = entry_size
+            last_error.return_value = INSUFFICIENT_BUFFER
+            return False
+        if error == INSUFFICIENT_BUFFER:
+            needed_ptr.value = size + entry_size
+        last_error.return_value = error
+        return False
+
+    api.EnumPrintersW.side_effect = enum_printers
+    with pytest.raises(DeviceError) as failure:
+        driver.list_printers()
+    assert failure.value.code == code
+    assert api.EnumPrintersW.call_count == expected_calls
