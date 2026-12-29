@@ -547,7 +547,8 @@ def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: 
     assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
 
     page_plan = plan_for(lambda: book.customer_page("", limit=4, offset=0))
-    assert any("SEARCH s USING COVERING INDEX sale_by_customer" in step for step in page_plan)
+    assert any("customer_recent" in step for step in page_plan)
+    assert not any("TEMP B-TREE" in step or "CORRELATED" in step for step in page_plan)
     assert not any("LEFT-JOIN" in step for step in page_plan)
 
     canonical_plan = plan_for(lambda: book.canonical_customer("Maple Hall"))
@@ -590,6 +591,100 @@ def test_invoice_customer_page_and_canonical_customer(till: Till) -> None:
     assert book.canonical_customer("CAFÉ CRÈME") == "Café Crème"
     assert book.canonical_customer("Dormant Co") is None
     assert book.canonical_customer("Unknown") is None
+
+
+def test_customer_recency_migration_backfill_and_trigger(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from napos.data.customers import CustomerStore
+
+    path = tmp_path / "upgrade_customer_recency.db"
+    key = b"k" * 32
+    prior_version = next(i for i, sql in enumerate(database.MIGRATIONS) if "customer_recent" in sql)
+
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:prior_version])
+        prior_db = database.connect(path, key)
+        try:
+            assert prior_db.execute("PRAGMA user_version").fetchone()[0] == prior_version
+            prior_db.execute("BEGIN")
+            prior_db.executemany(
+                "INSERT INTO customer (id, name, phone, email, note, active, created_at)"
+                " VALUES (?, ?, '', '', '', ?, '2026-01-01T00:00:00+00:00')",
+                [
+                    (1, "Alpha", 1),
+                    (2, "Bravo", 1),
+                    (3, "Charlie", 1),
+                    (4, "Dormant", 0),
+                    (5, "Aardvark", 1),
+                ],
+            )
+            prior_db.executemany(
+                "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+                " VALUES (?, ?, '2026-01-02T00:00:00+00:00', 'Alex', 500, 0, ?, ?)",
+                [
+                    (10, "chk-10", 1, "Alpha"),
+                    (20, "chk-20", 2, "Bravo"),
+                    (30, "chk-30", 1, "Alpha"),
+                    (40, "chk-40", 4, "Dormant"),
+                    (50, "chk-50", None, ""),
+                ],
+            )
+            prior_db.execute("COMMIT")
+        finally:
+            prior_db.close()
+
+    upgraded = database.connect(path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+        backfilled = dict(upgraded.execute("SELECT name, latest_sale FROM customer ORDER BY id").fetchall())
+        assert backfilled == {
+            "Alpha": 30,
+            "Bravo": 20,
+            "Charlie": 0,
+            "Dormant": 40,
+            "Aardvark": 0,
+        }
+
+        store = Store(upgraded)
+        book = InvoiceStore(store)
+        cstore = CustomerStore(store)
+
+        # Active customers ordered by latest_sale DESC, name COLLATE NOCASE ASC; inactive excluded.
+        assert book.customers() == ["Alpha", "Bravo", "Aardvark", "Charlie"]
+        assert book.customer_page("", limit=2, offset=0) == (["Alpha", "Bravo"], 4)
+        assert book.customer_page("", limit=2, offset=2) == (["Aardvark", "Charlie"], 4)
+        assert book.customer_page("", limit=2, offset=10) == (["Aardvark", "Charlie"], 4)
+
+        # Trigger updates latest_sale when a new sale is inserted for a customer.
+        upgraded.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (60, 'chk-60', '2026-01-03T00:00:00+00:00', 'Alex', 500, 0, 3, 'Charlie')"
+        )
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 3").fetchone() == (60,)
+        assert book.customers() == ["Charlie", "Alpha", "Bravo", "Aardvark"]
+
+        # Walk-in sales (customer_id IS NULL) do not disturb any customer's latest_sale.
+        upgraded.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
+            " VALUES (70, 'chk-70', '2026-01-03T00:05:00+00:00', 'Alex', 500, 0, NULL, '')"
+        )
+        assert dict(upgraded.execute("SELECT id, latest_sale FROM customer").fetchall()) == {
+            1: 30,
+            2: 20,
+            3: 60,
+            4: 40,
+            5: 0,
+        }
+
+        # Updating name and toggling active preserves latest_sale and updates index visibility.
+        cstore.update(2, name="Bravo Renamed")
+        cstore.update(1, active=False)
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 2").fetchone() == (20,)
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 1").fetchone() == (30,)
+        assert book.customers() == ["Charlie", "Bravo Renamed", "Aardvark"]
+        cstore.update(4, active=True)
+        assert book.customers() == ["Charlie", "Dormant", "Bravo Renamed", "Aardvark"]
+    finally:
+        upgraded.close()
 
 
 def test_invoice_desk_view_runs_counts_only_once(till: Till) -> None:
