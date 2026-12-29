@@ -9,14 +9,16 @@ Item {
     property var lines: v.adminHome || ({})
     readonly property var sections: [
         { to: "admin", name: "Products" },
-        { to: "stocktake", name: "Stocktake" },
         { to: "refund", name: "Sales & refunds" },
         { to: "invoices", name: "Invoices" },
         { to: "payouts", name: "Payouts" },
         { to: "reports", name: "Reports & close day" },
         { to: "settings", name: "Settings" },
         { to: "customers", name: "Customers" }
-    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [], [{ to: "gift_cards", name: "Gift cards" }])
+    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [], [
+        { to: "gift_cards", name: "Gift cards" },
+        { to: "stocktake", name: "Stocktake" }
+    ])
 
     readonly property string backTarget: topBar.backText
     Header {

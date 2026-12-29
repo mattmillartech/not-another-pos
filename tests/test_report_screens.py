@@ -170,7 +170,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
         sell(controller, "jam", vouchers=1)
     controller.go("reports")
     enter(controller)
-    tap(384, 92)  # Voucher claim
+    tap(257, 92)  # Voucher claim
     tap(300, 728)
     r = reports(controller)
     assert (r["title"], len(r["rows"]), r["pages"]) == ("Voucher claim sheet", 9, 2)
@@ -178,7 +178,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(96, 28)  # Back to the report setup
-    tap(511, 92)  # Payouts
+    tap(426, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []

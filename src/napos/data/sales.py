@@ -1047,6 +1047,7 @@ class SaleStore:
         # about. With everything back, what is left of the money taken goes back.
         if (
             not to_store_credit
+            and (cash_now > 0 or context.cash_before > 0)
             and self._all_returned(context, quantities)
             and any(one.way == CASH_KEY for one in context.past.invoice_parts)
         ):
