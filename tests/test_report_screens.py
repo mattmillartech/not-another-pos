@@ -27,10 +27,10 @@ def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = ""
         controller.acceptEntry()
     controller.go("pay")
     if vouchers:
-        controller.payOther("")
+        controller.paying.payOther("")
         for _ in range(vouchers - 1):
-            controller.voucherStep(1)
-        controller.acceptOther()
+            controller.paying.voucherStep(1)
+        controller.paying.acceptOther()
         controller.payMode("cash")
     if controller.view["screen"] == "pay":
         controller.quickCash(0)
@@ -230,8 +230,9 @@ def test_reports_need_the_passcode_and_lock_again(screen) -> None:
     controller.reportShow()
     controller.idle()
     controller.reportExport()
-    assert controller.view["lock"] and reports(controller)["mode"] == "table"
+    assert controller.view["lock"] and controller.view["reports"] == {}
     enter(controller)
+    assert reports(controller)["mode"] == "table"
     controller.reportExport()
     assert reports(controller)["mode"] == "files"
 

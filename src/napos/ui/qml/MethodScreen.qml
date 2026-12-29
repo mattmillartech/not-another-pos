@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The ways of paying the owner sets up beside cash, cards and invoices, and the rules of each.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var m: v.methods
@@ -24,11 +25,13 @@ Item {
         Repeater {
             model: screen.m.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
                 width: 500; height: 62
                 selected: !!modelData.on
                 onTapped: screen.app.methodPick(modelData.key)
-                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: modelData.name }
-                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
+                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: delegateItem.modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.detail }
             }
         }
     }
@@ -73,8 +76,8 @@ Item {
         Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
         Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.v.entry || "0") }
         Keypad { app: screen.app; y: 100; keyHeight: 64 }
-        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: screen.app.methodSaveFace() }
-        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methodPick(screen.v.methods.key) }
+        Btn { x: 0; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methodPick(screen.v.methods.key) }
+        Btn { x: 136; y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.v.entry !== ""; onTapped: screen.app.methodSaveFace() }
     }
     Item {
         x: 532; y: 72; width: 480; height: 688
@@ -96,6 +99,7 @@ Item {
             Repeater {
                 model: screen.m.markCategories || []
                 Btn {
+                    required property var modelData
                     width: 236; height: 48; size: 16
                     selected: !!modelData.all
                     text: modelData.name + " (" + modelData.marked + "/" + modelData.total + ")"
@@ -109,6 +113,7 @@ Item {
             Repeater {
                 model: screen.m.markProducts || []
                 Btn {
+                    required property var modelData
                     width: 480; height: 48; size: 16
                     selected: !!modelData.on
                     text: modelData.name + (modelData.on ? "  \u2014  Yes" : "  \u2014  No")

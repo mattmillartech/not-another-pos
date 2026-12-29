@@ -623,11 +623,6 @@ class Till:
     def cash_step(self) -> int:
         return self.shop_profile.cash_step
 
-    def set_cash_step(self, step: int) -> None:
-        with writing():
-            self.store.put_cash_step(step)
-        self.shop_profile = replace(self.shop_profile, cash_step=step)
-
     @property
     def invoice_default_terms(self) -> str:
         return self.store.invoice_default_terms()
@@ -665,10 +660,6 @@ class Till:
     def has_drawer(self) -> bool:
         """Whether the till has a drawer to open, unplugged or not. One that fails to open says so itself."""
         return self._drawer is not None
-
-    @property
-    def opens_drawer(self) -> bool:
-        return self._drawer is not None and self._drawer.connected
 
     @contextmanager
     def defer_drawer(self, schedule: Callable[[Callable[[], str]], None]) -> Iterator[None]:
@@ -987,6 +978,9 @@ class Till:
 
     def sale_refund_ids(self, number: int) -> tuple[int, ...]:
         return self.store.sale_refund_ids(number)
+
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        return self.store.sale_refund_summaries(number)
 
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         return self.store.refund_receipt(refund_id)

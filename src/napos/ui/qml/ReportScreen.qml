@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     Component { id: reportSetupComponent; ReportSetup { app: screen.app } }
     Component { id: reportTableComponent; ReportTable { app: screen.app } }
     Component { id: reportClosesComponent; ReportCloses { app: screen.app } }
@@ -32,6 +33,7 @@ Item {
         Repeater {
             model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["closes", "Day closes"], ["close", "Close day"]]
             Btn {
+                required property var modelData
                 width: 195
                 selected: screen.r.report === modelData[0]
                 text: modelData[1]

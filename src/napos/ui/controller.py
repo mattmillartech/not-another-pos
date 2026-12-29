@@ -11,11 +11,13 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from uuid import uuid4
 
 from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..agent.exchange import ExchangeBusy
@@ -28,7 +30,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.catalog_csv import MAX_COUNT, ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -119,7 +121,7 @@ from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
-CUSTOMER_ROWS = 7  # the newest lines; 7 rows of 52 px end above the weighing box at y 536
+CUSTOMER_ROWS = 5  # the newest lines; 5 two-line 68 px rows end above the weighing card at y 506
 SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
@@ -282,8 +284,8 @@ PASSCODE_WORKERS = 2
 BG_CLOSE_WAIT = 2.0
 
 
-class _PayingBridge:
-    """Explicit adapter exposing Controller's checkout session to PayingController."""
+class _ShellBridge:
+    """Single ShellHost adapter exposing shared shell capabilities from Controller."""
 
     def __init__(self, controller: Controller) -> None:
         self._controller = controller
@@ -292,12 +294,78 @@ class _PayingBridge:
     def till(self) -> Till:
         return self._controller.till
 
+    def now(self) -> float:
+        return self._controller.now()
+
+    def screen(self) -> str:
+        return self._controller._screen
+
+    def elevated(self) -> bool:
+        return self._controller._elevated
+
+    def clerk(self) -> str:
+        return self._controller._clerk
+
+    def emit(self, message: str = "") -> None:
+        self._controller._emit(message)
+
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None:
+        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+
+    def ask_admin(
+        self,
+        then: str,
+        message: str = "",
+        act: Callable[[str], None] | None = None,
+        record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
+    ) -> None:
+        self._controller._ask_admin(then, message, act=act, record=record)
+
+    def run_action(
+        self,
+        screen: str,
+        act: Callable[[], str | None],
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Callable[[], None] | None = None,
+        after: Callable[[], None] | None = None,
+    ) -> None:
+        self._controller._run_action(screen, act, allow=allow, save_prefix=save_prefix, before=before, after=after)
+
+    def run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+        *,
+        executor: DaemonPool | None = None,
+        cancel: threading.Event | None = None,
+    ) -> threading.Event | None:
+        kwargs: dict[str, Any] = {}
+        if executor is not None:
+            kwargs["executor"] = executor
+        if cancel is not None:
+            kwargs["cancel"] = cancel
+        return self._controller._run_off_thread(work, on_done, **kwargs)
+
+
+class _PayingBridge:
+    """Narrow checkout-only adapter exposing Controller's checkout session to PayingController."""
+
+    def __init__(self, controller: Controller) -> None:
+        self._controller = controller
+
     @property
     def sale(self) -> Sale:
         return self._controller.sale
-
-    def now(self) -> float:
-        return self._controller.now()
 
     @property
     def pay_mode(self) -> str:
@@ -338,23 +406,6 @@ class _PayingBridge:
     def note_drawer_activity(self) -> None:
         self._controller._drawer_activity += 1
 
-    def emit(self, message: str = "") -> None:
-        self._controller._emit(message)
-
-    def open_naming(
-        self,
-        purpose: str,
-        text: str = "",
-        *,
-        title: str = "",
-        hint: str = "",
-        done: Callable[[str], str] | None = None,
-    ) -> None:
-        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
-
-    def ask_admin(self, then: str, message: str = "", act: Callable[[str], None] | None = None) -> None:
-        self._controller._ask_admin(then, message, act=act)
-
     def split_amount(self) -> int:
         return self._controller._split()
 
@@ -371,6 +422,12 @@ class _PayingBridge:
         self._controller._finish_or_stay(change)
 
 
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class Controller(
     GiftCards,
     PayingOut,
@@ -500,7 +557,8 @@ class Controller(
         self._voided: set[int] = set()  # card payments the clerk says were voided on the terminal
         self._reversal = ""  # one id per reversal, so a retry cannot record it twice
         self._reversal_page = 0
-        self._paying_ctrl = PayingController(_PayingBridge(self), parent=self)
+        self._shell = _ShellBridge(self)
+        self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
         self._init_gift_cards()
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
@@ -642,17 +700,36 @@ class Controller(
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
 
-    @Property(QObject, constant=True)
-    def backups(self) -> BackupController:
-        return self._backups
+    if TYPE_CHECKING:
 
-    @Property(QObject, constant=True)
-    def staff(self) -> StaffController:
-        return self._staff_ctrl
+        @property
+        def backups(self) -> BackupController: ...
 
-    @Property(QObject, constant=True)
-    def paying(self) -> PayingController:
-        return self._paying_ctrl
+        @property
+        def staff(self) -> StaffController: ...
+
+        @property
+        def paying(self) -> PayingController: ...
+    else:
+
+        @Property(BackupController, constant=True)
+        def backups(self) -> BackupController:
+            return self._backups
+
+        @Property(StaffController, constant=True)
+        def staff(self) -> StaffController:
+            return self._staff_ctrl
+
+        @Property(PayingController, constant=True)
+        def paying(self) -> PayingController:
+            return self._paying_ctrl
+
+    @Property(int, constant=True)
+    def doubleClickInterval(self) -> int:
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            return app.styleHints().mouseDoubleClickInterval()
+        return 400
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -667,118 +744,6 @@ class Controller(
     def _set_naming(self, naming: Naming) -> None:
         self._naming = naming
         self._emit()
-
-    # ----- backward-compatible Python delegates for extracted sub-controllers -----
-
-    @property
-    def backup_running(self) -> bool:
-        return self._backups.running
-
-    @property
-    def _backup_timer(self) -> QTimer:
-        return self._backups._backup_timer
-
-    def tickBackups(self) -> None:
-        self._backups.tick()
-
-    def backupChoose(self) -> None:
-        self._backups.choose()
-
-    def backupRefreshChooser(self) -> None:
-        self._backups.refreshChooser()
-
-    def backupBrowse(self, folder: str) -> None:
-        self._backups.browse(folder)
-
-    def backupUp(self) -> None:
-        self._backups.up()
-
-    def backupFolderTurn(self, by: int) -> None:
-        self._backups.folderTurn(by)
-
-    def backupCancelChoose(self) -> None:
-        self._backups.cancelChoose()
-
-    def backupUseHere(self) -> None:
-        self._backups.useHere()
-
-    def backupNow(self) -> None:
-        self._backups.backupNow()
-
-    def staffTurn(self, by: int) -> None:
-        self._staff_ctrl.turn(by)
-
-    def staffPick(self, name: str) -> None:
-        self._staff_ctrl.pick(name)
-
-    def staffAdd(self) -> None:
-        self._staff_ctrl.add()
-
-    def staffRename(self) -> None:
-        self._staff_ctrl.rename()
-
-    def staffToggleActive(self) -> None:
-        self._staff_ctrl.toggleActive()
-
-    def stageCard(self, method: str) -> None:
-        self._paying_ctrl.stageCard(method)
-
-    def cancelCard(self) -> None:
-        self._paying_ctrl.cancelCard()
-
-    def startCard(self) -> None:
-        self._paying_ctrl.startCard()
-
-    def takeException(self) -> None:
-        self._paying_ctrl.takeException()
-
-    def payOther(self, key: str) -> None:
-        self._paying_ctrl.payOther(key)
-
-    def voucherStep(self, by: int) -> None:
-        self._paying_ctrl.voucherStep(by)
-
-    def acceptOther(self) -> None:
-        self._paying_ctrl.acceptOther()
-
-    def payGiftCard(self) -> None:
-        self._paying_ctrl.payGiftCard()
-
-    def giftCardPayEnterCode(self) -> None:
-        self._paying_ctrl.giftCardPayEnterCode()
-
-    def giftCardPayLookup(self, code: str) -> None:
-        self._paying_ctrl.giftCardPayLookup(code)
-
-    def redeemGiftCard(self) -> None:
-        self._paying_ctrl.redeemGiftCard()
-
-    def payInvoice(self) -> None:
-        self._paying_ctrl.payInvoice()
-
-    def invoiceTerm(self, term: str) -> None:
-        self._paying_ctrl.invoiceTerm(term)
-
-    def invoiceCustomer(self, name: str) -> None:
-        self._paying_ctrl.invoiceCustomer(name)
-
-    def invoiceCustomersTurn(self, by: int) -> None:
-        self._paying_ctrl.invoiceCustomersTurn(by)
-
-    def invoiceFilterCustomers(self) -> None:
-        self._paying_ctrl.invoiceFilterCustomers()
-
-    def invoiceClearFilter(self) -> None:
-        self._paying_ctrl.invoiceClearFilter()
-
-    def invoiceTypeCustomer(self) -> None:
-        self._paying_ctrl.invoiceTypeCustomer()
-
-    def invoiceTypeNote(self) -> None:
-        self._paying_ctrl.invoiceTypeNote()
-
-    def acceptInvoice(self) -> None:
-        self._paying_ctrl.acceptInvoice()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -1307,7 +1272,9 @@ class Controller(
         if lock.instead:
             lock.instead()
             return
-        if self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts:
+        if self._screen == "locked" or (
+            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts
+        ):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
@@ -1596,6 +1563,7 @@ class Controller(
             return
         self._elevated = False
         self._admin_actor = ""
+        self._clear_receipt_preview()
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
@@ -1607,7 +1575,9 @@ class Controller(
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action, self._marking, self._choosing = None, False, None
+        self._confirming_close = False
         self._lock = Lock("admin", then=self._screen)
+        self._screen = "locked"
         self._emit()
 
     @Slot(str)
@@ -1637,7 +1607,7 @@ class Controller(
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
         if self._save(lambda: self.till.keep([cleared])):
             self._locked_monotonic.pop(name, None)
-            self._emit()
+            self._emit(Good(f"{name}'s passcode removed."))
 
     # ----- what the screens read -----
 
@@ -1957,23 +1927,43 @@ class Controller(
         if self._screen == "saved" and self._saved:
             return view | {
                 "mode": "done",
-                "total": self._saved["total"],
+                "total": self._saved["roundedTotal"] if self._saved["cashRounded"] else self._saved["total"],
+                "cashRounded": self._saved["cashRounded"],
+                "roundedNote": self._saved["roundedNote"],
                 "change": self._saved["change"],
                 "hasChange": self._saved["hasChange"],
             }
         if not sale.lines:
             return view
-        rows = [self._row(i) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))]
+        rows = [
+            self._row(i, for_customer=True) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))
+        ]
+        cash_rounded = self._screen == "pay" and self._pay == "cash" and sale.cash_due != sale.due
         return view | {
             "mode": "sale",
-            "lines": [{"name": r["name"], "quantity": r["quantity"], "total": r["total"]} for r in rows],
+            "lines": [
+                {
+                    "name": r["name"],
+                    "quantity": r["quantity"],
+                    "total": r["total"],
+                    "detail": r["detail"],
+                    "weights": r["weights"],
+                }
+                for r in rows
+            ],
             "earlier": len(sale.lines) - len(rows),
             "subtotal": money(self._shown_subtotal()),
             "discount": self._discount_text(),
             "tax": self._tax_text(),
             "total": money(sale.total),
             "paid": money(sale.paid) if sale.paid else "",
-            "due": money(sale.due) if sale.paid else "",
+            "due": money(sale.cash_due if cash_rounded else sale.due) if sale.paid else "",
+            "cashDue": money(sale.cash_due),
+            "cashRounded": cash_rounded,
+            "roundedNote": f"{money(sale.due)} before rounding" if cash_rounded else "",
+            "hasPending": sale.pending is not None,
+            "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
+            "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
     @Property(dict, notify=weighingChanged)
@@ -2073,6 +2063,19 @@ class Controller(
             if batch_id == self._picture_batch_id and 0 <= index < len(self._picture_choices):
                 return self._picture_choices[index][1]
         return b""
+
+    def can_apply_web_changes(self) -> bool:
+        """Commit administrative batches only between clerk sessions."""
+        return (
+            self._screen == "start"
+            and self._lock is None
+            and self._drawer_action is None
+            and self._naming is None
+            and not self._elevated
+            and not self._clerk
+            and not self.till.pending
+            and not self.sale.lines
+        )
 
     def _navigation_view(self) -> dict[str, Any]:
         return {
@@ -2178,7 +2181,7 @@ class Controller(
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
-        return self._admin_view() if self._screen == "admin" else {}
+        return self._admin_view() if self._screen == "admin" and self._elevated else {}
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
@@ -2206,7 +2209,7 @@ class Controller(
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" else {},
+            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
             "editingPayoutLimit": self._editing_payout_limit,
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
@@ -2228,23 +2231,25 @@ class Controller(
             "newCode": self._new_code_view(),
             "pay": self._pay_view(),
             "saved": self._saved,
-            "admin": self._admin_view() if self._screen == "admin" else {},
+            "admin": self._admin_view() if self._screen == "admin" and self._elevated else {},
             "adminHome": self._admin_home_view() if self._screen == "admin_home" and self._elevated else {},
             "hasAgent": self._agent is not None,
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
-            "importing": self._importer.view() if self._screen == "import" else {},
-            "refund": self._refund_view() if self._screen == "refund" else {},
+            "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
+            "refund": self._refund_view() if self._screen == "refund" and self._elevated else {},
             "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
-            "close": self._close_view() if self._screen == "close" else {},
-            "closeDone": self._close_done_view() if self._screen == "close_done" else {},
-            "payouts": self._payouts_view() if self._screen == "payouts" else {},
-            "reports": self._reports_view() if self._screen == "reports" else {},
-            "invoices": self._invoices_view() if self._screen == "invoices" else {},
+            "close": self._close_view() if self._screen == "close" and self._elevated else {},
+            "closeDone": self._close_done_view() if self._screen == "close_done" and self._elevated else {},
+            "payouts": (
+                self._payouts_view() if self._screen == "payouts" and (self._elevated or self._clerk_payouts) else {}
+            ),
+            "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
+            "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" else {},
-            "staff": self._staff_ctrl.view() if self._screen == "staff" else {},
-            "shopSettings": self._shop_view() if self._screen == "shop" else {},
+            "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "staff": self._staff_ctrl.view() if self._screen == "staff" and self._elevated else {},
+            "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
             "devices": (
                 devices_view(
@@ -2254,7 +2259,7 @@ class Controller(
                     scanning=self._device_scan is not None and self._screen == "devices",
                     scanned=self._devices_scanned,
                 )
-                if self._screen == "devices"
+                if self._screen == "devices" and self._elevated
                 else {}
             ),
         }
@@ -2504,7 +2509,7 @@ class Controller(
             "action": "Sell anyway" if self._short else "Carry on",
         }
 
-    def _row(self, index: int) -> dict[str, Any]:
+    def _row(self, index: int, *, for_customer: bool = False) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         parts = self._price_parts(line)
@@ -2519,17 +2524,23 @@ class Controller(
         if line.custom:
             parts.append("Custom")
         if line.is_gift_card:
-            parts.append(f"Card {line.gift_card_code}")
+            if not for_customer:
+                parts.append(f"Card {line.gift_card_code}")
             parts.append("No tax")
         line_off = self._line_discount_text(line)
         if line_off:
             parts.append(line_off)
         if line.tax_exempt and not self.sale.tax_exempt:
-            parts.append(f"Tax exempt ({line.tax_exempt_reason})" if line.tax_exempt_reason else "Tax exempt")
-        if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
-            parts.append("Removed from catalogue")
-        if line.note:
-            parts.append(f"Note: {line.note}")
+            parts.append(
+                f"Tax exempt ({line.tax_exempt_reason})"
+                if line.tax_exempt_reason and not for_customer
+                else "Tax exempt"
+            )
+        if not for_customer:
+            if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
+                parts.append("Removed from catalogue")
+            if line.note:
+                parts.append(f"Note: {line.note}")
         shown_total = self._line_shown_subtotal(line)
         return {
             "index": index,
@@ -3399,7 +3410,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock is not None:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -3408,6 +3419,8 @@ class Controller(
         if pending and clerk != pending.clerk:
             self._emit("Settle the unfinished checkout first.")
             return
+        self._elevated = False
+        self._admin_actor = ""
         if person.passcode:
             self._lock = Lock("clerk", clerk, then="sell", act=self._restore_checkout if pending else self._sign_in)
         elif pending:
@@ -3422,6 +3435,8 @@ class Controller(
         What an admin allowed on another clerk's basket is allowed again first, as when that
         clerk's held basket is resumed. Without the admin the basket is held for its own clerk.
         """
+        self._elevated = False
+        self._admin_actor = ""
         owner = self._owner
         if clerk != owner:
             self._undo = None  # what it would bring back was the other clerk's
@@ -4191,6 +4206,10 @@ class Controller(
 
     @Slot(str)
     def key(self, pressed: str) -> None:
+        if pressed == ":" and not (
+            self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time
+        ):
+            return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
@@ -4203,7 +4222,8 @@ class Controller(
             if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
                 try:
                     clock_minutes(candidate)
-                except ValueError:
+                except ValueError as error:
+                    self._emit(str(error))
                     return
                 self._entry = candidate
                 self._emit()
@@ -4842,7 +4862,7 @@ class Controller(
         if mode == "card":
             if self._pay != "others":
                 self._entry = ""
-            self.startCard()
+            self._paying_ctrl.startCard()
             return
         if mode not in ("cash", "others"):
             return
@@ -5427,7 +5447,7 @@ class Controller(
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
-            self.giftCardPayLookup(code)
+            self._paying_ctrl.giftCardPayLookup(code)
             return
         if self._screen == "sell" and self._gc_sell_open and not self._lock and not self._naming:
             try:
@@ -5499,10 +5519,6 @@ class Controller(
             )
             for line in self.sale.priced()
         ]
-
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return format_receipt_lines(self._sale_receipt_lines())
 
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
@@ -5721,7 +5737,7 @@ class Controller(
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
-        if not self._receipt_preview:
+        if not self._elevated or not self._receipt_preview:
             return {"open": False}
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
@@ -5889,6 +5905,9 @@ class Controller(
             "receipt": receipt_no,
             "customer": self.sale.customer_name,
             "total": money(self.sale.total),
+            "roundedTotal": money(self.sale.total + self.sale.rounding),
+            "cashRounded": self.sale.rounding != 0,
+            "roundedNote": f"{money(self.sale.total)} before rounding" if self.sale.rounding else "",
             "change": money(change),
             "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
@@ -6064,6 +6083,8 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._editing_selling = False
@@ -6075,6 +6096,8 @@ class Controller(
 
     @Slot(int)
     def turnAdmin(self, by: int) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         last = self._admin_pages(len(self._admin_products())) - 1
         self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
         self._emit()
@@ -6106,6 +6129,8 @@ class Controller(
 
     @Slot()
     def editPrice(self) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting, self._entry = (
             True,
             False,
@@ -6962,7 +6987,7 @@ class Controller(
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
-        self._emit()
+        self._emit(Good(f"{name} now uses everyone's payout limits."))
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""
@@ -7410,7 +7435,7 @@ class Controller(
 
     @Slot()
     def refundStoreCreditEnterCode(self) -> None:
-        if self._screen != "refund":
+        if not self._elevated or self._screen != "refund":
             return
 
         def take(text: str) -> str:
@@ -7981,7 +8006,12 @@ class Controller(
     @Slot()
     def printZReport(self) -> None:
         """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
-        if self._screen != "close_done" or self.printer is None or self._close_done.get("printing"):
+        if (
+            not self._elevated
+            or self._screen != "close_done"
+            or self.printer is None
+            or self._close_done.get("printing")
+        ):
             return
         printer = self.printer
         lines = self._last_z_report
@@ -8024,7 +8054,7 @@ class Controller(
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
-        if self._screen != "close_done" or not self._close_done:
+        if not self._elevated or self._screen != "close_done" or not self._close_done:
             return
         count = len(self._close_done.get("byMethod", []))
         pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
@@ -8034,7 +8064,7 @@ class Controller(
     @Slot()
     def closeDone(self) -> None:
         """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
-        if self._screen != "close_done":
+        if not self._elevated or self._screen != "close_done":
             return
         if self._close_done_from_history:
             self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
@@ -8098,94 +8128,57 @@ class Controller(
         picker = self._admin_export_picker
         if not self._elevated or self._screen != "admin" or picker is None or picker.busy:
             return
-        kind = self._admin_export_kind
-        folder = picker.folder
-        if kind == "template":
-            picker.busy, picker.busy_text, picker.error = True, "Exporting template...", ""
-            err_prefix = "Could not export template"
-
-            def work() -> Path:
-                return write_template_file(folder)
-
-        else:
-            snapshot, methods = list(self.products.values()), self.till.for_marked
-            picker.busy, picker.busy_text, picker.error = True, "Exporting catalogue...", ""
-            err_prefix = "Could not export catalogue"
-
-            def work() -> Path:
-                return write_catalog_file(folder, snapshot, methods)
-
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            picker.busy = False
-            if error is not None:
-                picker.error = f"{err_prefix}: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._admin_export_picker = None
-            self._admin_export_kind = ""
-            self._importer.browse(folder)
-            self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-            self._emit()
-
-        self._run_off_thread(work, done)
+        self._export_products(self._admin_export_kind, picker)
 
     @Slot()
     def exportTemplate(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
-            return
-        if self._screen == "admin":
-            self._open_admin_export_picker("template")
-            return
-        if self._importer.busy:
-            return
-        folder = self._importer.folder
-        self._importer.busy, self._importer.busy_text = True, "Exporting template..."
-        self._importer.error, self._importer.notice = "", ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not export template: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Saved template: {dest.name}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_template_file(folder), done)
+        self._export_products("template")
 
     @Slot()
     def exportCatalog(self) -> None:
-        if not self._elevated or self._screen not in ("admin", "import"):
+        self._export_products("catalogue")
+
+    def _export_products(self, kind: str, picker: FolderPicker | None = None) -> None:
+        if not self._elevated or self._screen not in ("admin", "import") or kind not in ("template", "catalogue"):
             return
-        if self._screen == "admin":
-            self._open_admin_export_picker("catalogue")
+        if picker is None and self._screen == "admin":
+            self._open_admin_export_picker(kind)
             return
-        if self._importer.busy:
+        target = picker if picker is not None else self._importer
+        if target.busy:
             return
-        folder = self._importer.folder
-        snapshot, methods = list(self.products.values()), self.till.for_marked
-        self._importer.busy, self._importer.busy_text = True, "Exporting catalogue..."
-        self._importer.error, self._importer.notice = "", ""
+        folder = target.folder
+        snapshot = list(self.products.values()) if kind == "catalogue" else []
+        methods = self.till.for_marked
+        target.busy, target.busy_text, target.error = True, f"Exporting {kind}...", ""
+        if picker is None:
+            self._importer.notice = ""
         self._emit()
 
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
+        def work() -> Path:
+            if kind == "template":
+                return write_template_file(folder)
+            return write_catalog_file(folder, snapshot, methods)
+
+        def done(dest: Any, error: Exception | None) -> None:
+            target.busy = False
             if error is not None:
-                self._importer.error = f"Could not export catalogue: {error}"
-                self._emit()
-                return
-            dest: Path = result
-            self._importer.refresh_entries()
-            self._importer.notice = f"Exported {len(snapshot)} products to {dest.name}"
+                target.error = f"Could not export {kind}: {error}"
+            elif picker is not None:
+                self._admin_export_picker = None
+                self._admin_export_kind = ""
+                self._importer.browse(folder)
+                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
+            else:
+                self._importer.refresh_entries()
+                self._importer.notice = (
+                    f"Saved template: {dest.name}"
+                    if kind == "template"
+                    else f"Exported {len(snapshot)} products to {dest.name}"
+                )
             self._emit()
 
-        self._run_off_thread(lambda: write_catalog_file(folder, snapshot, methods), done)
+        self._run_off_thread(work, done)
 
     @Slot(str)
     def importBrowse(self, folder_path: str) -> None:
@@ -8199,12 +8192,36 @@ class Controller(
             self._importer.go_up()
             self._emit()
 
+    @Slot()
+    def importRefresh(self) -> None:
+        if self._elevated and self._screen == "import" and not self._importer.busy:
+            self._importer.error = ""
+            self._importer.notice = ""
+            if not self._importer.folder.is_dir() and self._importer.default_folder.is_dir():
+                self._importer.folder = self._importer.default_folder.resolve()
+                self._importer.file_page = 0
+            self._importer.refresh_entries()
+            self._emit()
+
+    @staticmethod
+    def _friendly_import_file_error(path: Path, error: OSError) -> str:
+        if isinstance(error, FileNotFoundError):
+            return f"Could not find {path.name}. Check that the file or USB drive is still connected, then tap Refresh."
+        if isinstance(error, PermissionError):
+            return (
+                f"Could not open {path.name} because permission was denied. Check the file permissions and try again."
+            )
+        if isinstance(error, IsADirectoryError):
+            return f"{path.name} is a folder, not a CSV file."
+        return f"Could not read {path.name}. Check that the file or USB drive is still connected and try again."
+
     @Slot(str)
     def importSelectFile(self, file_path: str) -> None:
         if not self._elevated or self._screen != "import" or self._importer.busy:
             return
         path = Path(file_path)
-        if path.is_dir():
+        was_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self._importer._entries_cache)
+        if path.is_dir() or was_dir:
             self._importer.browse(path)
             self._emit()
             return
@@ -8215,12 +8232,17 @@ class Controller(
         self._emit()
 
         def work() -> Any:
-            return parse_csv_bytes(path.read_bytes())
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
 
         def done(result: Any, error: Exception | None) -> None:
             self._importer.busy = False
             if error is not None:
-                self._importer.error = str(error)
+                if isinstance(error, OSError):
+                    self._importer.refresh_entries()
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
             else:
                 self._importer.set_parsed(path, result)
             self._emit()
@@ -8264,11 +8286,10 @@ class Controller(
             self._importer.cycle_column(field_name, -1)
             self._emit()
 
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
-            return
+    def _start_import_preview(self) -> None:
         parsed = self._importer.parsed
+        if parsed is None:
+            return
         path = self._importer.file_path
         mapping = dict(self._importer.mapping)
         existing = dict(self.products)
@@ -8325,6 +8346,59 @@ class Controller(
 
         self._run_off_thread(work, done)
 
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
+            return
+        missing = self._importer.missing_required_fields()
+        if missing:
+            self._importer.error = f"Map required fields before previewing: {', '.join(missing)}."
+            self._emit()
+            return
+        self._start_import_preview()
+
+    @Slot()
+    def importReloadFile(self) -> None:
+        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.file_path is None:
+            return
+        path = self._importer.file_path
+        self._importer.dry_run = None
+        self._importer.parsed = None
+        self._importer.busy = True
+        self._importer.busy_text = f"Reloading {path.name}..."
+        self._importer.error = ""
+        self._importer.notice = ""
+        self._emit()
+
+        def work() -> Any:
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                self._importer.busy = False
+                if isinstance(error, OSError):
+                    self._importer.error = self._friendly_import_file_error(path, error)
+                else:
+                    self._importer.error = str(error)
+                self._emit()
+                return
+            prior = self._importer.mapping.copy()
+            old_headers = self._importer.headers
+            self._importer.set_parsed(path, result, preserve_mapping=True)
+            if prior != self._importer.mapping or old_headers != self._importer.headers:
+                self._importer.busy = False
+                self._importer.notice = "Columns changed. Check the mapping before previewing."
+                self._emit()
+                return
+            if self._importer.missing_required_fields():
+                self._importer.busy = False
+                self._emit()
+                return
+            self._start_import_preview()
+
+        self._run_off_thread(work, done)
+
     @Slot(str)
     def importSetFilter(self, mode: str) -> None:
         if self._elevated and self._screen == "import" and not self._importer.busy:
@@ -8339,6 +8413,7 @@ class Controller(
         if dry is None or not dry.errors:
             return
         folder = self._importer.folder
+        folder_label = self._importer._folder_label()
         self._importer.busy = True
         self._importer.busy_text = "Saving error report..."
         self._importer.error = ""
@@ -8350,7 +8425,7 @@ class Controller(
                 self._importer.error = f"Could not save error report: {error}"
             else:
                 dest: Path = result
-                self._importer.notice = f"Saved error report: {dest.name}"
+                self._importer.notice = f"Saved error report: {dest.name} in {folder_label}"
             self._emit()
 
         self._run_off_thread(lambda: write_errors_file(folder, dry), done)

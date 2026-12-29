@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from ..domain.customers import (
     Customer,
     CustomerPurchase,
@@ -13,7 +15,9 @@ from ..domain.customers import (
 )
 from .database import transaction
 from .invoices import OWED, _returned, _settled
-from .store import Store
+
+if TYPE_CHECKING:
+    from .store import Store
 
 _UNSET = object()
 
@@ -130,7 +134,13 @@ class CustomerStore:
 
     def ensure(self, name: str) -> Customer:
         """Return an existing customer matching `name` (case-insensitively), or create an active one."""
-        clean_name = tidy_customer_name(name)
+        return self.ensure_invoice_customer(tidy_customer_name(name))
+
+    def ensure_invoice_customer(self, name: str) -> Customer:
+        """Keep older pending invoices valid even when their stored name exceeds the editor limit."""
+        clean_name = " ".join(name.split())
+        if not clean_name:
+            raise ValueError("A customer name is required.")
         with transaction(self.db):
             existing = self.find_by_name(clean_name)
             if existing is not None:

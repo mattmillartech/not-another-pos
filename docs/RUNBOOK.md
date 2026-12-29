@@ -74,7 +74,7 @@ If `till.key` is missing beside `till.db`, startup stops with `FileNotFoundError
 - Packaged Arch Linux and Fedora:
 
   ```
-  PYTHONPATH=/usr/lib/napos-runtime /usr/bin/python3 -P -c "import pathlib, sys; from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
+  /usr/bin/python3 -I -c "import pathlib, sys; sys.path.insert(0, '/usr/lib/napos-runtime'); from napos.data.keys import restore_key; restore_key(pathlib.Path(sys.argv[1]) / 'till.key', input('Recovery key: '))" DIR
   ```
 
 - Packaged Windows 10 and Windows 11 (Command Prompt):
@@ -223,7 +223,7 @@ Each gate requires passing CI, hands-on checks of its screens at 1024×768 and u
    - Packaged Arch Linux and Fedora:
 
      ```
-     PYTHONPATH=/usr/lib/napos-runtime /usr/bin/python3 -P -c "import pathlib, sys; from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
+     /usr/bin/python3 -I -c "import pathlib, sys; sys.path.insert(0, '/usr/lib/napos-runtime'); from napos.data.database import backup; from napos.data.keys import read_key; d = pathlib.Path(sys.argv[1]); backup(d / 'till.db', pathlib.Path(sys.argv[2]), read_key(d / 'till.key'))" DIR BACKUP.db
      ```
 
    - Packaged Windows 10 and Windows 11 (Command Prompt):
@@ -235,3 +235,27 @@ Each gate requires passing CI, hands-on checks of its screens at 1024×768 and u
    Never copy `till.key` into database backups. At close reconcile cash, terminal totals, vouchers, invoices and payouts.
 4. Never copy only the live database because [committed changes can remain in WAL](https://www.sqlite.org/wal.html#the_wal_file). A consistent [SQLCipher export](https://www.zetetic.net/sqlcipher/sqlcipher-api/#sqlcipher_export) to a fresh keyed destination, as the till's backups are, needs no pause in selling. It copies `user_version`, and is reopened and checked (pages, integrity, foreign keys, schema version, no sales missing) before it takes its name and before any older copy is removed. For routine local checks of a backup file and written recovery key on the same machine, run `--verify-backup` ([Verifying a backup](#verifying-a-backup)). Before every release, and before switching from the incumbent, prove a full restore on an isolated second machine with `--restore` and the written recovery key (the command for each install is under [Putting a backup back](#putting-a-backup-back)), compare the printed count and totals with the till's own report, start it and test a simulated sale (resealing for replacement hardware is planned future behavior once TPM 2.0 sealing is built). Keep the shop's backup sticks out of that machine: the restored till still has the same folder setting, and would write its copies there and rotate the till's own.
 5. Update outside trading. Resolve pending tenders, block new sales, retain the old package and verify a pre-update snapshot. Install, migrate, reopen and compare schema and totals before unlocking. On failure keep the failed state separately, reinstall the old package and restore the matched snapshot into a clean directory, then verify again. A package from before `--restore` needs the files copied by hand, as under [Putting a backup back](#putting-a-backup-back). If trading resumed, stop and preserve later records for reconciliation before any rollback.
+
+## Customer display
+
+Connect the monitor before opening the till. Choose **Extend** and make sure the two
+desktop areas do not overlap. Mirroring can expose clerk controls to customers.
+If the customer screen is blank, check its cable and input, confirm the operating
+system sees two desktops and reopen the till between sales.
+
+## Logs and kiosk restarts
+
+Check the trial folder under `logs`. Fallback locations are `%LOCALAPPDATA%\napos\logs`
+on Windows and `$XDG_STATE_HOME/napos/logs` on Linux (default `~/.local/state/napos/logs`).
+Keep these files private.
+
+- `napos.log` rotates at 1 MiB and keeps five previous files.
+- `crash.log` starts fresh on opening if it has reached 1 MiB.
+- Windows kiosk supervision uses `supervisor.log` with a 256 KiB limit and two backups.
+
+Exit code 3 stops automatic restarts. Windows also stops after five consecutive runs
+shorter than 60 seconds. Linux systemd limits starts to five per 60 seconds. Check
+the displayed error, logs and disk space. Correct the cause before restarting.
+For a Linux user service that hit its start limit, run
+`systemctl --user reset-failed napos-kiosk.service` before
+`systemctl --user start napos-kiosk.service`.
