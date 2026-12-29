@@ -1307,7 +1307,9 @@ class Controller(
         if lock.instead:
             lock.instead()
             return
-        if self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts:
+        if self._screen == "locked" or (
+            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts
+        ):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
@@ -1607,7 +1609,10 @@ class Controller(
         self._attaching, self._attach_picked = "", False
         self._receiving, self._correcting, self._correction_reason = False, False, ""
         self._drawer_action, self._marking, self._choosing = None, False, None
+        self._clear_receipt_preview()
+        self._confirming_close = False
         self._lock = Lock("admin", then=self._screen)
+        self._screen = "locked"
         self._emit()
 
     @Slot(str)
@@ -3425,7 +3430,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup:
+        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -6094,6 +6099,8 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._editing_selling = False
@@ -6105,6 +6112,8 @@ class Controller(
 
     @Slot(int)
     def turnAdmin(self, by: int) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         last = self._admin_pages(len(self._admin_products())) - 1
         self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
         self._emit()
@@ -6136,6 +6145,8 @@ class Controller(
 
     @Slot()
     def editPrice(self) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
         self._pricing, self._editing_cost, self._editing_tare, self._receiving, self._correcting, self._entry = (
             True,
             False,
