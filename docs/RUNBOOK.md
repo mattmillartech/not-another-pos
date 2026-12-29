@@ -15,11 +15,14 @@ Start with Python 3.15, one exact PySide6 release, sqlcipher3 and argon2-cffi. C
     uv sync --locked --extra agent
     uv run --locked ruff check .
     uv run --locked ruff format --check .
-    uv run --locked --extra agent mypy src/napos scripts
-    QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest
+    uv run --locked python scripts/lint_qml.py
+    uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
+    QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest -n auto
     uv run --locked napos --demo
 
-In Windows PowerShell, run the tests with `$env:QT_QPA_PLATFORM="offscreen"; uv run --locked --extra agent pytest`.
+In Windows PowerShell, run the tests with `$env:QT_QPA_PLATFORM="offscreen"; uv run --locked --extra agent pytest -n 4 --dist loadscope`.
+
+For packaging checks, follow [CI](../.github/workflows/ci.yml). On Linux run `sh -n` on each packaging shell script and check them together with ShellCheck. On Windows install PSScriptAnalyzer and run `Invoke-ScriptAnalyzer -Path packaging -Recurse -Severity Error, Warning`. Resolve warnings as well as errors.
 
 Command-line flags for `napos` (either `--demo` or `--trial DIR` is required):
 
@@ -47,7 +50,7 @@ Optionally run `pre-commit install` to check formatting and basic file hygiene l
 - A clerk can exempt a whole sale or one line from tax only with the admin passcode. The reason, any certificate or ID and who allowed it are saved with the sale or line. Restoring tax is never undone by Undo, and another clerk needs the passcode to sell a held exempt basket.
 - Sale and line notes are saved with the basket and the sale. The customer directory holds names, phone, email and a note; only names show on the selling screen, and none of it goes to logs.
 - A day has an opening float. Expected drawer cash is opening float plus cash sales, less change given for other methods, plus invoices paid in cash plus float top-ups, plus or less cash corrections of the day's own sales, less cash refunds, cash payouts and cash drops. Record no-sale opens, cash drops and float top-ups in an append-only ledger with clerk, timestamp, signed amount, non-empty reason and the admin who allowed it, committing the event before sending one ESC/POS drawer pulse. The till service checks the passcode for each event, so one approval never covers another, and triggers refuse to change, delete or replace a row. Count each day's cash from the last close. A day has no midnight: it runs from one close to the next, however long that is. day_close keeps the last sale, refund, drawer event, payout and payment of an invoice it took in, so no clock can put one in two days or in none. It is append-only, and records the admin, the expected and the counted amount. What was counted is the next day's opening float: take the takings out with a cash drop, before or after the close, and put the very first float in as a float top-up. Refuse a close while any checkout holds money, or when anything was saved after the totals on screen. A till that has never been closed counts from its first sale. Use actual rounded drawer movements net of change, including linked refunds and reversals. Save the ledger position with each count. A count of bills and coins is saved with it and with the close (day_close.denominations, JSON of cents to number, empty for a lump sum), and must add up to the counted amount. Later activity (including any drawer event) requires a fresh count before final close.
-- Keep payouts in payout, which is append-only, with the payee, kind, rate, unit and quantity copied in, the amount before and after cash rounding, the clerk and the admin. A reversal is a row with the opposite amounts that names the payout; triggers and a unique column allow one, of a whole payout. The payout service checks the passcode for each row, and a request number makes a retry harmless. payee_kind, payee and payout_rate are the owner's to change, and are switched off rather than deleted.
+- Keep payouts in payout, which is append-only, with the payee, kind, rate, unit and quantity copied in, the amount before and after cash rounding, the clerk and the approver. Under **Admin → Settings → Staff → Clerk payouts**, set limits per payout and calendar day, with optional overrides per clerk. Clerks can approve payments to existing payees with their own passcode within both limits. A zero per-payout limit disables self-approval. A zero daily limit removes the daily cap. Reversals do not count toward the cap. An admin must approve amounts outside the limits, payouts for clerks without passcodes and all reversals. A reversal is a row with the opposite amounts that names the payout; triggers and a unique column allow one, of a whole payout. The payout service checks the passcode for each row, and a request number makes a retry harmless. payee_kind, payee and payout_rate are the owner's to change, and are switched off rather than deleted.
 - Keep the owner's ways of paying in payment_method. domain/methods.py says which rules can go together, and CHECKs repeat it. A key never changes or goes away, so a rename or a switch-off leaves every record readable. payment and pending_payment copy the rules, and one sale has one set for each method. eligible on product, sale_line, parked_line and pending_line lists the keys of the methods for marked products that may pay for the goods. Refuse a payment that no refund could follow (`clash`). A till from before methods could be set up keeps the voucher it had if it ever took one; if it took none but its owner had marked products for it, the voucher and the marks are kept and it is switched off.
 - Where a method gives change, payment keeps what was handed over and what of it paid for the sale. The rest left the drawer as cash: reports and the close add it to that method and take it off cash. Round the change, and record the difference as cash rounding. `Sale.pay_other` refuses change above FREE_CHANGE unless an admin allowed it, any above MAX_CHANGE, and more vouchers than it takes.
 - Keep what an invoice is for in invoice, saved with its sale under the same number, and its payments in invoice_payment. Both are append-only. Triggers allow one exact undoing of a payment and refuse standing payments that come to more than what is owed. The invoice service checks the passcode for each. An invoice is paid in full or in parts, each rounded on its own when in cash: the amount owed is checked again inside the write, less what refunds took off and what is paid. A payment is not a sale: reports and day_close show it apart by its own ledger position. Refund what was paid on an invoice the way each part was paid, no more that way than it paid, and do not undo a payment after. A full return gives back exactly what was taken, cash rounding of the parts included.
@@ -148,7 +151,7 @@ A backup of a running till does not check the log: the till did when it started.
 3. **Install.** Real peripherals, kiosk startup, backup warning, update and rollback drills. Test unplugging each device during a sale.
 4. **Trial.** Shadow the incumbent with isolated records and no duplicate charges or drawer actions. Compare sales, discounts, returns, payouts and totals per tender at close. Resolve every difference and prove restore before switching.
 
-Each gate requires passing CI, hands-on checks of its screens at 1024×768 and updated instructions. Accounting integration is out of scope. Defer the proposed local product-change interface.
+Each gate requires passing CI, hands-on checks of its screens at 1024×768 and updated instructions. Accounting integration is out of scope. For trial tills, see [local web administration](web-admin.md) for browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
 
 ## Install and operate
 
@@ -238,3 +241,17 @@ code `3` as final and stop automatic restarts so the error dialog does not loop:
   `supervisor.log` (256 KiB per file, 2 backups), and shows an error dialog naming the
   logs folder when it gives up. Check the displayed error, `napos.log`, `crash.log`,
   `supervisor.log` and disk space, then fix the cause before restarting.
+
+## Offline maintenance
+
+### Verify a finished backup
+
+Run `napos --verify-backup FILE` and enter the recovery key at the prompt. Keep the key out of command arguments and logs. The check reads a temporary copy, verifies database integrity and references, and prints the sale count. Compare it with the count expected at backup time. Verification does not restore or upgrade the till. A failed check can also mean a wrong key, an incomplete copy, or unavailable storage.
+
+### Rotate a closed till's key
+
+Use a private graphical desktop with no screen sharing or recording. Close the till cleanly, keep a verified backup and its old recovery key, and run `napos --rotate-key DIR`. Store the key shown in the confirmation window securely and retype it to confirm. The operation checks a private re-encrypted copy before switching files. After an interruption, keep the till closed and check whether `DIR/till.restoring` exists. Use `napos --resume DIR` to finish a pending switch. This command rechecks the marker under lock and cannot start a new restore. If it is absent, do not run restore. A fresh restore could replace newer sales. Run the closed-till health check to confirm the installed key works. Keep both recorded recovery keys. Rotation clears the automatic backup destination and starts a separate backup collection. Before resuming sales, open the till, verify totals, and create a fresh backup in a separate folder. Run `napos --verify-backup FILE` on that new backup with the new recovery key. If it fails, repeat with the previous recovery key. The key that verifies that backup is the active one. If neither verifies it, stop and investigate without replacing files. Secure the previous files in the reported replaced folder, which contains the old key and database. Existing backups remain encrypted under their original key. Make and verify a new backup.
+
+### Check a closed till
+
+Run `napos --health DIR` after closing the till. The command checks an isolated copy without upgrading the database or repairing key permissions. It returns zero for a successful check. Redirect its JSON output to a new support file outside the till folder if needed. Only the status and counts of warnings, errors and critical records in the current application log are exported. Counts do not cover rotated logs, the supervisor or native crash dumps. Never send the till directory.

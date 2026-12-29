@@ -123,6 +123,11 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
+        _bulk_mode: bool
+        _bulk_keys: set[str]
+        _bulk_category: str | None
+        _bulk_supplier: str | None
+        _bulk_confirming: bool
         _bg_executor: DaemonPool
         _passcode_executor: DaemonPool
         _backup_executor: DaemonPool
