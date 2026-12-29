@@ -82,7 +82,7 @@ Item {
                 width: 64
                 height: 54
                 size: 14
-                enabled: componentRoot.a.filtered
+                enabled: !!componentRoot.a.filtered
                 text: "Clear"
                 onTapped: componentRoot.app.clearAdminFilters()
             }
@@ -168,8 +168,8 @@ Item {
             buttonWidth: 160
             labelWidth: 164
             barHeight: 64
-            page: componentRoot.a.page
-            pages: componentRoot.a.pages
+            page: componentRoot.a.page || 0
+            pages: componentRoot.a.pages || 1
             onTurned: function(delta) { componentRoot.app.turnAdmin(delta) }
         }
         Item {
@@ -187,7 +187,7 @@ Item {
                 elide: Text.ElideRight
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
-                text: componentRoot.a.newName ? ("New: " + componentRoot.a.newName + (componentRoot.a.newBarcode ? " (" + componentRoot.a.newBarcode + ")" : "")) : componentRoot.a.attaching && !componentRoot.a.attachPicked ? "Pick a product on the left" : componentRoot.a.name
+                text: componentRoot.a.newName ? ("New: " + componentRoot.a.newName + (componentRoot.a.newBarcode ? " (" + componentRoot.a.newBarcode + ")" : "")) : componentRoot.a.attaching && !componentRoot.a.attachPicked ? "Pick a product on the left" : (componentRoot.a.name || "")
             }
             Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!componentRoot.a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
@@ -225,26 +225,26 @@ Item {
                         Label { height: 18; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Price and selling" }
                         Row {
                             spacing: 8
-                            Btn { width: 148; height: 48; size: 20; text: componentRoot.a.price; onTapped: componentRoot.app.editPrice() }
+                            Btn { width: 148; height: 48; size: 20; text: componentRoot.a.price || ""; onTapped: componentRoot.app.editPrice() }
                             Btn { width: 148; height: 48; size: 16; text: "Cost: " + (componentRoot.a.cost || "none"); onTapped: componentRoot.app.editCost() }
-                            Btn { width: 148; height: 48; enabled: componentRoot.a.taxOn; reason: "Turn on in Settings"; text: componentRoot.a.taxOn ? componentRoot.a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
+                            Btn { width: 148; height: 48; enabled: !!componentRoot.a.taxOn; reason: "Turn on in Settings"; text: componentRoot.a.taxOn ? componentRoot.a.taxChoice : "Tax is off"; onTapped: componentRoot.app.cycleTax() }
                         }
                         Row {
                             spacing: 8
-                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + componentRoot.a.category; onTapped: componentRoot.app.openPicker("category") }
-                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: componentRoot.a.weighed ? 18 : 16; selected: componentRoot.a.weighed; text: componentRoot.a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
-                            Btn { objectName: "sellingBtn"; visible: !componentRoot.a.weighed; width: 148; height: 48; size: 16; selected: componentRoot.a.hasPack || componentRoot.a.decimals; text: componentRoot.a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
+                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + (componentRoot.a.category || ""); onTapped: componentRoot.app.openPicker("category") }
+                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: componentRoot.a.weighed ? 18 : 16; selected: !!componentRoot.a.weighed; text: componentRoot.a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                            Btn { objectName: "sellingBtn"; visible: !componentRoot.a.weighed; width: 148; height: 48; size: 16; selected: !!(componentRoot.a.hasPack || componentRoot.a.decimals); text: componentRoot.a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
                         }
                         Row {
                             spacing: 8
                             Btn { width: 226; height: 48; enabled: (componentRoot.a.marks || []).length > 0; selected: (componentRoot.a.marks || []).some(function(mark) { return mark.on }); text: componentRoot.a.marksText || ""; onTapped: componentRoot.app.openMarks() }
-                            Btn { width: 226; height: 48; selected: componentRoot.a.hidden; text: componentRoot.a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
+                            Btn { width: 226; height: 48; selected: !!componentRoot.a.hidden; text: componentRoot.a.hidden ? "Hidden from sale screen" : "On the sale screen"; onTapped: componentRoot.app.toggleHidden() }
                         }
                         Row {
                             spacing: 8
-                            Btn { width: 226; height: 48; selected: componentRoot.a.favourite; text: componentRoot.a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
-                            Btn { width: 109; height: 48; enabled: componentRoot.a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
-                            Btn { width: 109; height: 48; enabled: componentRoot.a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
+                            Btn { width: 226; height: 48; selected: !!componentRoot.a.favourite; text: componentRoot.a.favourite ? "Pinned to Favourites" : "Pin to Favourites"; onTapped: componentRoot.app.toggleFavourite() }
+                            Btn { width: 109; height: 48; enabled: !!componentRoot.a.canMoveFavouriteUp; text: "Earlier"; onTapped: componentRoot.app.moveFavourite(-1) }
+                            Btn { width: 109; height: 48; enabled: !!componentRoot.a.canMoveFavouriteDown; text: "Later"; onTapped: componentRoot.app.moveFavourite(1) }
                         }
                     }
                 }
@@ -264,7 +264,7 @@ Item {
                         Label { height: 18; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "Catalogue and stock" }
                         Row {
                             spacing: 8
-                            Btn { width: 226; height: 48; selected: componentRoot.a.counted; text: componentRoot.a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
+                            Btn { width: 226; height: 48; selected: !!componentRoot.a.counted; text: componentRoot.a.counted ? "Count stock: on" : "Count stock: off"; onTapped: componentRoot.app.toggleCounted() }
                             Btn { width: 226; height: 48; size: 16; text: "Barcode: " + (componentRoot.a.barcode || "none"); onTapped: componentRoot.app.editBarcode() }
                         }
                         Row {
@@ -276,7 +276,7 @@ Item {
                         Row {
                             spacing: 8
                             Btn { width: componentRoot.a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (componentRoot.a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
-                            Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: componentRoot.a.counted; text: "In stock: " + componentRoot.a.stock; onTapped: componentRoot.app.openStockHistory() }
+                            Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: !!componentRoot.a.counted; text: "In stock: " + componentRoot.a.stock; onTapped: componentRoot.app.openStockHistory() }
                         }
                         // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
                         Item {
@@ -284,9 +284,9 @@ Item {
                             readonly property bool asking: componentRoot.removingPicture && !!componentRoot.a.picture
                             width: 460
                             height: 48
-                            visible: componentRoot.a.counted || !!componentRoot.a.picture
-                            Btn { width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
-                            Btn { x: 158; width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
+                            visible: !!componentRoot.a.counted || !!componentRoot.a.picture
+                            Btn { width: 150; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
+                            Btn { x: 158; width: 150; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
                             Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
                             Btn {
                                 width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
@@ -442,7 +442,7 @@ Item {
                     x: 0; y: 0; width: 360
                     font.pixelSize: 22; font.bold: true
                     maximumLineCount: 1; elide: Text.ElideRight
-                    text: componentRoot.a.name
+                    text: componentRoot.a.name || ""
                 }
                 Label {
                     x: 0; y: 28; width: 360
@@ -533,7 +533,7 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: componentRoot.a.correcting
+                visible: !!componentRoot.a.correcting
                 Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (componentRoot.v.entry || "0") + (componentRoot.a.unit ? " " + componentRoot.a.unit : "") }
                 Row {
                     y: 40

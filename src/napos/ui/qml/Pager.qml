@@ -16,6 +16,6 @@ Row {
 
     spacing: Theme.spaceSm
     Btn { width: pager.buttonWidth; height: pager.barHeight; text: pager.prevText; enabled: pager.controlsEnabled && pager.page > 0; onTapped: pager.turned(-1) }
-    Label { width: pager.labelWidth; height: pager.barHeight; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: pager.pageText }
+    Label { fontSizeMode: Text.HorizontalFit; minimumPixelSize: 10; width: pager.labelWidth; height: pager.barHeight; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; text: pager.pageText }
     Btn { width: pager.buttonWidth; height: pager.barHeight; text: pager.nextText; enabled: pager.controlsEnabled && pager.page + 1 < pager.pages; onTapped: pager.turned(1) }
 }

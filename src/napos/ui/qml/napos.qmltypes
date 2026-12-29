@@ -671,6 +671,7 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "importUp" }
+        Method { name: "importRefresh" }
         Method {
             name: "importSelectFile"
             Parameter { name: "a1"; type: "QString" }
@@ -696,6 +697,7 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "importRunPreview" }
+        Method { name: "importReloadFile" }
         Method {
             name: "importSetFilter"
             Parameter { name: "a1"; type: "QString" }
