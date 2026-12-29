@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // One group: tap products to put them in or take them out, rename it, or remove it.
 Rectangle {
     id: editor
-    required property var app
+    required property Controller app
     property var g: ({})
     readonly property var s: editor.app.status
     y: 64

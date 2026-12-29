@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var r: v.refund
@@ -114,17 +115,19 @@ Item {
             Repeater {
                 model: screen.mode === "sale" ? screen.r.rows : []
                 Rectangle {
+                    id: delegateItem
+                    required property var modelData
                     width: 600; height: 116; radius: Theme.radiusMd; color: Theme.surface; border.color: Theme.borderSubtle
-                    Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: modelData.name }
-                    Label { x: 12; y: 35; width: 576; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.note ? modelData.sold + " \u00b7 Note: " + modelData.note : modelData.sold }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: Theme.fontHeading; text: modelData.amount }
-                    Btn { x: 12; y: 60; width: 220; height: 48; visible: modelData.counted; selected: modelData.restock; text: modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(modelData.row) }
+                    Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: delegateItem.modelData.name }
+                    Label { x: 12; y: 35; width: 576; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.note ? delegateItem.modelData.sold + " \u00b7 Note: " + delegateItem.modelData.note : delegateItem.modelData.sold }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: Theme.fontHeading; text: delegateItem.modelData.amount }
+                    Btn { x: 12; y: 60; width: 220; height: 48; visible: delegateItem.modelData.counted; selected: delegateItem.modelData.restock; text: delegateItem.modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(delegateItem.modelData.row) }
                     Row {
                         x: 260; y: 60; spacing: 8
-                        Btn { width: 64; height: 48; size: 26; text: "\u2212"; enabled: modelData.left; onTapped: screen.app.refundStep(modelData.row, -1) }
-                        Btn { width: 80; height: 48; size: 22; text: modelData.back; enabled: modelData.left; onTapped: screen.app.refundType(modelData.row) }
-                        Btn { width: 64; height: 48; size: 26; text: "+"; enabled: modelData.left; onTapped: screen.app.refundStep(modelData.row, 1) }
-                        Btn { width: 96; height: 48; text: "All"; enabled: modelData.left; onTapped: screen.app.refundLineAll(modelData.row) }
+                        Btn { width: 64; height: 48; size: 26; text: "\u2212"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundStep(delegateItem.modelData.row, -1) }
+                        Btn { width: 80; height: 48; size: 22; text: delegateItem.modelData.back; enabled: delegateItem.modelData.left; onTapped: screen.app.refundType(delegateItem.modelData.row) }
+                        Btn { width: 64; height: 48; size: 26; text: "+"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundStep(delegateItem.modelData.row, 1) }
+                        Btn { width: 96; height: 48; text: "All"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundLineAll(delegateItem.modelData.row) }
                     }
                 }
             }
@@ -200,7 +203,7 @@ Item {
             Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Coming back" }
             Repeater {
                 model: screen.mode === "review" ? screen.r.returned : []
-                Label { width: 580; elide: Text.ElideRight; text: modelData.quantity + " \u00d7 " + modelData.name + (modelData.restock ? "  (back into stock)" : "") }
+                Label { required property var modelData; width: 580; elide: Text.ElideRight; text: modelData.quantity + " \u00d7 " + modelData.name + (modelData.restock ? "  (back into stock)" : "") }
             }
         }
         Pager {
@@ -255,9 +258,11 @@ Item {
                 Repeater {
                     model: screen.brief ? [] : screen.given
                     Column {
+                        id: giveRow
+                        required property var modelData
                         width: summaryCol.width
-                        Label { font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: modelData.amount }
-                        Label { width: summaryCol.width; wrapMode: Text.WordWrap; text: modelData.label }
+                        Label { font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: giveRow.modelData.amount }
+                        Label { width: summaryCol.width; wrapMode: Text.WordWrap; text: giveRow.modelData.label }
                     }
                 }
                 Column {
@@ -267,9 +272,11 @@ Item {
                     Repeater {
                         model: screen.brief ? screen.given.slice(0, screen.fits) : []
                         Item {
+                            id: briefRow
+                            required property var modelData
                             width: summaryCol.width; height: 24
-                            Label { width: 136; height: 24; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
-                            Label { x: 142; width: summaryCol.width - 142; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontMd; elide: Text.ElideRight; text: modelData.label }
+                            Label { width: 136; height: 24; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: briefRow.modelData.amount }
+                            Label { x: 142; width: summaryCol.width - 142; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontMd; elide: Text.ElideRight; text: briefRow.modelData.label }
                         }
                     }
                     Label { visible: screen.given.length > screen.fits; width: summaryCol.width; font.pixelSize: Theme.fontMd; text: "and " + (screen.given.length - screen.fits) + " more, listed on the review" }
@@ -287,7 +294,7 @@ Item {
                         Repeater {
                             id: choices
                             model: screen.mode === "sale" ? screen.r.choices : []
-                            Btn { width: (summaryCol.width - 8) / 2; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: screen.app.refundChoose(index) }
+                            Btn { required property var modelData; required property int index; width: (summaryCol.width - 8) / 2; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: screen.app.refundChoose(index) }
                         }
                     }
                     Btn { width: summaryCol.width; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: screen.app.refundCashInstead() }
@@ -340,7 +347,7 @@ Item {
         visible: screen.mode === "sale" && !screen.typing
         Repeater {
             model: screen.mode === "sale" ? screen.r.reasons : []
-            Btn { width: 192; height: 52; size: 16; selected: screen.r.reason === modelData; text: modelData; onTapped: screen.app.refundReason(modelData) }
+            Btn { required property var modelData; width: 192; height: 52; size: 16; selected: screen.r.reason === modelData; text: modelData; onTapped: screen.app.refundReason(modelData) }
         }
     }
     Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: screen.app.refundReview() }
@@ -355,13 +362,15 @@ Item {
         Repeater {
             model: screen.mode === "done" ? screen.given : []
             Grid {
+                id: delegateItem4
+                required property var modelData
                 anchors.horizontalCenter: parent.horizontalCenter
                 columns: screen.brief ? 2 : 1
                 columnSpacing: 16
                 horizontalItemAlignment: Grid.AlignHCenter
                 verticalItemAlignment: Grid.AlignVCenter
-                Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: modelData.amount }
-                Label { text: modelData.label }
+                Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
+                Label { text: delegateItem4.modelData.label }
             }
         }
         Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
@@ -412,7 +421,7 @@ Item {
                 x: 16; y: 10; width: 688; spacing: 6
                 Repeater {
                     model: screen.r.doneLines || []
-                    Label { width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
+                    Label { required property var modelData; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
                 }
                 Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.textPrimary; text: screen.r.doneMore || "" }
                 Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.r.doneSummary || "" }

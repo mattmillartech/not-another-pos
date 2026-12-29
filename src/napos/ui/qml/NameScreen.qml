@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
-    required property var app
+    required property Controller app
     id: screen
     objectName: "nameScreen"
     property var n: screen.app.view.naming
@@ -38,13 +39,14 @@ Rectangle {
         Repeater {
             model: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
             Row {
+                required property var modelData
                 id: keyRow
                 property int keyWidth: modelData.length > 10 ? 81 : 90
                 spacing: 10
                 anchors.horizontalCenter: parent.horizontalCenter
                 Repeater {
-                    model: modelData.split("")
-                    Btn { width: keyRow.keyWidth; height: 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: screen.app.nameKey(modelData) }
+                    model: keyRow.modelData.split("")
+                    Btn { required property var modelData; width: keyRow.keyWidth; height: 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: screen.app.nameKey(modelData) }
                 }
             }
         }

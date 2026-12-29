@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // What opens from Other payment methods: the ways of paying the owner set up, an invoice, and a card that is an exception.
 // Every button that takes something is where none was on the panel before it, so a double tap takes nothing.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var p: screen.app.pay
     property var o: p.other || ({})
@@ -38,7 +39,7 @@ Item {
             y: 44; columns: 2; spacing: 8
             Repeater {
                 model: screen.p.mode === "pick" ? (screen.p.others || []) : []
-                Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.paying.payOther(modelData.key) }
+                Btn { required property var modelData; width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.paying.payOther(modelData.key) }
             }
         }
         Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
@@ -116,7 +117,7 @@ Item {
             y: 192; columns: 2; spacing: 8
             Repeater {
                 model: screen.bill.saved || []
-                Btn { width: 296; height: 50; selected: modelData.on; text: modelData.name; onTapped: screen.app.paying.invoiceCustomer(modelData.name) }
+                Btn { required property var modelData; width: 296; height: 50; selected: modelData.on; text: modelData.name; onTapped: screen.app.paying.invoiceCustomer(modelData.name) }
             }
         }
         Pager {
@@ -133,7 +134,7 @@ Item {
             y: 382; spacing: 8
             Repeater {
                 model: screen.bill.terms || []
-                Btn { width: 144; height: 48; size: 16; selected: modelData.on; text: modelData.label; onTapped: screen.app.paying.invoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 144; height: 48; size: 16; selected: modelData.on; text: modelData.label; onTapped: screen.app.paying.invoiceTerm(modelData.key) }
             }
         }
         Btn { y: 444; width: 156; height: 64; text: "Back"; onTapped: screen.app.payMode("others") }
