@@ -21,7 +21,7 @@ from napos.devices.printer import EscposPrinter
 from napos.devices.serial_scale import SerialScale, list_serial_ports, reading_of, take_frames
 from napos.devices.transport import DeviceFile, list_printers, transport_for
 from napos.domain.devices import DeviceSettings
-from napos.domain.scale import check_reading
+from napos.domain.scale import check_reading, scale_time
 from napos.services import till
 
 
@@ -167,6 +167,41 @@ def test_the_scale_listens_and_gives_the_port_back() -> None:
     now[0] += 60  # what it heard is too old to sell by
     assert scale.read() is None and not scale.connected
     assert scale.status().message == "Nothing heard on COM9."
+
+
+def test_serial_scale_defaults_to_monotonic_clock_and_rejects_negative_age() -> None:
+    port = Port(frame("01.250"))
+    before = scale_time()
+    default_scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert default_scale._clock is scale_time
+        until(lambda: default_scale.connected)
+        reading = default_scale.read()
+        after = scale_time()
+        assert reading is not None
+        assert reading.weight == 1250
+        assert before <= reading.at <= after
+    finally:
+        default_scale.close()
+
+    frozen_port = Port(frame("01.250"))
+    clock = [100.0]
+    scale = SerialScale("COM9", 9600, clock=lambda: clock[0], opener=lambda name, baud: frozen_port)
+    try:
+        until(lambda: scale.connected)
+        reading = scale.read()
+        assert reading is not None and reading.weight == 1250
+    finally:
+        scale.close()
+
+    # Negative age (reading timestamp in the future relative to clock) is rejected as stale.
+    clock[0] = 99.0
+    assert scale.read() is None and not scale.connected
+    # Age within [0, MAX_READING_AGE] is accepted; beyond MAX_READING_AGE is rejected.
+    clock[0] = 105.0
+    assert scale.read() is not None and scale.connected
+    clock[0] = 105.01
+    assert scale.read() is None and not scale.connected
 
 
 def test_a_port_another_program_holds_is_said() -> None:
@@ -703,3 +738,22 @@ def test_list_printers_includes_valid_linux_symlinks_and_ignores_others(
 
     monkeypatch.setattr(transport, "_DEV_DIR", tmp_path / "missing")
     assert list_printers() == []
+
+
+def test_linux_paper_warning_precedes_writing(tmp_path, monkeypatch) -> None:
+    import sys
+
+    if sys.platform != "linux":
+        pytest.skip("Linux printer status")
+    import fcntl
+
+    def paper_out(number, operation, buffer, mutate):
+        buffer[0] = 0x38
+        return 0
+
+    monkeypatch.setattr(fcntl, "ioctl", paper_out)
+    path = tmp_path / "printer"
+    path.touch()
+    with pytest.raises(DeviceError, match="out of paper"):
+        DeviceFile(str(path)).send(b"receipt")
+    assert path.read_bytes() == b""

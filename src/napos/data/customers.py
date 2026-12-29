@@ -47,6 +47,34 @@ class CustomerStore:
         where, params = self._where(query, active_only=active_only)
         return int(self.db.execute(f"SELECT count(*) FROM customer{where}", params).fetchone()[0])
 
+    def customer_matches(self, customer_id: int, query: str = "", *, active_only: bool = False) -> bool:
+        where, params = self._where(query, active_only=active_only)
+        predicate = where.removeprefix(" WHERE ")
+        sql = (
+            f"SELECT 1 FROM customer WHERE id = ? AND {predicate} LIMIT 1"
+            if predicate
+            else "SELECT 1 FROM customer WHERE id = ? LIMIT 1"
+        )
+        return self.db.execute(sql, [customer_id, *params]).fetchone() is not None
+
+    def customer_position(self, customer_id: int, query: str = "", *, active_only: bool = False) -> int | None:
+        where, params = self._where(query, active_only=active_only)
+        predicate = where.removeprefix(" WHERE ")
+        match_sql = (
+            f"SELECT name FROM customer WHERE id = ? AND {predicate}"
+            if predicate
+            else "SELECT name FROM customer WHERE id = ?"
+        )
+        target = self.db.execute(match_sql, [customer_id, *params]).fetchone()
+        if target is None:
+            return None
+        before_sql = (
+            f"SELECT count(*) FROM customer WHERE {predicate} AND name COLLATE NOCASE < ?"
+            if predicate
+            else "SELECT count(*) FROM customer WHERE name COLLATE NOCASE < ?"
+        )
+        return int(self.db.execute(before_sql, [*params, target[0]]).fetchone()[0])
+
     def list_customers(
         self,
         query: str = "",
@@ -163,10 +191,14 @@ class CustomerStore:
             f"SELECT count(*) FROM ("
             f"  SELECT v.amount, {_returned('v.sale_id')} AS returned, {_settled('v.sale_id')} AS settled"
             f"  FROM invoice v"
-            f"  JOIN sale s ON s.id = v.sale_id"
-            f"  WHERE coalesce(v.customer_id, s.customer_id) = ?"
+            f"  WHERE v.customer_id = ?"
+            f"  UNION ALL"
+            f"  SELECT v.amount, {_returned('v.sale_id')} AS returned, {_settled('v.sale_id')} AS settled"
+            f"  FROM sale s"
+            f"  JOIN invoice v ON v.sale_id = s.id"
+            f"  WHERE s.customer_id = ? AND v.customer_id IS NULL"
             f") WHERE {OWED}",
-            (customer_id,),
+            (customer_id, customer_id),
         ).fetchone()[0]
         return CustomerSummary(
             sale_count=int(sale_count),
