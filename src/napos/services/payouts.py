@@ -251,6 +251,7 @@ class PayoutDesk:
         self.clerk_only = False  # a clerk is paying: no history, lists or new payees
         self.pricing = False  # its price is being typed
         self.new_unit = ""  # a new rate waiting for its price
+        self._unpaid_cache: list[Receipt] | None = None
         self._blank()
 
     def _blank(self) -> None:
@@ -268,6 +269,12 @@ class PayoutDesk:
         self.counting = ""  # the product whose quantity is being typed
         self.reviewing = False
         self.request = uuid4().hex  # one per payout, so that trying again cannot pay twice
+        self._unpaid_cache = None
+
+    def _unpaid_receipts(self) -> list[Receipt]:
+        if self._unpaid_cache is None:
+            self._unpaid_cache = self.service.book.unpaid_receipts()
+        return self._unpaid_cache
 
     # ----- what is there to choose from -----
 
@@ -325,6 +332,7 @@ class PayoutDesk:
         if tab not in TABS or tab == self.tab or self.clerk_only:
             return
         self.finish()
+        self._unpaid_cache = None
         if self.tab == "pay":  # what was entered waits there, to be reviewed again
             if self.stage == "amount" and not self.reviewing:
                 self.amount_text = self.typed
@@ -378,6 +386,7 @@ class PayoutDesk:
 
     def open_stock(self) -> None:
         if self._open() and self._brings_stock():
+            self._unpaid_cache = None
             self._go("stock")
 
     def close_stock(self) -> None:
@@ -520,6 +529,7 @@ class PayoutDesk:
             made, attempt, problem = self.service.pay(self.request, order, clerk, code, now, verified=verified)
         if made is None:
             return attempt, problem
+        self._unpaid_cache = None
         self.done, self.trouble = made, problem
         return attempt, ""
 
@@ -527,6 +537,7 @@ class PayoutDesk:
         """Leave the record just made. After a payout the next one starts; after a reversal, the list is back."""
         if self.done is None:
             return
+        self._unpaid_cache = None
         self.typed, self.trouble = "", ""
         if self.done.reverses:
             self.looking, self.reversing, self.reason = None, False, ""
@@ -905,7 +916,7 @@ class PayoutDesk:
             unit = f" {products[key].unit}" if products[key].unit else ""
             lines.append(f"Receive now: {quantity_text(quantity)}{unit} \u00d7 {products[key].name}")
         if self.receipts:
-            for receipt in self.service.book.unpaid_receipts():
+            for receipt in self._unpaid_receipts():
                 if receipt.id in self.receipts:
                     lines.append(f"Already received: {self._receipt_text(receipt)}")
         return lines
@@ -932,7 +943,7 @@ class PayoutDesk:
                     "detail": f"{_when(receipt.at)}{'  ' if receipt.note else ''}{receipt.note}",
                     "on": receipt.id in self.receipts,
                 }
-                for receipt in self.service.book.unpaid_receipts()
+                for receipt in self._unpaid_receipts()
             ]
         page = self._page("stock", len(rows), STOCK_ROWS)
         product = self.service.till.products.get(self.counting)
