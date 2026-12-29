@@ -126,7 +126,7 @@ def _seed_all_append_only_tables(store: Store) -> None:
 
     # Stored value card + stored value entry
     with database.transaction(store.db):
-        store.stored_value.issue_in_tx(
+        store.stored_value.issue(
             request="sv-issue-1",
             code="GC-1000-2000",
             amount=1000,

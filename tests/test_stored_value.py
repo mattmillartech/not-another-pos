@@ -11,7 +11,8 @@ from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher
 from ui_helpers import ScreenHarness, admin, enter
 
-from napos.data.database import connect
+from napos.data import database
+from napos.data.database import MIGRATIONS, connect, transaction
 from napos.data.reports import ReportStore
 from napos.data.store import Store
 from napos.domain.access import Person
@@ -206,13 +207,12 @@ def test_stored_value_tables_are_append_only_and_prevent_overdraw(tmp_path: Path
     store = _open_store(tmp_path)
     conn = store.db
 
-    with store.db:
-        store.stored_value.issue_in_tx(
-            request="test:issue:1",
-            code="GC-1001-2002",
-            amount=5000,
-            clerk="Owner",
-        )
+    store.stored_value.issue(
+        request="test:issue:1",
+        code="GC-1001-2002",
+        amount=5000,
+        clerk="Owner",
+    )
 
     # UPDATE on stored_value_card is blocked
     with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
@@ -734,11 +734,11 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         QTest.qWait(30)
         _find_visible(root, "payGiftCardBtn")
 
-        ctrl.payGiftCard()
+        ctrl.paying.payGiftCard()
         QTest.qWait(30)
         _find_visible(root, "payGiftCardView")
 
-        ctrl.giftCardPayLookup("GC-4829-1037")
+        ctrl.paying.giftCardPayLookup("GC-4829-1037")
         QTest.qWait(30)
         gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
         assert gc_view["code"] == "GC-4829-1037"
@@ -748,7 +748,7 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         assert gc_view["ready"] is True
 
         # Redeem -> completes sale and leaves $26.26 on card
-        ctrl.redeemGiftCard()
+        ctrl.paying.redeemGiftCard()
         QTest.qWait(30)
         assert till.gift_card_balance("GC-4829-1037") == 2626
         ctrl.newSale()
@@ -807,4 +807,335 @@ def test_ui_sell_redeem_refund_and_admin_gift_card_workflow(
         assert till.gift_card_balance("GC-4829-1037") == 3000
     finally:
         harness.close()
+        till.close()
+
+
+# ---------------------------------------------------------------------------
+# 6. Migration 44 summary tables, triggers, query plans, and entry pagination
+# ---------------------------------------------------------------------------
+
+
+def test_migration_44_backfills_populated_database_and_preserves_ledger(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "upgrade_sv.db"
+    key = b"k" * 32
+    mig_44 = next(i for i, sql in enumerate(MIGRATIONS) if "stored_value_card_by_created" in sql)
+
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:mig_44])
+        prior_db = connect(path, key)
+        try:
+            assert prior_db.execute("PRAGMA user_version").fetchone()[0] == mig_44
+            prior_store = Store(prior_db)
+            with transaction(prior_db):
+                prior_store.stored_value.issue(
+                    request="m44:issue:1",
+                    code="GC-1111-1111",
+                    amount=5000,
+                    clerk="Owner",
+                    at="2026-01-01T10:00:00+00:00",
+                )
+                prior_store.stored_value.reload(
+                    request="m44:reload:1",
+                    code="GC-1111-1111",
+                    amount=2500,
+                    clerk="Owner",
+                    at="2026-01-01T11:00:00+00:00",
+                )
+                prior_store.stored_value.redeem(
+                    request="m44:redeem:1",
+                    code="GC-1111-1111",
+                    amount=1200,
+                    clerk="Owner",
+                    at="2026-01-01T12:00:00+00:00",
+                )
+                prior_store.stored_value.issue(
+                    request="m44:issue:2",
+                    code="GC-2222-2222",
+                    amount=3000,
+                    clerk="Alex",
+                    at="2026-01-02T10:00:00+00:00",
+                )
+            cards_before = prior_db.execute("SELECT * FROM stored_value_card ORDER BY code").fetchall()
+            entries_before = prior_db.execute("SELECT * FROM stored_value_entry ORDER BY id").fetchall()
+            expected_total = int(
+                prior_db.execute("SELECT coalesce(sum(amount), 0) FROM stored_value_entry").fetchone()[0]
+            )
+            expected_last_id = int(
+                prior_db.execute("SELECT coalesce(max(id), 0) FROM stored_value_entry").fetchone()[0]
+            )
+        finally:
+            prior_db.close()
+
+    upgraded = connect(path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        assert upgraded.execute("SELECT * FROM stored_value_card ORDER BY code").fetchall() == cards_before
+        assert upgraded.execute("SELECT * FROM stored_value_entry ORDER BY id").fetchall() == entries_before
+
+        totals_row = upgraded.execute(
+            "SELECT total_liability, last_entry_id FROM stored_value_totals WHERE id = 1"
+        ).fetchone()
+        assert totals_row == (expected_total, expected_last_id)
+        assert expected_total == 9300
+
+        sv = Store(upgraded).stored_value
+        assert sv.total_liability() == 9300
+        listed = sv.list_cards(limit=10)
+        assert [(card.code, bal) for card, bal in listed] == [
+            ("GC-2222-2222", 3000),
+            ("GC-1111-1111", 6300),
+        ]
+    finally:
+        upgraded.close()
+
+
+def test_trigger_tracks_all_entry_kinds_and_rollbacks(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    db = store.db
+    sv = store.stored_value
+
+    def assert_summary_matches_ledger() -> None:
+        ledger_total, ledger_last_id = db.execute(
+            "SELECT coalesce(sum(amount), 0), coalesce(max(id), 0) FROM stored_value_entry"
+        ).fetchone()
+        summary_total, summary_last_id = db.execute(
+            "SELECT total_liability, last_entry_id FROM stored_value_totals WHERE id = 1"
+        ).fetchone()
+        assert (summary_total, summary_last_id) == (ledger_total, ledger_last_id)
+        assert sv.total_liability() == ledger_total
+
+        expected_balances = dict(
+            db.execute("SELECT code, coalesce(sum(amount), 0) FROM stored_value_entry GROUP BY code").fetchall()
+        )
+        actual_balances = dict(db.execute("SELECT code, balance FROM stored_value_balance").fetchall())
+        assert actual_balances == expected_balances
+
+    try:
+        assert_summary_matches_ledger()
+
+        # Issue
+        sv.issue(request="tr:issue:1", code="GC-1000-0001", amount=5000, clerk="Owner")
+        assert_summary_matches_ledger()
+
+        # Reload
+        sv.reload(request="tr:reload:1", code="GC-1000-0001", amount=2000, clerk="Owner")
+        assert_summary_matches_ledger()
+
+        # Redeem
+        sv.redeem(request="tr:redeem:1", code="GC-1000-0001", amount=1500, clerk="Owner", checkout="chk-1")
+        assert_summary_matches_ledger()
+
+        # Reversal
+        sv.reverse(
+            request="tr:rev:1",
+            code="GC-1000-0001",
+            amount=1500,
+            clerk="Owner",
+            authorised_by="Owner",
+            checkout="chk-1",
+        )
+        assert_summary_matches_ledger()
+
+        # Refund credit (store credit on a real refund)
+        sale = Sale()
+        sale.add(Product("mug", "Ceramic Mug", 1200, "Goods"))
+        sale.pay_cash(1200)
+        sale_id = store.save_sale("chk-sale-1", "Owner", sale)
+        quote = store.quotes(sale_id, [ONE], to_store_credit=True, store_credit_code="SC-1000-0002")[0]
+        store.save_refund(
+            "tr:ref-credit:1",
+            sale_id,
+            "Owner",
+            "Returned",
+            quote,
+            to_store_credit=True,
+            store_credit_code="SC-1000-0002",
+        )
+        assert_summary_matches_ledger()
+
+        # Refund debit (refunding an unused gift card sale)
+        gc_sale = Sale()
+        gc_sale.add_gift_card(4000, "GC-1000-0003")
+        gc_sale.pay_cash(4000)
+        gc_sale_id = store.save_sale("chk-gc-sale", "Owner", gc_sale)
+        gc_quote = store.quotes(gc_sale_id, [ONE])[0]
+        store.save_refund("tr:ref-debit:1", gc_sale_id, "Owner", "Cancelled", gc_quote)
+        assert_summary_matches_ledger()
+
+        # Positive and negative adjustments
+        sv.adjust("tr:adj:pos", "GC-1000-0001", 500, "Alex", "Owner", "Goodwill")
+        assert_summary_matches_ledger()
+        sv.adjust("tr:adj:neg", "GC-1000-0001", -1000, "Alex", "Owner", "Correction")
+        assert_summary_matches_ledger()
+
+        # Overdraw attempt rejected by BEFORE INSERT trigger must leave summary unchanged
+        with pytest.raises(sqlcipher.IntegrityError, match="below zero"):
+            db.execute(
+                "INSERT INTO stored_value_entry"
+                " (request, code, at, kind, amount, checkout, clerk, authorised_by, note)"
+                " VALUES ('tr:overdraw', 'GC-1000-0001', '2026-12-28T10:00:00+00:00', 'redeem', -999999, '', 'Owner', '', '')"
+            )
+        assert_summary_matches_ledger()
+
+        # Rolled-back transaction must leave summary unchanged
+        with pytest.raises(RuntimeError, match="abort tx"), transaction(db):
+            sv.reload(request="tr:rollback:1", code="GC-1000-0001", amount=3333, clerk="Owner")
+            raise RuntimeError("abort tx")
+        assert_summary_matches_ledger()
+    finally:
+        db.close()
+
+
+def test_period_summary_outstanding_exact_across_as_of_slices(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    db = store.db
+    sv = store.stored_value
+    try:
+        with transaction(db):
+            sv.issue(request="ps:1", code="GC-3000-0001", amount=5000, clerk="Owner", at="2026-01-01T10:00:00+00:00")
+            for idx in range(2, 11):
+                amount = 1000 if idx % 2 == 0 else 400
+                at = f"2026-01-{idx:02d}T10:00:00+00:00"
+                if idx % 2 == 0:
+                    sv.reload(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
+                else:
+                    sv.redeem(request=f"ps:{idx}", code="GC-3000-0001", amount=amount, clerk="Owner", at=at)
+
+        # Default open-day as_of=("1", ())
+        expected_all = int(db.execute("SELECT coalesce(sum(amount), 0) FROM stored_value_entry").fetchone()[0])
+        assert sv.period_summary("e.id > ?", (0,)).outstanding == expected_all
+
+        # Closed-day e.id <= ? across empty, older half, midpoint, near-head, exact head, and past head
+        for upto_id in (0, 1, 3, 5, 6, 8, 9, 10, 99):
+            expected = int(
+                db.execute(
+                    "SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE id <= ?", (upto_id,)
+                ).fetchone()[0]
+            )
+            actual = sv.period_summary("e.id > ? AND e.id <= ?", (0, upto_id), ("e.id <= ?", (upto_id,))).outstanding
+            assert actual == expected, f"mismatch for upto_id={upto_id}"
+
+        # Timestamp-based as_of fallback
+        cutoff = int(db.execute("SELECT CAST(strftime('%s', '2026-01-05T12:00:00+00:00') AS INTEGER)").fetchone()[0])
+        expected_ts = int(
+            db.execute(
+                "SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE CAST(strftime('%s', at) AS INTEGER) < ?",
+                (cutoff,),
+            ).fetchone()[0]
+        )
+        actual_ts = sv.period_summary(
+            "e.id > ?", (0,), ("CAST(strftime('%s', e.at) AS INTEGER) < ?", (cutoff,))
+        ).outstanding
+        assert actual_ts == expected_ts
+    finally:
+        db.close()
+
+
+def test_query_plans_use_card_index_and_summary_tables(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    db = store.db
+    sv = store.stored_value
+    try:
+        with transaction(db):
+            for i in range(20):
+                sv.issue(
+                    request=f"qp:issue:{i}",
+                    code=f"GC-4000-{i:04d}",
+                    amount=1000,
+                    clerk="Owner",
+                    at=f"2026-02-{(i % 28) + 1:02d}T10:00:00+00:00",
+                )
+
+        def trace_plans(fn: Any) -> list[list[str]]:
+            sqls: list[str] = []
+            db.set_trace_callback(sqls.append)
+            try:
+                fn()
+            finally:
+                db.set_trace_callback(None)
+            plans: list[list[str]] = []
+            for sql in sqls:
+                if sql.lstrip().upper().startswith("SELECT"):
+                    plan = [str(row[3]) for row in db.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall()]
+                    plans.append(plan)
+            return plans
+
+        # 1. Unfiltered list_cards(limit=7): uses stored_value_card_by_created, no temp B-tree, no table scan
+        list_plans = trace_plans(lambda: sv.list_cards(limit=7))
+        assert len(list_plans) == 1
+        joined_list = " | ".join(list_plans[0])
+        assert "USING INDEX stored_value_card_by_created" in joined_list
+        assert "TEMP B-TREE" not in joined_list
+        assert "SCAN c USING INDEX stored_value_card_by_created" in joined_list
+        assert "stored_value_entry" not in joined_list
+
+        # 2. total_liability(): primary-key lookup on stored_value_totals, no scan of stored_value_entry
+        liab_plans = trace_plans(sv.total_liability)
+        assert len(liab_plans) == 1
+        joined_liab = " | ".join(liab_plans[0])
+        assert "SEARCH stored_value_totals USING INTEGER PRIMARY KEY" in joined_liab
+        assert "stored_value_entry" not in joined_liab
+
+        # 3. Default period_summary(): outstanding uses PK lookup on stored_value_totals (not full scan of entries)
+        ps_plans = trace_plans(lambda: sv.period_summary("e.id > ?", (15,)))
+        assert len(ps_plans) == 2
+        joined_outstanding = " | ".join(ps_plans[1])
+        assert "SEARCH stored_value_totals USING INTEGER PRIMARY KEY" in joined_outstanding
+        assert "stored_value_entry" not in joined_outstanding
+
+        # 4. entries_page(): uses stored_value_entry_by_code with no temp B-tree
+        ep_plans = trace_plans(lambda: sv.entries_page("GC-4000-0001", 6, 0))
+        assert len(ep_plans) == 2
+        assert "stored_value_entry_by_code" in " | ".join(ep_plans[0])
+        joined_ep_rows = " | ".join(ep_plans[1])
+        assert "stored_value_entry_by_code" in joined_ep_rows
+        assert "TEMP B-TREE" not in joined_ep_rows
+    finally:
+        db.close()
+
+
+def test_entries_page_and_gift_cards_view_pagination(tmp_path: Path, qt_app: object) -> None:
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    try:
+        code = "GC-5555-6666"
+        with transaction(till.store.db):
+            till.store.stored_value.issue(
+                request="pg:0", code=code, amount=1000, clerk="Owner", at="2026-03-01T10:00:00+00:00"
+            )
+            for idx in range(1, 11):
+                till.store.stored_value.reload(
+                    request=f"pg:{idx}",
+                    code=code,
+                    amount=100 * idx,
+                    clerk="Owner",
+                    at=f"2026-03-01T10:{idx:02d}:00+00:00",
+                )
+
+        page0, total0 = till.gift_card_entries_page(code, 6, 0)
+        page1, total1 = till.gift_card_entries_page(code, 6, 6)
+        assert total0 == total1 == 11
+        assert [e.id for e in page0] == [11, 10, 9, 8, 7, 6]
+        assert [e.id for e in page1] == [5, 4, 3, 2, 1]
+
+        ctrl.start("Alex")
+        admin(ctrl, "gift_cards")
+        ctrl.giftCardSelect(code)
+        view0 = cast(dict[str, Any], ctrl.view)["giftCards"]
+        assert view0["selected"]["code"] == code
+        assert view0["selected"]["entryPage"] == 0
+        assert view0["selected"]["entryPages"] == 2
+        assert len(view0["selected"]["entries"]) == 6
+        assert view0["selected"]["entries"][0]["amount"] == "+$10.00"
+
+        ctrl.giftCardHistoryTurn(1)
+        view1 = cast(dict[str, Any], ctrl.view)["giftCards"]
+        assert view1["selected"]["entryPage"] == 1
+        assert view1["selected"]["entryPages"] == 2
+        assert len(view1["selected"]["entries"]) == 5
+        assert view1["selected"]["entries"][-1]["kind"] == "Issued"
+    finally:
+        ctrl.close()
         till.close()

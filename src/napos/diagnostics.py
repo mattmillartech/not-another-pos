@@ -141,13 +141,6 @@ def fallback_log_dir() -> Path:
     return Path.home() / ".local" / "state" / "napos" / LOG_DIR_NAME
 
 
-def resolve_log_dir(trial_dir: Path | None) -> Path:
-    """Resolve the preferred log directory for the current launch mode."""
-    if trial_dir is not None:
-        return trial_dir / LOG_DIR_NAME
-    return fallback_log_dir()
-
-
 def _prepare_log_dir(trial_dir: Path | None) -> Path | None:
     """Create and restrict the log directory, falling back if the trial folder is not writable."""
     candidates: list[tuple[Path, bool]] = []

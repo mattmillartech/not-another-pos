@@ -13,11 +13,12 @@ import re
 import secrets
 import shutil
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..data.database import backup, clear_partials, is_full
+from ..data.database import backup, clear_partials, is_full, open_encrypted
 from ..data.permissions import is_link, try_to_restrict
 from ..data.store import Store
 
@@ -239,6 +240,15 @@ class Backups:
                 snapshot(database, key, folder, now)
 
         return write
+
+    @contextmanager
+    def open_readonly_store(self) -> Iterator[Store]:
+        """Open a short-lived read-only Store on this till's database for off-thread readers."""
+        connection = open_encrypted(self.database, self._key, mode="ro")
+        try:
+            yield Store(connection)
+        finally:
+            connection.close()
 
     def finished(self, started: float, error: BaseException | None, ended: float) -> None:
         if error is not None:
