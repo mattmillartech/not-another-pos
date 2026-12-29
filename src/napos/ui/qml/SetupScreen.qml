@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: setup
     property var s: setup.app.setup.view
     Header { app: setup.app; title: setup.s.shopName ? setup.s.shopName + "  \u00b7  Setup" : "Setup" }

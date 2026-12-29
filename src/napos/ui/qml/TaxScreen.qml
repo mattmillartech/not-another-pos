@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Whether sales tax is charged, and its rates.
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var s: screen.app.status
     property var t: screen.app.taxSettings.view
     readonly property string backTarget: topBar.backText
@@ -26,10 +27,12 @@ Item {
         Repeater {
             model: screen.t.enabled ? screen.t.rates : []
             Row {
+                id: delegateItem
+                required property var modelData
                 spacing: 8
-                Label { width: 152; height: 56; verticalAlignment: Text.AlignVCenter; text: modelData.name }
-                Btn { width: 120; height: 56; size: Theme.fontTitle; text: modelData.percent; onTapped: screen.app.taxSettings.editRate(modelData.key) }
-                Btn { width: 212; height: 56; selected: modelData.isDefault; text: modelData.isDefault ? "Default for items" : "Make default"; onTapped: screen.app.taxSettings.defaultRate(modelData.key) }
+                Label { width: 152; height: 56; verticalAlignment: Text.AlignVCenter; text: delegateItem.modelData.name }
+                Btn { width: 120; height: 56; size: Theme.fontTitle; text: delegateItem.modelData.percent; onTapped: screen.app.taxSettings.editRate(delegateItem.modelData.key) }
+                Btn { width: 212; height: 56; selected: delegateItem.modelData.isDefault; text: delegateItem.modelData.isDefault ? "Default for items" : "Make default"; onTapped: screen.app.taxSettings.defaultRate(delegateItem.modelData.key) }
             }
         }
     }

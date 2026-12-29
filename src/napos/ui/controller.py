@@ -2604,6 +2604,19 @@ class Controller(QObject):
                 return self._picture_choices[index][1]
         return b""
 
+    def can_apply_web_changes(self) -> bool:
+        """Commit administrative batches only between clerk sessions."""
+        return (
+            self._screen == "start"
+            and self._lock is None
+            and self._drawer_action is None
+            and self._naming is None
+            and not self._elevated
+            and not self._clerk
+            and not self.till.pending
+            and not self.sale.lines
+        )
+
     def _navigation_view(self) -> dict[str, Any]:
         return {
             "screen": self._screen,

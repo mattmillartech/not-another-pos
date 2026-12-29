@@ -3,7 +3,7 @@ import QtQuick
 
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var s: screen.app.status
     property var a: screen.app.agent.view
     property var proposal: a.item || ({})

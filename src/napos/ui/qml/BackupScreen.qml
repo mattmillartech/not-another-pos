@@ -3,7 +3,7 @@ import QtQuick
 
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var b: screen.app.backups.view
     property var st: screen.app.status
 

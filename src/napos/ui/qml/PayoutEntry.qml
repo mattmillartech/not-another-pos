@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Who is paid and how much, with what is entered so far on the right.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var st: screen.app.status
     property var p: screen.app.payouts.view
@@ -16,7 +17,7 @@ Item {
             x: 8; y: 128; spacing: 8
             Repeater {
                 model: screen.p.kinds || []
-                Btn { width: screen.p.kindPages > 1 ? 114 : 144; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutKind(modelData.id) }
+                Btn { required property var modelData; width: screen.p.kindPages > 1 ? 114 : 144; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutKind(modelData.id) }
             }
             Btn { width: 48; visible: screen.p.kindPages > 1; text: "<"; enabled: screen.p.kindPage > 0; onTapped: screen.app.payouts.payoutTurn("kinds", -1) }
             Btn { width: 48; visible: screen.p.kindPages > 1; text: ">"; enabled: screen.p.kindPage + 1 < screen.p.kindPages; onTapped: screen.app.payouts.payoutTurn("kinds", 1) }
@@ -25,7 +26,7 @@ Item {
             x: 8; y: 200; columns: 2; spacing: 8
             Repeater {
                 model: screen.p.payees || []
-                Btn { width: 296; height: 72; size: 20; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutPayee(modelData.id) }
+                Btn { required property var modelData; width: 296; height: 72; size: 20; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutPayee(modelData.id) }
             }
         }
         Label {
@@ -49,7 +50,7 @@ Item {
             x: 8; y: 128; spacing: 8
             Repeater {
                 model: screen.p.rates || []
-                Btn { width: 248; height: 72; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutRate(modelData.id) }
+                Btn { required property var modelData; width: 248; height: 72; selected: modelData.on; text: modelData.name; onTapped: screen.app.payouts.payoutRate(modelData.id) }
             }
             Btn { width: 248; height: 72; selected: !!screen.p.byHand; text: "Type an amount"; onTapped: screen.app.payouts.payoutRate(0) }
             Row {
@@ -100,7 +101,7 @@ Item {
             x: 8; y: 192; spacing: 5
             Repeater {
                 model: screen.stock.rows || []
-                Btn { width: 600; height: 56; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payouts.payoutStockPick(modelData.id) }
+                Btn { required property var modelData; width: 600; height: 56; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payouts.payoutStockPick(modelData.id) }
             }
         }
         Label {

@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Put right how a saved sale was paid. The sale keeps what was rung up; this adds a record beside it.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var c: screen.app.corrections.view
     property var st: screen.app.status
@@ -30,6 +31,7 @@ Item {
             Repeater {
                 model: screen.c.payments || []
                 Btn {
+                    required property var modelData
                     width: 600
                     height: paymentColumn.compact ? 48 : 56
                     size: 20
@@ -51,6 +53,7 @@ Item {
             Repeater {
                 model: screen.c.history || []
                 Label {
+                    required property var modelData
                     width: 600
                     wrapMode: Text.WordWrap
                     maximumLineCount: paymentColumn.compact ? 2 : 3
@@ -78,7 +81,7 @@ Item {
                 columns: 3; spacing: 8
                 Repeater {
                     model: screen.c.targets || []
-                    Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.corrections.correctionMethod(modelData.key) }
+                    Btn { required property var modelData; width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.corrections.correctionMethod(modelData.key) }
                 }
             }
             Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.c.cashNote || "" }

@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // No button here sits over anything that a second tap could set off underneath: a sale, a
 // payment or a record. Done and Cancel lie over the page number of the sale screen.
 Rectangle {
-    required property var app
+    required property Controller app
     id: screen
     property var d: screen.app.closing.drawerView
     readonly property int footerY: 668

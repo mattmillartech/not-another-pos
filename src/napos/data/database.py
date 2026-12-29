@@ -1034,6 +1034,40 @@ MIGRATIONS = (
         ON CONFLICT(code) DO UPDATE SET balance = balance + excluded.balance;
     END;
     """,
+    """
+    -- An automatic rowid can appear as -1 before insertion. Check that
+    -- reserved value after allocation so existing -1 rows cannot block appends.
+    -- Keep automatic rowids nonnegative even with only negative legacy
+    -- ids. No transaction data or references use these implicit rowids.
+    DROP TRIGGER refund_method_no_update;
+    UPDATE refund_method SET rowid = 0
+    WHERE rowid = (SELECT max(rowid) FROM refund_method) AND rowid < 0;
+    CREATE TRIGGER refund_method_no_update BEFORE UPDATE ON refund_method
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never changed'); END;
+    CREATE TRIGGER refund_method_reserved_rowid AFTER INSERT ON refund_method
+    WHEN NEW.rowid < 0
+    BEGIN SELECT RAISE(ABORT, 'reserved ledger rowid'); END;
+    CREATE TRIGGER refund_method_no_replace BEFORE INSERT ON refund_method
+    WHEN (NEW.rowid <> -1 AND EXISTS (SELECT 1 FROM refund_method WHERE rowid = NEW.rowid))
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never replaced'); END;
+
+    -- An automatic rowid can appear as -1 before insertion. Check that
+    -- reserved value after allocation so existing -1 rows cannot block appends.
+    -- Keep automatic rowids nonnegative even with only negative legacy
+    -- ids. No transaction data or references use these implicit rowids.
+    DROP TRIGGER payout_receipt_no_update;
+    UPDATE payout_receipt SET rowid = 0
+    WHERE rowid = (SELECT max(rowid) FROM payout_receipt) AND rowid < 0;
+    CREATE TRIGGER payout_receipt_no_update BEFORE UPDATE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_receipt_reserved_rowid AFTER INSERT ON payout_receipt
+    WHEN NEW.rowid < 0
+    BEGIN SELECT RAISE(ABORT, 'reserved ledger rowid'); END;
+    CREATE TRIGGER payout_receipt_no_replace BEFORE INSERT ON payout_receipt
+    WHEN (NEW.rowid <> -1 AND EXISTS (SELECT 1 FROM payout_receipt WHERE rowid = NEW.rowid))
+      OR EXISTS (SELECT 1 FROM payout_receipt WHERE payout_id = NEW.payout_id AND movement_id = NEW.movement_id)
+    BEGIN SELECT RAISE(ABORT, 'payout receipts are never replaced'); END;
+    """,
 )
 
 

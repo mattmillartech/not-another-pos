@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The ways of paying the owner sets up beside cash, cards and invoices, and the rules of each.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var m: screen.app.methods.view
     property var st: screen.app.status
@@ -24,11 +25,13 @@ Item {
         Repeater {
             model: screen.m.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
                 width: 500; height: 62
                 selected: !!modelData.on
-                onTapped: screen.app.methods.methodPick(modelData.key)
-                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: modelData.name }
-                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: modelData.detail }
+                onTapped: screen.app.methods.methodPick(delegateItem.modelData.key)
+                Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: delegateItem.modelData.name }
+                Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.detail }
             }
         }
     }
@@ -96,6 +99,7 @@ Item {
             Repeater {
                 model: screen.m.markCategories || []
                 Btn {
+                    required property var modelData
                     width: 236; height: 48; size: 16
                     selected: !!modelData.all
                     text: modelData.name + " (" + modelData.marked + "/" + modelData.total + ")"
@@ -109,6 +113,7 @@ Item {
             Repeater {
                 model: screen.m.markProducts || []
                 Btn {
+                    required property var modelData
                     width: 480; height: 48; size: 16
                     selected: !!modelData.on
                     text: modelData.name + (modelData.on ? "  \u2014  Yes" : "  \u2014  No")

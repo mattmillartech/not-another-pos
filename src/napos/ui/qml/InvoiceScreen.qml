@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Invoices still owed, overdue, and paid. One tapped shows in full, with itemized payments and part-payment entry.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var i: screen.app.invoices.view
     property var st: screen.app.status
@@ -27,6 +28,8 @@ Item {
             Repeater {
                 model: screen.i.tabs || []
                 Btn {
+                    required property var modelData
+                    required property int index
                     width: 194; height: 48; size: 17
                     selected: (screen.i.tab || "unpaid") === ((screen.i.tabKeys || [])[index] || "")
                     text: modelData
@@ -63,20 +66,22 @@ Item {
             Repeater {
                 model: screen.i.rows || []
                 ListRow {
+                    id: delegateItem
+                    required property var modelData
                     width: 600; height: 80; clip: true
                     selected: !!modelData.on
-                    onTapped: screen.app.invoices.invoiceLook(modelData.on ? 0 : modelData.id)
-                    Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: modelData.customer }
-                    Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.detail }
+                    onTapped: screen.app.invoices.invoiceLook(delegateItem.modelData.on ? 0 : delegateItem.modelData.id)
+                    Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: delegateItem.modelData.customer }
+                    Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: delegateItem.modelData.detail }
                     Label {
-                        visible: !!modelData.dueText
+                        visible: !!delegateItem.modelData.dueText
                         x: 12; y: who.lineCount > 1 ? 60 : 52; width: 416; elide: Text.ElideRight
-                        font.pixelSize: Theme.fontSm; font.bold: !!modelData.overdue
-                        color: modelData.overdue ? Theme.danger : Theme.textMuted
-                        text: modelData.dueText || ""
+                        font.pixelSize: Theme.fontSm; font.bold: !!delegateItem.modelData.overdue
+                        color: delegateItem.modelData.overdue ? Theme.danger : Theme.textMuted
+                        text: delegateItem.modelData.dueText || ""
                     }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: modelData.amount }
-                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData.state }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 12; font.pixelSize: Theme.fontLg; font.bold: true; text: delegateItem.modelData.amount }
+                    Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 42; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: delegateItem.modelData.state }
                 }
             }
         }
@@ -139,10 +144,12 @@ Item {
             Repeater {
                 model: screen.mode === "list" && screen.hasPayments && !screen.showDetails ? [] : screen.one.rows || []
                 Item {
+                    id: detailRow
+                    required property var modelData
                     width: detail.width
                     height: said.height
-                    Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.label }
-                    Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: modelData.text }
+                    Label { width: 112; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: detailRow.modelData.label }
+                    Label { id: said; x: 116; width: parent.width - 116; font.pixelSize: Theme.fontBodySm; wrapMode: Text.WordWrap; maximumLineCount: 2; text: detailRow.modelData.text }
                 }
             }
             Label { width: parent.width; visible: !!screen.one.stands; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: screen.one.stands || "" }
@@ -162,20 +169,22 @@ Item {
                 Repeater {
                     model: payments.all.slice(payments.page * payments.perPage, (payments.page + 1) * payments.perPage)
                     Rectangle {
+                        id: paymentRow
+                        required property var modelData
                         width: payments.width; height: payments.rowHeight; radius: 6
                         color: Theme.surfaceMuted; border.color: Theme.borderSubtle
                         Label {
                             x: 10; anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width - (screen.mode === "list" && modelData.canUndo ? 100 : 20)
+                            width: parent.width - (screen.mode === "list" && paymentRow.modelData.canUndo ? 100 : 20)
                             wrapMode: Text.WordWrap; maximumLineCount: 3; elide: Text.ElideRight; font.pixelSize: Theme.fontSm
-                            text: modelData.summary
+                            text: paymentRow.modelData.summary
                         }
                         Btn {
                             anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
                             width: 80; height: 48; size: Theme.fontBodySm; danger: true
-                            visible: screen.mode === "list" && !!modelData.canUndo
+                            visible: screen.mode === "list" && !!paymentRow.modelData.canUndo
                             text: "Undo"
-                            onTapped: screen.app.invoices.invoiceUndoPayment(modelData.id)
+                            onTapped: screen.app.invoices.invoiceUndoPayment(paymentRow.modelData.id)
                         }
                     }
                 }
@@ -231,7 +240,7 @@ Item {
             columns: 2; spacing: 8
             Repeater {
                 model: screen.i.ways || []
-                Btn { width: 192; height: 60; size: 19; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoices.invoiceWay(modelData.name) }
+                Btn { required property var modelData; width: 192; height: 60; size: 19; selected: modelData.on; text: modelData.name; onTapped: screen.app.invoices.invoiceWay(modelData.name) }
             }
         }
         Label { font.pixelSize: Theme.fontMd; font.bold: true; text: "Payment amount" }

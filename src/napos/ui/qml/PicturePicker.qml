@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: picker
     property var pictures: ({})
     readonly property var pic: picker.pictures || ({})
@@ -22,12 +23,15 @@ Item {
         Repeater {
             model: picker.visible ? (picker.pic.choices || []) : []
             Rectangle {
+                id: delegateItem
+                required property var modelData
+                required property int index
                 width: 242; height: 166; radius: Theme.radiusMd
                 color: area.pressed ? Theme.surfacePressed : Theme.surface
                 border.color: Theme.border
                 Image {
                     x: 8; y: 8; width: 226; height: 120
-                    source: modelData.source
+                    source: delegateItem.modelData.source
                     fillMode: Image.PreserveAspectFit
                 }
                 Text {
@@ -36,9 +40,9 @@ Item {
                     font.pixelSize: Theme.fontMd
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignHCenter
-                    text: modelData.name
+                    text: delegateItem.modelData.name
                 }
-                MouseArea { id: area; anchors.fill: parent; onClicked: picker.app.choosePicture(modelData.index) }
+                MouseArea { id: area; anchors.fill: parent; onClicked: picker.app.choosePicture(delegateItem.modelData.index) }
             }
         }
     }
