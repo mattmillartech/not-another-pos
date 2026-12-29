@@ -373,11 +373,8 @@ class ReportDesk:
         if self.table is not None:
             self.line_page = (self.line_page + 1) % _pages(len(self.table.lines), LINES)
 
-    def _closes_table(self) -> Table:
-        records = self.book.close_history(
-            seconds=self._closes_seconds(),
-            variance_only=self.closes_variance_only,
-        )
+    @staticmethod
+    def _closes_table_from(records: list[CloseRecord]) -> Table:
         raw = [
             (
                 r.id,
@@ -398,6 +395,13 @@ class ReportDesk:
         ]
         return closes_table(raw, local)
 
+    def _closes_table(self) -> Table:
+        records = self.book.close_history(
+            seconds=self._closes_seconds(),
+            variance_only=self.closes_variance_only,
+        )
+        return self._closes_table_from(records)
+
     def export(self) -> tuple[str, str]:
         """The name and the contents of the file for the report on screen."""
         if self.report == CLOSES:
@@ -413,6 +417,56 @@ class ReportDesk:
         if note := self._demo_note():
             about.append(("Demo", note))
         return self.file_name, export_csv(table, about)
+
+    def prepare_export(self) -> Callable[[], tuple[str, str]]:
+        """Validate readiness, snapshot metadata on the UI thread, and return a worker callable to build the CSV."""
+        if self.report != CLOSES and self.table is None:
+            raise ValueError("there is no report to export")
+        file_name = self.file_name
+        label = self.label
+        made = f"{self.now():%Y-%m-%d %H:%M}"
+        saved = self._picked()
+        layout_name = saved.name if saved and not self.changed else ""
+        demo_note = self._demo_note()
+
+        def build_about(title: str) -> list[tuple[str, str]]:
+            about = [("Report", title), ("Period", label), ("Made", made)]
+            if layout_name:
+                about.append(("Layout", layout_name))
+            if demo_note:
+                about.append(("Demo", demo_note))
+            return about
+
+        if self.report == CLOSES:
+            seconds = self._closes_seconds()
+            variance_only = self.closes_variance_only
+            till = self.till
+            records_snapshot: list[CloseRecord] | None = (
+                self.book.close_history(seconds=seconds, variance_only=variance_only) if till.backups is None else None
+            )
+
+            def build_closes() -> tuple[str, str]:
+                if records_snapshot is not None:
+                    records = records_snapshot
+                else:
+                    with till.open_readonly_store() as store:
+                        records = ReportStore(store).close_history(
+                            seconds=seconds,
+                            variance_only=variance_only,
+                        )
+                table = self._closes_table_from(records)
+                return file_name, export_csv(table, build_about(table.title))
+
+            return build_closes
+
+        table = self.table
+        assert table is not None
+        about = build_about(table.title)
+
+        def build_table() -> tuple[str, str]:
+            return file_name, export_csv(table, about)
+
+        return build_table
 
     def _demo_note(self) -> str:
         """Close day in the demo starts from made-up takings that no sale stands behind."""

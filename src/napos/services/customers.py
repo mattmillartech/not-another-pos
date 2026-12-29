@@ -50,6 +50,12 @@ class CustomerService:
     def count_customers(self, query: str = "", *, active_only: bool = False) -> int:
         return self.book.count_customers(query, active_only=active_only)
 
+    def customer_matches(self, customer_id: int, query: str = "", *, active_only: bool = False) -> bool:
+        return self.book.customer_matches(customer_id, query, active_only=active_only)
+
+    def customer_position(self, customer_id: int, query: str = "", *, active_only: bool = False) -> int | None:
+        return self.book.customer_position(customer_id, query, active_only=active_only)
+
     def get(self, customer_id: int) -> Customer | None:
         return self.book.get(customer_id)
 
@@ -187,11 +193,9 @@ class CustomerDesk:
     def _jump_to_selected(self) -> None:
         if self.picked_id is None:
             return
-        all_rows = self.service.list_customers(self.query, active_only=self.active_only)
-        for index, customer in enumerate(all_rows):
-            if customer.id == self.picked_id:
-                self.page = index // CUSTOMER_ROWS
-                return
+        position = self.service.customer_position(self.picked_id, self.query, active_only=self.active_only)
+        if position is not None:
+            self.page = position // CUSTOMER_ROWS
 
     def _selected(self) -> Customer | None:
         if self.picked_id is not None:
@@ -220,12 +224,14 @@ class CustomerDesk:
         )
         one = self._selected()
         # If the selected customer is not in the current filtered set, pick the first visible row.
-        if one is not None and self.query:
-            visible_ids = {c.id for c in self.service.list_customers(self.query, active_only=self.active_only)}
-            if one.id not in visible_ids:
-                one = rows[0] if rows else None
-                self.picked_id = one.id if one else None
-                self.history_page = 0
+        if (
+            one is not None
+            and self.query
+            and not self.service.customer_matches(one.id, self.query, active_only=self.active_only)
+        ):
+            one = rows[0] if rows else None
+            self.picked_id = one.id if one else None
+            self.history_page = 0
 
         one_view: dict[str, Any] = {}
         if one is not None:
