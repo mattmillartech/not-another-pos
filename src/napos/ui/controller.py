@@ -114,6 +114,7 @@ from .pictures import (
     read_csv_picture,
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
+from .promotions import SettingUpPromotions
 from .reporting import Reporting
 from .staff import StaffController
 from .state import AdminPanel, Good, InputMode, Naming, SellPanel
@@ -167,6 +168,7 @@ ADMIN_SCREENS = (
     "admin",
     "agent",
     "settings",
+    "promotions",
     "tax",
     "shop",
     "devices",
@@ -457,6 +459,7 @@ class Controller(
     Correcting,
     Reporting,
     SettingUpMethods,
+    SettingUpPromotions,
     Choosing,
     QObject,
 ):
@@ -604,6 +607,7 @@ class Controller(
         self._start_customers()
         self._start_correcting()
         self._new_methods()
+        self._new_promotions()
         self._staff_ctrl = StaffController(
             self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
@@ -782,8 +786,17 @@ class Controller(
     def tax(self) -> TaxSettings:
         return self.till.tax
 
+    def _promo_now(self) -> datetime:
+        return datetime.fromtimestamp(self.now())
+
     def _new_sale(self) -> Sale:
-        return Sale(cash_step=self.till.cash_step, tax=self.till.tax, methods=self.till.methods)
+        return Sale(
+            cash_step=self.till.cash_step,
+            tax=self.till.tax,
+            methods=self.till.methods,
+            promotions=tuple(self.till.promotions),
+            promo_clock=self._promo_now,
+        )
 
     def _new_desk(self) -> RefundDesk:
         return RefundDesk(self.till, lambda: datetime.fromtimestamp(self.now()).date())
@@ -1738,10 +1751,16 @@ class Controller(
 
     def _discount_text(self) -> str:
         sale = self.sale
-        if not sale.discount or not sale.discount_total:
+        if not sale.discount_total:
             return ""
         shown_off = self._shown_subtotal() - (sale.total - sale.tax_added)
-        return f"{money(shown_off)} off" if shown_off else ""
+        if not shown_off:
+            return ""
+        if sale.discount:
+            return f"{money(shown_off)} off"
+        if sale.applied_promotion is not None:
+            return f"{sale.applied_promotion.label} (-{money(shown_off)})"
+        return ""
 
     def _typed_discount(self) -> Discount | None:
         """The discount as typed so far, if it is one."""
@@ -2248,6 +2267,8 @@ class Controller(
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "promoCount": len(self.till.promotions),
+            "promotions": self._promotions_view() if self._screen == "promotions" and self._elevated else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
@@ -2463,6 +2484,8 @@ class Controller(
             discounts = []
             if cart.discount and sale.discount_total:
                 discounts.append(f"{money(sale.discount_total)} off the sale ({cart.discount.label})")
+            elif cart.auto_promo_label and cart.auto_promo_cents:
+                discounts.append(f"{cart.auto_promo_label} (-{money(cart.auto_promo_cents)})")
             if cart.tax_exempt:
                 discounts.append(f"Tax-exempt ({cart.tax_exempt_reason})" if cart.tax_exempt_reason else "Tax-exempt")
             elif any(line.tax_exempt for line in cart.lines):
@@ -3447,6 +3470,7 @@ class Controller(
         what = self.till.admin_reason(owner, clerk, self.sale) if self.sale.lines else ""
         if not what:
             self._clerk, self._owner, self._screen = clerk, clerk, "sell"
+            self._sync_promotions()
             return
 
         def allowed(by: str) -> None:
@@ -3476,6 +3500,7 @@ class Controller(
             return
         pending = self.till.restore_pending()
         sale = pending.sale
+        sale.promo_clock = self._promo_now
         self._show_sale(sale, pending.checkout, pending.parked_id, pending.clerk)
         if self.till.people[by].admin:
             self._clerk, self._settling = "", by
@@ -3581,6 +3606,8 @@ class Controller(
             self._new_customers()
         if screen == "methods" and self._screen != "methods":
             self._new_methods()
+        if screen == "promotions" and self._screen != "promotions":
+            self._new_promotions()
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
@@ -4686,6 +4713,13 @@ class Controller(
         notes = [f"Taken off, because the code has gone or changed: {gone}." for gone in resumed.gone]
         if resumed.staff_discounts_cleared:
             notes.append(STAFF_DISCOUNTS_CLEARED)
+        old_promo = resumed.cart.auto_promo_label
+        if old_promo and not self.sale.discount:
+            current_promo = self.sale.applied_promotion
+            if current_promo is None:
+                notes.append(f"Promotion ended and was removed: {old_promo}.")
+            elif current_promo.label != old_promo:
+                notes.append(f"Promotion changed from {old_promo} to {current_promo.label}.")
         notes += self._take_marks()
         short: set[str] = set()
 
@@ -5528,6 +5562,7 @@ class Controller(
             total=sale.total,
             payments=payments,
             discounts=sale.shelf_total - sale.subtotal + sale.discount_total,
+            discount_label=sale.auto_promo_label if not sale.discount else "",
             tax_total=sale.tax_total,
             tax_exempt=sale.tax_exempt,
             tax_exempt_reason=sale.tax_exempt_reason,
@@ -5565,6 +5600,7 @@ class Controller(
             total=saved.total,
             payments=payments,
             discounts=saved.discount,
+            discount_label=saved.discount_label,
             tax_total=saved.tax_total,
             tax_exempt=saved.tax_exempt,
             tax_exempt_reason=saved.tax_exempt_reason,

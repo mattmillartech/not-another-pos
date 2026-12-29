@@ -92,6 +92,7 @@ def format_receipt(
     total: int,
     payments: Sequence[tuple[str, int, str]],
     discounts: int = 0,
+    discount_label: str = "",
     tax_total: int = 0,
     tax_exempt: bool = False,
     tax_exempt_reason: str = "",
@@ -116,6 +117,8 @@ def format_receipt(
     if sale_note:
         receipt.append(f"Note: {sale_note}")
     if discounts > 0:
+        if discount_label.startswith("Auto: "):
+            receipt.append(f"{discount_label}  -{money(discounts)}")
         receipt.append(f"Discounts, taken off above  {money(discounts)}")
     receipt.append(f"Total  {money(total)}")
     if tax_total:

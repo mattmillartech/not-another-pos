@@ -25,6 +25,7 @@ Rectangle {
     Component { id: methodScreenComponent; MethodScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: staffScreenComponent; StaffScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: settingsScreenComponent; SettingsScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: promotionsScreenComponent; PromotionsScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: taxScreenComponent; TaxScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: shopScreenComponent; ShopScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: devicesScreenComponent; DevicesScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
@@ -84,6 +85,7 @@ Rectangle {
                 case "methods": return methodScreenComponent
                 case "staff": return staffScreenComponent
                 case "settings": return settingsScreenComponent
+                case "promotions": return promotionsScreenComponent
                 case "tax": return taxScreenComponent
                 case "shop": return shopScreenComponent
                 case "devices": return devicesScreenComponent

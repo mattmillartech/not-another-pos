@@ -42,6 +42,7 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.promotions import Promotion
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
@@ -145,6 +146,7 @@ class Till:
         self.switched_off: list[str] = []  # methods just switched off, for the screen to say so
         self.auto_off: set[str] = set()  # those of them the owner has not changed since
         self.codes = store.discount_codes()
+        self.promotions: list[Promotion] = store.promotions()
         self._code_tries = store.code_tries()
         self._code_tries_monotonic: tuple[int, float, float] | None = None
         self.custom_passcode = store.custom_amount_passcode()
@@ -268,6 +270,7 @@ class Till:
             raise ValueError("there is no unfinished checkout")
         sale = pending.sale
         sale.tax, sale.methods = self.tax, self.methods
+        sale.promotions = tuple(self.promotions)
         for line in sale.lines:
             product = self.products.get(line.product.key)
             if product is not None and not line.custom:
@@ -405,6 +408,21 @@ class Till:
             self.codes[code] = discount
         else:
             self.codes.pop(code, None)
+
+    def save_promotion(self, promo: Promotion) -> Promotion:
+        """Create or update an automatic promotion rule."""
+        with writing():
+            saved = self.store.save_promotion(promo)
+        self.promotions = [saved if p.id == saved.id else p for p in self.promotions]
+        if not any(p.id == saved.id for p in self.promotions):
+            self.promotions.append(saved)
+        return saved
+
+    def delete_promotion(self, promo_id: int) -> None:
+        """Delete an automatic promotion rule by id."""
+        with writing():
+            self.store.delete_promotion(promo_id)
+        self.promotions = [p for p in self.promotions if p.id != promo_id]
 
     def _reload(self, keys: Iterable[str] | None = None) -> None:
         """Read products again after a write, refreshing only `keys` when given.

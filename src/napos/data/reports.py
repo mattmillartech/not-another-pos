@@ -351,6 +351,14 @@ class ReportStore:
         stored_value = StoredValueStore(self.db).period_summary(
             sv_where, sv_values, reach.until("stored_value_entry", "e")
         )
+        promo_where, promo_values = reach.rows("sale", "s")
+        promo_rows = self.db.execute(
+            "SELECT s.discount_label, count(*), sum(s.discount)"
+            f" FROM sale s WHERE {promo_where} AND s.discount > 0 AND s.discount_label LIKE 'Auto: %'"
+            " GROUP BY s.discount_label ORDER BY min(s.id)",
+            promo_values,
+        ).fetchall()
+        promotions = tuple((str(row[0]), int(row[1]), int(row[2])) for row in promo_rows)
         return Payments(
             ways,
             sales,
@@ -364,6 +372,7 @@ class ReportStore:
             corrections,
             gift_cards_sold,
             stored_value,
+            promotions,
         )
 
     def corrections(self, reach: Reach) -> tuple[Corrected, ...]:

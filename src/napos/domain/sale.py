@@ -6,11 +6,13 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from copy import copy
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 
 from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
 from .methods import FREE_CHANGE, MAX_CHANGE
 from .money import ONE, line_total, money, quantity_step, round_cash, shelf_total
 from .payouts import NAME_LENGTH
+from .promotions import AppliedPromotion, Promotion, evaluate_promotions
 from .refunds import CARDS, CASH, INVOICE, Method, clash
 from .scale import TARE_SOURCES
 from .stored_value import GIFT_CARD, check_load_amount, check_redemption, mask_code, validate_code
@@ -340,6 +342,7 @@ class _PricingSnapshot:
     discount_total: int
     inputs: tuple[object, ...]
     shares_fn: Callable[[int, Sequence[int]], list[int]]
+    applied_promo: AppliedPromotion | None = None
 
 
 @dataclass
@@ -360,6 +363,9 @@ class Sale:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     tax_exempt_by: str = ""
+    promotions: tuple[Promotion, ...] = ()
+    promo_clock: Callable[[], datetime] | None = field(default=None, repr=False, compare=False)
+    _frozen_promo: AppliedPromotion | None = field(default=None, init=False, repr=False, compare=False)
     _snapshot: _PricingSnapshot | None = field(default=None, init=False, repr=False, compare=False)
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -368,10 +374,23 @@ class Sale:
             value = value.copy()
         super().__setattr__(name, value)
 
+    def _promo_now(self) -> datetime:
+        return self.promo_clock() if self.promo_clock is not None else datetime.now()
+
     def _pricing_inputs(self) -> tuple[object, ...]:
         # Line fields are scalars or frozen values. Capture values, never references to mutable Lines.
+        if self.discount is not None:
+            promo_key: object = None
+        elif self.frozen:
+            promo_key = ("frozen", self._frozen_promo)
+        elif self.promotions:
+            when = self._promo_now()
+            promo_key = ("live", self.promotions, when.year, when.month, when.day, when.hour, when.minute)
+        else:
+            promo_key = None
         return (
             self.discount,
+            promo_key,
             self.tax_exempt,
             self.tax_exempt_reason,
             self.tax_exempt_ref,
@@ -402,6 +421,25 @@ class Sale:
     def discount_total(self) -> int:
         return self._pricing().discount_total
 
+    @property
+    def applied_promotion(self) -> AppliedPromotion | None:
+        return self._pricing().applied_promo
+
+    @property
+    def auto_promo_label(self) -> str:
+        applied = self.applied_promotion
+        return applied.label if applied is not None else ""
+
+    def _freeze_promotion(self) -> None:
+        """Freeze the currently applied automatic promotion when the first payment starts."""
+        if not self.frozen:
+            self._frozen_promo = self._pricing().applied_promo if self.discount is None else None
+
+    def restore_frozen_promotion(self, promo: AppliedPromotion | None) -> None:
+        """Restore a frozen automatic promotion from a persisted unfinished checkout."""
+        self._frozen_promo = promo
+        self._invalidate_pricing()
+
     def _staff_sale_shares(self) -> list[int]:
         """A staff percentage rounds down on each line, so a spare cent cannot exceed its allowance."""
         assert self.discount is not None
@@ -410,9 +448,19 @@ class Sale:
         ]
 
     def _compute_pricing(self) -> _PricingSnapshot:
+        applied_promo: AppliedPromotion | None = None
         if self.discount is None:
-            discount_total = 0
-            offs: list[int] | None = None
+            if self.frozen:
+                applied_promo = self._frozen_promo
+            elif self.promotions:
+                applied_promo = evaluate_promotions(self.lines, self.promotions, self._promo_now())
+            if applied_promo is not None and len(applied_promo.line_offs) == len(self.lines):
+                offs: list[int] | None = list(applied_promo.line_offs)
+                discount_total = applied_promo.discount_cents
+            else:
+                applied_promo = None
+                discount_total = 0
+                offs = None
         elif self.discount.label.startswith(STAFF):
             offs = self._staff_sale_shares()
             discount_total = sum(offs)
@@ -458,6 +506,7 @@ class Sale:
             discount_total=discount_total,
             inputs=self._pricing_inputs(),
             shares_fn=shares,
+            applied_promo=applied_promo,
         )
 
     def _pricing(self) -> _PricingSnapshot:
@@ -941,6 +990,7 @@ class Sale:
         if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
             raise ValueError("not an amount of cash that can be taken")
         rules = self.rules_for(CASH)
+        self._freeze_promotion()
         if received >= owed:
             self.rounding += owed - self.due
             payment = Payment(CASH, owed, received, rules)
@@ -955,13 +1005,16 @@ class Sale:
             raise ValueError("an invoice needs a customer")
         self._can_take()
         payment = self._exact(method, amount)
+        self._freeze_promotion()
         self.payments.append(payment)
         return payment
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
         self._can_take()
-        self.pending = self._exact(method, amount)
+        payment = self._exact(method, amount)
+        self._freeze_promotion()
+        self.pending = payment
 
     def settle_card(self, approved: bool) -> None:
         if self.pending is None:
@@ -971,6 +1024,8 @@ class Sale:
         self.pending = None
         if not self.frozen:
             self.expected = None  # the basket can change again
+            self._frozen_promo = None
+            self._invalidate_pricing()
 
     def pay_invoice(
         self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
@@ -991,6 +1046,7 @@ class Sale:
             due_at=due_at.strip(),
             customer_id=customer_id,
         )
+        self._freeze_promotion()
         self.payments.append(payment)
         if customer_id is not None or not self.customer_name:
             self.customer_id = customer_id
@@ -1003,6 +1059,7 @@ class Sale:
         normalized = validate_code(code)
         applied = check_redemption(balance, amount, self.due)
         payment = Payment(GIFT_CARD, applied, applied, self.rules_for(GIFT_CARD), gift_card_code=normalized)
+        self._freeze_promotion()
         self.payments.append(payment)
         return payment
 
@@ -1046,6 +1103,7 @@ class Sale:
         most = self.due_for(method)
         if payment.rules and payment.rules.change and received > most:
             self.rounding += payment.applied - most  # only change given in cash is ever rounded
+        self._freeze_promotion()
         self.payments.append(payment)
         return payment
 
@@ -1061,6 +1119,8 @@ class Sale:
         self.payments.clear()
         self.rounding = 0
         self.expected = None
+        self._frozen_promo = None
+        self._invalidate_pricing()
         return reversed_payments
 
 
@@ -1091,6 +1151,8 @@ class ParkedCart:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     tax_exempt_by: str = ""
+    auto_promo_label: str = ""
+    auto_promo_cents: int = 0
 
     @property
     def item_count(self) -> int:

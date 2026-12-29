@@ -59,6 +59,7 @@ if TYPE_CHECKING:
     from ..domain.sale import Product, Sale
     from ..services.access import Attempt
     from ..services.day_close import DaySummary
+    from ..services.promotions import PromotionDesk
     from ..services.refunds import RefundDesk
     from ..services.till import Till
     from .importing import CatalogImportDesk
@@ -114,6 +115,7 @@ class ControllerHost:
         _checkout: str
         _gc_adjust_open: bool
         _importer: CatalogImportDesk
+        _promotions: PromotionDesk
         _desk: RefundDesk
         _admin: str
         _admin_category: str

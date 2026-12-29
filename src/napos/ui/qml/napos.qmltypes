@@ -1064,6 +1064,57 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method {
+            name: "promoTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoPick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "promoNew" }
+        Method { name: "promoCancel" }
+        Method { name: "promoToggleActive" }
+        Method { name: "promoEditName" }
+        Method {
+            name: "promoRuleType"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoToggleDiscountMode" }
+        Method {
+            name: "promoToggleDay"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoOpenKeypad"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoCloseSubpanel" }
+        Method { name: "promoApplyKeypad" }
+        Method { name: "promoClearKeypad" }
+        Method {
+            name: "promoOpenPicker"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "promoPickerTab"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "promoTurnPicker"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoChooseScope"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "promoEditDate"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoSave" }
+        Method { name: "promoDelete" }
+        Method {
             name: "openPicker"
             Parameter { name: "a1"; type: "QString" }
         }

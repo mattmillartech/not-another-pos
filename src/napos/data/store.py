@@ -13,6 +13,7 @@ from ..domain.discount import Discount
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
 from ..domain.methods import OtherMethod
 from ..domain.money import CASH_STEPS
+from ..domain.promotions import Promotion
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.refunds import Plan
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
@@ -24,6 +25,7 @@ from .catalog import CatalogDecision, CatalogStore, _audit_product, _marked, _ma
 from .customers import CustomerStore
 from .database import Connection, transaction
 from .invoices import STANDING, InvoiceStore
+from .promotions import PromotionStore
 from .sales import (
     CHANGE,
     LINE_COLUMNS,
@@ -260,6 +262,7 @@ class Store:
         self.staff = StaffStore(connection, _clock)
         self.customers = CustomerStore(self)
         self.invoices = InvoiceStore(self)
+        self.promotions_store = PromotionStore(connection, _clock)
         self.sales = SaleStore(
             connection,
             _clock,
@@ -326,6 +329,17 @@ class Store:
 
     def remove_discount_code(self, code: str) -> None:
         self.staff.remove_discount_code(code)
+
+    # ----- automatic promotions (delegated to PromotionStore) -----
+
+    def promotions(self) -> list[Promotion]:
+        return self.promotions_store.promotions()
+
+    def save_promotion(self, promo: Promotion) -> Promotion:
+        return self.promotions_store.save_promotion(promo)
+
+    def delete_promotion(self, promo_id: int) -> None:
+        self.promotions_store.delete_promotion(promo_id)
 
     def people(self) -> list[Person]:
         return self.staff.people()
