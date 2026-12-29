@@ -5148,3 +5148,151 @@ def test_a_refund_receipt_counts_a_voucher_for_what_it_settled(app) -> None:
         assert any(line.endswith("$4.97") for line in receipt)
     finally:
         controller.close()
+
+
+def test_import_refresh_reloads_usb_roots_and_missing_file_shows_friendly_error(
+    screen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.ui import importing as ui_importing
+
+    controller, _, _ = screen
+    home = tmp_path / "home"
+    usb = tmp_path / "usb"
+    home.mkdir()
+    mounted: list[tuple[str, Path]] = []
+    monkeypatch.setattr(ui_importing, "_usb_roots", lambda: list(mounted))
+
+    controller.set_import_folder(home)
+    admin(controller, "import")
+    assert [r["label"] for r in controller.view["importing"]["roots"]] == ["Home"]
+
+    # Plug in a USB stick and add a CSV file, then tap Refresh.
+    usb.mkdir()
+    mounted.append(("USB: STICK", usb))
+    added_csv = home / "fresh.csv"
+    added_csv.write_text("name,price\nTea,3.00\n", encoding="utf-8")
+
+    controller.importRefresh()
+    imp = controller.view["importing"]
+    assert [r["label"] for r in imp["roots"]] == ["Home", "USB: STICK"]
+    assert any(entry["name"] == "fresh.csv" for entry in imp["entries"])
+
+    # Selecting a deleted CSV file must report a friendly message without raw OS text.
+    added_csv.unlink()
+    controller.importSelectFile(str(added_csv))
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "files"
+    assert "fresh.csv" in imp["error"]
+    assert "Errno" not in imp["error"]
+    assert "No such file or directory" not in imp["error"]
+
+
+def test_import_step2_gates_preview_until_required_fields_mapped(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    csv_path = tmp_path / "unmapped.csv"
+    csv_path.write_text("item_name,mystery_col\nCoffee,3.50\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.importSelectFile(str(csv_path))
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "mapping"
+    assert imp["canPreview"] is False
+    assert "Price (required)" in imp["missingRequiredText"]
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+
+    # Map name and price via cycling until canPreview becomes True.
+    for field, target in (("name", "item_name"), ("price", "mystery_col")):
+        while next(r["column"] for r in controller.view["importing"]["mapRows"] if r["field"] == field) != target:
+            controller.importCycleColumn(field)
+    assert controller.view["importing"]["canPreview"] is True
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "preview"
+
+
+def test_import_step3_empty_filter_state_export_folder_and_mapping_safe_reload(
+    screen, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from napos.ui import importing as ui_importing
+
+    monkeypatch.setattr(ui_importing, "_usb_roots", list)
+    controller, view, _ = screen
+    csv_path = tmp_path / "supplier.csv"
+    csv_path.write_text("prod_title,prod_price\nMatcha,-2.00\n", encoding="utf-8")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.importSelectFile(str(csv_path))
+    wait_idle(controller)
+    for field, target in (("name", "prod_title"), ("price", "prod_price")):
+        while next(r["column"] for r in controller.view["importing"]["mapRows"] if r["field"] == field) != target:
+            controller.importCycleColumn(field)
+
+    controller.importRunPreview()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 1
+
+    # Export errors and verify notice includes both filename and destination folder label.
+    controller.importExportErrors()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert "napos-import-errors.csv" in imp["notice"]
+    assert "Home" in imp["notice"]
+
+    # Fix the CSV externally and tap Reload CSV; custom mappings must survive.
+    csv_path.write_text("prod_title,prod_price\nMatcha,4.50\n", encoding="utf-8")
+    controller.importReloadFile()
+    wait_idle(controller)
+    imp = controller.view["importing"]
+    assert imp["step"] == "preview"
+    assert imp["errorCount"] == 0
+    assert imp["newCount"] == 1
+    assert imp["canCommit"] is True
+    assert controller._importer.mapping["name"] == "prod_title"
+    assert controller._importer.mapping["price"] == "prod_price"
+
+    # Switch to Errors (0) filter and verify empty-state message renders visibly.
+    controller.importSetFilter("errors")
+    QTest.qWait(30)
+    assert controller.view["importing"]["previewRows"] == []
+
+    def has_visible_text(item, needle: str) -> bool:
+        text = item.property("text")
+        if item.isVisible() and isinstance(text, str) and needle in text:
+            return True
+        return any(has_visible_text(child, needle) for child in item.childItems())
+
+    assert has_visible_text(view.rootObject(), "No errors found in this CSV.")
+
+
+def test_reload_does_not_commit_old_preview_or_silently_drop_keys(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    path = tmp_path / "reload.csv"
+    path.write_text("key,name,price\nnew-item,Example,2.00\n")
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+    controller.importSelectFile(str(path))
+    wait_idle(controller)
+    controller.importRunPreview()
+    wait_idle(controller)
+    assert controller.view["importing"]["canCommit"]
+    path.unlink()
+    controller.importReloadFile()
+    wait_idle(controller)
+    controller.importCommit()
+    assert "new-item" not in controller.till.products
+    assert not controller.view["importing"]["canCommit"]
+    path.write_text("other,name,price\nnew-item,Example,2.00\n")
+    controller.importReloadFile()
+    wait_idle(controller)
+    assert controller.view["importing"]["step"] == "mapping"
+    assert not controller.view["importing"]["canCommit"]
