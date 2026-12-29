@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: setup
     property var v: setup.app.view
     property var s: v.setup
@@ -109,6 +110,8 @@ Item {
                 Repeater {
                     model: Math.min(8, Math.max(4, setup.s.digitCount || 0))
                     Rectangle {
+                        id: delegateItem
+                        required property int index
                         objectName: "passcodeSlot"
                         property bool filled: index < (setup.s.digitCount || 0)
                         width: 34

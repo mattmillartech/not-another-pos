@@ -260,3 +260,34 @@ def test_the_product_marking_panel_has_full_size_targets(app: QGuiApplication) -
         view.close()
         controller.close()
     assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_lint_qml_finds_core_metatypes_on_linux_and_windows_layouts(tmp_path: Path) -> None:
+    import importlib.util
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "lint_qml.py"
+    spec = importlib.util.spec_from_file_location("lint_qml", script_path)
+    assert spec is not None and spec.loader is not None
+    lint_qml = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lint_qml)
+
+    # Installed environment resolves cleanly.
+    assert lint_qml.find_core_metatypes().is_file()
+
+    # Linux/macOS wheel layout: PySide6/Qt/metatypes/qt6core_metatypes.json
+    linux_pkg = tmp_path / "linux_pyside"
+    linux_meta = linux_pkg / "Qt" / "metatypes" / "qt6core_metatypes.json"
+    linux_meta.parent.mkdir(parents=True)
+    linux_meta.write_text("[]", encoding="utf-8")
+    assert lint_qml.find_core_metatypes(arch_data_path=tmp_path / "missing", pyside_dir=linux_pkg) == linux_meta
+
+    # Windows wheel layout: PySide6/metatypes/qt6core_relwithdebinfo_metatypes.json (no Qt/ subdir)
+    win_pkg = tmp_path / "win_pyside"
+    win_meta = win_pkg / "metatypes" / "qt6core_relwithdebinfo_metatypes.json"
+    win_meta.parent.mkdir(parents=True)
+    win_meta.write_text("[]", encoding="utf-8")
+    assert lint_qml.find_core_metatypes(arch_data_path=win_pkg, pyside_dir=win_pkg) == win_meta
+    assert lint_qml.find_core_metatypes(arch_data_path=tmp_path / "missing", pyside_dir=win_pkg) == win_meta
+
+    with pytest.raises(FileNotFoundError):
+        lint_qml.find_core_metatypes(arch_data_path=tmp_path / "none1", pyside_dir=tmp_path / "none2")

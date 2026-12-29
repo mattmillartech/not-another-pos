@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import itertools
 import logging
 import os
 import re
@@ -10,6 +11,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
@@ -999,6 +1001,39 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM catalog_audit WHERE id = NEW.id OR proposal_id = NEW.proposal_id)
     BEGIN SELECT RAISE(ABORT, 'catalog audit records are never replaced'); END;
     """,
+    # 44: ordering index for stored-value card listing and trigger-maintained liability/balance summaries.
+    """
+    CREATE INDEX stored_value_card_by_created ON stored_value_card(created_at DESC, code ASC);
+
+    CREATE TABLE stored_value_totals (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        total_liability INTEGER NOT NULL DEFAULT 0,
+        last_entry_id INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO stored_value_totals (id, total_liability, last_entry_id)
+    SELECT 1, coalesce(sum(amount), 0), coalesce(max(id), 0)
+    FROM stored_value_entry;
+
+    CREATE TABLE stored_value_balance (
+        code TEXT PRIMARY KEY REFERENCES stored_value_card(code),
+        balance INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+    INSERT INTO stored_value_balance (code, balance)
+    SELECT code, coalesce(sum(amount), 0)
+    FROM stored_value_entry
+    GROUP BY code;
+
+    CREATE TRIGGER stored_value_entry_after_insert AFTER INSERT ON stored_value_entry
+    BEGIN
+        UPDATE stored_value_totals
+        SET total_liability = total_liability + NEW.amount,
+            last_entry_id = max(last_entry_id, NEW.id)
+        WHERE id = 1;
+        INSERT INTO stored_value_balance (code, balance)
+        VALUES (NEW.code, NEW.amount)
+        ON CONFLICT(code) DO UPDATE SET balance = balance + excluded.balance;
+    END;
+    """,
 )
 
 
@@ -1024,10 +1059,11 @@ class DamagedDatabase(RuntimeError):
 
 BUSY_TIMEOUT_MS = 5000
 JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
+MAX_PRE_MIGRATION_BACKUPS = 2
 
 
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
-    """Open a SQLCipher connection with key, in-memory temp storage, and busy timeout."""
+    """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
     if mode is not None:
         connection = sqlcipher.connect(f"file:{quote(str(target))}?mode={mode}", isolation_level=None, uri=True)
     else:
@@ -1035,6 +1071,7 @@ def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -
     try:
         # A raw key: the hex form skips key stretching, which random bytes do not need.
         connection.execute(f"PRAGMA key = \"x'{key.hex()}'\"")
+        connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
         connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
     except BaseException:
@@ -1263,19 +1300,59 @@ def connect(path: Path, key: bytes) -> Connection:
     return connection
 
 
+def _prune_pre_migration_backups(path: Path, current: Path) -> None:
+    """Preserve this upgrade snapshot and the newest previous snapshots by modification time."""
+    pattern = re.compile(rf"{re.escape(path.name)}\.before-(\d+)-from-(\d+)")
+    log = logging.getLogger(__name__)
+    try:
+        entries = list(path.parent.iterdir())
+    except OSError as error:
+        log.warning("old pre-migration backups could not be listed: %s", error)
+        return
+    backups: list[tuple[int, Path]] = []
+    for entry in entries:
+        match = pattern.fullmatch(entry.name)
+        if match is None or entry == current:
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError as error:
+            log.warning("an old pre-migration backup could not be inspected: %s: %s", entry, error)
+            continue
+        backups.append((mtime_ns, entry))
+    backups.sort(reverse=True)
+    for _, old_backup in backups[MAX_PRE_MIGRATION_BACKUPS - 1 :]:
+        try:
+            old_backup.unlink()
+        except OSError as error:
+            log.warning("an old pre-migration backup could not be removed: %s: %s", old_backup, error)
+
+
 def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
-    if 0 < version < len(MIGRATIONS):
+    snapshot = path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}")
+    is_file_upgrade = str(path) != ":memory:" and 0 < version < len(MIGRATIONS)
+    if is_file_upgrade:
         clear_partials(path.parent, rf"{re.escape(path.name)}\.before-\d+-from-\d+")
         # One copy per step, refreshed on each try, so a failing upgrade cannot fill the disk.
-        backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
+        backup(connection, snapshot, key, replace=True)
     for number in range(version, len(MIGRATIONS)):
         with transaction(connection):
             for statement in _statements(MIGRATIONS[number]):
                 connection.execute(statement)
+            if number + 1 == len(MIGRATIONS):
+                violations = connection.execute("PRAGMA foreign_key_check")
+                counts = Counter(str(row[0]) for row in violations)
+                if counts:
+                    summary = ", ".join(f"{table} ({count})" for table, count in sorted(counts.items()))
+                    raise DamagedDatabase(f"{path} failed foreign key check after upgrade: {summary}")
             connection.execute(f"PRAGMA user_version = {number + 1}")
+    if is_file_upgrade:
+        _prune_pre_migration_backups(path, snapshot)
 
 
 def _statements(script: str) -> Iterator[str]:
@@ -1291,9 +1368,24 @@ def _statements(script: str) -> Iterator[str]:
         raise ValueError("a migration ends in the middle of a statement")
 
 
+_savepoint_ids = itertools.count(1)
+
+
 @contextmanager
 def transaction(connection: Connection) -> Iterator[None]:
     """All of it is written, or none of it."""
+    if connection.in_transaction:
+        savepoint = f"napos_sp_{next(_savepoint_ids)}"
+        connection.execute(f"SAVEPOINT {savepoint}")
+        try:
+            yield
+            connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+        except BaseException:
+            if connection.in_transaction:
+                connection.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                connection.execute(f"RELEASE SAVEPOINT {savepoint}")
+            raise
+        return
     connection.execute("BEGIN IMMEDIATE")
     try:
         yield

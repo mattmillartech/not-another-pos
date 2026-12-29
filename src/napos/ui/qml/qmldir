@@ -1,1 +1,3 @@
+module Napos
+typeinfo napos.qmltypes
 singleton Theme 1.0 Theme.qml

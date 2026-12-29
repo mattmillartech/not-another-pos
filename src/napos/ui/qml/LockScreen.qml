@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Rectangle {
     id: componentRoot
-    required property var app
+    required property Controller app
     property var l: componentRoot.app.view.lock
     readonly property bool lockedOut: !l.busy && (l.lockoutSeconds || 0) > 0
     readonly property string rawMessage: l.message || componentRoot.app.view.message || ""
@@ -15,8 +16,8 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         y: 68
         spacing: 12
-        Label { width: 328; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontH2; wrapMode: Text.WordWrap; text: l.title || "" }
-        Label { width: 328; visible: text !== ""; horizontalAlignment: Text.AlignHCenter; color: Theme.textSubtle; text: l.hint || "" }
+        Label { width: 328; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontH2; wrapMode: Text.WordWrap; text: componentRoot.l.title || "" }
+        Label { width: 328; visible: text !== ""; horizontalAlignment: Text.AlignHCenter; color: Theme.textSubtle; text: componentRoot.l.hint || "" }
         Item {
             width: 328
             height: 48
@@ -25,10 +26,12 @@ Rectangle {
                 anchors.centerIn: parent
                 spacing: 8
                 Repeater {
-                    model: Math.min(8, Math.max(4, l.digitCount || 0))
+                    model: Math.min(8, Math.max(4, componentRoot.l.digitCount || 0))
                     Rectangle {
+                        id: delegateItem
+                        required property int index
                         objectName: "passcodeSlot"
-                        property bool filled: index < (l.digitCount || 0)
+                        property bool filled: index < (componentRoot.l.digitCount || 0)
                         width: 34
                         height: 44
                         radius: Theme.radiusMd
@@ -51,12 +54,12 @@ Rectangle {
         Label {
             objectName: "lockBusyLabel"
             width: 328
-            visible: !!l.busy
+            visible: !!componentRoot.l.busy
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontSm
             font.bold: true
             color: Theme.textSubtle
-            text: l.busyText || ""
+            text: componentRoot.l.busyText || ""
         }
         Rectangle {
             objectName: "lockoutBanner"
@@ -86,8 +89,8 @@ Rectangle {
             bottomLeftKey: "back"
             bottomRightKey: "OK"
             bottomRightPrimary: true
-            keysEnabled: !l.busy && !componentRoot.lockedOut
-            bottomRightEnabled: !!l.canSubmit
+            keysEnabled: !componentRoot.l.busy && !componentRoot.lockedOut
+            bottomRightEnabled: !!componentRoot.l.canSubmit
             keyHandler: function(k) { k === "back" ? componentRoot.app.lockBack() : k === "OK" ? componentRoot.app.lockOk() : componentRoot.app.lockTap(k) }
         }
         Row {
@@ -96,15 +99,15 @@ Rectangle {
             Btn {
                 width: 158
                 height: 64
-                visible: !!l.confirming
-                enabled: !l.busy
+                visible: !!componentRoot.l.confirming
+                enabled: !componentRoot.l.busy
                 text: "Start over"
                 onTapped: componentRoot.app.lockRestart()
             }
             Btn {
-                width: l.confirming ? 158 : 328
+                width: componentRoot.l.confirming ? 158 : 328
                 height: 64
-                text: l.cancel || "Cancel"
+                text: componentRoot.l.cancel || "Cancel"
                 onTapped: componentRoot.app.lockCancel()
             }
         }

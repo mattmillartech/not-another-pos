@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // One group: tap products to put them in or take them out, rename it, or remove it.
 Rectangle {
     id: editor
-    required property var app
+    required property Controller app
     property var g: ({})
     y: 64
     width: 1024
@@ -11,7 +12,7 @@ Rectangle {
     color: Theme.canvasBg
     // The second tap of a double tap that opened this must not change a member.
     onVisibleChanged: if (visible) justOpened.restart()
-    Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval }
+    Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval } // qmllint disable missing-property
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
     Label { x: 8; width: 664; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
