@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // The payees, kinds of payee and rates, which the owner sets up.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var p: v.payouts
@@ -14,7 +15,7 @@ Item {
         x: 8; y: 128; spacing: 8
         Repeater {
             model: screen.p.rows || []
-            Btn { width: 500; height: 62; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutPick(modelData.id) }
+            Btn { required property var modelData; width: 500; height: 62; selected: modelData.on; text: modelData.name + (modelData.detail ? "   " + modelData.detail : ""); onTapped: screen.app.payoutPick(modelData.id) }
         }
     }
     Label {

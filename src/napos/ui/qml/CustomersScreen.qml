@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Customer directory: search, contact details, active status, and purchase history.
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var v: screen.app.view
     property var c: v.customers || ({})
     property var one: c.one || ({})
@@ -61,6 +62,8 @@ Item {
         Repeater {
             model: screen.c.rows || []
             ListRow {
+                id: delegateItem
+                required property var modelData
                 objectName: "customerRow_" + modelData.id
                 width: 496
                 height: 68
@@ -69,15 +72,15 @@ Item {
                 Label {
                     x: 16
                     anchors.verticalCenter: parent.verticalCenter
-                    width: modelData.detail ? 276 : 464
+                    width: delegateItem.modelData.detail ? 276 : 464
                     font.pixelSize: Theme.fontBody
                     font.bold: true
                     elide: Text.ElideRight
-                    color: modelData.active ? Theme.textPrimary : Theme.textMuted
-                    text: modelData.name || ""
+                    color: delegateItem.modelData.active ? Theme.textPrimary : Theme.textMuted
+                    text: delegateItem.modelData.name || ""
                 }
                 Label {
-                    visible: !!modelData.detail
+                    visible: !!delegateItem.modelData.detail
                     x: 300
                     anchors.verticalCenter: parent.verticalCenter
                     width: 180
@@ -85,7 +88,7 @@ Item {
                     font.pixelSize: Theme.fontBodySm
                     elide: Text.ElideRight
                     color: Theme.textMuted
-                    text: modelData.detail || ""
+                    text: delegateItem.modelData.detail || ""
                 }
             }
         }
@@ -260,6 +263,8 @@ Item {
             Repeater {
                 model: screen.one.history || []
                 Rectangle {
+                    id: delegateItem2
+                    required property var modelData
                     width: 496
                     height: 68
                     radius: Theme.radiusMd
@@ -272,7 +277,7 @@ Item {
                         font.pixelSize: Theme.fontBodySm
                         elide: Text.ElideRight
                         color: Theme.textPrimary
-                        text: modelData.label || ""
+                        text: delegateItem2.modelData.label || ""
                     }
                     Label {
                         x: 306
@@ -283,17 +288,17 @@ Item {
                         font.bold: true
                         font.features: ({ "tnum": 1 })
                         color: Theme.textPrimary
-                        text: modelData.amount || ""
+                        text: delegateItem2.modelData.amount || ""
                     }
                     Btn {
-                        objectName: "customerOpenSale_" + modelData.saleId
+                        objectName: "customerOpenSale_" + delegateItem2.modelData.saleId
                         x: 406
                         y: 10
                         width: 80
                         height: 48
                         size: Theme.fontMd
                         text: "Open"
-                        onTapped: screen.app.customerOpenSale(modelData.saleId)
+                        onTapped: screen.app.customerOpenSale(delegateItem2.modelData.saleId)
                     }
                 }
             }
