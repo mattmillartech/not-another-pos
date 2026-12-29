@@ -1,0 +1,392 @@
+"""Tests for read-only --doctor and redacted --support-bundle CLI commands."""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import stat
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+from trial import open_past_setup
+
+from napos import __main__ as start
+from napos import support
+from napos.data.keys import recovery_text
+from napos.data.lock import FolderLock
+
+
+def _snapshot_tree(root: Path) -> dict[str, tuple[str, int, int]]:
+    """Capture relative path -> (kind, size, mtime_ns) without mutating root."""
+    snapshot: dict[str, tuple[str, int, int]] = {}
+    root_stat = os.lstat(root)
+    snapshot["."] = ("dir", root_stat.st_size, root_stat.st_mtime_ns)
+    for current, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for name in sorted(dirs) + sorted(files):
+            entry = current_path / name
+            rel = entry.relative_to(root).as_posix()
+            st = os.lstat(entry)
+            if stat.S_ISLNK(st.st_mode):
+                kind = "symlink"
+            elif stat.S_ISDIR(st.st_mode):
+                kind = "dir"
+            else:
+                kind = "file"
+            snapshot[rel] = (kind, st.st_size, st.st_mtime_ns)
+    return snapshot
+
+
+def test_parse_args_doctor_and_support_bundle(tmp_path: Path) -> None:
+    doctor_opts = start.parse_args(["--doctor", str(tmp_path)])
+    assert doctor_opts == start.LaunchOptions(mode="doctor", doctor=tmp_path)
+
+    out_zip = tmp_path / "bundle.zip"
+    bundle_opts = start.parse_args(["--support-bundle", str(tmp_path), "--output", str(out_zip)])
+    assert bundle_opts == start.LaunchOptions(mode="support-bundle", support_bundle=tmp_path, output=out_zip)
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--doctor", "/tmp/d", "--demo"],
+        ["--doctor", "/tmp/d", "--trial", "/tmp/d"],
+        ["--doctor", "/tmp/d", "--fullscreen"],
+        ["--doctor", "/tmp/d", "--restore", "/tmp/b.db"],
+        ["--doctor", "/tmp/d", "--agent-dir", "/tmp/a"],
+        ["--doctor", "/tmp/d", "--sample-payouts"],
+        ["--doctor", "/tmp/d", "--output", "/tmp/out.zip"],
+        ["--support-bundle", "/tmp/d"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--demo"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--trial", "/tmp/d"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--fullscreen"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--restore", "/tmp/b.db"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--agent-dir", "/tmp/a"],
+        ["--support-bundle", "/tmp/d", "--output", "/tmp/out.zip", "--sample-payouts"],
+        ["--doctor", "/tmp/d", "--support-bundle", "/tmp/d", "--output", "/tmp/out.zip"],
+        ["--demo", "--output", "/tmp/out.zip"],
+        ["--trial", "/tmp/d", "--output", "/tmp/out.zip"],
+    ],
+)
+def test_parse_args_rejects_invalid_doctor_and_support_bundle_combinations(arguments: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        start.parse_args(arguments)
+    assert exc.value.code == 2
+
+
+def test_doctor_healthy_trial_dir_is_readonly_and_skips_bootstrap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    # Remove till.lock so we also verify missing lock file is never recreated.
+    (trial_dir / "till.lock").unlink(missing_ok=True)
+    assert not (trial_dir / "logs").exists()
+
+    def _forbid(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("bootstrap_diagnostics and QGuiApplication must not run for --doctor")
+
+    monkeypatch.setattr(start, "bootstrap_diagnostics", _forbid)
+    monkeypatch.setattr(start, "QGuiApplication", _forbid)
+
+    before = _snapshot_tree(trial_dir)
+    code = start.main(["--doctor", str(trial_dir)])
+    after = _snapshot_tree(trial_dir)
+
+    assert code == 0
+    assert after == before
+    assert not (trial_dir / "logs").exists()
+    assert not (trial_dir / "till.lock").exists()
+
+    out = capsys.readouterr().out
+    assert "[OK  ] python:" in out
+    assert "[OK  ] platform:" in out
+    assert "[OK  ] qt: PySide6" in out
+    assert "[OK  ] sqlcipher:" in out
+    assert "[OK  ] disk_space:" in out
+    assert "[OK  ] lock: unlocked (till.lock not present)" in out
+    assert "[OK  ] database.header: encrypted" in out
+    assert "[OK  ] files.till.key: present (32 B)" in out
+    assert "[OK  ] files.till.restoring: absent" in out
+    assert "Summary: HEALTHY" in out
+
+
+def test_doctor_missing_dir_returns_nonzero_and_does_not_create_dir(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    missing = tmp_path / "does-not-exist"
+    code = start.main(["--doctor", str(missing)])
+    assert code == 1
+    assert not missing.exists()
+    out = capsys.readouterr().out
+    assert "[FAIL] trial_dir:" in out
+    assert "does not exist" in out
+    assert "Summary: UNHEALTHY" in out
+
+
+def test_doctor_detects_plain_sqlite_missing_key_and_unfinished_restore(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "broken"
+    trial_dir.mkdir()
+    plain_db = trial_dir / "till.db"
+    conn = sqlite3.connect(plain_db)
+    conn.execute("CREATE TABLE t (id INTEGER)")
+    conn.commit()
+    conn.close()
+    (trial_dir / "till.restoring").mkdir()
+
+    before = _snapshot_tree(trial_dir)
+    code = start.main(["--doctor", str(trial_dir)])
+    after = _snapshot_tree(trial_dir)
+
+    assert code == 1
+    assert after == before
+    out = capsys.readouterr().out
+    assert "[FAIL] database.header: plain SQLite header detected (unencrypted)" in out
+    assert "[FAIL] files.till.key: missing beside till.db" in out
+    assert "[FAIL] files.till.restoring: present" in out
+    assert "Summary: UNHEALTHY" in out
+
+
+def test_doctor_reports_held_lock_without_failing_or_creating_ask_files(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "running"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    lock = FolderLock(trial_dir)
+    try:
+        before = _snapshot_tree(trial_dir)
+        code = start.main(["--doctor", str(trial_dir)])
+        after = _snapshot_tree(trial_dir)
+    finally:
+        lock.release()
+
+    assert code == 0
+    assert after == before
+    assert not list(trial_dir.glob("*.ask"))
+    out = capsys.readouterr().out
+    assert "[WARN] lock: held" in out
+    assert "Summary: HEALTHY" in out
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX non-root read-only directory test")
+def test_doctor_succeeds_on_readonly_folder(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "ro-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    trial_dir.chmod(0o500)
+    try:
+        before = _snapshot_tree(trial_dir)
+        code = start.main(["--doctor", str(trial_dir)])
+        after = _snapshot_tree(trial_dir)
+    finally:
+        trial_dir.chmod(0o700)
+
+    assert code == 0
+    assert after == before
+    out = capsys.readouterr().out
+    assert "writable=no" in out
+    assert "Summary: HEALTHY" in out
+
+
+def test_support_bundle_enforces_allowlist_redacts_logs_skips_symlinks_and_restricts_zip(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    # Plant sensitive and arbitrary files in DIR and DIR/logs
+    (trial_dir / "till.db-wal").write_bytes(b"fake-wal-bytes")
+    (trial_dir / "till.db-shm").write_bytes(b"fake-shm-bytes")
+    (trial_dir / "secret-backup.db").write_bytes(b"backup-data")
+    replaced = trial_dir / "replaced-20260101-000000-abcd"
+    replaced.mkdir()
+    (replaced / "till.key").write_bytes(b"x" * 32)
+
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir()
+
+    raw_key = bytes(range(32))
+    continuous_key = raw_key.hex()
+    spaced_key = recovery_text(raw_key)
+    argon_hash = "$argon2id$v=19$m=65536,t=3,p=4$c29tZXNhbHQ$RdescudvJCsgt3ub+b+dWRWJTmaaJObG"
+
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO napos ok ERR_TEST_1\n", encoding="utf-8")
+    (logs_dir / "napos.log.1").write_text("2026-01-01T00:00:00.000Z WARNING napos rotated\n", encoding="utf-8")
+    (logs_dir / "crash.log").write_text(
+        f"Fatal Python error: ERR_NATIVE_CRASH\n"
+        f"PRAGMA key = \"x'{continuous_key}'\"\n"
+        f"recovery_key={spaced_key}\n"
+        f"hash={argon_hash}\n"
+        f"passcode=9876 email=owner@shop.example.com\n",
+        encoding="utf-8",
+    )
+    (logs_dir / "supervisor.log").write_text(
+        f"2026-01-01T00:00:00.000Z exit_code=1 token=supersecret123 contact=ops@shop.example.com key={continuous_key}\n",
+        encoding="utf-8",
+    )
+    (logs_dir / "supervisor.log.2").write_text("2026-01-01T00:00:00.000Z exit_code=1 rotated\n", encoding="utf-8")
+
+    # Non-allowlisted files inside logs/
+    (logs_dir / "till.key").write_bytes(b"planted-key")
+    (logs_dir / "napos.log.bak").write_text("should not be exported\n", encoding="utf-8")
+    (logs_dir / "crash.log.1").write_text("should not be exported\n", encoding="utf-8")
+    (logs_dir / "notes.txt").write_text("should not be exported\n", encoding="utf-8")
+    (logs_dir / "subdir").mkdir()
+    (logs_dir / "subdir" / "napos.log").write_text("nested should not be exported\n", encoding="utf-8")
+
+    # Symlink inside logs/ with an allowlisted name pointing at till.key
+    symlink_created = False
+    try:
+        (logs_dir / "napos.log.3").symlink_to(trial_dir / "till.key")
+        symlink_created = True
+    except OSError:
+        # Windows without symlink privileges
+        pass
+
+    restricted_paths: list[Path] = []
+    real_try_to_restrict = support.try_to_restrict
+
+    def _track_restrict(path: Path) -> None:
+        restricted_paths.append(path)
+        real_try_to_restrict(path)
+
+    monkeypatch.setattr(support, "try_to_restrict", _track_restrict)
+
+    def _forbid(*_args: object, **_kwargs: object) -> object:
+        raise AssertionError("bootstrap_diagnostics and QGuiApplication must not run for --support-bundle")
+
+    monkeypatch.setattr(start, "bootstrap_diagnostics", _forbid)
+    monkeypatch.setattr(start, "QGuiApplication", _forbid)
+
+    output_zip = tmp_path / "out" / "support.zip"
+    before = _snapshot_tree(trial_dir)
+    code = start.main(["--support-bundle", str(trial_dir), "--output", str(output_zip)])
+    after = _snapshot_tree(trial_dir)
+
+    assert code == 0
+    assert after == before
+    assert output_zip.is_file()
+    assert output_zip in restricted_paths
+    if os.name != "nt":
+        assert stat.S_IMODE(output_zip.stat().st_mode) == 0o600
+
+    with zipfile.ZipFile(output_zip, "r") as archive:
+        names = sorted(archive.namelist())
+        expected = [
+            "doctor.txt",
+            "logs/crash.log",
+            "logs/napos.log",
+            "logs/napos.log.1",
+            "logs/supervisor.log",
+            "logs/supervisor.log.2",
+        ]
+        assert names == expected
+        if symlink_created:
+            assert "logs/napos.log.3" not in names
+
+        doctor_txt = archive.read("doctor.txt").decode("utf-8")
+        assert "napos doctor:" in doctor_txt
+        assert "[OK  ] database.header: encrypted" in doctor_txt
+
+        crash_txt = archive.read("logs/crash.log").decode("utf-8")
+        assert "ERR_NATIVE_CRASH" in crash_txt
+        assert continuous_key not in crash_txt
+        assert spaced_key not in crash_txt
+        assert argon_hash not in crash_txt
+        assert "9876" not in crash_txt
+        assert "owner@shop.example.com" not in crash_txt
+        assert "[REDACTED]" in crash_txt
+        assert "[REDACTED_HASH]" in crash_txt
+        assert "[REDACTED_EMAIL]" in crash_txt
+
+        supervisor_txt = archive.read("logs/supervisor.log").decode("utf-8")
+        assert "exit_code=1" in supervisor_txt
+        assert "supersecret123" not in supervisor_txt
+        assert "ops@shop.example.com" not in supervisor_txt
+        assert continuous_key not in supervisor_txt
+        assert "[REDACTED]" in supervisor_txt
+        assert "[REDACTED_EMAIL]" in supervisor_txt
+        assert "[REDACTED_KEY]" in supervisor_txt
+
+        # Verify actual till.key bytes never appear anywhere in the archive
+        actual_key_bytes = (trial_dir / "till.key").read_bytes()
+        for member in names:
+            data = archive.read(member)
+            assert actual_key_bytes not in data
+
+    out = capsys.readouterr().out
+    assert str(output_zip) in out
+
+
+def test_support_bundle_rejects_output_inside_trial_dir(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "trial"
+    trial_dir.mkdir()
+    before = _snapshot_tree(trial_dir)
+
+    for bad_output in (trial_dir / "support.zip", trial_dir / "nested" / "support.zip"):
+        code = start.main(["--support-bundle", str(trial_dir), "--output", str(bad_output)])
+        assert code == 1
+        assert not bad_output.exists()
+        err = capsys.readouterr().err
+        assert "inside the trial directory" in err
+
+    assert _snapshot_tree(trial_dir) == before
+
+
+def test_doctor_and_support_bundle_run_headlessly_in_subprocess(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "headless-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO napos headless\n", encoding="utf-8")
+
+    env = os.environ.copy()
+    for var in ("DISPLAY", "WAYLAND_DISPLAY", "QT_QPA_PLATFORM"):
+        env.pop(var, None)
+
+    doctor_proc = subprocess.run(
+        [sys.executable, "-m", "napos", "--doctor", str(trial_dir)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doctor_proc.returncode == 0, doctor_proc.stderr
+    assert "Summary: HEALTHY" in doctor_proc.stdout
+
+    bundle_path = tmp_path / "headless-support.zip"
+    bundle_proc = subprocess.run(
+        [sys.executable, "-m", "napos", "--support-bundle", str(trial_dir), "--output", str(bundle_path)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bundle_proc.returncode == 0, bundle_proc.stderr
+    assert bundle_path.is_file()
+    with zipfile.ZipFile(bundle_path, "r") as archive:
+        assert sorted(archive.namelist()) == ["doctor.txt", "logs/napos.log"]

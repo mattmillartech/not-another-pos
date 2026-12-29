@@ -4,6 +4,8 @@
 `napos --trial DIR`               made-up products, sales saved in an encrypted database in DIR.
 `napos --trial DIR --fullscreen`  open fullscreen for kiosk displays.
 `napos --restore BACKUP --trial DIR`  put a backup back into DIR, which no till may have open.
+`napos --doctor DIR`              inspect DIR and runtime versions read-only, without changing DIR.
+`napos --support-bundle DIR --output ZIP`  export a redacted ZIP of doctor output and allowlisted logs.
 
 Neither is for real selling yet.
 """
@@ -30,16 +32,18 @@ from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
 from .devices.hardware import Hardware
-from .diagnostics import bootstrap_diagnostics
+from .diagnostics import bootstrap_diagnostics, sanitize_text
 from .domain.money import money
 from .domain.scale import ScaleSimulator
 from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
+from .support import create_support_bundle, format_doctor_report, run_doctor
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
 from .ui.window import make_customer_view, make_view, use_bundled_font
 
 RunMode = Literal["demo", "trial"]
+CommandMode = Literal["demo", "trial", "doctor", "support-bundle"]
 
 
 COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
@@ -49,12 +53,15 @@ COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does 
 class LaunchOptions:
     """Parsed command-line options for starting the till."""
 
-    mode: RunMode
+    mode: CommandMode
     trial_dir: Path | None = None
     fullscreen: bool = False
     agent_dir: Path | None = None
     restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
     sample_payouts: bool = False  # add invented payees and payouts to trial_dir, instead of starting the till
+    doctor: Path | None = None  # inspect a trial folder read-only, instead of starting the till
+    support_bundle: Path | None = None  # export redacted logs and doctor report from a trial folder
+    output: Path | None = None  # destination ZIP path for --support-bundle
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
@@ -62,6 +69,24 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
+    mode.add_argument(
+        "--doctor",
+        type=Path,
+        metavar="DIR",
+        help="inspect runtime versions and DIR health read-only, then stop",
+    )
+    mode.add_argument(
+        "--support-bundle",
+        type=Path,
+        metavar="DIR",
+        help="export doctor output and redacted logs from DIR into --output ZIP, then stop",
+    )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        metavar="ZIP",
+        help="destination ZIP archive for --support-bundle (must be outside DIR)",
+    )
     parser.add_argument(
         "--fullscreen",
         action="store_true",
@@ -77,6 +102,24 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
     chosen = parser.parse_args(arguments)
+    if chosen.doctor is not None:
+        if (
+            chosen.fullscreen
+            or chosen.agent_dir is not None
+            or chosen.restore is not None
+            or chosen.sample_payouts
+            or chosen.output is not None
+        ):
+            parser.error("--doctor takes DIR and nothing else")
+        return LaunchOptions(mode="doctor", doctor=chosen.doctor)
+    if chosen.support_bundle is not None:
+        if chosen.output is None:
+            parser.error("--support-bundle requires --output ZIP")
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--support-bundle takes DIR and --output ZIP and nothing else")
+        return LaunchOptions(mode="support-bundle", support_bundle=chosen.support_bundle, output=chosen.output)
+    if chosen.output is not None:
+        parser.error("--output requires --support-bundle")
     if chosen.sample_payouts:
         if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None:
             parser.error("--sample-payouts takes --trial DIR and nothing else")
@@ -197,8 +240,21 @@ def put_back(source: Path, folder: Path) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
+    if options.doctor is not None:
+        report = run_doctor(options.doctor)
+        print(sanitize_text(format_doctor_report(report)), end="")
+        return 0 if report.healthy else 1
+    if options.support_bundle is not None and options.output is not None:
+        try:
+            bundle = create_support_bundle(options.support_bundle, options.output)
+        except (ValueError, OSError) as error:
+            print(f"Could not create support bundle: {error}", file=sys.stderr)
+            return 1
+        print(f"Support bundle written to {bundle.output_path} ({len(bundle.entries)} files).")
+        return 0
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
+    run_mode: RunMode = "demo" if options.mode == "demo" else "trial"
     diagnostics = bootstrap_diagnostics(trial_dir=options.trial_dir)
     log = logging.getLogger(__name__)
     try:
@@ -231,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
             app = QGuiApplication(sys.argv[:1])
             controller = controller_for(till)
             app.aboutToQuit.connect(controller.close)
-            view = make_view(controller, mode=options.mode)
+            view = make_view(controller, mode=run_mode)
             if options.fullscreen:
                 view.showFullScreen()
             else:

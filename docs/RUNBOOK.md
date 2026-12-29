@@ -4,7 +4,7 @@ How the till is built, installed and run, following [the design](design.md). The
 
 ## Ground rules
 
-Use invented fixtures only. Keep shop data, photographs, exports, credentials, device addresses and logs out of public history. Get the owner's approval at the time of each install, update, restore or wipe. The till must sell without a network, scanner, printer or scale. Card processing stays on a standalone terminal.
+Use invented fixtures only. Keep shop data, photographs, exports, credentials, device addresses and raw logs out of public history; use `napos --support-bundle DIR --output support.zip` when sharing diagnostics with support (see [Diagnostics and support bundles](#diagnostics-and-support-bundles)). Get the owner's approval at the time of each install, update, restore or wipe. The till must sell without a network, scanner, printer or scale. Card processing stays on a standalone terminal.
 
 ## Build and test
 
@@ -54,6 +54,33 @@ Optionally run `pre-commit install` to check formatting and basic file hygiene l
 - Gift cards and store credit are an append-only ledger (stored_value_entry). A checkout holds what it redeems from the moment it is saved; reversing gives back what it holds. Money for a card is a liability until spent: total sales count it when it is spent, and reports show cards sold less cards refunded apart from goods. Reports and reprints show liability and balances as of their own time. A code typed wrongly five times is only slowed, and the count does not survive a restart.
 - A backup is exported on its own connection, checked, then renamed into place. The export is one moment of the database, so the till goes on selling while it is made.
 - Store only salted Argon2id passcode hashes and limit retries. Currently, every till stores the random database key in an account-only `till.key` file, and operators must understand that a stolen whole till can open the database. Sealing the key to a working TPM 2.0 is planned and not yet built (once built, never leave a spare plaintext key beside a sealed key). Show the recovery key on the setup screen, at each start until the owner confirms it and chooses the admin passcode, then never again. Never log it, print it to a terminal or save it as text. Log error codes without raw device input, secrets or sale contents.
+
+### Diagnostics and support bundles
+
+To inspect a till folder without modifying it — including while a till is running, over SSH, or on a read-only volume — run `--doctor`. It reports Python, PySide6/Qt, and SQLCipher versions, OS platform, folder permissions and ownership, free disk space, read-only `till.lock` status, `till.db` 16-byte header status (encrypted vs plain SQLite, without reading `till.key` or opening the database), and the presence and sizes of `till.db`, `till.db-wal`, `till.db-shm`, `till.key`, `till.restoring`, and `logs/` files. It never creates `logs/` or lock files and exits `0` when healthy or `1` when checks fail.
+
+To share troubleshooting logs without risking leaking `till.key`, `till.db*`, or unredacted crash/supervisor traces, run `--support-bundle DIR --output ZIP` instead of collecting raw log files or archiving `DIR` by hand. It writes a restricted ZIP archive containing only `doctor.txt` and allowlisted files from `DIR/logs` (`napos.log`, `napos.log.<N>`, `crash.log`, `supervisor.log`, `supervisor.log.<N>`), re-redacted through `sanitize_text`. It skips symlinks and junctions, excludes `till.key`, `till.db*`, backups, `replaced-*`, and unknown files, and refuses to write `--output` inside `DIR` (the packaged kiosk keeps `DIR` in `~/.local/share/napos/till` on Linux, and the Windows shortcuts use `%LOCALAPPDATA%\napos\till`):
+
+- Source checkout (from the repository root):
+
+  ```
+  uv run --locked napos --doctor DIR
+  uv run --locked napos --support-bundle DIR --output support.zip
+  ```
+
+- Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora:
+
+  ```
+  napos --doctor DIR
+  napos --support-bundle DIR --output support.zip
+  ```
+
+- Packaged Windows 10 and Windows 11 (Command Prompt):
+
+  ```
+  napos --doctor DIR
+  napos --support-bundle DIR --output support.zip
+  ```
 
 ### Recovering a missing `till.key`
 
