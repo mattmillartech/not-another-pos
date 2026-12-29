@@ -191,7 +191,7 @@ def test_clear_tare_type_tare_and_mode_switch_clearing(scale_screen) -> None:
     assert controller.view["weigh"]["tareText"] == "0 kg"
     assert controller.view["weigh"]["tareSource"] == "None"
 
-    # Type tare sets manual tare up to 3 decimal places.
+    # Manual tare sets manual tare up to 3 decimal places.
     controller.startTypeTare()
     assert controller.view["weigh"]["enteringTare"]
     type_digits(controller, "0.045")
@@ -233,7 +233,7 @@ def test_admin_passcode_settings_for_manual_weight_and_manual_tare(scale_screen)
     controller.go("sell")
 
     controller.tap("nuts")
-    # Tapping Type tare asks for admin passcode.
+    # Tapping Manual tare asks for admin passcode.
     controller.startTypeTare()
     assert controller.view["lock"]["title"] == "Admin passcode"
     enter_passcode(controller, "1234")
@@ -243,7 +243,7 @@ def test_admin_passcode_settings_for_manual_weight_and_manual_tare(scale_screen)
     controller.acceptTare()
     assert controller.view["weigh"]["tareSource"] == "Manual"
 
-    # Tapping Type weight asks for admin passcode.
+    # Tapping Manual weight asks for admin passcode.
     controller.useManualWeight()
     assert controller.view["lock"]["title"] == "Admin passcode"
     enter_passcode(controller, "1234")
