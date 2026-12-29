@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import sys
+import threading
 import time
 from functools import reduce
 from operator import xor
@@ -785,3 +786,126 @@ def test_linux_paper_warning_precedes_writing(tmp_path, monkeypatch) -> None:
     with pytest.raises(DeviceError, match="out of paper"):
         DeviceFile(str(path)).send(b"receipt")
     assert path.read_bytes() == b""
+
+
+def test_serial_scale_close_calls_cancel_read_and_exits_promptly() -> None:
+    read_started = threading.Event()
+    cancelled = threading.Event()
+
+    class BlockingPort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.closed = False
+            self.cancel_calls = 0
+
+        def read(self, size: int = 1) -> bytes:
+            read_started.set()
+            cancelled.wait(timeout=5.0)
+            return b""
+
+        def cancel_read(self) -> None:
+            self.cancel_calls += 1
+            cancelled.set()
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = BlockingPort()
+    scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert read_started.wait(timeout=5.0)
+        before = time.monotonic()
+        scale.close()
+        elapsed = time.monotonic() - before
+        assert elapsed < 0.5
+        assert port.cancel_calls == 1
+        assert port.closed
+        assert not scale._thread.is_alive()
+    finally:
+        cancelled.set()
+        scale.close()
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        OSError("bad file descriptor"),
+        serial.SerialException("port closed"),
+        ValueError("I/O operation on closed file"),
+    ],
+)
+def test_serial_scale_close_suppresses_cancel_read_errors(error: Exception) -> None:
+    read_started = threading.Event()
+    release_read = threading.Event()
+
+    class FailingCancelPort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.closed = False
+            self.cancel_calls = 0
+
+        def read(self, size: int = 1) -> bytes:
+            read_started.set()
+            release_read.wait(timeout=5.0)
+            return b""
+
+        def cancel_read(self) -> None:
+            self.cancel_calls += 1
+            release_read.set()
+            raise error
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = FailingCancelPort()
+    scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
+    try:
+        assert read_started.wait(timeout=5.0)
+        scale.close()
+        assert port.cancel_calls == 1
+        assert port.closed
+        assert not scale._thread.is_alive()
+    finally:
+        release_read.set()
+        scale.close()
+
+
+def test_serial_scale_closes_late_opened_link_without_reading() -> None:
+    opener_entered = threading.Event()
+    release_opener = threading.Event()
+
+    class LatePort:
+        def __init__(self) -> None:
+            self.in_waiting = 0
+            self.read_calls = 0
+            self.closed = False
+
+        def read(self, size: int = 1) -> bytes:
+            self.read_calls += 1
+            return b""
+
+        def close(self) -> None:
+            self.closed = True
+
+    port = LatePort()
+
+    def slow_opener(name: str, baud: int) -> LatePort:
+        opener_entered.set()
+        release_opener.wait(timeout=5.0)
+        return port
+
+    scale = SerialScale("COM9", 9600, opener=slow_opener)
+    try:
+        assert opener_entered.wait(timeout=5.0)
+        closer = threading.Thread(target=scale.close)
+        closer.start()
+        until(lambda: scale._stop.is_set())
+        release_opener.set()
+        closer.join(timeout=5.0)
+        assert not closer.is_alive()
+        assert port.closed
+        assert port.read_calls == 0
+        assert not scale._thread.is_alive()
+    finally:
+        release_opener.set()
+        scale.close()

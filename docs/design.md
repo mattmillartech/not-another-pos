@@ -38,7 +38,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports of sales, vouchers to claim and payouts, for a period you choose. A sales report has one row per product, category, supplier, way of paying, day or clerk and the columns you pick. A layout can be saved under a name, looked at on screen and exported to CSV. Each report adds up to what Close day counted. There is no accounting integration: the figures are entered into the books by hand.
 - Control of the cash drawer.
-- Later: a local interface that lets software propose product and price changes. An admin approves them on the till with a passcode.
+- For trial tills, see [local web administration](web-admin.md) for browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
 
 ## Toolkit
 
@@ -73,7 +73,7 @@ Rules for the data:
 - Each payment is saved as it is taken, and a card payment before its amount goes into the terminal. What is saved goes in the step that saves the sale or records the reversal, so it is never lost and never counted twice.
 - A sale is committed under a unique checkout number before the receipt prints. A reprint never opens the drawer or records another sale.
 - A no-sale, cash drop or float top-up is recorded before the drawer opens: clerk, time, amount, reason and who allowed it. The database refuses to change, delete or replace the record.
-- A payout is recorded before the drawer opens, with the names and rate it was made with, the clerk and the admin who allowed it. A wrong one is reversed by a linked entry. The database refuses to change, delete or replace either.
+- A payout is recorded before the drawer opens, with the names and rate it was made with, the clerk and the person who approved it. Under **Admin → Settings → Staff → Clerk payouts**, set limits per payout and calendar day, with optional overrides per clerk. Clerks can approve payments to existing payees with their own passcode within both limits. A zero per-payout limit disables self-approval. A zero daily limit removes the daily cap. Reversals do not count toward the cap. An admin must approve amounts outside the limits, payouts for clerks without passcodes and all reversals. A wrong one is reversed by a linked entry. The database refuses to change, delete or replace either.
 - An invoice is saved with its sale. Marking it as paid adds an entry with the way, the time and the admin who allowed it, and a wrong one is undone by a linked entry. The database refuses to change, delete or replace any of them.
 - Passcodes are stored only as salted Argon2id hashes, with limits on retries.
 - The database uses WAL with `synchronous=FULL`. Schema changes are numbered migrations, with a backup taken first.

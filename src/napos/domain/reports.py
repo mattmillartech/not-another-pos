@@ -16,7 +16,7 @@ from typing import Any, NamedTuple
 from .catalog_csv import sanitize_csv_cell
 from .money import line_total, money, quantity_text
 from .payouts import CASH as FROM_DRAWER
-from .payouts import Payout, Period, period
+from .payouts import PayeeTotal, Payout, Period, period
 from .refunds import CARDS, CASH, GIFT_CARD, INVOICE
 from .sale import CUSTOM_GROUP, CUSTOM_LABEL, NO_SUPPLIER
 from .stocktake import StocktakeSession, StocktakeSummary, format_qty, format_signed_money, format_signed_qty
@@ -688,29 +688,56 @@ class VoucherEntry:
         return self.face - self.used
 
 
-def voucher_table(entries: Sequence[VoucherEntry], method_name: Callable[[str], str] = str) -> Table:
-    """What to claim: each voucher payment, less the vouchers handed back."""
-    heads = (
-        Column("When", "time"), Column("Receipt", "count"), Column("Vouchers", "count"), Column("Each", "money"),
-        Column("Face value", "money"), Column("Used", "money"), Column("Unused", "money"),
-        Column("Kind", place="below"), Column("Entry", place="below"), Column("Clerk", place="below"),
-    )  # fmt: skip
-    rows = tuple(
+_VOUCHER_HEADS = (
+    Column("When", "time"), Column("Receipt", "count"), Column("Vouchers", "count"), Column("Each", "money"),
+    Column("Face value", "money"), Column("Used", "money"), Column("Unused", "money"),
+    Column("Kind", place="below"), Column("Entry", place="below"), Column("Clerk", place="below"),
+)  # fmt: skip
+
+
+def voucher_rows(
+    entries: Sequence[VoucherEntry], method_name: Callable[[str], str] = str
+) -> tuple[tuple[Any, ...], ...]:
+    """Format voucher entries into display/export table rows."""
+    return tuple(
         (e.at, e.receipt, e.vouchers, e.each or None, e.face, e.used, e.unused, method_name(e.method),
          "Given back" if e.back else "Taken", e.clerk)
         for e in entries
     )  # fmt: skip
-    total = ("Total to claim", None, sum(e.vouchers for e in entries), None, sum(e.face for e in entries),
-             sum(e.used for e in entries), sum(e.unused for e in entries), None, None, None)  # fmt: skip
+
+
+def voucher_table_from_summary(
+    entries: Sequence[VoucherEntry],
+    vouchers: int,
+    face: int,
+    used: int,
+    kinds: Sequence[tuple[str, int, int, int]],
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """Build a voucher claim table from SQL summary totals and a page (or full list) of entries."""
+    rows = voucher_rows(entries, method_name)
+    total = ("Total to claim", None, vouchers, None, face, used, face - used, None, None, None)
+    lines = tuple(
+        (f"{method_name(method)}, {count} \u00d7 {money(each)}" if each else method_name(method), kind_face)
+        for method, each, count, kind_face in kinds
+    )
+    return Table("Voucher claim sheet", _VOUCHER_HEADS, rows, total, lines)
+
+
+def voucher_table(entries: Sequence[VoucherEntry], method_name: Callable[[str], str] = str) -> Table:
+    """What to claim: each voucher payment, less the vouchers handed back."""
     kinds: dict[tuple[str, int], tuple[int, int]] = {}
+    vouchers = face = used = 0
     for e in entries:
-        count, face = kinds.get((e.method, e.each), (0, 0))
-        kinds[e.method, e.each] = (count + e.vouchers, face + e.face)
-    lines = [
-        (f"{method_name(method)}, {count} \u00d7 {money(each)}" if each else method_name(method), face)
-        for (method, each), (count, face) in sorted(kinds.items())
-    ]
-    return Table("Voucher claim sheet", heads, rows, total, tuple(lines))
+        vouchers += e.vouchers
+        face += e.face
+        used += e.used
+        count, kind_face = kinds.get((e.method, e.each), (0, 0))
+        kinds[e.method, e.each] = (count + e.vouchers, kind_face + e.face)
+    ordered_kinds = tuple(
+        (method, each, count, kind_face) for (method, each), (count, kind_face) in sorted(kinds.items())
+    )
+    return voucher_table_from_summary(entries, vouchers, face, used, ordered_kinds, method_name)
 
 
 # ----- payouts -----
@@ -724,9 +751,68 @@ class _PayeeSums:
     other: int = 0
 
 
+_PAYEE_HEADS = (
+    Column("Payee"), Column("Kind", place="below"), Column("Cash drawer", "money"),
+    Column("Other", "money"), Column("Paid", "money"),
+)  # fmt: skip
+
+_PAYOUT_HEADS = (
+    Column("Payee"), Column("Number", "count"), Column("When", "time"), Column("Cash drawer", "money"),
+    Column("Other", "money"), Column("Kind", place="below"), Column("Rate", "money", "file"),
+    Column("Unit", place="file"), Column("Quantity", "number", "file"),
+    Column("Before rounding", "money", "file"), Column("Note", place="below"), Column("Clerk", place="file"),
+    Column("Allowed by", place="file"), Column("Reverses number", "count", "file"),
+)  # fmt: skip
+
+
+def _payout_rounding_lines(cash: int, other: int, rounding: int) -> tuple[tuple[str, int], ...]:
+    return (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
+
+
+def payout_by_payee_rows(payees: Sequence[PayeeTotal]) -> tuple[tuple[Any, ...], ...]:
+    """Format per-payee totals into display/export table rows."""
+    return tuple((s.payee, s.kind, s.cash, s.other, s.paid) for s in payees)
+
+
+def payout_by_payee_table(payees: Sequence[PayeeTotal], cash: int, other: int, rounding: int) -> Table:
+    """Build a Payouts by payee table from SQL summary totals and a page (or full list) of payees."""
+    return Table(
+        "Payouts by payee",
+        _PAYEE_HEADS,
+        payout_by_payee_rows(payees),
+        ("Total", None, cash, other, cash + other),
+        _payout_rounding_lines(cash, other, rounding),
+    )
+
+
+def every_payout_rows(payouts: Sequence[Payout], at: Callable[[str], datetime]) -> tuple[tuple[Any, ...], ...]:
+    """Format individual payouts into display/export table rows."""
+    return tuple(
+        (p.payee, p.id, at(p.at), p.paid if p.source == FROM_DRAWER else None,
+         None if p.source == FROM_DRAWER else p.paid, p.kind, p.rate, p.unit,
+         -p.quantity if p.reverses and p.quantity else p.quantity, p.amount, p.note, p.clerk,
+         p.authorised_by, p.reverses)
+        for p in payouts
+    )  # fmt: skip
+
+
+def every_payout_table(
+    payouts: Sequence[Payout], cash: int, other: int, rounding: int, at: Callable[[str], datetime]
+) -> Table:
+    """Build an Every payout table from SQL summary totals and a page (or full list) of payouts."""
+    blank = (None,) * 4
+    total = ("Total", None, None, cash, other, *blank, cash + other - rounding, *blank)
+    return Table(
+        "Every payout",
+        _PAYOUT_HEADS,
+        every_payout_rows(payouts, at),
+        total,
+        _payout_rounding_lines(cash, other, rounding),
+    )
+
+
 def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], datetime]) -> Table:
     """What was paid out, less what was reversed, in the period each entry was made."""
-    heads: tuple[Column, ...]
     if group == "payee":
         cash = 0
         other = 0
@@ -747,33 +833,13 @@ def payout_table(group: str, payouts: Sequence[Payout], at: Callable[[str], date
             else:
                 other += p.paid
                 entry.other += p.paid
-        lines = (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
-        rows = [(s.payee, s.kind, s.cash, s.other, s.cash + s.other) for s in by_payee.values()]
-        rows.sort(key=lambda row: (row[0].casefold(), row[1].casefold()))
-        heads = (Column("Payee"), Column("Kind", place="below"), Column("Cash drawer", "money"),
-                 Column("Other", "money"), Column("Paid", "money"))  # fmt: skip
-        return Table("Payouts by payee", heads, tuple(rows), ("Total", None, cash, other, cash + other), lines)
+        ordered = [PayeeTotal(s.payee, s.kind, s.cash, s.other) for s in by_payee.values()]
+        ordered.sort(key=lambda total: (total.payee.casefold(), total.kind.casefold()))
+        return payout_by_payee_table(ordered, cash, other, rounding)
     cash = sum(p.paid for p in payouts if p.source == FROM_DRAWER)
     other = sum(p.paid for p in payouts if p.source != FROM_DRAWER)
     rounding = sum(p.rounding for p in payouts)
-    lines = (("Before cash rounding", cash + other - rounding), ("Cash rounding", rounding)) if rounding else ()
-    heads = (
-        Column("Payee"), Column("Number", "count"), Column("When", "time"), Column("Cash drawer", "money"),
-        Column("Other", "money"), Column("Kind", place="below"), Column("Rate", "money", "file"),
-        Column("Unit", place="file"), Column("Quantity", "number", "file"),
-        Column("Before rounding", "money", "file"), Column("Note", place="below"), Column("Clerk", place="file"),
-        Column("Allowed by", place="file"), Column("Reverses number", "count", "file"),
-    )  # fmt: skip
-    entries = tuple(
-        (p.payee, p.id, at(p.at), p.paid if p.source == FROM_DRAWER else None,
-         None if p.source == FROM_DRAWER else p.paid, p.kind, p.rate, p.unit,
-         -p.quantity if p.reverses and p.quantity else p.quantity, p.amount, p.note, p.clerk,
-         p.authorised_by, p.reverses)
-        for p in payouts
-    )  # fmt: skip
-    blank = (None,) * 4
-    total = ("Total", None, None, cash, other, *blank, cash + other - rounding, *blank)
-    return Table("Every payout", heads, entries, total, lines)
+    return every_payout_table(payouts, cash, other, rounding, at)
 
 
 def closes_table(

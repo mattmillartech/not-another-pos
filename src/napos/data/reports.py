@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from functools import lru_cache
 
 from ..domain.money import shelf_total
-from ..domain.payouts import Payout
+from ..domain.payouts import CASH as PAYOUT_CASH
+from ..domain.payouts import PayeeTotal, Payout
 from ..domain.refunds import CASH
 from ..domain.reports import Corrected, Entry, Layout, Payments, VoucherEntry, Way, returned, sold
 from .database import transaction
-from .payouts import COLUMNS as PAYOUT_COLUMNS
 from .store import CHANGE, Store, parse_denominations
 from .stored_value import StoredValueStore
+
+# Report payout queries never read reversed_by, so omit the per-row correlated scalar subquery.
+_PAYOUT_COLUMNS = (
+    "p.id, p.at, p.payee_id, p.payee, p.kind, p.rate, p.unit, p.quantity, p.amount, p.paid, p.source, p.note,"
+    " p.clerk, p.authorised_by, p.reverses"
+)
 
 
 @lru_cache(maxsize=4096)
@@ -60,6 +66,42 @@ class CloseRecord:
 
 
 @dataclass(frozen=True)
+class PayoutSummary:
+    """Totals for payouts in a reach, computed in SQL without loading individual rows."""
+
+    payout_count: int
+    payee_count: int
+    cash: int
+    other: int
+    rounding: int
+
+
+@dataclass(frozen=True)
+class VoucherKindSummary:
+    """Totals for one (method, denomination) bucket in a voucher claim sheet."""
+
+    method: str
+    each: int
+    vouchers: int
+    face: int
+
+
+@dataclass(frozen=True)
+class VoucherSummary:
+    """Totals and per-method breakdown for voucher claims in a reach."""
+
+    count: int
+    vouchers: int
+    face: int
+    used: int
+    kinds: tuple[VoucherKindSummary, ...]
+
+    @property
+    def unused(self) -> int:
+        return self.face - self.used
+
+
+@dataclass(frozen=True)
 class Reach:
     """Which records a report takes in: those of some seconds, or those between two closes.
 
@@ -73,6 +115,8 @@ class Reach:
     def rows(self, table: str, alias: str) -> tuple[str, tuple[int, ...]]:
         """The condition on a ledger table that a close keeps its place in."""
         if self.seconds:
+            if self.upto is not None:
+                return f"{_between(alias)} AND {alias}.id <= ?", (*self.seconds, getattr(self.upto, table))
             return _between(alias), self.seconds
         after = getattr(self.after, table)
         if self.upto is None:
@@ -379,41 +423,144 @@ class ReportStore:
 
     # ----- vouchers -----
 
-    def vouchers(self, reach: Reach) -> list[VoucherEntry]:
-        """Payments with vouchers, or with a method for marked products only, and what of them was given back."""
+    def paged_reach(self, reach: Reach) -> Reach:
+        """Freeze the append-only ledgers used by voucher and payout pages and exports."""
+        if reach.upto is not None:
+            return reach
+        sale, refund, payout = self.db.execute(
+            "SELECT (SELECT max(id) FROM sale), (SELECT max(id) FROM refund), (SELECT max(id) FROM payout)"
+        ).fetchone()
+        return replace(reach, upto=Close(sale=sale or 0, refund=refund or 0, payout=payout or 0))
+
+    def voucher_summary(self, reach: Reach) -> VoucherSummary:
+        """Totals and per-(method, denomination) lines for voucher claims in a reach."""
+        total_count = total_vouchers = total_face = total_used = 0
+        kinds: dict[tuple[str, int], tuple[int, int]] = {}
         where, values = reach.rows("sale", "s")
-        found = [
-            VoucherEntry(local(at), receipt, method, clerk, count, each, received, applied)
-            for at, receipt, method, clerk, count, each, received, applied in self.db.execute(
-                "SELECT s.at, s.id, p.method, s.clerk, p.vouchers, p.denomination, p.received,"
-                f" p.applied + {CHANGE}"
-                f" FROM sale s JOIN payment p ON p.sale_id = s.id WHERE {where}"
-                " AND (p.denomination > 0 OR p.restricted) ORDER BY s.id, p.position",
-                values,
-            )
-        ]
-        where, values = reach.rows("refund", "r")
-        for at, receipt, method, clerk, count, each, settled in self.db.execute(
-            "SELECT r.at, r.sale_id, m.method, r.clerk, m.vouchers,"
-            " (SELECT max(p.denomination) FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method),"
-            " m.amount + m.forfeited"
-            " FROM refund r JOIN refund_method m ON m.refund_id = r.id AND m.held"
-            f" WHERE {where} AND EXISTS ("
-            "  SELECT 1 FROM payment p WHERE p.sale_id = r.sale_id AND p.method = m.method"
-            "  AND (p.denomination > 0 OR p.restricted)"
-            " ) ORDER BY r.id, m.rowid",
+        for method, each, count, vouchers, face, used in self.db.execute(
+            "SELECT p.method, p.denomination, count(*), sum(p.vouchers), sum(p.received),"
+            f" sum(p.applied + {CHANGE})"
+            f" FROM sale s JOIN payment p ON p.sale_id = s.id WHERE {where}"
+            " AND (p.denomination > 0 OR p.restricted) GROUP BY p.method, p.denomination",
             values,
         ):
-            face = count * each if each else settled
-            found.append(VoucherEntry(local(at), receipt, method, clerk, -count, each, -face, -settled, back=True))
-        return sorted(found, key=lambda entry: entry.at)
+            total_count += int(count)
+            total_vouchers += int(vouchers)
+            total_face += int(face)
+            total_used += int(used)
+            prev_vouchers, prev_face = kinds.get((method, int(each)), (0, 0))
+            kinds[method, int(each)] = (prev_vouchers + int(vouchers), prev_face + int(face))
+        where, values = reach.rows("refund", "r")
+        for method, each, count, vouchers, face, used in self.db.execute(
+            "SELECT method, each, count(*), -sum(vouchers), -sum(face), -sum(settled) FROM ("
+            " SELECT m.method AS method, max(p.denomination) AS each, m.vouchers AS vouchers,"
+            "  CASE WHEN max(p.denomination) > 0 THEN m.vouchers * max(p.denomination)"
+            "   ELSE m.amount + m.forfeited END AS face,"
+            "  m.amount + m.forfeited AS settled"
+            " FROM refund r CROSS JOIN refund_method m ON m.refund_id = r.id AND m.held"
+            " JOIN payment p ON p.sale_id = r.sale_id AND p.method = m.method"
+            "  AND (p.denomination > 0 OR p.restricted)"
+            f" WHERE {where} GROUP BY r.id, m.rowid"
+            ") GROUP BY method, each",
+            values,
+        ):
+            total_count += int(count)
+            total_vouchers += int(vouchers)
+            total_face += int(face)
+            total_used += int(used)
+            prev_vouchers, prev_face = kinds.get((method, int(each)), (0, 0))
+            kinds[method, int(each)] = (prev_vouchers + int(vouchers), prev_face + int(face))
+        ordered_kinds = tuple(
+            VoucherKindSummary(method, each, count, face) for (method, each), (count, face) in sorted(kinds.items())
+        )
+        return VoucherSummary(total_count, total_vouchers, total_face, total_used, ordered_kinds)
+
+    def vouchers(self, reach: Reach, limit: int | None = None, offset: int = 0) -> list[VoucherEntry]:
+        """Payments with vouchers, or with a method for marked products only, and what of them was given back."""
+        sale_where, sale_values = reach.rows("sale", "s")
+        refund_where, refund_values = reach.rows("refund", "r")
+        sql = (
+            "SELECT s.at AS at, s.id AS receipt, p.method AS method, s.clerk AS clerk,"
+            f" p.vouchers AS vouchers, p.denomination AS each, p.received AS face, p.applied + {CHANGE} AS used,"
+            " 0 AS back, CAST(strftime('%s', s.at) AS INTEGER) AS epoch, s.id AS seq1, p.position AS seq2"
+            f" FROM sale s JOIN payment p ON p.sale_id = s.id WHERE {sale_where}"
+            " AND (p.denomination > 0 OR p.restricted)"
+            " UNION ALL"
+            " SELECT r.at AS at, r.sale_id AS receipt, m.method AS method, r.clerk AS clerk,"
+            " -m.vouchers AS vouchers, max(p.denomination) AS each,"
+            " -(CASE WHEN max(p.denomination) > 0 THEN m.vouchers * max(p.denomination)"
+            "   ELSE m.amount + m.forfeited END) AS face,"
+            " -(m.amount + m.forfeited) AS used, 1 AS back,"
+            " CAST(strftime('%s', r.at) AS INTEGER) AS epoch, r.id AS seq1, m.rowid AS seq2"
+            " FROM refund r CROSS JOIN refund_method m ON m.refund_id = r.id AND m.held"
+            " JOIN payment p ON p.sale_id = r.sale_id AND p.method = m.method"
+            "  AND (p.denomination > 0 OR p.restricted)"
+            f" WHERE {refund_where} GROUP BY r.id, m.rowid"
+            " ORDER BY epoch, back, seq1, seq2"
+        )
+        params: list[object] = [*sale_values, *refund_values]
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+        rows = self.db.execute(sql, tuple(params)).fetchall()
+        return [
+            VoucherEntry(local(at), receipt, method, clerk, count, each, face, used, back=bool(back))
+            for at, receipt, method, clerk, count, each, face, used, back, *_ in rows
+        ]
 
     # ----- payouts -----
 
-    def payouts(self, reach: Reach) -> list[Payout]:
+    def payout_summary(self, reach: Reach) -> PayoutSummary:
+        """Totals and row counts for payouts in a reach."""
+        where, values = reach.rows("payout", "p")
+        row = self.db.execute(
+            "SELECT count(*), count(DISTINCT p.payee_id),"
+            " coalesce(sum(CASE WHEN p.source = ? THEN p.paid ELSE 0 END), 0),"
+            " coalesce(sum(CASE WHEN p.source = ? THEN 0 ELSE p.paid END), 0),"
+            " coalesce(sum(p.paid - p.amount), 0)"
+            f" FROM payout p WHERE {where}",
+            (PAYOUT_CASH, PAYOUT_CASH, *values),
+        ).fetchone()
+        return PayoutSummary(int(row[0]), int(row[1]), int(row[2]), int(row[3]), int(row[4]))
+
+    def payouts_by_payee(self, reach: Reach, limit: int | None = None, offset: int = 0) -> list[PayeeTotal]:
+        """Per-payee payout totals, using each payee's latest name and kind in the reach."""
+        where, values = reach.rows("payout", "p")
+        sql = (
+            "SELECT latest.payee, latest.kind, agg.cash, agg.other FROM ("
+            " SELECT p.payee_id,"
+            "  sum(CASE WHEN p.source = ? THEN p.paid ELSE 0 END) AS cash,"
+            "  sum(CASE WHEN p.source = ? THEN 0 ELSE p.paid END) AS other,"
+            "  min(p.id) AS first_id, max(p.id) AS last_id"
+            f" FROM payout p WHERE {where} GROUP BY p.payee_id"
+            ") agg JOIN payout latest ON latest.id = agg.last_id"
+            " ORDER BY latest.payee COLLATE CASEFOLD, latest.kind COLLATE CASEFOLD, agg.first_id"
+        )
+        params: list[object] = [PAYOUT_CASH, PAYOUT_CASH, *values]
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+        rows = self.db.execute(sql, tuple(params)).fetchall()
+        return [PayeeTotal(payee, kind, cash, other) for payee, kind, cash, other in rows]
+
+    def payouts(self, reach: Reach, limit: int | None = None, offset: int = 0) -> list[Payout]:
         """Payouts and the entries that reverse them, oldest first."""
         where, values = reach.rows("payout", "p")
-        rows = self.db.execute(f"SELECT {PAYOUT_COLUMNS} FROM payout p WHERE {where} ORDER BY p.id", values)
+        sql = f"SELECT {_PAYOUT_COLUMNS} FROM payout p WHERE {where} ORDER BY p.id"
+        params: list[object] = list(values)
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+        rows = self.db.execute(sql, tuple(params)).fetchall()
         return [Payout(*row) for row in rows]
 
     # ----- layouts -----

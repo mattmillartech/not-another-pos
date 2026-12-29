@@ -34,15 +34,21 @@ from ..domain.reports import (
     closes_table,
     columns_for,
     dates,
+    every_payout_rows,
+    every_payout_table,
     export_csv,
     format_stocktake_cost,
+    payout_by_payee_rows,
+    payout_by_payee_table,
     payout_table,
     sales_table,
     shown,
     step_month,
     stocktake_detail_table,
     stocktakes_table,
+    voucher_rows,
     voucher_table,
+    voucher_table_from_summary,
 )
 from ..domain.stocktake import StocktakeSummary
 from .day_close import DEMO_PAYOUTS, DEMO_SALES
@@ -83,6 +89,9 @@ class ReportDesk:
         self.line_page = 0
         self.layout_page = 0
         self.table: Table | None = None  # the report on screen, once it is made
+        self._paged_total_rows: int | None = None  # total rows across pages when self.table holds only the active page
+        self._voucher_names: dict[str, str] = {}
+        self._report_reach: Reach | None = None  # ledger reach for the active report
         self.close_records: list[CloseRecord] = []  # visible page of recorded closes when report == CLOSES
         self.closes_count = 0
         self.closes_net_variance = 0
@@ -105,6 +114,8 @@ class ReportDesk:
             self.report = CLOSES
             self.table = None
             self.stocktake_session_id = 0
+            self._paged_total_rows = None
+            self._report_reach = None
             self.picked, self.removing = 0, False
             self.page, self.line_page = 0, 0
             self.closes_date_preset = "all"
@@ -114,6 +125,8 @@ class ReportDesk:
             self.report = STOCKTAKES
             self.table = None
             self.stocktake_session_id = 0
+            self._paged_total_rows = None
+            self._report_reach = None
             self.picked, self.removing = 0, False
             self.page, self.line_page = 0, 0
             self.refresh_stocktakes()
@@ -381,16 +394,41 @@ class ReportDesk:
 
     def _make(self) -> None:
         reach, self.label, when = self._reach()
+        if self.report != SALES:
+            reach = self.book.paged_reach(reach)
+        paged_total: int | None = None
         if self.report == SALES:
             table = sales_table(
                 self.group, self._layout().columns, self.book.entries(reach), self.book.payments(reach),
                 self.method_name,
             )  # fmt: skip
         elif self.report == VOUCHERS:
-            table = voucher_table(self.book.vouchers(reach), self.method_name)
+            summary = self.book.voucher_summary(reach)
+            entries = self.book.vouchers(reach, limit=ROWS, offset=0) if summary.count else []
+            names = {k.method: self.method_name(k.method) for k in summary.kinds}
+            kinds = tuple((k.method, k.each, k.vouchers, k.face) for k in summary.kinds)
+            table = voucher_table_from_summary(
+                entries, summary.vouchers, summary.face, summary.used, kinds, names.__getitem__
+            )
+            self._voucher_names = names
+            paged_total = summary.count
         else:
-            table = payout_table(self.group, self.book.payouts(reach), local)
+            payout_summary = self.book.payout_summary(reach)
+            if self.group == "payee":
+                payees = self.book.payouts_by_payee(reach, limit=ROWS, offset=0) if payout_summary.payee_count else []
+                table = payout_by_payee_table(
+                    payees, payout_summary.cash, payout_summary.other, payout_summary.rounding
+                )
+                paged_total = payout_summary.payee_count
+            else:
+                payouts = self.book.payouts(reach, limit=ROWS, offset=0) if payout_summary.payout_count else []
+                table = every_payout_table(
+                    payouts, payout_summary.cash, payout_summary.other, payout_summary.rounding, local
+                )
+                paged_total = payout_summary.payout_count
         self.table, self.page, self.line_page, self.removing, self.calendar_which = table, 0, 0, False, ""
+        self._paged_total_rows = paged_total
+        self._report_reach = reach
         self.file_name = f"{re.sub(r'[^a-z]+', '-', table.title.lower())}-{when}.csv"
 
     def change(self) -> None:
@@ -400,6 +438,19 @@ class ReportDesk:
             self.refresh_stocktakes()
             return
         self.table = None
+        self._paged_total_rows = None
+        self._report_reach = None
+
+    def _load_page_rows(self, page: int) -> tuple[tuple[Any, ...], ...]:
+        assert self._report_reach is not None
+        offset = page * ROWS
+        if self.report == VOUCHERS:
+            return voucher_rows(
+                self.book.vouchers(self._report_reach, limit=ROWS, offset=offset), self._voucher_names.__getitem__
+            )
+        if self.group == "payee":
+            return payout_by_payee_rows(self.book.payouts_by_payee(self._report_reach, limit=ROWS, offset=offset))
+        return every_payout_rows(self.book.payouts(self._report_reach, limit=ROWS, offset=offset), local)
 
     def turn(self, by: int) -> None:
         if self.report == CLOSES:
@@ -422,6 +473,15 @@ class ReportDesk:
                 )
         elif self.table is None:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
+        elif self._paged_total_rows is not None:
+            new_page = max(0, min(self.page + by, _pages(self._paged_total_rows, ROWS) - 1))
+            if new_page != self.page:
+                try:
+                    rows = self._load_page_rows(new_page)
+                except sqlcipher.Error as error:
+                    raise ValueError(f"The page could not be loaded: {error}") from error
+                self.table = replace(self.table, rows=rows)
+                self.page = new_page
         else:
             self.page = max(0, min(self.page + by, _pages(len(self.table.rows), ROWS) - 1))
 
@@ -512,6 +572,36 @@ class ReportDesk:
                 return file_name, export_csv(table, build_about(table.title))
 
             return build_closes
+
+        if self._paged_total_rows is not None:
+            reach = self._report_reach
+            assert reach is not None
+            report = self.report
+            group = self.group
+            method_name = self._voucher_names.__getitem__
+            till = self.till
+
+            def full_table(book: ReportStore) -> Table:
+                if report == VOUCHERS:
+                    return voucher_table(book.vouchers(reach), method_name)
+                if group == "payee":
+                    summary = book.payout_summary(reach)
+                    return payout_by_payee_table(
+                        book.payouts_by_payee(reach), summary.cash, summary.other, summary.rounding
+                    )
+                return payout_table("payout", book.payouts(reach), local)
+
+            table_snapshot: Table | None = full_table(self.book) if till.backups is None else None
+
+            def build_paged() -> tuple[str, str]:
+                if table_snapshot is not None:
+                    full = table_snapshot
+                else:
+                    with till.open_readonly_store() as store:
+                        full = full_table(ReportStore(store))
+                return file_name, export_csv(full, build_about(full.title))
+
+            return build_paged
 
         table = self.table
         assert table is not None
@@ -674,14 +764,21 @@ class ReportDesk:
                 "cells": [shown(record[at], table.columns[at].kind) for at in cells],
             }
 
+        if self._paged_total_rows is not None:
+            visible_rows = table.rows
+            total_rows = self._paged_total_rows
+        else:
+            visible_rows = table.rows[self.page * ROWS : (self.page + 1) * ROWS]
+            total_rows = len(table.rows)
+
         return {
             "title": table.title,
             "when": self.label,
             "heads": [table.columns[0].title, *(table.columns[at].title for at in cells)],
-            "rows": [row(record) for record in table.rows[self.page * ROWS : (self.page + 1) * ROWS]],
+            "rows": [row(record) for record in visible_rows],
             "total": row(table.total, True),
             "page": self.page,
-            "pages": _pages(len(table.rows), ROWS),
+            "pages": _pages(total_rows, ROWS),
             "lines": [
                 {"label": label, "amount": money(cents)}
                 for label, cents in table.lines[self.line_page * LINES : (self.line_page + 1) * LINES]
