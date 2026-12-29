@@ -104,7 +104,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 
 @QmlElement
-@QmlUncreatable("Use the controller supplied by the till")
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
 class PayingController(QObject):
     """Composed QObject behind the panels of PayScreen.qml that open from Other payment methods."""
 
