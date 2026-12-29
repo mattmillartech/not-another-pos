@@ -144,6 +144,61 @@ def test_card_money_as_cash_leaves_the_gift_card_part_on_the_card(tmp_path: Path
     assert [(back.method, back.amount) for back in done.other] == [(GIFT_CARD, 1000)]
 
 
+def test_refund_split_cash_and_gift_card_at_nonzero_position(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    card = "GC-TEST1111"
+    _issue(store, amount=1000, code=card, checkout="issue-1")
+    sale = Sale()
+    sale.add(Product("mug", "Ceramic Mug", 1000, "Goods"))
+    sale.pay_cash(400)
+    sale.pay_gift_card(card, 600, 1000)
+    number = store.save_sale("split-cash-gc", "Owner", sale)
+    assert store.stored_value.balance(card) == 400
+
+    quote = store.quotes(number, [ONE])[0]
+    assert quote.handover.cash == 400
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in quote.handover.other] == [
+        (GIFT_CARD, 600, 1, card)
+    ]
+
+    done = store.save_refund("refund-split-cash-gc", number, "Owner", "Returned", quote)
+    assert done.cash == 400
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in done.other] == [
+        (GIFT_CARD, 600, 1, card)
+    ]
+    assert store.stored_value.balance(card) == 1000
+
+
+def test_refund_sale_paid_with_two_gift_cards_credits_each_card(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    card_one, card_two = "GC-TEST2222", "GC-TEST3333"
+    _issue(store, amount=1000, code=card_one, checkout="issue-2")
+    _issue(store, amount=1000, code=card_two, checkout="issue-3")
+    sale = Sale()
+    sale.add(Product("mug", "Ceramic Mug", 1000, "Goods"))
+    sale.pay_gift_card(card_one, 400, 1000)
+    sale.pay_gift_card(card_two, 600, 1000)
+    number = store.save_sale("two-gcs", "Owner", sale)
+    assert store.stored_value.balance(card_one) == 600
+    assert store.stored_value.balance(card_two) == 400
+
+    quote = store.quotes(number, [ONE])[0]
+    assert quote.handover.cash == 0
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in quote.handover.other] == [
+        (GIFT_CARD, 400, 0, card_one),
+        (GIFT_CARD, 600, 1, card_two),
+    ]
+
+    done = store.save_refund("refund-two-gcs", number, "Owner", "Returned", quote)
+    assert done.cash == 0
+    assert [(back.method, back.amount, back.payment, back.gift_card_code) for back in done.other] == [
+        (GIFT_CARD, 400, 0, card_one),
+        (GIFT_CARD, 600, 1, card_two),
+    ]
+    assert store.stored_value.balance(card_one) == 1000
+    assert store.stored_value.balance(card_two) == 1000
+
+
 def test_store_credit_on_a_part_paid_invoice_then_the_rest(tmp_path: Path) -> None:
     store = _open_store(tmp_path)
     sale = Sale()
@@ -219,10 +274,10 @@ def test_unknown_codes_cannot_be_tried_without_end(tmp_path: Path, qt_app: objec
         ctrl.start("Alex")
         ctrl.tap("mug")
         ctrl.go("pay")
-        ctrl.payGiftCard()
+        ctrl.paying.payGiftCard()
         for n in range(5):
-            ctrl.giftCardPayLookup(f"GC-0000-000{n}")
-        ctrl.giftCardPayLookup(CODE)
+            ctrl.paying.giftCardPayLookup(f"GC-0000-000{n}")
+        ctrl.paying.giftCardPayLookup(CODE)
         view = cast(dict[str, Any], ctrl.view)
         assert "Too many" in view["message"]
         assert view["pay"]["giftCard"]["code"] != CODE
@@ -308,3 +363,43 @@ def test_the_day_closed_screen_has_no_text_on_text(tmp_path: Path, qt_app: objec
     finally:
         shop.close()
         till.close()
+
+
+def test_split_gift_cards_return_to_their_original_balances(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    second = "GC-3174-2856"
+    _issue(store)
+    _issue(store, code=second, checkout="second")
+    sale = _paying(1000, price=3000)
+    sale.pay_gift_card(second, 2000, 5000)
+    number = store.save_sale("mixed", "Owner", sale)
+    store.save_refund("back", number, "Owner", "Returned", store.quotes(number, [ONE])[0])
+    assert store.stored_value.balance(CODE) == store.stored_value.balance(second) == 5000
+
+
+def test_split_store_credit_preserves_each_original_tender(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    sale = _paying(price=3000)
+    sale.payments.append(sale._exact("Debit", 1000))
+    sale.pay_cash(2000)
+    number = store.save_sale("mixed", "Owner", sale)
+    code = "SC-1111-2222"
+    quote = store.quotes(number, [ONE], to_store_credit=True, store_credit_code=code)[0]
+    store.save_refund("back", number, "Owner", "Returned", quote, to_store_credit=True, store_credit_code=code)
+    rows = store.db.execute("SELECT method, amount FROM refund_method")
+    assert dict(rows) == {"Debit": 1000, CASH: 2000}
+    assert store.stored_value.balance(code) == 3000
+
+
+def test_legacy_pooled_gift_return_leaves_cash_and_only_unspent_card_value() -> None:
+    from napos.domain.refunds import Method, MethodReturn, Refunded, SoldLine, Tender, plan_refund
+
+    for first in (0, 200):
+        tenders = [Tender(Method("cash"), 400, payment=0), Tender(Method(GIFT_CARD), 600, payment=1)]
+        if first:
+            tenders[0] = Tender(Method(GIFT_CARD), first, payment=0)
+        lines = [SoldLine(600, 1000, returned=1000, returned_amount=600), SoldLine(first or 400, 1000)]
+        past = [Refunded((MethodReturn(GIFT_CARD, 600, payment=0),))]
+        choice = plan_refund(lines, tenders, [0, 1000], past).choices[0]
+        expected = (GIFT_CARD, 200, 1) if first else ("cash", 400, 0)
+        assert [(p.key, p.amount, p.payment) for p in choice.money_parts] == [expected]

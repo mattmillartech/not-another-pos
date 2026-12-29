@@ -169,6 +169,14 @@ class Till:
             if self._lock:
                 self._lock.release()
 
+    @contextmanager
+    def open_readonly_store(self) -> Iterator[Store]:
+        """Open a short-lived read-only Store for off-thread readers on a file-backed till."""
+        if self.backups is None:
+            raise RuntimeError("in-memory till has no file database to open read-only")
+        with self.backups.open_readonly_store() as store:
+            yield store
+
     @property
     def needs_setup(self) -> bool:
         """Whether the owner has yet to write down the recovery key and choose the admin passcode."""
@@ -615,11 +623,6 @@ class Till:
     def cash_step(self) -> int:
         return self.shop_profile.cash_step
 
-    def set_cash_step(self, step: int) -> None:
-        with writing():
-            self.store.put_cash_step(step)
-        self.shop_profile = replace(self.shop_profile, cash_step=step)
-
     @property
     def invoice_default_terms(self) -> str:
         return self.store.invoice_default_terms()
@@ -657,10 +660,6 @@ class Till:
     def has_drawer(self) -> bool:
         """Whether the till has a drawer to open, unplugged or not. One that fails to open says so itself."""
         return self._drawer is not None
-
-    @property
-    def opens_drawer(self) -> bool:
-        return self._drawer is not None and self._drawer.connected
 
     @contextmanager
     def defer_drawer(self, schedule: Callable[[Callable[[], str]], None]) -> Iterator[None]:
@@ -980,6 +979,9 @@ class Till:
     def sale_refund_ids(self, number: int) -> tuple[int, ...]:
         return self.store.sale_refund_ids(number)
 
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        return self.store.sale_refund_summaries(number)
+
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         return self.store.refund_receipt(refund_id)
 
@@ -1051,8 +1053,20 @@ class Till:
 
     # ----- stored value (gift cards & store credit) -----
 
+    @contextmanager
+    def read_snapshot(self) -> Iterator[None]:
+        """Keep related queries on a single snapshot without taking a write lock."""
+        with self.store.stored_value.read_snapshot():
+            yield
+
+    def gift_card(self, code: str) -> StoredValueCard | None:
+        return self.store.stored_value.card(code)
+
     def gift_card_summary(self, code: str) -> CardSummary | None:
         return self.store.stored_value.summary(code)
+
+    def gift_card_entries_page(self, code: str, limit: int = 50, offset: int = 0) -> tuple[list[StoredValueEntry], int]:
+        return self.store.stored_value.entries_page(code, limit, offset)
 
     def gift_card_balance(self, code: str) -> int:
         return self.store.stored_value.balance(code)

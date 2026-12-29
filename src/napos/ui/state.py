@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
     import threading
@@ -143,3 +143,50 @@ class ControllerHost:
         def editSupplier(self, new: bool = False) -> None: ...
         def _close_sell_panels(self) -> None: ...
         def _open_sale_from_customers(self, number: int) -> None: ...
+
+
+class ShellHost(Protocol):
+    """Shared shell capabilities exposed by Controller to composed QObject sub-controllers."""
+
+    @property
+    def till(self) -> Till: ...
+
+    def now(self) -> float: ...
+    def screen(self) -> str: ...
+    def elevated(self) -> bool: ...
+    def clerk(self) -> str: ...
+    def emit(self, message: str = "") -> None: ...
+    def open_naming(
+        self,
+        purpose: str,
+        text: str = "",
+        *,
+        title: str = "",
+        hint: str = "",
+        done: Callable[[str], str] | None = None,
+    ) -> None: ...
+    def ask_admin(
+        self,
+        then: str,
+        message: str = "",
+        act: Callable[[str], None] | None = None,
+        record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
+    ) -> None: ...
+    def run_action(
+        self,
+        screen: str,
+        act: Callable[[], str | None],
+        *,
+        allow: bool = True,
+        save_prefix: str = "Not saved: ",
+        before: Callable[[], None] | None = None,
+        after: Callable[[], None] | None = None,
+    ) -> None: ...
+    def run_off_thread(
+        self,
+        work: Callable[[], Any],
+        on_done: Callable[[Any, Exception | None], None],
+        *,
+        executor: DaemonPool | None = None,
+        cancel: threading.Event | None = None,
+    ) -> threading.Event | None: ...

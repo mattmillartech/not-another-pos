@@ -93,7 +93,7 @@ def test_credit_is_an_exception_that_is_asked_about_every_time(shop: Shop) -> No
     assert shop.see()["stagedCard"] == "Credit" and not shop.app.sale.frozen
     shop.twice(START)  # the second tap falls on No, another way
     assert shop.see()["mode"] == "others" and not shop.app.sale.frozen
-    shop.app.takeException()  # nothing is being asked
+    shop.app.paying.takeException()  # nothing is being asked
     assert not shop.app.sale.frozen
     shop.press("5")
     shop.tap(CREDIT)
@@ -143,12 +143,12 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.nameOk()
     assert app.view["naming"]["message"] == "Type a name."
     shop.write("maple hall")
-    app.invoiceTypeNote()
+    app.paying.invoiceTypeNote()
     shop.write("po 7")
     shop.twice(RECORD)
     pay = shop.see()
     assert (pay["mode"], pay["hasInvoice"], pay["remainingDue"]) == ("cash", True, "$6.49")
-    app.payInvoice()
+    app.paying.payInvoice()
     assert "an invoice already" in app.view["message"]
     app.quickCash(0)
     app.acceptCash()
@@ -168,16 +168,17 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     shop.tap((300, 206))
     shop.twice((820, 648))  # Mark as paid
     assert app.view["invoices"]["mode"] == "pay" and not app.view["invoices"]["ready"]
-    shop.tap((220, 724))
+    shop.tap((396, 724))
     assert not app.view["lock"]
     shop.tap((720, 160))  # Cash
     pulses = shop.drawer.pulses  # type: ignore[attr-defined]
-    shop.tap((220, 724))
+    shop.tap((396, 724))
     assert app.view["lock"]["message"] == "$20.00 paid by Maple hall"
     shop.enter()
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
-    shop.tap((512, 596))
+    ScreenHarness.tap(shop, "Done")
+    assert app.view["invoices"]["mode"] == "list"
     assert app.view["invoices"]["tabs"] == ["Unpaid (0)", "Overdue (0)", "Paid (1)"]
     close = shop.admin("close")
     cents = [round(float(text.replace("$", "").replace(",", "")) * 100) for text in (before, close["expected"])]
@@ -190,9 +191,9 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     assert lines["Invoice money, cash"] == "$20.00" and not app.view["reports"]["problem"]
 
     app.go("invoices")
-    app.invoicesShow(False)
+    app.invoicesTab("paid")
     app.invoiceLook(1)
-    shop.tap((820, 648))  # This was not paid
+    ScreenHarness.tap(shop, "Undo")  # Undo the recorded payment on its own row.
     app.invoiceReason("Wrong invoice")
     QTest.qWait(30)
     app.invoiceConfirm()
@@ -206,7 +207,7 @@ def test_an_invoice_for_a_saved_customer_survives_a_restart(trial: Callable[[], 
     shop = trial()
     shop.pay("tea")
     shop.tap(INVOICE)
-    shop.app.invoiceTypeCustomer()
+    shop.app.paying.invoiceTypeCustomer()
     shop.write("ash")
     shop.tap(RECORD)
     shop.app.newSale()
@@ -253,7 +254,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     assert app.view["methods"]["one"]["active"] is False
     shop.tap((650, 158))  # Vouchers of one value
     shop.press("2")
-    shop.tap((690, 500))
+    shop.tap((832, 500))  # Save the value
     shop.tap((770, 226))  # only for marked products
     app.methodToggle("change")
     assert "Change would be cash" in app.view["message"]
@@ -330,7 +331,7 @@ def test_change_for_a_certificate_opens_the_drawer_and_is_in_the_count(shop: Sho
     assert pay["othersText"] == "2 more ways"
     shop.press("20")  # typed before the method was picked
     shop.twice(VOUCHERS)  # opens the list; the second tap falls on Gift certificate or beside it
-    app.payOther("gift")
+    app.paying.payOther("gift")
     other = shop.see()["other"]
     assert (other["typed"], other["change"], other["remaining"]) == ("$20.00", "$3.50", "$0.00")
     shop.tap(START)
@@ -346,7 +347,7 @@ def test_a_method_with_no_change_takes_no_more_than_is_due(shop: Shop) -> None:
     app.till.put_method(OtherMethod("link", "Pay link"))
     app.sale.methods = app.till.methods
     shop.pay("coffee")
-    app.payOther("link")
+    app.paying.payOther("link")
     assert shop.see()["other"]["applied"] == "$2.75"  # all that is due, with nothing typed
     shop.press("3")
     other = shop.see()["other"]
@@ -393,14 +394,14 @@ def test_as_many_methods_as_there_can_be_fit_every_screen(shop: Shop) -> None:
     assert shop.app.view["pay"]["other"]["name"] == "Market programme no. 6"
     assert shop.see()["other"]["problem"] == "Nothing on this sale is marked for it."
     for number in range(1, 7, 2):
-        app.payOther(f"m{number}")
+        app.paying.payOther(f"m{number}")
         shop.press("1")
-        app.acceptOther()
+        app.paying.acceptOther()
     app.payMode("others")
-    app.payInvoice()
-    app.invoiceTypeCustomer()
+    app.paying.payInvoice()
+    app.paying.invoiceTypeCustomer()
     shop.write("ash")
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     app.newSale()
     shop.admin("admin")
     app.pick("pie")
@@ -460,7 +461,7 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
 
     # Checkout reflects the newly marked product right away, and voucher decrement is guarded at count 1.
     app.go("pay")
-    app.payOther("Voucher")
+    app.paying.payOther("Voucher")
     other = shop.see()["other"]
     assert (other["count"], other["canLess"], other["canMore"], other["eligible"]) == (1, False, True, "$5.99")
     shop.tap((64, 328))  # minus button is disabled at count 1
@@ -532,7 +533,7 @@ def test_payment_action_bars_amber_pending_and_rounded_totals(shop: Shop) -> Non
     assert named("summarySecondaryDueLabel").property("text") == "Cash due (rounded): $6.00"
 
     shop.press("3")
-    app.stageCard("Debit")
+    app.paying.stageCard("Debit")
     staged_buttons = dict(visible_bottom_buttons())
     assert set(staged_buttons) == {"Cancel", "Start Debit $3.00", "Back to the sale"}
     assert "Back to cash" not in staged_buttons
@@ -541,23 +542,23 @@ def test_payment_action_bars_amber_pending_and_rounded_totals(shop: Shop) -> Non
     assert staged_buttons["Start Debit $3.00"].right() == 608.0
 
     # Exception mode bottom bar aligns at y=692, height=64.
-    app.stageCard("Credit")
-    app.startCard()
+    app.paying.stageCard("Credit")
+    app.paying.startCard()
     exc_buttons = dict(visible_bottom_buttons())
     assert set(exc_buttons) == {"No, another way", "Back to the sale"}
     for label, rect in exc_buttons.items():
         assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
-    app.cancelCard()
+    app.paying.cancelCard()
 
     # Voucher and invoice subviews align at y=692, height=64.
-    app.payOther("Voucher")
+    app.paying.payOther("Voucher")
     voucher_buttons = dict(visible_bottom_buttons())
     assert "Back" in voucher_buttons and "Back to the sale" in voucher_buttons
     for label, rect in voucher_buttons.items():
         assert (rect.top(), rect.height()) == (692.0, 64.0), (label, rect)
     app.payMode("others")
 
-    app.payInvoice()
+    app.paying.payInvoice()
     invoice_buttons = dict(visible_bottom_buttons())
     assert "Back" in invoice_buttons and "Back to the sale" in invoice_buttons
     for label, rect in invoice_buttons.items():
@@ -566,8 +567,8 @@ def test_payment_action_bars_amber_pending_and_rounded_totals(shop: Shop) -> Non
 
     # 3. Card-pending mode: amber pill (#fff8eb bg, #8a4b08 text) while lock warning stays #a3261b.
     shop.press("3")
-    app.stageCard("Debit")
-    app.startCard()
+    app.paying.stageCard("Debit")
+    app.paying.startCard()
     pending_row = named("pendingPaymentRow")
     pending_label = named("pendingPaymentLabel")
     pending_amount = named("pendingPaymentAmount")
@@ -600,17 +601,17 @@ def test_rounded_voucher_settlement_previews_zero_remaining(shop: Shop) -> None:
     # $3.02 sale with 5-cent cash rounding and a $5.00 change-giving voucher or amount
     app.sale.add(Product("bun", "Cinnamon bun", 302, "Food"))
     app.go("pay")
-    app.payOther("market")
+    app.paying.payOther("market")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
 
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("5")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.00", "$2.00", "$0.00", True)
 
-    app.payOther("market")
-    app.acceptOther()
+    app.paying.payOther("market")
+    app.paying.acceptOther()
     assert app.view["screen"] == "saved"
     assert app.view["saved"]["change"] == "$2.00"
     assert app.sale.due == 0
@@ -620,10 +621,10 @@ def test_rounded_voucher_settlement_previews_zero_remaining(shop: Shop) -> None:
     app.newSale()
     app.sale.add(Product("scone", "Cheese scone", 303, "Food"))
     app.go("pay")
-    app.payOther("market")
+    app.paying.payOther("market")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$3.05", "$1.95", "$0.00", True)
-    app.acceptOther()
+    app.paying.acceptOther()
     assert app.view["screen"] == "saved"
     assert app.sale.due == 0
     assert app.sale.rounding == 2
@@ -642,37 +643,37 @@ def test_other_payment_remaining_preview_for_partial_no_change_and_invalid_offer
     app.go("pay")
 
     # Partial payment with change-giving voucher
-    app.payOther("small")
+    app.paying.payOther("small")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
 
     # Partial payment with change-giving amount method
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("1.50")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$1.50", "$0.00", "$1.52", True)
 
     # Partial payment with no-change voucher
-    app.payOther("nochange")
+    app.paying.payOther("nochange")
     other = shop.see()["other"]
     assert (other["applied"], other["change"], other["remaining"], other["ready"]) == ("$2.00", "$0.00", "$1.02", True)
 
     # Admin-gated change (> FREE_CHANGE) still settles the sale and previews $0.00 remaining
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("150")
     other = shop.see()["other"]
     assert (other["ready"], other["remaining"]) == (True, "$0.00")
     assert "admin passcode" in other["problem"]
 
     # Invalid offer (change exceeds MAX_CHANGE): remaining stays full unpaid balance
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("10005")
     other = shop.see()["other"]
     assert (other["ready"], other["remaining"]) == (False, "$3.02")
     assert "in change at most" in other["problem"]
 
     # Invalid offer (no-change amount exceeds due): remaining stays full unpaid balance
-    app.payOther("link")
+    app.paying.payOther("link")
     shop.press("5")
     other = shop.see()["other"]
     assert (other["ready"], other["remaining"]) == (False, "$3.02")
@@ -709,11 +710,11 @@ def test_over_balance_split_shows_raw_entry_disables_actions_and_clears_on_backs
     assert not bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
 
     # Direct slot calls cannot stage cards, start cards, or open invoices while over-balance.
-    app.stageCard("Debit")
+    app.paying.stageCard("Debit")
     assert shop.see()["stagedCard"] == ""
-    app.startCard()
+    app.paying.startCard()
     assert shop.see()["mode"] == "others" and app.sale.pending is None
-    app.payInvoice()
+    app.paying.payInvoice()
     assert shop.see()["mode"] == "others"
 
     # Backspace immediately drops $150.00 -> $15.00 and clears the error.
@@ -726,12 +727,12 @@ def test_over_balance_split_shows_raw_entry_disables_actions_and_clears_on_backs
     assert bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
 
     # Staging a card then typing over balance disables Start <card> and blocks startCard().
-    app.stageCard("Debit")
+    app.paying.stageCard("Debit")
     shop.press("0")
     pay = shop.see()
     assert (pay["stagedCard"], pay["splitAmount"], pay["splitValid"]) == ("Debit", "$150.00", False)
     assert bool(start_btn.property("visible")) and not bool(start_btn.property("enabled"))  # type: ignore[union-attr]
-    app.startCard()
+    app.paying.startCard()
     assert shop.see()["mode"] == "others" and app.sale.pending is None
 
     # Backspace restores valid split and allows starting Debit for $15.00.
@@ -739,7 +740,7 @@ def test_over_balance_split_shows_raw_entry_disables_actions_and_clears_on_backs
     pay = shop.see()
     assert (pay["splitAmount"], pay["splitValid"]) == ("$15.00", True)
     assert bool(start_btn.property("enabled"))  # type: ignore[union-attr]
-    app.startCard()
+    app.paying.startCard()
     pay = shop.see()
     assert (pay["mode"], pay["pendingMethod"], pay["pending"]) == ("card", "Debit", "$15.00")
 

@@ -6,8 +6,8 @@ readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.12"
 dependencies = [
-    "PySide6==6.12.1",
-    "argon2-cffi",
+    "PySide6-Essentials==6.12.1",
+    "argon2-cffi==25.1.0",
     "pyserial==3.5",
     "sqlcipher3==0.7.0",
 ]
@@ -41,6 +41,7 @@ packages = ["src/napos"]
 
 [tool.ruff]
 line-length = 120
+extend-include = ["*.pyw"]
 
 [tool.ruff.lint]
 extend-select = ["B", "C4", "I", "RUF", "SIM", "UP", "W"]
