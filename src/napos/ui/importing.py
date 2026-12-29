@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
+from ..data.keys import sync_folder
 from ..domain.catalog_csv import (
     CANONICAL_HEADERS,
     FIELD_LABELS,
@@ -29,7 +31,8 @@ from .drives import removable_roots
 FILE_ROWS = 6  # folders and CSV files per page
 MAP_ROWS = 6  # product fields per page
 PREVIEW_ROWS = 6  # dry-run preview rows per page
-MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Home, and two USB buttons in 600px
+MAX_USB_ROOTS = 2  # FolderList.qml fits Up, Refresh, Home, and two USB buttons in 600px
+REQUIRED_IMPORT_FIELDS: tuple[str, ...] = ("name", "price")
 
 
 def _drives() -> Iterable[Path]:
@@ -133,6 +136,14 @@ class FolderPicker:
             self.refresh_entries()
         else:
             self._roots_cache = None  # a stick pulled out: its button goes
+            if not self.folder.is_dir() and self.default_folder.is_dir():
+                self.folder = self.default_folder.resolve()
+                self.file_page = 0
+            self.refresh_entries()
+            self.notice = ""
+            self.error = "That folder or USB drive is no longer available. Reconnect the drive."
+            if self.files:
+                self.error += " Tap Refresh to try again."
 
     def go_up(self) -> None:
         parent = self.folder.parent
@@ -184,9 +195,11 @@ class CatalogImportDesk(FolderPicker):
         self.mode: ImportMode = "upsert"
         self.file_path: Path | None = None
         self.parsed: ParsedCsv | None = None
+        self.headers: tuple[str, ...] = ()
         self.preset: PresetName = "native"
         self.source: PresetName = "native"  # whose file it is, also once a column is mapped by hand
         self.mapping: dict[str, str] = {}
+        self._ignored: set[str] = set()
         self.dry_run: DryRunResult | None = None
         self.filter_mode: str = "all"  # "all" | "errors" | "changes"
         self.map_page: int = 0
@@ -205,7 +218,9 @@ class CatalogImportDesk(FolderPicker):
         self.file_path = None
         self.parsed = None
         self.preset = self.source = "native"
+        self.headers = ()
         self.mapping = {}
+        self._ignored.clear()
         self.dry_run = None
         self.filter_mode = "all"
         self.file_page = 0
@@ -219,11 +234,23 @@ class CatalogImportDesk(FolderPicker):
         self.error = ""
         self.refresh_entries()
 
-    def set_parsed(self, path: Path, parsed: ParsedCsv) -> None:
+    def set_parsed(self, path: Path, parsed: ParsedCsv, *, preserve_mapping: bool = False) -> None:
+        same_headers = self.headers == parsed.headers
+        self.headers = parsed.headers
         self.file_path = path
         self.parsed = parsed
-        self.preset, self.mapping = auto_map_headers(parsed.headers)
-        self.source = self.preset
+        if not preserve_mapping or not same_headers:
+            prior = self.mapping if preserve_mapping else {}
+            if not preserve_mapping:
+                self._ignored.clear()
+            self.source, self.mapping = auto_map_headers(parsed.headers)
+            self.preset = self.source
+            available = set(parsed.headers)
+            for field, column in prior.items():
+                if field in self._ignored or (column and column in available):
+                    if self.mapping.get(field) != column:
+                        self.preset = "custom"
+                    self.mapping[field] = column
         self.dry_run = None
         self.map_page = 0
         self.preview_page = 0
@@ -238,6 +265,7 @@ class CatalogImportDesk(FolderPicker):
             self.preset = "custom"
             return
         self.preset = self.source = preset
+        self._ignored.clear()
         self.mapping = build_mapping(self.parsed.headers, preset)
         self.dry_run = None
 
@@ -252,6 +280,10 @@ class CatalogImportDesk(FolderPicker):
         current = self.mapping.get(field_name, "")
         idx = options.index(current) if current in options else 0
         self.mapping[field_name] = options[(idx + by) % len(options)]
+        if self.mapping[field_name]:
+            self._ignored.discard(field_name)
+        else:
+            self._ignored.add(field_name)
         self.preset = "custom"
         self.dry_run = None
 
@@ -281,12 +313,16 @@ class CatalogImportDesk(FolderPicker):
         """Go back one step inside the import wizard; returns False if already on step 1."""
         self.error = ""
         self.notice = ""
-        if self.step == "preview":
+        if self.step == "preview" and self.parsed is not None:
             self.step = "mapping"
             return True
-        if self.step == "mapping":
+        if self.step in ("mapping", "preview"):
             self.step = "files"
             self.refresh_entries()
+            if self.error and self.folder != self.default_folder:
+                self.folder = self.default_folder
+                self.file_page = 0
+                self.refresh_entries()
             return True
         if self.step == "done":
             self.reset()
@@ -335,13 +371,22 @@ class CatalogImportDesk(FolderPicker):
             for r in items
         ]
 
+    def _sample_value(self, col: str) -> str:
+        if not col or self.parsed is None:
+            return ""
+        return self.parsed.samples.get(col, "")
+
+    def missing_required_fields(self) -> list[str]:
+        if self.parsed is None:
+            return []
+        return [FIELD_LABELS[field_name] for field_name in REQUIRED_IMPORT_FIELDS if not self.mapping.get(field_name)]
+
     def _map_rows(self) -> list[dict[str, str]]:
-        sample = self.parsed.rows[0] if self.parsed and self.parsed.rows else {}
         start = self.map_page * MAP_ROWS
         result: list[dict[str, str]] = []
         for field_name in CANONICAL_HEADERS[start : start + MAP_ROWS]:
             col = self.mapping.get(field_name, "")
-            val = sample.get(col, "").strip() if col else ""
+            val = self._sample_value(col)
             result.append(
                 {
                     "field": field_name,
@@ -359,6 +404,7 @@ class CatalogImportDesk(FolderPicker):
         p_page = min(self.preview_page, preview_pages - 1)
         p_start = p_page * PREVIEW_ROWS
         dry = self.dry_run
+        missing_required = self.missing_required_fields()
         return {
             **self.folder_view(),
             "step": self.step,
@@ -370,12 +416,18 @@ class CatalogImportDesk(FolderPicker):
             "mapRows": self._map_rows(),
             "mapPage": self.map_page,
             "mapPages": map_pages,
+            "canPreview": bool(self.parsed is not None and not missing_required and not self.busy),
+            "missingRequired": missing_required,
+            "missingRequiredText": (
+                f"Map required fields before previewing: {', '.join(missing_required)}." if missing_required else ""
+            ),
             "newCount": len(dry.new_products) if dry else 0,
             "updateCount": len(dry.updated_products) if dry else 0,
             "unchangedCount": dry.unchanged_count if dry else 0,
             "stockCount": len(dry.stock_counts) if dry else 0,
             "skippedCount": dry.skipped if dry else 0,
             "errorCount": len(dry.errors) if dry else 0,
+            "hasPreview": dry is not None,
             "canCommit": bool(dry and dry.can_commit and not self.busy),
             "filterMode": self.filter_mode,
             "previewRows": preview_all[p_start : p_start + PREVIEW_ROWS],
@@ -407,15 +459,23 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
             written.append(dest)
             with dest.open("xb") as file:
                 file.write(product.picture)
+                # Directory sync persists names, not the picture contents.
                 file.flush()
                 os.fsync(file.fileno())
             files[product.key] = dest.relative_to(folder).as_posix()
-        return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
+        sync_folder(sidecars)
+        exported = _write_report_file(
+            folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files)
+        )
     except BaseException:
         for dest in written:
-            dest.unlink(missing_ok=True)
-        sidecars.rmdir()
+            with suppress(OSError):
+                dest.unlink(missing_ok=True)
+        with suppress(OSError):
+            sidecars.rmdir()
         raise
+    sync_folder(folder)
+    return exported
 
 
 def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
@@ -424,6 +484,12 @@ def write_errors_file(folder: Path, dry_run: DryRunResult) -> Path:
 
 def write_report_file(folder: Path, name: str, text: str) -> Path:
     """Write a report beside any made before: one that exists is never replaced. Returns the file."""
+    dest = _write_report_file(folder, name, text)
+    sync_folder(folder)
+    return dest
+
+
+def _write_report_file(folder: Path, name: str, text: str) -> Path:
     stem, number = name.removesuffix(".csv"), 1
     while True:
         dest = folder / (f"{stem}.csv" if number == 1 else f"{stem}-{number}.csv")
@@ -442,6 +508,7 @@ def write_report_file(folder: Path, name: str, text: str) -> Path:
                 file.flush()
                 os.fsync(file.fileno())  # it may be on a stick about to be pulled out
         except BaseException:
-            dest.unlink(missing_ok=True)  # half a report must not pass for a whole one
+            with suppress(OSError):
+                dest.unlink(missing_ok=True)  # half a report must not pass for a whole one
             raise
         return dest

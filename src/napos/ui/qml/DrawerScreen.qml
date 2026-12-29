@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // No button here sits over anything that a second tap could set off underneath: a sale, a
 // payment or a record. Done and Cancel lie over the page number of the sale screen.
 Rectangle {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var d: v.drawer
@@ -48,7 +49,7 @@ Rectangle {
             spacing: 8
             visible: !!screen.d.needsAmount
             Label { text: screen.d.kind === "cash_drop" ? "Cash taken out of the drawer" : "Cash put in the drawer" }
-            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (v.entry || "0") }
+            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (screen.v.entry || "0") }
             Keypad { app: screen.app; }
         }
         Label {

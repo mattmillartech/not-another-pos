@@ -126,7 +126,7 @@ def _seed_all_append_only_tables(store: Store) -> None:
 
     # Stored value card + stored value entry
     with database.transaction(store.db):
-        store.stored_value.issue_in_tx(
+        store.stored_value.issue(
             request="sv-issue-1",
             code="GC-1000-2000",
             amount=1000,
@@ -156,6 +156,8 @@ def test_fresh_database_reaches_latest_version_with_all_triggers(tmp_path: Path)
             "refund_line_no_replace",
             "refund_method_no_update",
             "refund_method_no_delete",
+            "refund_method_no_replace",
+            "payout_receipt_no_replace",
             "stock_movement_no_update",
             "stock_movement_no_delete",
             "stock_movement_no_replace",
@@ -242,6 +244,16 @@ def test_insert_or_replace_blocked_on_keyed_append_only_tables(tmp_path: Path) -
         # 4. refund_line (duplicate primary key (refund_id, position))
         with pytest.raises(sqlcipher.IntegrityError):
             db.execute("INSERT OR REPLACE INTO refund_line SELECT * FROM refund_line LIMIT 1")
+
+        db.execute("PRAGMA recursive_triggers = OFF")
+        for table in ("refund_method", "payout_receipt"):
+            original = db.execute(f"SELECT rowid, * FROM {table}").fetchall()
+            assert original
+            with pytest.raises(sqlcipher.IntegrityError, match="never replaced"):
+                db.execute(f"INSERT OR REPLACE INTO {table} (rowid) VALUES (?)", (original[0][0],))
+            assert db.execute(f"SELECT rowid, * FROM {table}").fetchall() == original
+        with pytest.raises(sqlcipher.IntegrityError, match="never replaced"):
+            db.execute("INSERT OR REPLACE INTO payout_receipt SELECT * FROM payout_receipt LIMIT 1")
 
         # 5. stock_movement (duplicate id)
         with pytest.raises(sqlcipher.IntegrityError):
@@ -375,5 +387,43 @@ def test_save_refund_idempotency_accepts_identical_retry_and_rejects_mismatch(tm
         with pytest.raises(ValueError, match="already recorded something else"):
             store.save_refund("req-dup", sale1_id, "Alex", "damaged", quote_s1_one_jam)
         assert db.execute("SELECT count(*) FROM refund").fetchone()[0] == 1
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize("only_negative", [False, True])
+def test_legacy_negative_rowid_does_not_block_ordinary_refund_appends(
+    tmp_path: Path, monkeypatch, only_negative
+) -> None:
+    path = tmp_path / "negative.db"
+    with monkeypatch.context() as old:
+        version = next(i for i, migration in enumerate(MIGRATIONS) if "refund_method_reserved_rowid" in migration)
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:version])
+        db = connect(path, KEY)
+        try:
+            _seed_all_append_only_tables(Store(db))
+            db.execute("INSERT INTO refund_method SELECT * FROM refund_method LIMIT 1")
+            db.execute(
+                "INSERT INTO refund_method (rowid, refund_id, method, held, amount, vouchers, forfeited, given_by, payment)"
+                " SELECT -1, refund_id, method, held, amount, vouchers, forfeited, given_by, payment FROM refund_method LIMIT 1"
+            )
+            if only_negative:
+                db.execute("DROP TRIGGER refund_method_no_update")
+                db.execute("UPDATE refund_method SET rowid = -10 - rowid")
+                db.execute(
+                    "CREATE TRIGGER refund_method_no_update BEFORE UPDATE ON refund_method"
+                    " BEGIN SELECT RAISE(ABORT, 'immutable'); END"
+                )
+        finally:
+            db.close()
+    db = connect(path, KEY)
+    try:
+        db.execute("INSERT INTO refund_method SELECT * FROM refund_method LIMIT 1")
+        with pytest.raises(sqlcipher.IntegrityError, match="reserved"):
+            db.execute(
+                "INSERT OR REPLACE INTO refund_method (rowid, refund_id, method, held, amount, vouchers,"
+                " forfeited, given_by, payment) SELECT -1, refund_id, method, held, amount + 1, vouchers,"
+                " forfeited, given_by, payment FROM refund_method LIMIT 1"
+            )
     finally:
         db.close()

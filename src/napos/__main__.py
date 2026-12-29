@@ -58,6 +58,7 @@ class LaunchOptions:
     fullscreen: bool = False
     agent_dir: Path | None = None
     restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
+    web_admin: Path | None = None
     sample_payouts: bool = False  # add invented payees and payouts to trial_dir, instead of starting the till
     doctor: Path | None = None  # inspect a trial folder read-only, instead of starting the till
     support_bundle: Path | None = None  # export redacted logs and doctor report from a trial folder
@@ -101,6 +102,7 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         action="store_true",
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
+    parser.add_argument("--web-admin", type=Path, metavar="CONFIG", help="enable the local client-certificate portal")
     chosen = parser.parse_args(arguments)
     if chosen.doctor is not None:
         if (
@@ -108,6 +110,7 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
             or chosen.agent_dir is not None
             or chosen.restore is not None
             or chosen.sample_payouts
+            or chosen.web_admin is not None
             or chosen.output is not None
         ):
             parser.error("--doctor takes DIR and nothing else")
@@ -115,11 +118,19 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     if chosen.support_bundle is not None:
         if chosen.output is None:
             parser.error("--support-bundle requires --output ZIP")
-        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+        if (
+            chosen.fullscreen
+            or chosen.agent_dir is not None
+            or chosen.restore is not None
+            or chosen.sample_payouts
+            or chosen.web_admin is not None
+        ):
             parser.error("--support-bundle takes DIR and --output ZIP and nothing else")
         return LaunchOptions(mode="support-bundle", support_bundle=chosen.support_bundle, output=chosen.output)
     if chosen.output is not None:
         parser.error("--output requires --support-bundle")
+    if chosen.web_admin is not None and (chosen.trial is None or chosen.restore or chosen.sample_payouts):
+        parser.error("--web-admin requires a running trial")
     if chosen.sample_payouts:
         if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None:
             parser.error("--sample-payouts takes --trial DIR and nothing else")
@@ -132,7 +143,13 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         if chosen.agent_dir is not None:
             parser.error("--agent-dir requires --trial")
         return LaunchOptions(mode="demo", fullscreen=chosen.fullscreen)
-    return LaunchOptions(mode="trial", trial_dir=chosen.trial, fullscreen=chosen.fullscreen, agent_dir=chosen.agent_dir)
+    return LaunchOptions(
+        mode="trial",
+        trial_dir=chosen.trial,
+        fullscreen=chosen.fullscreen,
+        agent_dir=chosen.agent_dir,
+        web_admin=chosen.web_admin,
+    )
 
 
 def open_till(options: LaunchOptions) -> Till | None:
@@ -286,6 +303,16 @@ def main(argv: list[str] | None = None) -> int:
         try:
             app = QGuiApplication(sys.argv[:1])
             controller = controller_for(till)
+            if options.web_admin is not None:
+                try:
+                    from .web.server import Portal
+
+                    administrator = (options.web_admin / "administrator.txt").read_text(encoding="utf-8").strip()
+                    portal = Portal(controller, administrator)
+                    portal.start(options.web_admin)
+                    app.aboutToQuit.connect(portal.stop)
+                except (ImportError, OSError, ValueError):
+                    log.error("Web administration unavailable. Check port 8443, the web extra and certificates.")
             app.aboutToQuit.connect(controller.close)
             view = make_view(controller, mode=run_mode)
             if options.fullscreen:

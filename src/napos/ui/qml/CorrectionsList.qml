@@ -1,3 +1,4 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // What each way of paying gained or lost through corrections, all of them, over the close screen.
@@ -63,10 +64,12 @@ Item {
         Repeater {
             model: list.mode === "totals" ? list.ways.slice(list.page * list.perPage, (list.page + 1) * list.perPage) : []
             Item {
+                id: delegateItem
+                required property var modelData
                 width: 468
                 height: 40
-                Label { width: 320; height: 40; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.way }
-                Label { x: 328; width: 140; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.amount }
+                Label { width: 320; height: 40; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.way }
+                Label { x: 328; width: 140; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.amount }
                 Rectangle { y: 39; width: 468; height: 1; color: Theme.borderSubtle }
             }
         }
@@ -83,12 +86,14 @@ Item {
         Repeater {
             model: list.mode === "by_sale" ? list.entries.slice(list.page * list.entriesPerPage, (list.page + 1) * list.entriesPerPage) : []
             Item {
+                id: delegateItem2
+                required property var modelData
                 width: 976
                 height: 74
-                Label { y: 6; width: 240; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: modelData.sale + "  \u00b7  " + modelData.when }
-                Label { x: 248; y: 6; width: 728; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: modelData.change }
-                Label { y: 38; width: 580; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.reason }
-                Label { x: 596; y: 38; width: 380; height: 28; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: modelData.by }
+                Label { y: 6; width: 240; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: delegateItem2.modelData.sale + "  \u00b7  " + delegateItem2.modelData.when }
+                Label { x: 248; y: 6; width: 728; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; font.bold: true; text: delegateItem2.modelData.change }
+                Label { y: 38; width: 580; height: 28; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: delegateItem2.modelData.reason }
+                Label { x: 596; y: 38; width: 380; height: 28; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: delegateItem2.modelData.by }
                 Rectangle { y: 73; width: 976; height: 1; color: Theme.borderSubtle }
             }
         }

@@ -32,5 +32,5 @@ repos:
         name: Check Qt Quick screens
         entry: uv run --locked python scripts/lint_qml.py
         language: system
-        files: '(^src/napos/ui/qml/|^scripts/lint_qml\.py$)'
+        files: '(^src/napos/ui/|^scripts/lint_qml\.py$|^\.qmllint\.ini$)'
         pass_filenames: false

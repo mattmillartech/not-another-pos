@@ -3,7 +3,7 @@ import QtQuick
 
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var v: screen.app.view
     property var b: v.backups || ({})
 
@@ -70,9 +70,9 @@ Item {
         spacing: 16
         visible: !!screen.b.choosing
         Label { width: 360; wrapMode: Text.WordWrap; text: "Choose where the copies go, best on a USB stick. The till makes a folder of its own there." }
-        Btn { width: 360; height: 72; primary: true; text: (screen.b.files || {}).busy ? "Checking folder..." : "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.useHere() }
-        Btn { width: 360; height: 64; text: "Look again"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.refreshChooser() }
         Btn { width: 360; height: 64; text: "Cancel"; onTapped: screen.app.backups.cancelChoose() }
+        Btn { width: 360; height: 64; text: "Look again"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.refreshChooser() }
+        Btn { width: 360; height: 72; primary: true; text: (screen.b.files || {}).busy ? "Checking folder..." : "Use this folder"; enabled: !(screen.b.files || {}).busy; onTapped: screen.app.backups.useHere() }
         Label { width: 360; wrapMode: Text.Wrap; maximumLineCount: 6; elide: Text.ElideRight; color: Theme.danger; font.bold: true; text: (screen.b.files || {}).error || "" }
     }
 

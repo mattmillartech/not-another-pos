@@ -1,9 +1,10 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Centered monospace receipt preview modal for saved sales and invoices.
 Rectangle {
     id: modal
-    required property var app
+    required property Controller app
     property var p: modal.app.view.receiptPreview || ({})
     color: Theme.scrimBusy
     MouseArea { anchors.fill: parent }  // block taps behind the modal
