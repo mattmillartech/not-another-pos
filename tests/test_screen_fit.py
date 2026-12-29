@@ -322,6 +322,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         app.newSale()
     shop.admin("invoices")
     for number, customer in ((1, LONG_CUSTOMER), (2, "W" * 12 + " " + "M" * 12 + " Ash")):
+        app.invoicesTab("unpaid")
         app.invoiceLook(number)
         shop.clear()
         named = [words for words in shop.words() if words.text == customer]
@@ -337,6 +338,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
+        assert app.view["invoices"]["tab"] == "paid"
 
 
 def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
@@ -382,7 +384,7 @@ def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
     shop.admin("payouts")
     app.payoutPayee(1)
     app.payoutRate(1)  # by the hour
-    shop.read("Hours, or hours:minutes")
+    shop.read("Hours, or H:MM (for example, 7:20)")
     shop.read("Type the hours, then : and the minutes.")
     app.payoutRate(2)
     unit = app._payout_service.rates[2].unit

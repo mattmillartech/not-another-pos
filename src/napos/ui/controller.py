@@ -4183,6 +4183,10 @@ class Controller(
 
     @Slot(str)
     def key(self, pressed: str) -> None:
+        if pressed == ":" and not (
+            self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time
+        ):
+            return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
@@ -4195,7 +4199,8 @@ class Controller(
             if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
                 try:
                     clock_minutes(candidate)
-                except ValueError:
+                except ValueError as error:
+                    self._emit(str(error))
                     return
                 self._entry = candidate
                 self._emit()

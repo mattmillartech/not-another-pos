@@ -220,7 +220,7 @@ class TillView(QQuickView):
                 controller.key("back")
                 event.accept()
                 return
-            if not ctrl and len(text) == 1 and text in "0123456789.":
+            if not ctrl and len(text) == 1 and text in "0123456789.:":
                 controller.key(text)
                 event.accept()
                 return

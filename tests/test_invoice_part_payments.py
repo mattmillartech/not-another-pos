@@ -698,3 +698,171 @@ def test_returned_goods_of_a_part_paid_invoice_split_the_money_and_take_their_co
     assert [e.cogs for e in ReportStore(till.store).entries(Reach())] == [4500, -3000]
     invoice = InvoiceStore(till.store).invoice(number)
     assert (invoice.returned, invoice.owed) == (4000, 0)  # only what came off the debt
+
+
+def test_invoice_desk_finish_syncs_tab_and_page_across_pay_and_undo(tmp_path: Path) -> None:
+    """InvoiceDesk.finish syncs tab to paid/unpaid and selects the page showing the updated invoice."""
+    till, _ = _make_till(tmp_path, cash_step=1)
+    today = date(2026, 12, 28)
+    service = InvoiceService(till, cash_step=1)
+
+    # Create 7 invoices: #1 is overdue, #2-#7 are paid so Paid has 2 pages when #1 is paid.
+    n_overdue = _invoiced_sale(till, "beans", customer="Overdue Cafe", due_at="2026-12-10", checkout="c-od")
+    for idx in range(6):
+        num = _invoiced_sale(till, "bun", customer=f"Settled {idx}", checkout=f"c-set-{idx}")
+        assert service.mark_paid(f"p-set-{idx}", service.book.invoice(num), "Debit", "", "Alex", "1234", 0.0)[0]
+
+    desk = InvoiceDesk(service, today=lambda: today)
+    desk.show("overdue")
+    desk.look_at(n_overdue)
+
+    # Partial payment from Overdue keeps Overdue tab active.
+    desk.start_paying()
+    desk.choose_way("Debit")
+    desk.choose_amount_preset("half")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "overdue"
+    assert desk.one is not None and desk.one.number == n_overdue and desk.one.owed == 2000
+    assert any(row["id"] == n_overdue for row in desk.view()["rows"])
+
+    # Paying the remaining balance switches to Paid tab and lands on page 1 where #1 sits.
+    desk.start_paying()
+    desk.choose_way("Debit")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "paid"
+    assert desk.page == 1
+    assert any(row["id"] == n_overdue and row["on"] for row in desk.view()["rows"])
+
+    # Undoing one payment on the paid invoice switches back to Unpaid tab with #1 listed.
+    assert desk.one is not None and len(desk.one.payments) == 2
+    desk.start_undoing(desk.one.payments[0].id)
+    desk.set_reason("Wrong invoice")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "unpaid"
+    assert desk.page == 0
+    assert any(row["id"] == n_overdue and row["on"] for row in desk.view()["rows"])
+
+
+def test_done_screen_receipt_actions_and_paid_invoice_per_row_undo_only(tmp_path: Path) -> None:
+    """Done mode offers View/Reprint receipt; Paid multi-payment detail shows 14px per-row Undo without bottom Undo."""
+    from napos.devices.printer import ReceiptPrinterSimulator
+
+    assert QGuiApplication.instance() or QGuiApplication([])
+    till, _ = _make_till(tmp_path, cash_step=1)
+    printer = ReceiptPrinterSimulator()
+    number = _invoiced_sale(till, "beans", "tea", customer="Harbour Cafe")
+    service = InvoiceService(till, cash_step=1)
+    assert service.mark_paid("p1", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=3000)[0]
+
+    controller = Controller(till, printer=printer)
+    shop = ScreenHarness(controller=controller, start_clerk="Alex")
+    try:
+        shop.admin("invoices")
+        shop.app.invoiceLook(number)
+        shop.app.invoicePay()
+        shop.app.invoiceWay("Debit")
+        shop.app.invoiceConfirm()
+        for digit in "1234":
+            shop.app.lockKey(digit)
+        shop.app.lockOk()
+        deadline = datetime.now().timestamp() + 2.0
+        while shop.app.view["invoices"]["mode"] != "done" and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert shop.app.view["invoices"]["mode"] == "done"
+
+        # Done screen renders View receipt, Reprint receipt, and Done buttons.
+        done_buttons = dict(_drawn_buttons(shop))
+        assert {"View receipt", "Reprint receipt", "Done"} <= set(done_buttons)
+        assert all(done_buttons[name].height() >= 48 for name in ("View receipt", "Reprint receipt", "Done"))
+        shop.clear()
+
+        # View receipt opens the receipt preview modal in done mode.
+        shop.tap("View receipt")
+        assert shop.app.view["receiptPreview"]["open"] is True
+        shop.app.closeReceiptPreview()
+        assert shop.app.view["receiptPreview"]["open"] is False
+
+        # Reprint receipt prints and displays status message in done mode.
+        printed_before = len(printer.printed)
+        shop.tap("Reprint receipt")
+        deadline = datetime.now().timestamp() + 2.0
+        while len(printer.printed) == printed_before and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert len(printer.printed) == printed_before + 1
+        deadline = datetime.now().timestamp() + 2.0
+        while shop.app.view["invoices"]["printing"] and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert shop.app.view["invoices"]["reprintStatus"] == "Receipt reprinted."
+        shop.read("Receipt reprinted.")
+        shop.clear()
+
+        # Tapping Done syncs to Paid tab, keeps invoice selected, and hides any bottom Undo payment button.
+        shop.tap("Done")
+        assert shop.app.view["invoices"]["mode"] == "list"
+        assert shop.app.view["invoices"]["tab"] == "paid"
+        assert any(row["id"] == number and row["on"] for row in shop.app.view["invoices"]["rows"])
+        list_buttons = _drawn_buttons(shop)
+        assert not any(text == "Undo payment" for text, _ in list_buttons), list_buttons
+        undo_buttons = [rect for text, rect in list_buttons if text == "Undo"]
+        assert len(undo_buttons) == 2
+        assert all(rect.height() >= 48 for rect in undo_buttons)
+
+        # Payment history rows render at 14px (Theme.fontSm) without clipping.
+        payment_words = [w for w in shop.words() if "Allowed by Admin" in w.text]
+        assert len(payment_words) == 2
+        assert all(w.size == 14 and not w.cut for w in payment_words), payment_words
+        shop.clear()
+    finally:
+        shop.close()
+
+
+def test_detail_heavy_custom_amount_scrolls_and_clears_message(tmp_path: Path) -> None:
+    """On a detail-heavy invoice in custom-amount pay mode, detail scrolls in a clipped Flickable above the keypad."""
+    assert QGuiApplication.instance() or QGuiApplication([])
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea", customer=LONG_CUSTOMER, note=LONG_NOTE, due_at="2026-01-05")
+    till.refund("r1", number, "Alex", "Damaged", till.quotes(number, [0, 1000], False)[0], frozenset(), False)
+    service = InvoiceService(till, cash_step=1)
+    assert service.mark_paid("p1", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=500)[0]
+
+    shop = ScreenHarness(till=till, start_clerk="Alex")
+    try:
+        shop.admin("invoices")
+        shop.app.invoiceLook(number)
+        shop.app.invoicePay()
+        shop.app.invoiceAmountPreset("custom")
+        shop.app._emit("Could not save payment right now.")
+        QTest.qWait(50)
+
+        # Locate the clipped Flickable detail container.
+        flickables: list[QQuickItem] = []
+
+        def walk(item: QQuickItem) -> None:
+            if item.objectName() == "invoiceDetailFlickable":
+                flickables.append(item)
+            for child in item.childItems():
+                walk(child)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        walk(root)
+        assert len(flickables) == 1
+        flickable = flickables[0]
+        assert flickable.clip() is True
+
+        # Keypad keys are >= 48px tall and stay strictly above v.message at y: 624.
+        digits = [*"0123456789.", "\u232b"]
+        keys = [at for text, at in _drawn_buttons(shop) if text in digits]
+        assert len(keys) == 12
+        msg = shop.read("Could not save payment right now.")
+        assert msg.at.top() >= 624
+        flick_rect = flickable.mapRectToScene(QRectF(0, 0, flickable.width(), flickable.height()))
+        for key in keys:
+            assert key.height() >= 48, key
+            assert key.top() >= flick_rect.bottom(), (key, flick_rect)
+            assert key.bottom() < msg.at.top(), (key, msg)
+    finally:
+        shop.close()
