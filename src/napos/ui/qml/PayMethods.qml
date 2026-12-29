@@ -5,7 +5,7 @@ import QtQuick
 Item {
     required property var app
     id: screen
-    property var p: screen.app.view.pay
+    property var p: screen.app.pay
     property var o: p.other || ({})
     property var bill: p.invoice || ({})
     property var card: p.giftCard || ({})
@@ -26,7 +26,7 @@ Item {
             Label { x: 20; y: 156; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: screen.p.splitAmount }
             Label { x: 20; y: 232; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "It is kept apart from debit in the reports and at Close day." }
         }
-        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: screen.app.paying.takeException() }
+        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + (screen.p.stagedCard || "").toLowerCase() + " this once"; onTapped: screen.app.paying.takeException() }
         Btn { x: 164; y: 444; width: 436; height: 64; size: 20; text: "No, another way"; onTapped: screen.app.paying.cancelCard() }
     }
 
@@ -37,7 +37,7 @@ Item {
         Grid {
             y: 44; columns: 2; spacing: 8
             Repeater {
-                model: screen.p.mode === "pick" ? screen.p.others : []
+                model: screen.p.mode === "pick" ? (screen.p.others || []) : []
                 Btn { width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.paying.payOther(modelData.key) }
             }
         }

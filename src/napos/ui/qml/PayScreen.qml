@@ -3,9 +3,9 @@ import QtQuick
 Item {
     id: componentRoot
     required property var app
-    property var v: componentRoot.app.view
-    property var p: v.pay
-    Header { app: componentRoot.app; title: "Pay  \u00b7  " + v.clerk }
+    property var p: componentRoot.app.pay
+    property var s: componentRoot.app.status
+    Header { app: componentRoot.app; title: "Pay  \u00b7  " + (p.clerk || "") }
     Btn { x: 896; y: 4; width: 120; height: 48; visible: p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin_home") }
 
     Item {
@@ -23,8 +23,8 @@ Item {
             width: 600
             wrapMode: Text.WordWrap
             maximumLineCount: 2
-            visible: p.payments.length > 0
-            text: "Taken: " + p.payments.map(function(taken) { return taken.method + " " + taken.amount }).join(", ")
+            visible: (p.payments || []).length > 0
+            text: "Taken: " + (p.payments || []).map(function(taken) { return taken.method + " " + taken.amount }).join(", ")
         }
 
         Label {
@@ -37,7 +37,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.danger
             font.bold: true
-            text: v.message || (p.mode === "cash" ? p.hint : "")
+            text: s.message || (p.mode === "cash" ? (p.hint || "") : "")
         }
 
         Item {
@@ -104,17 +104,17 @@ Item {
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard
+                    enabled: !!p.canStageCard
                     reason: "Nothing due"
-                    text: p.cards[0]
+                    text: (p.cards || ["", ""])[0]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
                 Btn {
                     width: 128
                     height: 108
                     size: 18
-                    enabled: p.canStageCard && p.others.length > 0
-                    text: p.othersText
+                    enabled: !!p.canStageCard && (p.others || []).length > 0
+                    text: p.othersText || ""
                     onTapped: componentRoot.app.paying.payOther("")
                 }
                 Btn {
@@ -122,9 +122,9 @@ Item {
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard
+                    enabled: !!p.canStageCard
                     reason: "Nothing due"
-                    text: p.cards[1]
+                    text: (p.cards || ["", ""])[1]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
                 Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.paying.payInvoice() }
@@ -209,8 +209,8 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: p.reversing
-        property var r: p.reversal
+        visible: !!p.reversing
+        property var r: p.reversal || ({})
         id: reversal
 
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: reversal.r.title || "" }
@@ -260,7 +260,7 @@ Item {
             maximumLineCount: 2
             color: Theme.danger
             font.bold: true
-            text: v.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
+            text: s.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
         }
         Btn {
             objectName: "payConfirmReversalBtn"

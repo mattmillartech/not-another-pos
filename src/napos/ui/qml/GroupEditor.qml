@@ -5,6 +5,7 @@ Rectangle {
     id: editor
     required property var app
     property var g: ({})
+    readonly property var s: editor.app.status
     y: 64
     width: 1024
     height: 704
@@ -50,9 +51,9 @@ Rectangle {
         wrapMode: Text.WordWrap
         font.pixelSize: Theme.fontMd
         maximumLineCount: 3
-        font.bold: !!editor.app.view.message
-        color: editor.g.members && !editor.app.view.message ? Theme.textMuted : Theme.danger
-        text: editor.app.view.message ? editor.app.view.message : editor.g.members ? "Tap a product to put it in or take it out." : "Tap products to add them. A group with none is not kept."
+        font.bold: !!editor.s.message
+        color: editor.g.members && !editor.s.message ? Theme.textMuted : Theme.danger
+        text: editor.s.message ? editor.s.message : editor.g.members ? "Tap a product to put it in or take it out." : "Tap products to add them. A group with none is not kept."
     }
     Btn { x: 8; y: 640; width: 330; visible: !editor.g.removing; text: "Rename group"; onTapped: editor.app.renameGroup() }
     Btn { x: 346; y: 640; width: 330; visible: !editor.g.removing; enabled: !!editor.g.members; danger: true; text: "Remove group"; onTapped: editor.app.askRemoveGroup(true) }

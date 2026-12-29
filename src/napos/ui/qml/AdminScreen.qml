@@ -3,8 +3,9 @@ import QtQuick
 Item {
     id: componentRoot
     required property var app
-    property var v: componentRoot.app.view
     property var a: componentRoot.app.admin
+    property var s: componentRoot.app.status
+    property var nav: componentRoot.app.navigation
     readonly property var pic: a.pictures || ({})
     readonly property var grp: a.groupEdit || ({})
     readonly property var pkr: a.picker || ({})
@@ -15,7 +16,7 @@ Item {
     readonly property string shownKey: a.key || ""
     onShownKeyChanged: removingPicture = false
     // So does anything that takes the buttons away: the question must not be waiting when they come back.
-    readonly property bool away: detail.busy || picturing || exporting || !!grp.open || !!v.naming.title
+    readonly property bool away: detail.busy || picturing || exporting || !!grp.open || !!(nav.naming && nav.naming.title)
     onAwayChanged: if (away) removingPicture = false
     readonly property string backTarget: topBar.backText
     Header {
@@ -135,7 +136,7 @@ Item {
             y: 560
             width: 500
             height: 56
-            visible: !detail.busy && v.message !== ""
+            visible: !detail.busy && s.message !== ""
             wrapMode: Text.WordWrap
             fontSizeMode: Text.Fit
             minimumPixelSize: Theme.fontSm
@@ -144,7 +145,7 @@ Item {
             verticalAlignment: Text.AlignVCenter
             color: Theme.danger
             font.bold: true
-            text: v.message
+            text: s.message
         }
         // What acts on the whole list stands under it.
         Row {
@@ -297,7 +298,7 @@ Item {
                     }
                 }
             }
-            Label { y: 644; width: 480; height: 48; visible: !detail.busy && v.adminNotice !== ""; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.primary; font.bold: true; text: v.adminNotice }
+            Label { y: 644; width: 480; height: 48; visible: !detail.busy && (a.adminNotice || "") !== ""; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.primary; font.bold: true; text: a.adminNotice || "" }
 
             Column {
                 y: 72
@@ -331,7 +332,7 @@ Item {
                     Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
                 }
                 Btn { width: 480; height: 64; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
-                Label { width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+                Label { width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: s.message }
             }
 
             Item {
@@ -342,21 +343,21 @@ Item {
                 Label {
                     font.pixelSize: Theme.fontH2
                     text: a.editingThreshold
-                        ? "Low alert" + (a.unit ? " (" + a.unit + ")" : "") + ": " + (v.entry || "off")
+                        ? "Low alert" + (a.unit ? " (" + a.unit + ")" : "") + ": " + (a.entry || "off")
                         : a.editingTare
-                            ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
+                            ? "Default tare (" + (a.unit || "") + "): " + (a.entry || "0")
                             : a.receiving
-                                ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
+                                ? "Receive " + (a.entry || "0") + (a.unit ? " " + a.unit : "")
                                 : a.editingCost
-                                    ? "Unit cost $" + (v.entry || "0")
-                                    : "Price $" + (v.entry || "0")
+                                    ? "Unit cost $" + (a.entry || "0")
+                                    : "Price $" + (a.entry || "0")
                 }
                 Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
                 Btn {
                     visible: !a.editingThreshold
                     y: 348; width: a.editingCost ? 204 : 328; height: 64; primary: true
                     text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : a.editingCost ? "Save cost" : "Save price"
-                    enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : a.editingCost ? !!a.canSaveCost : !!a.canSavePrice
+                    enabled: a.editingTare ? !!a.entry : a.receiving ? !!a.entry : a.editingCost ? !!a.canSaveCost : !!a.canSavePrice
                     reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : a.editingCost ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
                     onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : a.editingCost ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
                 }
@@ -375,7 +376,7 @@ Item {
                     visible: !!a.editingThreshold
                     y: 348; width: 212; height: 64; primary: true
                     text: "Save alert"
-                    enabled: v.entry !== ""
+                    enabled: !!a.entry
                     reason: "Enter a threshold"
                     onTapped: componentRoot.app.saveThreshold()
                 }
@@ -383,7 +384,7 @@ Item {
                     visible: !!a.editingThreshold
                     x: 220; y: 348; width: 120; height: 64
                     text: "Clear alert"
-                    enabled: a.threshold !== "" || v.entry !== ""
+                    enabled: a.threshold !== "" || !!a.entry
                     onTapped: componentRoot.app.clearThreshold()
                 }
                 Btn {
@@ -392,7 +393,7 @@ Item {
                     text: "Cancel"
                     onTapped: componentRoot.app.pick(a.key)
                 }
-                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : a.editingCost ? (a.costHint || "") : "") }
+                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: s.message || (a.pricing ? (a.priceHint || "") : a.editingCost ? (a.costHint || "") : "") }
             }
 
             Item {
@@ -427,7 +428,7 @@ Item {
                     Btn { width: 136; height: 64; text: "Done"; onTapped: componentRoot.app.pick(a.key) }
                 }
                 Label { y: 444; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: Theme.fontSm; text: "A line with at least this many pieces is charged the pack's price per piece." }
-                Label { y: 492; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+                Label { y: 492; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: s.message }
             }
 
             Item {
@@ -530,7 +531,7 @@ Item {
                 width: 480
                 height: 560
                 visible: a.correcting
-                Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
+                Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (a.entry || "0") + (a.unit ? " " + a.unit : "") }
                 Row {
                     y: 40
                     spacing: 6
@@ -564,12 +565,12 @@ Item {
                 Btn {
                     y: 428; width: 328; height: 64; primary: true
                     text: "Save count"
-                    enabled: v.entry !== "" && !!a.correctionReason
+                    enabled: !!a.entry && !!a.correctionReason
                     reason: !a.correctionReason ? "Choose a reason" : "Enter a count"
                     onTapped: componentRoot.app.saveCorrection()
                 }
                 Btn { x: 336; y: 428; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
-                Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+                Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: s.message }
             }
         }
         PicturePicker { app: componentRoot.app;
@@ -580,7 +581,7 @@ Item {
             visible: !!componentRoot.pic.open
             pictures: componentRoot.pic
             productName: a.name || ""
-            message: v.message
+            message: s.message
         }
     }
     ChoicePicker { app: componentRoot.app; p: componentRoot.pkr; visible: !componentRoot.exporting && !!p.open && !componentRoot.grp.open }

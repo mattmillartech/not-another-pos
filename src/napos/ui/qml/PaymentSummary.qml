@@ -5,8 +5,8 @@ Item {
     required property var app
     width: 400
     height: 696
-    property var v: componentRoot.app.view
-    property var p: v.pay
+    property var p: componentRoot.app.pay
+    property var c: componentRoot.app.cart
 
     Rectangle {
         id: summaryCard
@@ -85,20 +85,20 @@ Item {
                     text: "RECORDED PAYMENTS"
                 }
                 Label {
-                    visible: p.payments.length === 0 && !p.hasPending
+                    visible: (p.payments || []).length === 0 && !p.hasPending
                     font.pixelSize: Theme.fontMd
                     color: Theme.textSubtle
                     text: "No payments taken yet"
                 }
                 Label {
-                    visible: p.earlier > 0
+                    visible: (p.earlier || 0) > 0
                     width: 368
                     font.pixelSize: Theme.fontMd
                     color: Theme.textMuted
                     text: "and " + p.earlier + " earlier, " + p.earlierTotal
                 }
                 Repeater {
-                    model: p.payments.slice(p.earlier)
+                    model: (p.payments || []).slice(p.earlier || 0)
                     Item {
                         width: 368
                         height: 24
@@ -214,8 +214,8 @@ Item {
         height: 64
         size: 24
         text: "Back to the sale"
-        enabled: v.count > 0 && !v.entering && !p.locked && !p.unsaved
-        reason: p.unsaved ? "Save sale first" : p.locked ? "Reverse payments first" : v.entering ? "Finish entry first" : "Basket is empty"
+        enabled: c.count > 0 && !c.entering && !p.locked && !p.unsaved
+        reason: p.unsaved ? "Save sale first" : p.locked ? "Reverse payments first" : c.entering ? "Finish entry first" : "Basket is empty"
         onTapped: componentRoot.app.go("sell")
     }
 }

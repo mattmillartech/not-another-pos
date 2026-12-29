@@ -386,8 +386,10 @@ class Controller(
     navigationChanged = Signal()
     sellChanged = Signal()
     cartChanged = Signal()
+    payChanged = Signal()
     adminChanged = Signal()
     statusChanged = Signal()
+    customerChanged = Signal()
 
     def __init__(
         self,
@@ -558,8 +560,10 @@ class Controller(
         )
         self._emitting = False
         self._last_screen = self._screen
+        self._last_weighing = False
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
+        self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
@@ -637,6 +641,7 @@ class Controller(
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
+        self._last_customer = self._customer_view()
 
     @Property(QObject, constant=True)
     def backups(self) -> BackupController:
@@ -910,8 +915,15 @@ class Controller(
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
             self.sellChanged.emit()
+        if self._screen == "pay" or prev_screen == "pay":
+            self.payChanged.emit()
         if self._screen == "admin":
             self.adminChanged.emit()
+
+        customer_now = self._customer_view()
+        if customer_now != self._last_customer:
+            self._last_customer = customer_now
+            self.customerChanged.emit()
 
     def _on_external_changed(self) -> None:
         if not self._emitting:
@@ -953,13 +965,25 @@ class Controller(
                 self._poll.stop()
             elif not self._poll.isActive():
                 self._poll.start()
+        prev_live = self._live
         self._live = self._sample()
+        weighing_active = self._weighing_product() is not None
+        prev_screen = self._last_screen
+        emit_weighing = (
+            weighing_active
+            or self._last_weighing
+            or self._live != prev_live
+            or self._screen == "devices"
+            or prev_screen == "devices"
+        )
+        self._last_weighing = weighing_active
         self._emitting = True
         try:
             self.changed.emit()
         finally:
             self._emitting = False
-        self.weighingChanged.emit()
+        if emit_weighing:
+            self.weighingChanged.emit()
         self._sync_scoped_signals(cart_only=cart_only)
 
     @property
@@ -1941,8 +1965,7 @@ class Controller(
             view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
 
-    @Property(dict, notify=changed)
-    def customer(self) -> dict[str, Any]:
+    def _customer_view(self) -> dict[str, Any]:
         """What the screen facing the customer may show: their own sale and nothing else.
 
         It is built from nothing the clerk or an administrator is typing, so no
@@ -1971,6 +1994,10 @@ class Controller(
             "paid": money(sale.paid) if sale.paid else "",
             "due": money(sale.due) if sale.paid else "",
         }
+
+    @Property(dict, notify=customerChanged)
+    def customer(self) -> dict[str, Any]:
+        return self._customer_view()
 
     @Property(dict, notify=weighingChanged)
     def weighing(self) -> dict[str, Any]:
@@ -2171,6 +2198,10 @@ class Controller(
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
         return self._sell_view()
+
+    @Property(dict, notify=payChanged)
+    def pay(self) -> dict[str, Any]:
+        return {**self._pay_view(), "clerk": self._seller} if self._screen == "pay" else {}
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
@@ -3099,6 +3130,8 @@ class Controller(
             "exportFiles": self._admin_export_picker.folder_view() if self._admin_export_picker is not None else None,
             "exportKind": self._admin_export_kind,
             "exportFileName": self._admin_export_file_name(),
+            "entry": "" if self._discounting == "code" else self._entry,
+            "adminNotice": self._admin_notice,
         }
 
     def _picture_view(self) -> dict[str, Any]:

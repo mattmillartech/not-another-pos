@@ -46,7 +46,7 @@ Rectangle {
         maximumLineCount: 3
         font.bold: true
         color: Theme.danger
-        text: picker.app.view.message
+        text: picker.app.status.message
     }
     Btn {
         x: 8; y: 640; width: 330; height: 56
