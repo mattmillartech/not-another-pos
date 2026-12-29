@@ -382,7 +382,7 @@ class Sale:
         if self.discount is not None:
             promo_key: object = None
         elif self.frozen:
-            promo_key = ("frozen", self._frozen_promo)
+            promo_key = ("frozen", self._frozen_promo) if (self._frozen_promo is not None or self.promotions) else None
         elif self.promotions:
             when = self._promo_now()
             promo_key = ("live", self.promotions, when.year, when.month, when.day, when.hour, when.minute)
@@ -1025,7 +1025,6 @@ class Sale:
         if not self.frozen:
             self.expected = None  # the basket can change again
             self._frozen_promo = None
-            self._invalidate_pricing()
 
     def pay_invoice(
         self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
@@ -1120,7 +1119,6 @@ class Sale:
         self.rounding = 0
         self.expected = None
         self._frozen_promo = None
-        self._invalidate_pricing()
         return reversed_payments
 
 
