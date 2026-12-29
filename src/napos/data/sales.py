@@ -1032,7 +1032,15 @@ class SaleStore:
         ):
             left = self._taken(context) - on_cards - context.paid_before
             if abs(left - cash) < abs(context.past.invoice_rounding) + max(CASH_STEPS):
-                cash = max(left // cash_step * cash_step, 0)
+                # Cash actually collected is returnable even when smaller coins
+                # became available after invoicing. Only conversion of a noncash
+                # tender can introduce coins that were never taken.
+                # Use lifetime totals: partial returns can consume an invoice's
+                # cash principal first even when the clerk selected card conversion.
+                collected_cash = sum(one.paid for one in context.past.invoice_parts if one.way == CASH_KEY)
+                collected_cash += sum(t.applied for t in context.past.tenders if t.method.key == CASH_KEY)
+                converted = max(self._taken(context) - on_cards - collected_cash, 0)
+                cash = max(left - converted % cash_step, 0)
         return Handover(cash, tuple(other), choice.vouchers, choice.forfeited)
 
     def save_refund(

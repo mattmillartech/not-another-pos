@@ -902,3 +902,19 @@ def test_final_credit_reconciles_previous_rounded_cash_refund(tmp_path: Path) ->
     )
     assert hand.cash == 0
     assert hand.other[0].amount == 205
+
+
+def test_converting_debit_preserves_cash_collected_after_coin_change(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, (CASH, 204), ("Debit", 200))
+    assert _given_back(till, number, [2000], cash=True) == (404, {})
+
+
+@pytest.mark.parametrize("initial_cash", [100, 300])
+def test_split_cash_conversions_include_previous_rounding(tmp_path: Path, initial_cash: int) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, *["jam"] * 5)
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, initial_cash), ("Debit", 1010 - initial_cash))
+    assert _given_back(till, number, [1000], cash=True) == (200, {})
+    assert _given_back(till, number, [4000], cash=True) == (810, {})
