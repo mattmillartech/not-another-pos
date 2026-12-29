@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 
@@ -357,7 +358,7 @@ def test_changing_cash_step_mid_day_preserves_active_checkout_and_updates_servic
     # A sale with money on it keeps the rounding it was started with
     controller.tap("soap")
     controller.sale.start_card("Debit", 100)
-    controller.till.set_cash_step(10)
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, cash_step=10))
     controller._apply_cash_step()
     assert controller.sale.cash_step == 1
     till.close()

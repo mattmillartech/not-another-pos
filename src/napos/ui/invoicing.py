@@ -33,9 +33,6 @@ class Invoicing(ControllerHost):
         self._clear_receipt_preview()
         self._invoice_does(lambda: self._invoices.show(tab))
 
-    def invoicesShow(self, owed: bool) -> None:
-        self.invoicesTab("unpaid" if owed else "paid")
-
     @Slot(str)
     def invoicesDatePreset(self, preset: str) -> None:
         self._clear_past_reprint()
