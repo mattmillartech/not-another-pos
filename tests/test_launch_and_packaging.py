@@ -253,17 +253,32 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
     assert f"License:        {license_id}" in spec
     assert "napos-kiosk.service" in spec
 
+    # Verify exact == pins for all runtime dependencies in pyproject.toml
+    runtime_deps = project["dependencies"]
+    assert runtime_deps, "Expected runtime dependencies in pyproject.toml"
+    for dep in runtime_deps:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9._+-]+", dep), (
+            f"Runtime dependency must use an exact == pin: {dep}"
+        )
+    assert "argon2-cffi==25.1.0" in runtime_deps
+
     # Verify Windows 10/11 installer and Startup template
     ps1 = (ROOT / "packaging" / "windows" / "install-kiosk.ps1").read_text(encoding="utf-8")
     assert "--trial" in ps1 and "--fullscreen" in ps1
     assert "LOCALAPPDATA" in ps1
     assert "Startup" in ps1
+    assert "--upgrade pip" not in ps1
+    assert "Get-Command uv" in ps1
+    assert "--locked" in ps1 and "--require-hashes" in ps1 and "--only-binary=:all:" in ps1
+    assert "--disable-pip-version-check --force-reinstall --only-binary=:all: --require-hashes" in ps1
+    assert "-I -m pip" in ps1 and "--no-deps" in ps1
+    assert "*.whl" in ps1
 
     cmd = (ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd").read_text(encoding="utf-8")
     assert "--trial" in cmd and "--fullscreen" in cmd
     assert "LOCALAPPDATA" in cmd
-    assert "--locked" in ps1 and "--require-hashes" in ps1 and "--only-binary=:all:" in ps1
-    assert "--force-reinstall --only-binary=:all: --require-hashes" in ps1
+    assert "NAPOS_PYTHONW" in cmd and "NAPOS_EXE" not in cmd
+    assert ">&2" in cmd
     for script in (cmd, ps1):
         assert "pythonw.exe" in script and "-I -m napos --trial" in script
     assert "napos-gui" not in cmd and "exit /b 1" in cmd
