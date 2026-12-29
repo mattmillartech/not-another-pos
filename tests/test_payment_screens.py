@@ -190,7 +190,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     assert lines["Invoice money, cash"] == "$20.00" and not app.view["reports"]["problem"]
 
     app.go("invoices")
-    app.invoicesShow(False)
+    app.invoicesTab("paid")
     app.invoiceLook(1)
     ScreenHarness.tap(shop, "Undo")  # Undo the recorded payment on its own row.
     app.invoiceReason("Wrong invoice")
