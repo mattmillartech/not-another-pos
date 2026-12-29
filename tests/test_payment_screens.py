@@ -167,16 +167,17 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     shop.tap((300, 206))
     shop.twice((820, 648))  # Mark as paid
     assert app.view["invoices"]["mode"] == "pay" and not app.view["invoices"]["ready"]
-    shop.tap((220, 724))
+    shop.tap((396, 724))
     assert not app.view["lock"]
     shop.tap((720, 160))  # Cash
     pulses = shop.drawer.pulses  # type: ignore[attr-defined]
-    shop.tap((220, 724))
+    shop.tap((396, 724))
     assert app.view["lock"]["message"] == "$20.00 paid by Maple hall"
     shop.enter()
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
-    shop.tap((512, 596))
+    ScreenHarness.tap(shop, "Done")
+    assert app.view["invoices"]["mode"] == "list"
     assert app.view["invoices"]["tabs"] == ["Unpaid (0)", "Overdue (0)", "Paid (1)"]
     close = shop.admin("close")
     cents = [round(float(text.replace("$", "").replace(",", "")) * 100) for text in (before, close["expected"])]
@@ -191,7 +192,7 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     app.go("invoices")
     app.invoicesShow(False)
     app.invoiceLook(1)
-    shop.tap((820, 648))  # This was not paid
+    ScreenHarness.tap(shop, "Undo")  # Undo the recorded payment on its own row.
     app.invoiceReason("Wrong invoice")
     QTest.qWait(30)
     app.invoiceConfirm()
@@ -252,7 +253,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     assert app.view["methods"]["one"]["active"] is False
     shop.tap((650, 158))  # Vouchers of one value
     shop.press("2")
-    shop.tap((690, 500))
+    shop.tap((832, 500))  # Save the value
     shop.tap((770, 226))  # only for marked products
     app.methodToggle("change")
     assert "Change would be cash" in app.view["message"]

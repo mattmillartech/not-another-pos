@@ -38,7 +38,7 @@ from napos.devices import KeyboardScanner
 from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
-from napos.domain.scale import ScaleReading
+from napos.domain.scale import ScaleReading, scale_time
 from napos.services.till import Till, open_trial
 from napos.ui import controller as controller_module
 from napos.ui import importing
@@ -62,7 +62,7 @@ class MadeUpScale:
     connected = True
 
     def read(self) -> ScaleReading:
-        return ScaleReading(350, "lb", True, OPENED.timestamp())
+        return ScaleReading(350, "lb", True, scale_time())
 
     def close(self) -> None:
         pass

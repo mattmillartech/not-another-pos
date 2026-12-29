@@ -989,32 +989,48 @@ class Store:
         """Paged stock movements for a product, newest first, with running balances matching `stock(key)`."""
         if limit < 0 or offset < 0:
             raise ValueError("limit and offset must not be negative")
-        total = int(self.db.execute("SELECT count(*) FROM stock_movement WHERE product_key = ?", (key,)).fetchone()[0])
-        if not total or limit == 0:
+        count_row = self.db.execute(
+            "SELECT count(*), coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+            (key,),
+        ).fetchone()
+        total = int(count_row[0])
+        if not total or limit == 0 or offset >= total:
             return [], total
         rows = self.db.execute(
-            "WITH numbered AS ("
-            " SELECT id, product_key, at, kind, quantity, sale_id, note,"
-            "  sum(quantity) OVER (ORDER BY id ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance"
+            "SELECT id, product_key, at, kind, quantity, sale_id, note"
             " FROM stock_movement WHERE product_key = ?"
-            ")"
-            " SELECT id, product_key, at, kind, quantity, balance, sale_id, note"
-            " FROM numbered ORDER BY id DESC LIMIT ? OFFSET ?",
+            " ORDER BY id DESC LIMIT ? OFFSET ?",
             (key, limit, offset),
         ).fetchall()
-        return [
-            StockMovement(
-                int(movement_id),
-                product_key,
-                at,
-                kind,
-                int(quantity),
-                int(balance),
-                None if sale_id is None else int(sale_id),
-                note,
+        if not rows:
+            return [], total
+        balance = int(count_row[1])
+        if offset > 0:
+            first_id = int(rows[0][0])
+            newer_sum = int(
+                self.db.execute(
+                    "SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ? AND id > ?",
+                    (key, first_id),
+                ).fetchone()[0]
             )
-            for movement_id, product_key, at, kind, quantity, balance, sale_id, note in rows
-        ], total
+            balance -= newer_sum
+        movements: list[StockMovement] = []
+        for movement_id, product_key, at, kind, quantity, sale_id, note in rows:
+            qty = int(quantity)
+            movements.append(
+                StockMovement(
+                    int(movement_id),
+                    product_key,
+                    at,
+                    kind,
+                    qty,
+                    balance,
+                    None if sale_id is None else int(sale_id),
+                    note,
+                )
+            )
+            balance -= qty
+        return movements, total
 
     def move_stock(self, key: str, kind: str, quantity: int, note: str = "") -> None:
         """Record stock received or thrown out, or a correction."""
@@ -1463,6 +1479,19 @@ class Store:
         """Saved refund IDs for sale `number`, newest first."""
         rows = self.db.execute("SELECT id FROM refund WHERE sale_id = ? ORDER BY id DESC", (number,)).fetchall()
         return tuple(int(row[0]) for row in rows)
+
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        """Saved refunds for sale `number` as `(id, at, total_cents)`, newest first."""
+        rows = self.db.execute(
+            "SELECT r.id, r.at, coalesce(sum(l.amount), 0)"
+            " FROM refund r"
+            " LEFT JOIN refund_line l ON l.refund_id = r.id"
+            " WHERE r.sale_id = ?"
+            " GROUP BY r.id, r.at"
+            " ORDER BY r.id DESC",
+            (number,),
+        ).fetchall()
+        return tuple((int(row[0]), str(row[1]), int(row[2])) for row in rows)
 
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         """Load all persisted fields needed to rebuild a refund receipt for `refund_id`."""
@@ -2008,19 +2037,19 @@ class Store:
 
     def _to_cards(
         self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool, to_store_credit: bool = False
-    ) -> dict[tuple[int, str], int]:
-        """What goes back on each card payment, or each way an invoice was paid, by the payment's position
-        on the sale and the way.
+    ) -> dict[tuple[str, int, str], int]:
+        """What goes back on each card payment, or each way an invoice was paid, by the method key,
+        the payment's position on the sale, and the way.
 
         Card money given as cash before may have been rounded up. That came out of what was
         taken too, so a card gets no more than is left of it.
         """
         left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
-        amounts: dict[tuple[int, str], int] = {}
+        amounts: dict[tuple[str, int, str], int] = {}
         for part, via, part_amount in self._money_allocations(context, choice, cash_instead_of_card, to_store_credit):
             if via not in (CASH_KEY, INVOICE):
                 given = min(part_amount, left)
-                amounts[part.payment, via] = amounts.get((part.payment, via), 0) + given
+                amounts[part.key, part.payment, via] = amounts.get((part.key, part.payment, via), 0) + given
                 left -= given
         return amounts
 
@@ -2060,7 +2089,7 @@ class Store:
                 back(part.key, amount, part.payment, via)
                 for part, via, part_amount in allocations
                 if via != CASH_KEY
-                and (amount := part_amount if via == INVOICE else to_cards.get((part.payment, via), 0))
+                and (amount := part_amount if via == INVOICE else to_cards.get((part.key, part.payment, via), 0))
             ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
         # a card, rounded down to a coin.
@@ -2208,7 +2237,7 @@ class Store:
             ]
             for part, held, by, part_amount in rows:
                 as_paid = held or by in (CASH_KEY, INVOICE)
-                amount = part_amount if as_paid else to_cards.get((part.payment, by), 0)
+                amount = part_amount if as_paid else to_cards.get((part.key, part.payment, by), 0)
                 gc_code = ""
                 if not held and by == GIFT_CARD:
                     gc_code = code if to_store_credit else context.payment_codes.get(part.payment, "")

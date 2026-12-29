@@ -22,6 +22,8 @@ from napos.data import database
 from napos.data.reports import ReportStore
 from napos.data.store import Store
 from napos.devices.printer import REPRINT_MARKER, ReceiptPrinterSimulator
+from napos.domain.money import ONE
+from napos.domain.sale import Product, Sale
 from napos.services.day_close import DENOMINATIONS, denomination_total, format_z_report
 from napos.services.till import Till
 from napos.ui.controller import Controller
@@ -131,7 +133,7 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     short_cents = round(float(expected.strip("$").replace(",", "")) * 100) - 100
     _type_and_save_count(app, f"{short_cents / 100:.2f}")
 
-    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits Keep editing
+    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits empty space
     finish_btn = qshop.read("Finish day")
     center = finish_btn.at.center().toPoint()
     qshop.tap_at(center.x(), center.y())
@@ -139,13 +141,20 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     assert app.view["close"]["confirming"] is True
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
     qshop.clear()
-    # Keep editing sits in the exact position of Finish day
+    # Keep editing sits left of Confirm close, and both sit clear of Finish day
     keep_btn = qshop.read("Keep editing")
-    assert abs(keep_btn.at.center().x() - center.x()) < 5
-    assert abs(keep_btn.at.center().y() - center.y()) < 5
+    confirm_btn = qshop.read("Confirm close")
+    assert keep_btn.at.center().x() < confirm_btn.at.center().x()
+    assert abs(confirm_btn.at.center().y() - center.y()) > 40
 
-    # Second tap at the exact same location cancels and returns to keypad without closing
+    # Second tap at Finish day's exact location confirms nothing and keeps the dialog open
     qshop.tap_at(center.x(), center.y())
+    assert app.view["screen"] == "close"
+    assert app.view["close"]["confirming"] is True
+    assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+
+    # Tapping Keep editing cancels and returns to keypad without closing
+    qshop.tap("Keep editing")
     assert app.view["screen"] == "close"
     assert app.view["close"]["confirming"] is False
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
@@ -401,8 +410,11 @@ def test_denomination_counter_ui_mode_switching_zero_drawer_and_layout(qshop: Sc
     assert app.view["close"]["denominationDiff"] == 0
     qshop.clear()
 
-    # Clear resets all counts to zero without erasing the saved count
+    # Clear requires a second tap to reset all counts to zero without erasing the saved count
     qshop.tap("Clear")
+    assert app.view["close"]["confirmClear"] is True
+    assert app.view["close"]["denominationTotal"] == "$516.35"
+    qshop.tap("Confirm clear")
     assert app.view["close"]["denominationTotal"] == "$0.00"
     assert app.view["close"]["counted"] == "$0.00"
 
@@ -586,11 +598,10 @@ def test_close_count_buttons_are_big_enough_to_touch(qshop: ScreenHarness, mode:
     "change",
     [
         [("stepDenomination", 100, 1)],
-        [("clearDenominations",)],
-        [("stepDenomination", 100, 1), ("setCloseMode", "lump_sum")],
+        [("clearDenominations",), ("clearDenominations",)],
         [("setCloseMode", "lump_sum"), ("key", "7")],
     ],
-    ids=["stepped", "cleared", "stepped-then-lump-sum", "amount-typed"],
+    ids=["stepped", "cleared", "amount-typed"],
 )
 def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, change: list[tuple]) -> None:
     app = _counting(qshop)
@@ -600,6 +611,7 @@ def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, cha
         getattr(app, name)(*arguments)
     close = app.view["close"]
     assert close["canFinish"] is False
+    assert close["canSave"] is True
     assert close["finishReason"] == "The count changed after Save count. Save it again."
     app.finishDay()
     app.confirmClose()
@@ -610,6 +622,136 @@ def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, cha
     app.setCloseMode("denominations")
     app.saveCount()  # saved again, it is what the day closes with
     assert app.view["close"]["canFinish"] is True
+
+
+def test_switching_modes_scopes_unsaved_state_to_active_tab(qshop: ScreenHarness) -> None:
+    qshop.admin("close")
+    app = qshop.app
+    # Save a count in Lump sum
+    for digit in "150":
+        app.key(digit)
+    app.saveCount()
+    assert app.view["close"]["counted"] == "$150.00"
+    assert app.view["close"]["canFinish"] is True
+
+    # Switch to Count bills & coins and edit a denomination without saving
+    qshop.tap("Count bills & coins")
+    app.stepDenomination(2000, 2)
+    assert app.view["close"]["unsaved"] is True
+    assert app.view["close"]["canSave"] is True
+    assert app.view["close"]["canFinish"] is False
+    assert app.view["close"]["finishReason"] == "The count changed after Save count. Save it again."
+
+    # Return to Lump sum: saved count is shown and Finish day stays enabled
+    qshop.tap("Lump sum")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["mode"] == "lump_sum"
+    assert close["unsaved"] is False
+    assert close["canFinish"] is True
+    root = qshop.view.rootObject()
+    assert root is not None
+    readout = root.findChild(QQuickItem, "closeKeypadReadout")
+    assert readout is not None
+    assert readout.property("text") == "$150.00"
+
+    # Switching back to Count bills & coins still flags the unsaved denomination edits
+    qshop.tap("Count bills & coins")
+    assert app.view["close"]["unsaved"] is True
+    assert app.view["close"]["canFinish"] is False
+    assert app.view["close"]["canSave"] is True
+    qshop.clear()
+
+
+def test_denomination_row_cancel_restores_prior_count_and_disables_clear(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(2000, 3)  # $60.00
+    app.saveCount()
+    assert app.view["close"]["canFinish"] is True
+
+    qshop.tap("$20 \u00d7 3")
+    QTest.qWait(50)
+    assert app.view["close"]["typing"] == 2000
+
+    root = qshop.view.rootObject()
+    assert root is not None
+    clear_btn = root.findChild(QQuickItem, "clearDenominationsBtn")
+    assert clear_btn is not None
+    assert clear_btn.property("enabled") is False
+
+    # Programmatic clear while typing is also ignored
+    app.clearDenominations()
+    assert app.view["close"]["confirmClear"] is False
+
+    qshop.tap("9")
+    qshop.tap("9")
+    assert app.view["close"]["typingCount"] == 99
+    assert app.view["close"]["unsaved"] is True
+
+    qshop.tap("Cancel")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["typing"] == 0
+    assert close["denominationTotal"] == "$60.00"
+    assert close["unsaved"] is False
+    assert close["canFinish"] is True
+    assert clear_btn.property("enabled") is True
+    qshop.clear()
+
+
+def test_clear_denominations_requires_confirm_tap_and_resets_on_other_actions(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(10000, 1)
+    app.stepDenomination(2000, 2)
+    assert app.view["close"]["denominationTotal"] == "$140.00"
+
+    # First tap arms confirmation without clearing
+    qshop.tap("Clear")
+    QTest.qWait(50)
+    assert app.view["close"]["confirmClear"] is True
+    assert app.view["close"]["denominationTotal"] == "$140.00"
+
+    # Any other denomination action resets pending confirmation
+    app.stepDenomination(500, 1)
+    assert app.view["close"]["confirmClear"] is False
+    assert app.view["close"]["denominationTotal"] == "$145.00"
+
+    # First tap arms again, second tap clears all 12 rows
+    qshop.tap("Clear")
+    QTest.qWait(50)
+    assert app.view["close"]["confirmClear"] is True
+    qshop.tap("Confirm clear")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["confirmClear"] is False
+    assert close["denominationTotal"] == "$0.00"
+    assert close["hasDenominations"] is False
+    assert all(row["count"] == 0 for row in close["denominations"])
+    qshop.clear()
+
+
+def test_close_done_renders_all_twelve_denominations_without_truncation(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    for idx, row in enumerate(app.view["close"]["denominations"], start=1):
+        app.stepDenomination(row["cents"], idx)
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"]["confirming"]:
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    QTest.qWait(50)
+
+    root = qshop.view.rootObject()
+    assert root is not None
+    summary = root.findChild(QQuickItem, "closeDoneDenominationSummary")
+    scroll = root.findChild(QQuickItem, "closeDoneDenominationScroll")
+    assert summary is not None
+    assert scroll is not None
+    assert summary.property("truncated") is False
+    text = summary.property("text")
+    for label in ("$100", "$50", "$20", "$10", "$5", "$2", "$1", "50c", "25c", "10c", "5c", "1c"):
+        assert f"{label} \u00d7 " in text
+    qshop.clear()
 
 
 def test_a_count_changed_while_confirming_is_not_closed_over(qshop: ScreenHarness) -> None:
@@ -700,3 +842,263 @@ def test_admin_home_last_close_and_lazy_closes_export(tmp_path: Path, monkeypatc
         assert len(list(export_dir.glob("day-closes-*.csv"))) == 1
     finally:
         app.till.close()
+
+
+def _cash_sale(app: Controller, checkout: str, *items: Product, gift_card: tuple[int, str] | None = None) -> int:
+    sale = Sale()
+    for item in items:
+        sale.add(item)
+    if gift_card is not None:
+        amount, code = gift_card
+        sale.add_gift_card(amount, code)
+    sale.pay_cash(sale.due)
+    return app.till.complete(checkout, "Alex", sale)
+
+
+def _cash_refund_all(app: Controller, checkout: str, sale_number: int) -> None:
+    receipt = app.till.store.sale_receipt(sale_number)
+    assert receipt is not None
+    quantities = [ONE for _ in receipt.lines]
+    quote = app.till.store.quotes(sale_number, quantities)[0]
+    app.till.refund(checkout, sale_number, "Alex", "Returned", quote, frozenset(), False)
+
+
+def _close_and_reopen_latest(
+    app: Controller, printer: ReceiptPrinterSimulator, counted: str
+) -> tuple[dict, tuple[str, ...], dict, tuple[str, ...]]:
+    _admin(app, "close")
+    _type_and_save_count(app, counted)
+    app.finishDay()
+    assert app.view["screen"] == "close_done"
+    live_done = dict(app.view["closeDone"])
+    printer.printed.clear()
+    app.printZReport()
+    _wait_bg(lambda: not app.view["closeDone"]["printing"])
+    live_lines = printer.printed[-1].lines
+    app.closeDone()
+
+    app.start("Alex")
+    _admin(app, "reports")
+    app.reportTab("closes")
+    close_id = app.view["reports"]["rows"][0]["id"]
+    app.reportOpenClose(close_id)
+    assert app.view["screen"] == "close_done"
+    hist_done = dict(app.view["closeDone"])
+    printer.printed.clear()
+    app.printZReport()
+    _wait_bg(lambda: not app.view["closeDone"]["printing"])
+    hist_lines = printer.printed[-1].lines
+    return live_done, live_lines, hist_done, hist_lines
+
+
+def test_historical_z_report_excludes_refunded_gift_card_from_total_refunds(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 1: Sell a $30.00 gift card and a $12.00 item for cash, then refund the gift card for cash.
+        card_sale = _cash_sale(app, "gc-1", gift_card=(3000, "GC-3000-1001"))
+        _cash_sale(app, "item-1", Product("mug", "Ceramic Mug", 1200, "Goods"))
+        _cash_refund_all(app, "gc-ref-1", card_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "12.00")
+
+        assert live_done["totalSales"] == "$12.00"
+        assert live_done["totalRefunds"] == "$0.00"
+        assert hist_done["totalSales"] == "$12.00"
+        assert hist_done["totalRefunds"] == "$0.00"
+        assert "Total  Sales $12.00  Ref $0.00" in live_lines
+        assert "Total  Sales $12.00  Ref $0.00" in hist_lines
+        assert "Card sales refunded  $30.00" in hist_lines
+        assert hist_lines[0] == REPRINT_MARKER
+    finally:
+        app.till.close()
+
+
+def test_historical_z_report_subtracts_only_gift_card_refunds_when_mixed_with_merchandise(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 2: Refund both a $40.00 gift card and a $15.00 item for cash on the same day.
+        card_sale = _cash_sale(app, "gc-2", gift_card=(4000, "GC-4000-2002"))
+        item_sale = _cash_sale(app, "item-2", Product("bowl", "Ceramic Bowl", 1500, "Goods"))
+        _cash_refund_all(app, "gc-ref-2", card_sale)
+        _cash_refund_all(app, "item-ref-2", item_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "0.00")
+
+        assert live_done["totalSales"] == "$15.00"
+        assert live_done["totalRefunds"] == "$15.00"
+        assert hist_done["totalSales"] == "$15.00"
+        assert hist_done["totalRefunds"] == "$15.00"
+        assert {row["method"]: row["refunds"] for row in hist_done["byMethod"]} == {"Cash": "$55.00"}
+        assert hist_done["refunds"] == "$55.00"
+        assert "Cash  Sales $55.00  Ref $55.00" in hist_lines
+        assert "Total  Sales $15.00  Ref $15.00" in live_lines
+        assert "Total  Sales $15.00  Ref $15.00" in hist_lines
+        assert "Cash refunds  $55.00" in hist_lines
+        assert "Card sales refunded  $40.00" in hist_lines
+    finally:
+        app.till.close()
+
+
+def test_historical_z_report_keeps_merchandise_refunds_without_gift_card_activity(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 3: Close a day with a $20.00 merchandise refund and zero gift card refunds.
+        item_sale = _cash_sale(app, "item-3", Product("plate", "Dinner Plate", 2000, "Goods"))
+        _cash_refund_all(app, "item-ref-3", item_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "0.00")
+
+        assert live_done["totalRefunds"] == "$20.00"
+        assert hist_done["totalRefunds"] == "$20.00"
+        assert "Total  Sales $20.00  Ref $20.00" in live_lines
+        assert "Total  Sales $20.00  Ref $20.00" in hist_lines
+        assert not any("Card sales refunded" in line for line in hist_lines)
+    finally:
+        app.till.close()
+
+
+def test_report_save_here_closes_emits_busy_before_csv_and_avoids_main_db_on_worker(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    import threading
+
+    from napos.services import reports as reports_svc
+
+    assert qt_app
+    till_dir = tmp_path / "till"
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir()
+    app, _now = _trial_controller(till_dir)
+    csv_started = threading.Event()
+    csv_release = threading.Event()
+    try:
+        assert app.till.backups is not None
+        # Record a day close so Day closes history has a row
+        _admin(app, "close")
+        _type_and_save_count(app, "0.00")
+        app.finishDay()
+        app.confirmClose()
+        assert app.view["screen"] == "close_done"
+        app.closeDone()
+
+        _admin(app, "reports")
+        app.reportTab("closes")
+        expected_name, expected_csv = app._reports.export()
+
+        app.set_import_folder(export_dir)
+        app.reportExport()
+        assert app.view["reports"]["mode"] == "files"
+
+        main_thread = threading.get_ident()
+        busy_emitted_before_csv: list[bool] = []
+        csv_threads: list[int] = []
+        original_export_csv = reports_svc.export_csv
+
+        def on_changed() -> None:
+            if not csv_started.is_set():
+                files = app.view["reports"].get("files") or {}
+                if files.get("busy") is True:
+                    busy_emitted_before_csv.append(True)
+
+        app.changed.connect(on_changed)
+
+        def slow_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            csv_started.set()
+            csv_release.wait(timeout=5)
+            return original_export_csv(table, about)
+
+        def forbid_main_db(*args, **kwargs):
+            raise AssertionError("worker must not touch till.store.db on file-backed till")
+
+        monkeypatch.setattr(reports_svc, "export_csv", slow_export_csv)
+        monkeypatch.setattr(app._reports.book, "close_history", forbid_main_db)
+
+        app.reportSaveHere()
+        assert csv_started.wait(timeout=3)
+        assert busy_emitted_before_csv == [True]
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+        assert app.view["reports"]["files"]["busy"] is True
+
+        csv_release.set()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
+        exported = export_dir / expected_name
+        assert exported.exists()
+        assert exported.read_bytes() == expected_csv.encode("utf-8-sig")
+    finally:
+        csv_release.set()
+        app.close()
+        app.till.close()
+
+
+def test_report_save_here_demo_in_memory_and_error_handling(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    import threading
+
+    from napos.services import reports as reports_svc
+
+    assert qt_app
+    now = datetime(2026, 12, 27, 13, 0)
+    app = Controller()
+    app.now = lambda: now.timestamp()
+    try:
+        assert app.till.backups is None
+        app.start("Alex")
+        _admin(app, "reports")
+
+        main_thread = threading.get_ident()
+        csv_threads: list[int] = []
+        original_export_csv = reports_svc.export_csv
+
+        def track_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            return original_export_csv(table, about)
+
+        monkeypatch.setattr(reports_svc, "export_csv", track_export_csv)
+
+        # 1. Demo SALES report exports off-thread with identical CSV bytes
+        sales_dir = tmp_path / "sales"
+        sales_dir.mkdir()
+        app.reportShow()
+        expected_sales_name, expected_sales_csv = app._reports.export()
+        csv_threads.clear()
+        app.set_import_folder(sales_dir)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "table")
+        assert (sales_dir / expected_sales_name).read_bytes() == expected_sales_csv.encode("utf-8-sig")
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+
+        # 2. Demo CLOSES report snapshots rows on UI thread and exports off-thread with identical bytes
+        closes_dir = tmp_path / "closes"
+        closes_dir.mkdir()
+        app.reportTab("closes")
+        expected_closes_name, expected_closes_csv = app._reports.export()
+        csv_threads.clear()
+        app.set_import_folder(closes_dir)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and app.view["reports"]["mode"] == "closes")
+        assert (closes_dir / expected_closes_name).read_bytes() == expected_closes_csv.encode("utf-8-sig")
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+
+        # 3. Off-thread error clears busy, displays error, and keeps picker open
+        def fail_export_csv(table, about) -> str:
+            raise RuntimeError("boom during report csv")
+
+        monkeypatch.setattr(reports_svc, "export_csv", fail_export_csv)
+        app.reportExport()
+        app.reportSaveHere()
+        _wait_bg(lambda: not app._report_busy and bool(app.view["reports"]["files"]["error"]))
+        assert app.view["reports"]["mode"] == "files"
+        assert app.view["reports"]["files"]["busy"] is False
+        assert "boom during report csv" in app.view["reports"]["files"]["error"]
+    finally:
+        app.close()

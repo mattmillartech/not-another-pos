@@ -166,7 +166,7 @@ Item {
             Label {
                 x: 608
                 y: 112
-                width: 320
+                width: 272
                 height: 32
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
@@ -175,7 +175,7 @@ Item {
             Label {
                 x: 608
                 y: 144
-                width: 320
+                width: 272
                 height: 20
                 font.pixelSize: Theme.fontSm
                 font.bold: c.denominationDiff < 0
@@ -183,12 +183,16 @@ Item {
                 text: c.denominationStatus || ""
             }
             Btn {
-                x: 936
-                y: 116
-                width: 80
+                objectName: "clearDenominationsBtn"
+                x: 888
+                y: 114
+                width: 128
                 height: 48
                 size: Theme.fontBodySm
-                text: "Clear"
+                danger: !!c.confirmClear
+                selected: !!c.confirmClear
+                enabled: !c.typing && !!c.hasDenominations
+                text: c.confirmClear ? "Confirm clear" : "Clear"
                 onTapped: screen.app.clearDenominations()
             }
 
@@ -238,16 +242,29 @@ Item {
                 visible: !!c.typing
                 Label {
                     x: 608
-                    y: 176
-                    width: 408
+                    y: 168
+                    width: 300
+                    height: 48
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.fontHeading
                     font.bold: true
                     text: "How many " + (c.typingLabel || "") + "?   " + (c.typingCount || 0)
                 }
+                Btn {
+                    objectName: "cancelDenominationBtn"
+                    x: 916
+                    y: 168
+                    width: 100
+                    height: 48
+                    size: Theme.fontBodySm
+                    text: "Cancel"
+                    onTapped: screen.app.cancelDenomination()
+                }
                 Keypad {
                     app: screen.app
                     x: 608
-                    y: 216
+                    y: 222
                     keyWidth: 130
                     keyHeight: 64
                     allowDecimal: false
@@ -286,7 +303,7 @@ Item {
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 816, y: 508) so a double tap cancels.
+    // Positioned at y: 424 (above Finish day at y: 508) so a double tap on Finish day confirms nothing.
     Item {
         visible: !!c.confirming && !screen.listing
         Rectangle {
@@ -338,7 +355,7 @@ Item {
                 }
             }
         }
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 816; y: 508; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 608; y: 424; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 816; y: 424; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
     }
 }
