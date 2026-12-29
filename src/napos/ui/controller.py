@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote
 from uuid import uuid4
 
@@ -649,17 +649,29 @@ class Controller(
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
 
-    @Property(BackupController, constant=True)
-    def backups(self) -> BackupController:
-        return self._backups
+    if TYPE_CHECKING:
 
-    @Property(StaffController, constant=True)
-    def staff(self) -> StaffController:
-        return self._staff_ctrl
+        @property
+        def backups(self) -> BackupController: ...
 
-    @Property(PayingController, constant=True)
-    def paying(self) -> PayingController:
-        return self._paying_ctrl
+        @property
+        def staff(self) -> StaffController: ...
+
+        @property
+        def paying(self) -> PayingController: ...
+    else:
+
+        @Property(BackupController, constant=True)
+        def backups(self) -> BackupController:
+            return self._backups
+
+        @Property(StaffController, constant=True)
+        def staff(self) -> StaffController:
+            return self._staff_ctrl
+
+        @Property(PayingController, constant=True)
+        def paying(self) -> PayingController:
+            return self._paying_ctrl
 
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
@@ -681,118 +693,6 @@ class Controller(
     def _set_naming(self, naming: Naming) -> None:
         self._naming = naming
         self._emit()
-
-    # ----- backward-compatible Python delegates for extracted sub-controllers -----
-
-    @property
-    def backup_running(self) -> bool:
-        return self._backups.running
-
-    @property
-    def _backup_timer(self) -> QTimer:
-        return self._backups._backup_timer
-
-    def tickBackups(self) -> None:
-        self._backups.tick()
-
-    def backupChoose(self) -> None:
-        self._backups.choose()
-
-    def backupRefreshChooser(self) -> None:
-        self._backups.refreshChooser()
-
-    def backupBrowse(self, folder: str) -> None:
-        self._backups.browse(folder)
-
-    def backupUp(self) -> None:
-        self._backups.up()
-
-    def backupFolderTurn(self, by: int) -> None:
-        self._backups.folderTurn(by)
-
-    def backupCancelChoose(self) -> None:
-        self._backups.cancelChoose()
-
-    def backupUseHere(self) -> None:
-        self._backups.useHere()
-
-    def backupNow(self) -> None:
-        self._backups.backupNow()
-
-    def staffTurn(self, by: int) -> None:
-        self._staff_ctrl.turn(by)
-
-    def staffPick(self, name: str) -> None:
-        self._staff_ctrl.pick(name)
-
-    def staffAdd(self) -> None:
-        self._staff_ctrl.add()
-
-    def staffRename(self) -> None:
-        self._staff_ctrl.rename()
-
-    def staffToggleActive(self) -> None:
-        self._staff_ctrl.toggleActive()
-
-    def stageCard(self, method: str) -> None:
-        self._paying_ctrl.stageCard(method)
-
-    def cancelCard(self) -> None:
-        self._paying_ctrl.cancelCard()
-
-    def startCard(self) -> None:
-        self._paying_ctrl.startCard()
-
-    def takeException(self) -> None:
-        self._paying_ctrl.takeException()
-
-    def payOther(self, key: str) -> None:
-        self._paying_ctrl.payOther(key)
-
-    def voucherStep(self, by: int) -> None:
-        self._paying_ctrl.voucherStep(by)
-
-    def acceptOther(self) -> None:
-        self._paying_ctrl.acceptOther()
-
-    def payGiftCard(self) -> None:
-        self._paying_ctrl.payGiftCard()
-
-    def giftCardPayEnterCode(self) -> None:
-        self._paying_ctrl.giftCardPayEnterCode()
-
-    def giftCardPayLookup(self, code: str) -> None:
-        self._paying_ctrl.giftCardPayLookup(code)
-
-    def redeemGiftCard(self) -> None:
-        self._paying_ctrl.redeemGiftCard()
-
-    def payInvoice(self) -> None:
-        self._paying_ctrl.payInvoice()
-
-    def invoiceTerm(self, term: str) -> None:
-        self._paying_ctrl.invoiceTerm(term)
-
-    def invoiceCustomer(self, name: str) -> None:
-        self._paying_ctrl.invoiceCustomer(name)
-
-    def invoiceCustomersTurn(self, by: int) -> None:
-        self._paying_ctrl.invoiceCustomersTurn(by)
-
-    def invoiceFilterCustomers(self) -> None:
-        self._paying_ctrl.invoiceFilterCustomers()
-
-    def invoiceClearFilter(self) -> None:
-        self._paying_ctrl.invoiceClearFilter()
-
-    def invoiceTypeCustomer(self) -> None:
-        self._paying_ctrl.invoiceTypeCustomer()
-
-    def invoiceTypeNote(self) -> None:
-        self._paying_ctrl.invoiceTypeNote()
-
-    def acceptInvoice(self) -> None:
-        self._paying_ctrl.acceptInvoice()
 
     def field_snapshot(self) -> tuple[object, ...]:
         """What is typed in every field that physical keys reach."""
@@ -3446,7 +3346,7 @@ class Controller(
 
     @Slot(str)
     def start(self, clerk: str) -> None:
-        if self.till.needs_setup or self._screen != "start" or self._lock is not None:
+        if self.till.needs_setup or self._screen != "start" or self._elevated or self._lock is not None:
             return
         person = self.till.people.get(clerk)
         if person is None or person.admin or not person.active:
@@ -4898,7 +4798,7 @@ class Controller(
         if mode == "card":
             if self._pay != "others":
                 self._entry = ""
-            self.startCard()
+            self._paying_ctrl.startCard()
             return
         if mode not in ("cash", "others"):
             return
@@ -5483,7 +5383,7 @@ class Controller(
     def _on_scan(self, code: str) -> None:
         """Add what was scanned, or say why it was not."""
         if self._screen == "pay" and self._pay == "giftcard" and not self._lock and not self._naming:
-            self.giftCardPayLookup(code)
+            self._paying_ctrl.giftCardPayLookup(code)
             return
         if self._screen == "sell" and self._gc_sell_open and not self._lock and not self._naming:
             try:

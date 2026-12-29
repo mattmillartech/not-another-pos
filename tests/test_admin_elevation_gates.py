@@ -80,10 +80,17 @@ def test_start_ignored_from_elevated_admin_screen_or_while_locked() -> None:
 def test_clerk_sign_in_from_start_always_clears_elevation_and_admin_actor() -> None:
     controller = _controller()
     try:
-        # Simulate stale elevation state on the start screen.
+        # Calling start() while elevated on the start screen is rejected.
         controller._elevated = True
         controller._admin_actor = "Owner"
 
+        controller.start("Alex")
+        assert controller._screen == "start"
+        assert controller._clerk == ""
+        assert controller._elevated is True
+
+        # Normal clerk sign-in from start clears any stale admin actor and stays un-elevated.
+        controller._elevated = False
         controller.start("Alex")
         assert controller._screen == "sell"
         assert controller._clerk == "Alex"
