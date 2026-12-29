@@ -238,3 +238,7 @@ Confirming asks for the admin passcode, also from the admin screens. The passcod
 ## Typing
 
 On the screen keyboard, tap in the text to put the cursor there, or step it with the two arrow buttons. A real keyboard's arrows, Home and End move it too.
+
+## The customer's screen
+
+When the computer has a second screen showing something of its own, the till opens a second window on it. It shows the shop name, the newest lines of the sale with the totals, the weight as it is taken, and the total and change once the sale is saved. It takes no taps or typing, and nothing from the admin screens, passcode keypads or reports appears there. A duplicated display counts as one screen, so set the two to extend. The window is opened when the till starts.
