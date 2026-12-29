@@ -1,13 +1,14 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
     id: componentRoot
-    required property var app
+    required property Controller app
     property var v: componentRoot.app.view
     readonly property string receiptId: (v.saved && v.saved.receipt !== undefined) ? String(v.saved.receipt) : ""
     onReceiptIdChanged: savedFlickable.contentY = 0
 
-    Header { id: header; app: componentRoot.app; title: v.shop + "  \u00b7  " + v.clerk }
+    Header { id: header; app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk }
 
     Flickable {
         id: savedFlickable
@@ -28,79 +29,79 @@ Item {
             bottomPadding: 16
             spacing: 12
             // In the demo the devices only pretend, and the screen has to say so.
-            Label { visible: !!v.saved.simulated; anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: v.saved.simulated || "" }
-            Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; text: "Sale " + (v.saved.receipt || "") + " done" }
+            Label { visible: !!componentRoot.v.saved.simulated; anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: componentRoot.v.saved.simulated || "" }
+            Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontDisplaySm; text: "Sale " + (componentRoot.v.saved.receipt || "") + " done" }
             Label {
                 objectName: "savedChangeHero"
-                visible: !!v.saved.hasChange
+                visible: !!componentRoot.v.saved.hasChange
                 anchors.horizontalCenter: parent.horizontalCenter
                 font.pixelSize: Theme.fontChange
                 font.bold: true
-                text: "Change " + (v.saved.change || "")
+                text: "Change " + (componentRoot.v.saved.change || "")
             }
             Label {
                 objectName: "savedOutcomeHero"
-                visible: !v.saved.hasChange
+                visible: !componentRoot.v.saved.hasChange
                 anchors.horizontalCenter: parent.horizontalCenter
                 font.pixelSize: Theme.fontDisplayLg
                 font.bold: true
-                text: v.saved.invoice ? "Invoice recorded" : "Paid in full"
+                text: componentRoot.v.saved.invoice ? "Invoice recorded" : "Paid in full"
             }
             Label {
-                visible: !!v.saved.invoice
+                visible: !!componentRoot.v.saved.invoice
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 960
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontLg
                 color: Theme.textPrimary
-                text: v.saved.invoice || ""
+                text: componentRoot.v.saved.invoice || ""
             }
-            Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontHeading; text: "Total " + (v.saved.total || "") }
+            Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontHeading; text: "Total " + (componentRoot.v.saved.total || "") }
             Label {
-                visible: !!(v.saved.customer)
+                visible: !!(componentRoot.v.saved.customer)
                 anchors.horizontalCenter: parent.horizontalCenter
                 font.pixelSize: Theme.fontBody
                 color: Theme.textSecondary
-                text: "Customer: " + (v.saved.customer || "")
+                text: "Customer: " + (componentRoot.v.saved.customer || "")
             }
             Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 720
                 height: deviceAlerts.height + 20
-                visible: !!(v.saved.printerAlert || v.saved.drawerAlert || v.saved.reprintStatus)
+                visible: !!(componentRoot.v.saved.printerAlert || componentRoot.v.saved.drawerAlert || componentRoot.v.saved.reprintStatus)
                 radius: Theme.radiusMd
-                color: (v.saved.printerAlert || v.saved.drawerAlert) ? Theme.warningSurface : Theme.successSurface
-                border.color: (v.saved.printerAlert || v.saved.drawerAlert) ? Theme.warningBorder : Theme.successBorder
+                color: (componentRoot.v.saved.printerAlert || componentRoot.v.saved.drawerAlert) ? Theme.warningSurface : Theme.successSurface
+                border.color: (componentRoot.v.saved.printerAlert || componentRoot.v.saved.drawerAlert) ? Theme.warningBorder : Theme.successBorder
                 Column {
                     id: deviceAlerts
                     x: 16; y: 10; width: 688; spacing: 4
                     Label {
-                        visible: !!v.saved.printerAlert
+                        visible: !!componentRoot.v.saved.printerAlert
                         width: 688
                         wrapMode: Text.WordWrap
                         font.pixelSize: Theme.fontMd
                         font.bold: true
                         color: Theme.warningText
-                        text: v.saved.printerAlert || ""
+                        text: componentRoot.v.saved.printerAlert || ""
                     }
                     Label {
-                        visible: !!v.saved.drawerAlert
+                        visible: !!componentRoot.v.saved.drawerAlert
                         width: 688
                         wrapMode: Text.WordWrap
                         font.pixelSize: Theme.fontMd
                         font.bold: true
                         color: Theme.warningText
-                        text: v.saved.drawerAlert || ""
+                        text: componentRoot.v.saved.drawerAlert || ""
                     }
                     Label {
-                        visible: !!v.saved.reprintStatus
+                        visible: !!componentRoot.v.saved.reprintStatus
                         width: 688
                         wrapMode: Text.WordWrap
                         font.pixelSize: Theme.fontMd
                         font.bold: true
                         color: Theme.successText
-                        text: v.saved.reprintStatus || ""
+                        text: componentRoot.v.saved.reprintStatus || ""
                     }
                 }
             }
@@ -108,7 +109,7 @@ Item {
                 anchors.horizontalCenter: parent.horizontalCenter
                 width: 720
                 height: saleLines.height + 20
-                visible: !!(v.saved.items && v.saved.items.length > 0)
+                visible: !!(componentRoot.v.saved.items && componentRoot.v.saved.items.length > 0)
                 radius: Theme.radiusMd
                 color: Theme.surface
                 border.color: Theme.borderSubtle
@@ -116,8 +117,10 @@ Item {
                     id: saleLines
                     x: 16; y: 10; width: 688; spacing: 6
                     Repeater {
-                        model: v.saved.items || []
+                        model: componentRoot.v.saved.items || []
                         Column {
+                            id: delegateItem
+                            required property var modelData
                             width: 688
                             spacing: 2
                             Item {
@@ -133,7 +136,7 @@ Item {
                                     elide: Text.ElideRight
                                     font.pixelSize: Theme.fontMd
                                     color: Theme.textPrimary
-                                    text: modelData.label || ""
+                                    text: delegateItem.modelData.label || ""
                                 }
                                 Label {
                                     id: itemPrice
@@ -144,29 +147,29 @@ Item {
                                     font.pixelSize: Theme.fontMd
                                     font.features: ({ "tnum": 1 })
                                     color: Theme.textPrimary
-                                    text: modelData.price || ""
+                                    text: delegateItem.modelData.price || ""
                                 }
                             }
                             Label {
-                                visible: !!modelData.note
+                                visible: !!delegateItem.modelData.note
                                 x: 16
                                 width: 672
                                 elide: Text.ElideRight
                                 font.pixelSize: Theme.fontBodySm
                                 color: Theme.textMuted
-                                text: modelData.note ? "Note: " + modelData.note : ""
+                                text: delegateItem.modelData.note ? "Note: " + delegateItem.modelData.note : ""
                             }
                         }
                     }
-                    Label { visible: !!v.saved.more; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; text: v.saved.more || "" }
+                    Label { visible: !!componentRoot.v.saved.more; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; text: componentRoot.v.saved.more || "" }
                     Label {
                         objectName: "savedSaleNote"
-                        visible: !!v.saved.saleNote
+                        visible: !!componentRoot.v.saved.saleNote
                         width: 688
                         elide: Text.ElideRight
                         font.pixelSize: Theme.fontBodySm
                         color: Theme.textMuted
-                        text: v.saved.saleNote ? "Note: " + v.saved.saleNote : ""
+                        text: componentRoot.v.saved.saleNote ? "Note: " + componentRoot.v.saved.saleNote : ""
                     }
                 }
             }
@@ -227,12 +230,12 @@ Item {
             y: 12
             spacing: 16
             Btn {
-                visible: !!v.saved.canReprint
+                visible: !!componentRoot.v.saved.canReprint
                 width: 240
                 height: 80
                 size: 22
-                text: v.saved.printing ? "Printing" : "Reprint receipt"
-                enabled: !v.saved.printing
+                text: componentRoot.v.saved.printing ? "Printing" : "Reprint receipt"
+                enabled: !componentRoot.v.saved.printing
                 onTapped: componentRoot.app.reprintReceipt()
             }
             Btn {
