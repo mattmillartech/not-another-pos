@@ -616,3 +616,141 @@ def test_payout_screen_renders_busy_overlay_during_export(qt_app: QGuiApplicatio
     finally:
         release.set()
         shop.view.close()
+
+
+def test_payout_save_here_emits_busy_before_csv_and_avoids_main_db_on_worker(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    from napos.__main__ import till_for
+    from napos.services import payouts as payouts_svc
+    from napos.services.till import Till
+    from napos.ui.paying_out import demo_payees
+
+    assert qt_app
+    till_dir = tmp_path / "till"
+    export_dir = tmp_path / "exports"
+    export_dir.mkdir()
+    now = datetime(2026, 12, 27, 11, 30)
+    till = till_for(["--trial", str(till_dir)])
+    assert isinstance(till, Till)
+    assert till.backups is not None
+    till.store.clock = lambda: now.astimezone().isoformat()
+    demo_payees(till)
+    app = Controller(till)
+    app.now = lambda: now.timestamp()
+    csv_started = threading.Event()
+    csv_release = threading.Event()
+    try:
+        app.setupToggleConfirm()
+        for _ in range(2):
+            for digit in "1234":
+                app.setupKey(digit)
+            app.setupOk()
+            wait_for_passcode(app)
+        app.start("Alex")
+
+        service = app._payout_service
+        payee = next(iter(service.payees.values()))
+        assert service.pay("off-1", Order(payee.id, 4500, CASH, "AM"), "Alex", "1234", 0.0)[0]
+        assert service.pay("off-2", Order(payee.id, 2000, OTHER, "PM"), "Alex", "1234", 0.0)[0]
+
+        _unlock(app, "payouts")
+        app.payoutTab("history")
+        expected_name, expected_csv = app._payouts.export_history_csv(now)
+
+        app.payoutExport()
+        app.payoutBrowse(str(export_dir))
+
+        main_thread = threading.get_ident()
+        busy_emitted_before_csv: list[bool] = []
+        csv_threads: list[int] = []
+        original_export_csv = payouts_svc.export_csv
+
+        def on_changed() -> None:
+            if not csv_started.is_set():
+                files = app.view["payouts"].get("files") or {}
+                if files.get("busy") is True:
+                    busy_emitted_before_csv.append(True)
+
+        app.changed.connect(on_changed)
+
+        def slow_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            csv_started.set()
+            csv_release.wait(timeout=5)
+            return original_export_csv(table, about)
+
+        def forbid_main_db(*args, **kwargs):
+            raise AssertionError("worker must not touch till.store.db on file-backed till")
+
+        monkeypatch.setattr(payouts_svc, "export_csv", slow_export_csv)
+        monkeypatch.setattr(app._payouts.service.book, "all_between", forbid_main_db)
+
+        app.payoutSaveHere()
+        assert csv_started.wait(timeout=3)
+        assert busy_emitted_before_csv == [True]
+        assert csv_threads == [csv_threads[0]]
+        assert csv_threads[0] != main_thread
+        assert app.view["payouts"]["files"]["busy"] is True
+
+        csv_release.set()
+        _wait_until(lambda: app.view["payouts"]["mode"] == "history")
+        exported = export_dir / expected_name
+        assert exported.exists()
+        assert exported.read_bytes() == expected_csv.encode("utf-8-sig")
+    finally:
+        csv_release.set()
+        app.close()
+        till.close()
+
+
+def test_payout_save_here_demo_in_memory_and_error_handling(
+    qt_app: QGuiApplication, monkeypatch, tmp_path: Path
+) -> None:
+    from napos.services import payouts as payouts_svc
+
+    assert qt_app
+    now = datetime(2026, 12, 27, 12, 0)
+    app = Controller()
+    app.now = lambda: now.timestamp()
+    try:
+        assert app.till.backups is None
+        app.start("Alex")
+        _unlock(app, "payouts")
+        app.payoutTab("history")
+        expected_name, expected_csv = app._payouts.export_history_csv(now)
+
+        main_thread = threading.get_ident()
+        csv_threads: list[int] = []
+        original_export_csv = payouts_svc.export_csv
+
+        def track_export_csv(table, about) -> str:
+            csv_threads.append(threading.get_ident())
+            return original_export_csv(table, about)
+
+        monkeypatch.setattr(payouts_svc, "export_csv", track_export_csv)
+
+        app.payoutExport()
+        app.payoutBrowse(str(tmp_path))
+        app.payoutSaveHere()
+        _wait_until(lambda: app.view["payouts"]["mode"] == "history")
+
+        assert len(csv_threads) == 1
+        assert csv_threads[0] != main_thread
+        exported = tmp_path / expected_name
+        assert exported.read_bytes() == expected_csv.encode("utf-8-sig")
+
+        # Off-thread error clears busy, displays error, and keeps picker open
+        def fail_export_csv(table, about) -> str:
+            raise RuntimeError("boom during payout csv")
+
+        monkeypatch.setattr(payouts_svc, "export_csv", fail_export_csv)
+        app.payoutExport()
+        app.payoutBrowse(str(tmp_path))
+        app.payoutSaveHere()
+        _wait_until(lambda: not app._payout_busy and bool(app.view["payouts"]["files"]["error"]))
+        assert app.view["payouts"]["mode"] == "export"
+        assert app.view["payouts"]["files"]["busy"] is False
+        assert "boom during payout csv" in app.view["payouts"]["files"]["error"]
+    finally:
+        app.close()
