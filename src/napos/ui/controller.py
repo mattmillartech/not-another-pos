@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import threading
@@ -49,12 +50,17 @@ from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
+    code128b_bars,
     format_receipt,
     format_receipt_line,
     format_receipt_line_parts,
     format_receipt_lines,
     format_refund_receipt,
+    is_sample_receipt_barcode,
+    parse_receipt_barcode,
+    receipt_barcode,
     sample_receipt,
+    sample_receipt_barcode,
 )
 from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.reports import Corrected
@@ -5686,6 +5692,8 @@ class Controller(
     def _shop_view(self) -> dict[str, Any]:
         profile = self.till.shop_profile
         headers = profile.header_lines
+        barcode = sample_receipt_barcode()
+        bars, modules = code128b_bars(barcode)
         return {
             "name": profile.name,
             "headerLine1": headers[0] if len(headers) > 0 else "",
@@ -5696,6 +5704,9 @@ class Controller(
                 {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
             ],
             "preview": "\n".join(self._shop_preview_lines()),
+            "barcode": barcode,
+            "barcodeBars": bars,
+            "barcodeModules": modules,
             "hasPrinter": self.printer is not None,
             "printing": self._test_print is not None and self._screen == "shop",
         }
@@ -5805,8 +5816,9 @@ class Controller(
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
 
         gate = self._printer_gate()
+        barcode = sample_receipt_barcode()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode), done)
 
     # ----- scanner, receipt printer -----
 
@@ -5884,11 +5896,11 @@ class Controller(
 
     @property
     def field_takes_scan(self) -> bool:
-        """Whether the open field is one that a scan is meant for: a product search, or a discount code."""
+        """Whether the open field is one that a scan is meant for: a product search, refund search, or discount code."""
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search", "delivery_search")
+            return self._naming.purpose in ("search", "admin_search", "delivery_search", "refund_search")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -5901,6 +5913,15 @@ class Controller(
             if code is None:
                 naming.message = "Not read. Scan again."
                 self._emit()
+            elif naming.purpose == "refund_search" and is_sample_receipt_barcode(code):
+                naming.message = "That is a sample test receipt barcode, not a real sale."
+                self._emit()
+            elif (
+                naming.purpose == "refund_search"
+                and (sale_number := parse_receipt_barcode(code, allow_plain_number=True)) is not None
+            ):
+                self._naming = None
+                self.refundOpen(sale_number)
             else:
                 naming.text = code[:NAME_LENGTH]
                 self.nameOk()
@@ -5944,6 +5965,39 @@ class Controller(
             and self._admin_panel == AdminPanel.DETAIL
         )
 
+    def _refund_scan_active(self) -> bool:
+        """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is None
+            and self._lock is None
+            and self._naming is None
+            and self._drawer_action is None
+            and not self._receipt_preview
+        )
+
+    def _open_scanned_receipt_from_sell(self, number: int) -> None:
+        """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
+        if self._unsaved is not None:
+            self._emit("Save this sale first.")
+            return
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._elevated:
+            self.go("refund")
+            self.refundOpen(number)
+            return
+
+        def open_sale(by: str) -> None:
+            self._unknown_code = ""
+            self._elevated, self._approver = True, by
+            self.go("refund")
+            self.refundOpen(number)
+
+        self._ask_admin("refund", f"To open receipt {receipt_barcode(number)} in Sales & refunds.", open_sale)
+
     def scan_not_read(self) -> None:
         """Say that a scan was lost, wherever one that was read would have said or done something."""
         message = "Not read. Scan again."
@@ -5953,7 +6007,9 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+        elif self._refund_scan_active() or (
+            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        ):
             self._emit(message)
 
     def _on_scan(self, code: str) -> None:
@@ -5992,6 +6048,16 @@ class Controller(
             self._admin_notice = f"Found {product.name}."
             self._emit()
             return
+        if self._refund_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            sale_number = parse_receipt_barcode(code)
+            if sale_number is None:
+                self._emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
+                return
+            self.refundOpen(sale_number)
+            return
         if not self._scan_active():
             if self._screen == "sell":
                 first = "finish this first"
@@ -6004,6 +6070,13 @@ class Controller(
             return
         product = scanned(self.products.values(), code)
         if product is None:
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            receipt_number = parse_receipt_barcode(code)
+            if receipt_number is not None:
+                self._open_scanned_receipt_from_sell(receipt_number)
+                return
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
         else:
@@ -6228,7 +6301,11 @@ class Controller(
                 self._emit(message)
 
         gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _clear_past_reprint(self) -> None:
         if not self._past_reprint.get("printing"):
@@ -6245,11 +6322,16 @@ class Controller(
             self._emit(f"There is no sale {number}.")
             return
         lines = self._receipt_for_saved(saved)
+        barcode = receipt_barcode(number)
+        bars, modules = code128b_bars(barcode)
         self._receipt_preview = {
             "screen": screen,
             "number": number,
             "title": f"Receipt #{number}",
             "text": "\n".join(lines),
+            "barcode": barcode,
+            "barcodeBars": bars,
+            "barcodeModules": modules,
         }
         self._emit()
 
@@ -6263,6 +6345,9 @@ class Controller(
             "number": number,
             "title": str(self._receipt_preview["title"]),
             "text": str(self._receipt_preview["text"]),
+            "barcode": str(self._receipt_preview.get("barcode", "")),
+            "barcodeBars": self._receipt_preview.get("barcodeBars", []),
+            "barcodeModules": int(self._receipt_preview.get("barcodeModules", 0)),
             **self._past_reprint_view(screen, number),
         }
 
@@ -6335,8 +6420,9 @@ class Controller(
                 self._emit(message)
 
         gate = self._printer_gate()
+        barcode = receipt_barcode(number)
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True, barcode=barcode), done)
 
     def _printer_gate(self) -> Patience:
         """The wait that belongs to the chosen printer. Take it along with the printer itself.
@@ -6346,15 +6432,35 @@ class Controller(
         """
         return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
 
+    @staticmethod
+    def _printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
+        try:
+            params = inspect.signature(printer.print_receipt).parameters
+        except (TypeError, ValueError):
+            return False
+        return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _send_receipt(
-        self, printer: ReceiptPrinter, gate: Patience, lines: tuple[str, ...], *, reprint: bool = False
+        self,
+        printer: ReceiptPrinter,
+        gate: Patience,
+        lines: tuple[str, ...],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
     ) -> None:
         if not isinstance(printer, EscposPrinter):
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            if barcode and self._printer_accepts_barcode(printer):
+                gate.call(lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode))
+            else:
+                gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
             return
         deadline = monotonic() + PRINTER_WAIT
         try:
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline)
+            gate.call(
+                lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, deadline=deadline),
+                deadline=deadline,
+            )
         except DeviceError as error:
             if error.code == "timeout":
                 raise DeviceError(
@@ -6390,7 +6496,11 @@ class Controller(
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:
