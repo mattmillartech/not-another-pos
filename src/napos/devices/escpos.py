@@ -5,7 +5,12 @@ from __future__ import annotations
 import textwrap
 import unicodedata
 from collections.abc import Sequence
+from dataclasses import dataclass
 
+from .base import PrinterReadiness
+
+DLE = b"\x10"
+EOT = b"\x04"
 ESC = b"\x1b"
 GS = b"\x1d"
 RESET = ESC + b"@"
@@ -15,6 +20,105 @@ DRAWER_PIN = 0  # pin 2 of the drawer socket, which single drawers use
 PULSE_ON = 25  # units of 2 ms: a 50 ms pulse, the value in Epson's ESC p examples
 PULSE_OFF = 250  # units of 2 ms: the pause before another pulse may follow
 KICK_DRAWER = ESC + b"p" + bytes((DRAWER_PIN, PULSE_ON, PULSE_OFF))
+
+# ESC/POS real-time status transmission commands (DLE EOT n).
+STATUS_PRINTER = DLE + EOT + b"\x01"
+STATUS_OFFLINE = DLE + EOT + b"\x02"
+STATUS_ERROR = DLE + EOT + b"\x03"
+STATUS_PAPER = DLE + EOT + b"\x04"
+STATUS_QUERIES = (STATUS_PRINTER, STATUS_OFFLINE, STATUS_ERROR, STATUS_PAPER)
+
+# Fixed framing bits present in every valid DLE EOT response byte (bit 0=0, bit 1=1, bit 4=1, bit 7=0).
+_STATUS_FIXED_MASK = 0x93
+_STATUS_FIXED_VALUE = 0x12
+
+
+@dataclass(frozen=True)
+class RealtimeStatus:
+    """Decoded ESC/POS DLE EOT 1..4 status bits."""
+
+    offline: bool = False
+    drawer_open: bool | None = None
+    cover_open: bool = False
+    paper_end: bool = False
+    paper_near_end: bool = False
+    error: bool = False
+
+
+def is_valid_status_byte(byte: int) -> bool:
+    """Return True when `byte` has the fixed framing bits of an ESC/POS DLE EOT response."""
+    return (byte & _STATUS_FIXED_MASK) == _STATUS_FIXED_VALUE
+
+
+def parse_printer_status(byte: int) -> tuple[bool, bool]:
+    """Decode DLE EOT 1 (printer status) into (offline, drawer_pin_high)."""
+    return bool(byte & 0x08), bool(byte & 0x04)
+
+
+def parse_offline_status(byte: int) -> tuple[bool, bool, bool]:
+    """Decode DLE EOT 2 (offline cause) into (cover_open, paper_end, error)."""
+    return bool(byte & 0x04), bool(byte & 0x20), bool(byte & 0x40)
+
+
+def parse_error_status(byte: int) -> bool:
+    """Decode DLE EOT 3 (error cause) into True if any error bit is set."""
+    return bool(byte & 0x6C)
+
+
+def parse_paper_status(byte: int) -> tuple[bool, bool]:
+    """Decode DLE EOT 4 (continuous paper sensor) into (paper_end, paper_near_end)."""
+    return (byte & 0x60) == 0x60, (byte & 0x0C) == 0x0C
+
+
+def parse_realtime_status(
+    printer_byte: int,
+    offline_byte: int | None = None,
+    error_byte: int | None = None,
+    paper_byte: int | None = None,
+) -> RealtimeStatus:
+    """Combine DLE EOT 1..4 response bytes into a structured RealtimeStatus."""
+    offline, drawer_open = parse_printer_status(printer_byte)
+    cover_open = False
+    paper_end = False
+    paper_near_end = False
+    error = False
+    if offline_byte is not None:
+        cover_open, offline_paper_end, offline_error = parse_offline_status(offline_byte)
+        paper_end = paper_end or offline_paper_end
+        error = error or offline_error
+    if error_byte is not None:
+        error = error or parse_error_status(error_byte)
+    if paper_byte is not None:
+        sensor_paper_end, paper_near_end = parse_paper_status(paper_byte)
+        paper_end = paper_end or sensor_paper_end
+    return RealtimeStatus(
+        offline=offline,
+        drawer_open=drawer_open,
+        cover_open=cover_open,
+        paper_end=paper_end,
+        paper_near_end=paper_near_end,
+        error=error,
+    )
+
+
+def readiness_from_escpos(
+    printer_byte: int,
+    offline_byte: int | None = None,
+    error_byte: int | None = None,
+    paper_byte: int | None = None,
+) -> PrinterReadiness:
+    """Convert DLE EOT 1..4 response bytes into a PrinterReadiness."""
+    status = parse_realtime_status(printer_byte, offline_byte, error_byte, paper_byte)
+    if status.cover_open:
+        return PrinterReadiness("cover_open", "The printer cover is open.", drawer_open=status.drawer_open)
+    if status.paper_end:
+        return PrinterReadiness("paper_out", "The printer is out of paper.", drawer_open=status.drawer_open)
+    if status.error:
+        return PrinterReadiness("offline", "The printer reported a hardware error.", drawer_open=status.drawer_open)
+    if status.offline:
+        return PrinterReadiness("offline", "The printer is offline.", drawer_open=status.drawer_open)
+    return PrinterReadiness("ready", drawer_open=status.drawer_open)
+
 
 # What the till's own text uses and PC437 lacks or a font draws badly.
 PLAIN = str.maketrans({"\u2212": "-", "\u2013": "-", "\u2014": "-", "\u2019": "'", "\u2018": "'", "\u00d7": "x"})

@@ -24,7 +24,8 @@ from ..data.invoices import InvoiceStore
 from ..data.reports import ReportStore
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
-from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
+from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, PrinterReadiness, ReceiptPrinter
+from ..devices.base import readiness_from_error
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
@@ -419,6 +420,7 @@ class Controller(
         self._test_print: object | None = None
         self._printer_calls: dict[str, Patience] = {}  # by printer name, kept while the till runs
         self._device_scan: object | None = None
+        self._printer_probe: object | None = None
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
@@ -932,6 +934,7 @@ class Controller(
             self._test_print = None
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
+            self._printer_probe = None
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._sync_methods()
@@ -2253,6 +2256,8 @@ class Controller(
                     printing=self._test_print is not None and self._screen == "devices",
                     scanning=self._device_scan is not None and self._screen == "devices",
                     scanned=self._devices_scanned,
+                    probing=self._printer_probe is not None and self._screen == "devices",
+                    readiness=self.printer.readiness if isinstance(self.printer, EscposPrinter) else None,
                 )
                 if self._screen == "devices"
                 else {}
@@ -5022,12 +5027,17 @@ class Controller(
             return
         before = self.till.devices
         settings = replace(before, **changes)
+        printer_selected_changed = settings.printer != before.printer
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
+            if printer_selected_changed:
+                self._printer_probe = None
             self._open_devices()
             self._emit()
+            if printer_selected_changed and isinstance(self.printer, EscposPrinter):
+                self._probe_printer()
 
     @Slot()
     def nextPrinter(self) -> None:
@@ -5092,9 +5102,53 @@ class Controller(
             self._devices_scanned = True
             summary = scan_summary(len(self._found_printers), len(self._found_ports))
             self._emit(f"{keep} {summary}" if keep else Good(summary))
+            if isinstance(self.printer, EscposPrinter):
+                self._probe_printer()
 
         self._emit(carried)
         self._run_off_thread(scan, done)
+
+    def _probe_printer(self) -> None:
+        printer = self.printer
+        if not (self._elevated and self._screen == "devices") or not isinstance(printer, EscposPrinter):
+            self._printer_probe = None
+            return
+        drawer = self._devices.drawer if self._devices is not None else None
+        request = self._printer_probe = object()
+        gate = self._printer_gate()
+
+        def work() -> PrinterReadiness:
+            deadline = monotonic() + PRINTER_WAIT
+            result: list[PrinterReadiness] = []
+
+            def run_probe() -> None:
+                readiness = printer.refresh_status(deadline=deadline)
+                if drawer is not None:
+                    drawer.update_readiness(readiness)
+                result.append(readiness)
+
+            try:
+                gate.call(run_probe, deadline=deadline)
+            except DeviceError as error:
+                readiness = readiness_from_error(error)
+                printer.update_readiness(readiness)
+                if drawer is not None:
+                    drawer.update_readiness(readiness)
+                return readiness
+            return result[0]
+
+        def done(_result: Any, error: Exception | None) -> None:
+            if self._printer_probe is not request:
+                return
+            self._printer_probe = None
+            if not (self._elevated and self._screen == "devices"):
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("printer probe failed: %s", type(error).__name__)
+            self._emit(self._message)
+
+        self._emit(self._message)
+        self._run_off_thread(work, done)
 
     @Slot()
     def testPrinter(self) -> None:
@@ -5102,12 +5156,16 @@ class Controller(
         if not (self._elevated and self._screen == "devices") or printer is None or self._test_print is not None:
             return
 
+        self._printer_probe = None
+        drawer = self._devices.drawer if self._devices is not None else None
         request = self._test_print = object()
 
         def done(_result: Any, error: Exception | None) -> None:
             if self._test_print is not request:
                 return
             self._test_print = None
+            if drawer is not None and isinstance(printer, EscposPrinter) and printer.readiness is not None:
+                drawer.update_readiness(printer.readiness)
             if error is None:
                 self._emit(Good("Sent to the printer. Check the paper."))
             else:

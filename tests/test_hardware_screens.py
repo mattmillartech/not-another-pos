@@ -13,7 +13,7 @@ from test_trial import admin, sell
 from trial import open_past_setup
 
 from napos.__main__ import controller_for
-from napos.devices import escpos
+from napos.devices import PrinterReadiness, escpos
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
@@ -31,6 +31,9 @@ class Sink:
 
     def send(self, data: bytes, *, deadline: float | None = None) -> None:
         self.sent.append(data)
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        return PrinterReadiness("ready")
 
 
 class Scale:
@@ -233,6 +236,9 @@ def test_switching_printers_clears_a_hung_printer_gate(
         def send(self, data: bytes, *, deadline: float | None = None) -> None:
             release.wait(timeout=5)
 
+        def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+            return PrinterReadiness("ready")
+
     class TwoPrinters(Hardware):
         def printers(self) -> list[str]:
             return ["Hung printer", "Healthy printer"]
@@ -302,6 +308,9 @@ def test_coming_back_to_a_hung_printer_does_not_send_it_a_second_job(
         def send(self, data: bytes, *, deadline: float | None = None) -> None:
             jobs.append(data)
             release.wait(timeout=30)
+
+        def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+            return PrinterReadiness("ready")
 
     class TwoPrinters(Hardware):
         def printers(self) -> list[str]:

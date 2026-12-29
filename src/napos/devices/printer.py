@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
 from . import escpos
-from .base import DeviceError, DeviceStatus, _SimulatedDevice
+from .base import DeviceError, DeviceStatus, PrinterReadiness, _SimulatedDevice, readiness_from_error
 from .transport import Transport
 
 REPRINT_MARKER = "*** REPRINT ***"
@@ -60,20 +60,42 @@ class ReceiptPrinterSimulator(_SimulatedDevice):
 
 
 class EscposPrinter:
-    """An ESC/POS receipt printer. It cannot be asked how it is, so its status is what the last job showed."""
+    """An ESC/POS receipt printer backed by a Transport with cached pre-flight readiness."""
 
     def __init__(self, transport: Transport, columns: int, name: str = "Receipt printer") -> None:
         self._transport = transport
         self._columns = columns
         self._name = name
-        self._problem = ""
+        self._readiness: PrinterReadiness | None = None
+
+    @property
+    def readiness(self) -> PrinterReadiness | None:
+        return self._readiness
 
     @property
     def connected(self) -> bool:
-        return not self._problem
+        readiness = self._readiness
+        if readiness is None or readiness.state == "ready":
+            return True
+        if readiness.state == "unknown":
+            return not readiness.message
+        return False
 
     def status(self) -> DeviceStatus:
-        return DeviceStatus(self._name, connected=self.connected, message=self._problem)
+        readiness = self._readiness
+        if readiness is None or readiness.state == "ready":
+            return DeviceStatus(self._name, connected=True)
+        if readiness.state == "unknown" and not readiness.message:
+            return DeviceStatus(self._name, connected=True)
+        return DeviceStatus(self._name, connected=False, message=readiness.message)
+
+    def update_readiness(self, readiness: PrinterReadiness) -> None:
+        self._readiness = readiness
+
+    def refresh_status(self, *, deadline: float | None = None) -> PrinterReadiness:
+        readiness = self._transport.probe(deadline=deadline)
+        self._readiness = readiness
+        return readiness
 
     def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, deadline: float | None = None) -> None:
         output = list(lines)
@@ -82,6 +104,6 @@ class EscposPrinter:
         try:
             self._transport.send(escpos.receipt(output, self._columns), deadline=deadline)
         except DeviceError as error:
-            self._problem = str(error)
+            self._readiness = readiness_from_error(error)
             raise
-        self._problem = ""
+        self._readiness = PrinterReadiness("ready")
