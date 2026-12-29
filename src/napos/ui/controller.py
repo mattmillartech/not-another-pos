@@ -29,10 +29,11 @@ from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
+from ..devices.serial_scale import SerialScale
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
@@ -88,6 +89,7 @@ from ..services.day_close import (
     denomination_label,
     denomination_lines,
     denomination_total,
+    format_x_report,
     format_z_report,
 )
 from ..services.names import unique
@@ -484,6 +486,10 @@ class Controller(
         self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
         self._retired_backup_executors: list[DaemonPool] = []
         self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
+        self._scale_executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
+        self._scale_lock = threading.Lock()
+        self._scale_generation = 0
+        self._opened_scale: SerialScale | None = None
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -691,6 +697,7 @@ class Controller(
         self._close_confirm_clear = False  # second tap on Clear zeroes all 12 rows
         self._close_method_page = 0
         self._confirming_close = False
+        self._x_report_printing = False
         self._close_done: dict[str, Any] = {}
         self._last_z_report: tuple[str, ...] = ()
         self._close_done_method_page = 0
@@ -974,12 +981,7 @@ class Controller(
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
-            product = self._weighing_product()
-            weighing = product is not None and product.weighed
-            if self.scale is None or not (weighing or self._screen == "devices"):
-                self._poll.stop()
-            elif not self._poll.isActive():
-                self._poll.start()
+            self._sync_scale_poll()
         prev_live = self._live
         self._live = self._sample()
         weighing_active = self._weighing_product() is not None
@@ -3517,6 +3519,8 @@ class Controller(
             "canFinish": not blocked,
             "finishReason": blocked,
             "confirming": self._confirming_close and not blocked,
+            "canPrint": self.printer is not None,
+            "printingXReport": self._x_report_printing,
             "parkedCount": len(self.till.parked),
             "storedValue": (
                 f"Gift cards & store credit  \u00b7  Liability {money(day.totals.stored_value.outstanding)}"
@@ -4519,6 +4523,15 @@ class Controller(
         self._weigh_by("scale")
         self._emit()
 
+    def _sync_scale_poll(self) -> None:
+        if QCoreApplication.instance() is not None:
+            product = self._weighing_product()
+            weighing = product is not None and product.weighed
+            if self.scale is None or not (weighing or self._screen == "devices"):
+                self._poll.stop()
+            elif not self._poll.isActive():
+                self._poll.start()
+
     @Slot()
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
@@ -5163,8 +5176,71 @@ class Controller(
         assert self.hardware is not None
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
+        with self._scale_lock:
+            self._opened_scale = self._devices.scale
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
+
+    def _reopen_printer(self, settings: DeviceSettings) -> None:
+        """Rebuild only the printer and drawer, keeping the active scale untouched."""
+        assert self.hardware is not None
+        printer, drawer = self.hardware.open_printer(settings)
+        current_scale = self._devices.scale if self._devices is not None else None
+        self._devices = Devices(printer, drawer, current_scale)
+        self.printer = printer
+        self.till.use_drawer(drawer)
+
+    def _reopen_scale(self, settings: DeviceSettings) -> None:
+        """Close the previous scale and open the new one on a serialized background worker."""
+        hardware = self.hardware
+        assert hardware is not None
+        with self._scale_lock:
+            self._scale_generation += 1
+            generation = self._scale_generation
+        if self._devices is not None:
+            self._devices = Devices(self._devices.printer, self._devices.drawer, None)
+        self.scale = None
+        self._line_shown = ""
+
+        def swap() -> SerialScale | None:
+            with self._scale_lock:
+                previous = self._opened_scale
+                self._opened_scale = None
+            if previous is not None:
+                previous.close()
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    return None
+            opened = hardware.open_scale(settings)
+            if opened is None:
+                return None
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    keep = False
+                else:
+                    self._opened_scale = opened
+                    keep = True
+            if not keep:
+                opened.close()
+                return None
+            return opened
+
+        def done(opened: Any, error: Exception | None) -> None:
+            with self._scale_lock:
+                stale = self._closed or self._scale_generation != generation
+            if stale:
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not open the scale: %s", error)
+                self.scale = None
+            else:
+                self.scale = opened
+                if self._devices is not None:
+                    self._devices = Devices(self._devices.printer, self._devices.drawer, opened)
+            self._sync_scale_poll()
+            self.refreshScale()
+
+        self._run_off_thread(swap, done, executor=self._scale_executor)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
@@ -5178,6 +5254,8 @@ class Controller(
         if self._closed:
             return
         self._closed = True
+        with self._scale_lock:
+            self._scale_generation += 1
         self.stop_timers()
         self._cancel_pending_bg_jobs()
         self._backups.take_last_copy()
@@ -5194,9 +5272,10 @@ class Controller(
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        self._scale_executor.shutdown(wait=False, cancel_futures=True)
         # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
         deadline = monotonic() + BG_CLOSE_WAIT
-        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
+        pools = [self._drawer_executor, self._scale_executor, self._passcode_executor, self._bg_executor]
         if not self._backups.timed_out:
             pools.append(self._backup_executor)
         for pool in pools:
@@ -5208,12 +5287,17 @@ class Controller(
         self._close_devices()
 
     def _close_devices(self) -> None:
-        if self._devices is not None:
-            with suppress(RuntimeError):  # shut down already, which waited for them
-                # One worker, so the pulses submitted before this are done once it is.
-                self._drawer_executor.submit(lambda: None).result()
-            self._devices.close()
-            self._devices = None
+        with self._scale_lock:
+            self._scale_generation += 1
+            opened_scale = self._opened_scale
+            self._opened_scale = None
+        devices = self._devices
+        self._devices = None
+        self.scale = None
+        if opened_scale is not None:
+            opened_scale.close()
+        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
+            devices.close()
 
     def _scale_line(self) -> str:
         if self.scale is None:
@@ -5234,10 +5318,15 @@ class Controller(
         before = self.till.devices
         settings = replace(before, **changes)
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+        printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
+        scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
-            self._open_devices()
+            if printer_or_drawer_changed:
+                self._reopen_printer(settings)
+            if scale_changed:
+                self._reopen_scale(settings)
             self._emit()
 
     @Slot()
@@ -8224,6 +8313,70 @@ class Controller(
             "printStatus": "",
             "simulated": "Demo: the printer is simulated, so nothing prints." if self._simulated else "",
         }
+
+    @Slot()
+    def printXReport(self) -> None:
+        """Print a non-closing mid-day X-report snapshot via ReceiptPrinter.print_receipt()."""
+        if not self._elevated or self._screen != "close" or self.printer is None or self._x_report_printing:
+            return
+        if self._unfinished():
+            self._emit("Settle the unfinished checkout first.")
+            return
+        if not self.till.day_totals_current():
+            self._emit("Could not read current totals. Try again before printing.")
+            return
+        printer = self.printer
+        day = self._day()
+        moment = datetime.fromtimestamp(self.now()).astimezone()
+        when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
+        sales_map = dict(day.sales_by_method)
+        refunds_map = dict(day.totals.refunds_by_method)
+        methods = dict.fromkeys([*sales_map, *refunds_map])
+        by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
+        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
+        lines = format_x_report(
+            shop=self.till.shop_profile.name or demo.SHOP,
+            when=when,
+            by_method=by_method,
+            total_sales=day.total_sales,
+            total_refunds=day.total_refunds,
+            tax_net=day.totals.tax_net,
+            opening_float=day.opening_float,
+            cash_sales=day.cash_sales,
+            invoice_cash=day.totals.invoice_cash,
+            top_ups=day.totals.top_ups,
+            cash_refunds=day.totals.cash_refunds,
+            payouts=day.payouts,
+            drops=day.totals.drops,
+            expected=day.expected,
+            invoices_paid=invoices_paid,
+            cash_corrections=day.totals.drawer_corrections,
+            corrections=corrections_text(day.totals.corrections, day.totals.drawer_corrections, self._method_name),
+            stored_value=day.totals.stored_value,
+            parked_count=len(self.till.parked),
+            trial=self.hardware is not None,
+        )
+        self._x_report_printing = True
+        self._emit()
+
+        def done(_: Any, error: Exception | None) -> None:
+            self._x_report_printing = False
+            problem = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the X-report did not print: %s", code)
+                problem = f"{error}" if isinstance(error, DeviceError) else "The X-report did not print."
+            if self._screen != "close" or self._message:
+                self._emit(self._message)
+                return
+            if problem:
+                self._emit(problem)
+            else:
+                status = "Simulated X-report sent to printer (demo mode)." if self._simulated else "X-report printed."
+                self._emit(Good(status))
+
+        gate = self._printer_gate()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
 
     @Slot()
     def printZReport(self) -> None:

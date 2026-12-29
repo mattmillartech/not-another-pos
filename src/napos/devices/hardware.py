@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from ..domain.devices import DeviceSettings
 from .drawer import PrinterDrawer
@@ -44,3 +44,12 @@ class Hardware:
             drawer = PrinterDrawer(transport) if settings.drawer else None
         scale = SerialScale(settings.scale_port, settings.scale_baud) if settings.scale_port else None
         return Devices(printer, drawer, scale)
+
+    def open_printer(self, settings: DeviceSettings) -> tuple[EscposPrinter | None, PrinterDrawer | None]:
+        opened = self.open(replace(settings, scale_port=""))
+        return opened.printer, opened.drawer
+
+    def open_scale(self, settings: DeviceSettings) -> SerialScale | None:
+        if not settings.scale_port:
+            return None
+        return self.open(replace(settings, printer="", drawer=False)).scale

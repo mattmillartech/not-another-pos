@@ -798,6 +798,11 @@ class Till:
             logging.getLogger(__name__).exception("the day's totals could not be read again")
         return self._day
 
+    def day_totals_current(self) -> bool:
+        """Refresh dirty totals and report whether the ledger read succeeded."""
+        self.day_totals()
+        return not self._day_stale
+
     def drawer_count(self) -> DrawerCount | None:
         """The drawer count saved for the open day, if any."""
         return self.store.drawer_count()
