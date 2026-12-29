@@ -11,6 +11,7 @@ from subprocess import run
 from typing import Any
 
 import PySide6
+from PySide6.QtCore import QLibraryInfo
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 QML_DIR = REPO_ROOT / "src" / "napos" / "ui" / "qml"
@@ -42,6 +43,33 @@ REGISTERED_CLASSES = ("BackupController", "StaffController", "PayingController",
 QOBJECT_TYPES = set(REGISTERED_CLASSES)
 
 
+def find_core_metatypes(
+    arch_data_path: Path | None = None,
+    pyside_dir: Path | None = None,
+) -> Path:
+    """Locate Qt's Core metatypes JSON across Linux, macOS, and Windows PySide6 layouts."""
+    candidates: list[Path] = []
+    if arch_data_path is not None:
+        candidates.append(arch_data_path / "metatypes")
+    else:
+        qt_arch_data = QLibraryInfo.path(QLibraryInfo.LibraryPath.ArchDataPath)
+        if qt_arch_data:
+            candidates.append(Path(qt_arch_data) / "metatypes")
+    pkg_dir = pyside_dir if pyside_dir is not None else Path(PySide6.__file__).resolve().parent
+    candidates.extend([pkg_dir / "Qt" / "metatypes", pkg_dir / "metatypes"])
+
+    for metatypes_dir in candidates:
+        if not metatypes_dir.is_dir():
+            continue
+        matches = sorted(metatypes_dir.glob("qt6core_*metatypes.json"))
+        if matches:
+            return matches[0]
+    raise FileNotFoundError(
+        "Could not locate qt6core_*metatypes.json in PySide6 metatypes directories: "
+        + ", ".join(str(p) for p in candidates)
+    )
+
+
 def _normalize_property_types(cls_entry: dict[str, Any]) -> None:
     for prop in cls_entry.get("properties", []):
         prop_type = prop.get("type")
@@ -53,7 +81,7 @@ def _normalize_property_types(cls_entry: dict[str, Any]) -> None:
 
 def generate_qmltypes(repo_root: Path = REPO_ROOT) -> str:
     """Generate napos.qmltypes text from Python controller and mixin sources."""
-    core_meta = Path(PySide6.__file__).resolve().parent / "Qt" / "metatypes" / "qt6core_metatypes.json"
+    core_meta = find_core_metatypes()
     all_sources = [*CONTROLLER_SOURCES, *CONTROLLER_MIXIN_SOURCES]
 
     with tempfile.TemporaryDirectory() as tmp:
@@ -71,7 +99,7 @@ def generate_qmltypes(repo_root: Path = REPO_ROOT) -> str:
         classes_by_name: dict[str, tuple[str, dict[str, Any]]] = {}
         resolved_root = repo_root.resolve()
         for entry in raw_entries:
-            raw_file = Path(entry.get("inputFile", "")).resolve()
+            raw_file = (resolved_root / entry.get("inputFile", "")).resolve()
             input_file = raw_file.relative_to(resolved_root).as_posix()
             for cls_entry in entry.get("classes", []):
                 classes_by_name[cls_entry["className"]] = (input_file, cls_entry)
@@ -117,8 +145,7 @@ def generate_qmltypes(repo_root: Path = REPO_ROOT) -> str:
                 f"--import-name={QML_IMPORT_NAME}",
                 f"--major-version={QML_IMPORT_MAJOR_VERSION}",
                 f"--minor-version={QML_IMPORT_MINOR_VERSION}",
-                "--foreign-types",
-                str(core_meta),
+                f"--foreign-types={core_meta}",
                 "--generate-qmltypes",
                 str(out_qmltypes),
                 "-o",
