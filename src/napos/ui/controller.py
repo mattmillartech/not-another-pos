@@ -114,7 +114,8 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import MethodsController
-from .paying import PayingController
+from .models import CartListModel, CategoryListModel, TileListModel
+from .paying import PayingController, split_error
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking, counted
 from .pictures import (
@@ -487,8 +488,10 @@ class Controller(
     navigationChanged = Signal()
     sellChanged = Signal()
     cartChanged = Signal()
+    payChanged = Signal()
     adminChanged = Signal()
     statusChanged = Signal()
+    customerChanged = Signal()
 
     def __init__(
         self,
@@ -589,6 +592,9 @@ class Controller(
         self._weight_admin_ok = False
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
+        self._pack_notice = ""  # confirmation message shown in the selling panel
+        self._confirm_discard_pack = False
+        self._pack_exit: tuple[str, str] | None = None
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._history_page = 0
         self._ask: tuple[str, Callable[[], str]] | None = None  # waiting on "Sell anyway"
@@ -682,8 +688,11 @@ class Controller(
         self._sell_cache_rev = -1
         self._sell_cache: dict[str, Any] | None = None
         self._last_screen = self._screen
+        self._last_weighing = False
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
+        self._last_notified_customer: dict[str, Any] | None = None
+        self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
@@ -756,9 +765,15 @@ class Controller(
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
+        self._tile_model = TileListModel(self)
+        self._cart_model = CartListModel(self)
+        self._category_model = CategoryListModel(self)
+        self._sync_cart_model()
+        self._sync_sell_models()
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
+        self._last_customer_inputs: tuple[Any, ...] | None = None
 
     if TYPE_CHECKING:
 
@@ -773,6 +788,15 @@ class Controller(
 
         @property
         def paying(self) -> PayingController: ...
+
+        @property
+        def tileModel(self) -> TileListModel: ...
+
+        @property
+        def cartModel(self) -> CartListModel: ...
+
+        @property
+        def categoryModel(self) -> CategoryListModel: ...
     else:
 
         @Property(BackupController, constant=True)
@@ -790,6 +814,18 @@ class Controller(
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
+
+        @Property(TileListModel, constant=True)
+        def tileModel(self) -> TileListModel:
+            return self._tile_model
+
+        @Property(CartListModel, constant=True)
+        def cartModel(self) -> CartListModel:
+            return self._cart_model
+
+        @Property(CategoryListModel, constant=True)
+        def categoryModel(self) -> CategoryListModel:
+            return self._category_model
 
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
@@ -952,18 +988,34 @@ class Controller(
         if not cart_only:
             self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self._sync_cart_model()
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self._sync_sell_models()
             self.sellChanged.emit()
+        if self._screen == "pay" or prev_screen == "pay":
+            self.payChanged.emit()
         if self._screen == "admin":
             self.adminChanged.emit()
+
+        if not self.receivers("2customerChanged()"):
+            self._last_notified_customer = None
+            self._last_customer_inputs = None
+            self._last_customer = None
+            return
+        current = self._current_customer()
+        if current != self._last_notified_customer:
+            self._last_notified_customer = current
+            self.customerChanged.emit()
 
     def _on_external_changed(self) -> None:
         if not self._emitting:
             self._invalidate_sell_cache()
             self._sync_scoped_signals()
 
-    def _emit(self, message: str = "", *, cart_only: bool = False) -> None:
+    def _emit(self, message: str = "", *, cart_only: bool = False, pack_exit: tuple[str, str] | None = None) -> None:
+        self._pack_exit = pack_exit
+        self._confirm_discard_pack = pack_exit is not None
         if self._admin_panel == AdminPanel.PICTURES and (
             not self._elevated or self._screen != "admin" or self._picture_for != self._admin
         ):
@@ -1000,13 +1052,25 @@ class Controller(
             else:
                 self._idle.stop()
             self._sync_scale_poll()
+        prev_live = self._live
         self._live = self._sample()
+        weighing_active = self._weighing_product() is not None
+        prev_screen = self._last_screen
+        emit_weighing = (
+            weighing_active
+            or self._last_weighing
+            or self._live != prev_live
+            or self._screen == "devices"
+            or prev_screen == "devices"
+        )
+        self._last_weighing = weighing_active
         self._emitting = True
         try:
             self.changed.emit()
         finally:
             self._emitting = False
-        self.weighingChanged.emit()
+        if emit_weighing:
+            self.weighingChanged.emit()
         self._sync_scoped_signals(cart_only=cart_only)
 
     @property
@@ -1991,8 +2055,7 @@ class Controller(
             view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
 
-    @Property(dict, notify=changed)
-    def customer(self) -> dict[str, Any]:
+    def _customer_view(self) -> dict[str, Any]:
         """What the screen facing the customer may show: their own sale and nothing else.
 
         It is built from nothing the clerk or an administrator is typing, so no
@@ -2041,6 +2104,30 @@ class Controller(
             "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
             "pending": money(sale.pending.applied if sale.pending else 0),
         }
+
+    def _current_customer(self) -> dict[str, Any]:
+        sale = self.sale
+        inputs = (
+            self.till.shop_profile.name,
+            tuple(self._saved.items()) if self._screen == "saved" and self._saved else None,
+            self._screen == "pay" and self._pay == "cash",
+            sale._pricing_inputs(),
+            sale.tax,
+            sale.cash_step,
+            sale.rounding,
+            sale.expected,
+            tuple(sale.payments),
+            sale.pending,
+            self._method_name(sale.pending.method) if sale.pending else "",
+        )
+        if self._last_customer is None or self._last_customer_inputs != inputs:
+            self._last_customer = self._customer_view()
+            self._last_customer_inputs = inputs
+        return self._last_customer
+
+    @Property(dict, notify=customerChanged)
+    def customer(self) -> dict[str, Any]:
+        return self._current_customer()
 
     @Property(dict, notify=weighingChanged)
     def weighing(self) -> dict[str, Any]:
@@ -2173,6 +2260,20 @@ class Controller(
             "messageGood": isinstance(self._message, Good),
         }
 
+    def _visible_cart_rows(self) -> list[dict[str, Any]]:
+        count = len(self.sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return [self._row(i) | {"lineIdentity": self.sale.lines[i]} for i in range(first, end)]
+
+    def _sync_cart_model(self) -> None:
+        self._cart_model.sync(self._visible_cart_rows())
+
+    def _sync_sell_models(self) -> None:
+        snapshot = self._cached_sell()
+        self._category_model.sync(snapshot["categories"])
+        self._tile_model.sync(snapshot["tiles"])
+
     def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
@@ -2259,6 +2360,9 @@ class Controller(
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
+        return self._cached_sell()
+
+    def _cached_sell(self) -> dict[str, Any]:
         if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
             self._sell_cache = self._sell_view()
             self._sell_cache_rev = self._sell_rev
@@ -2267,6 +2371,10 @@ class Controller(
             if self._sell_cache["scannerProblem"] != problem:
                 self._sell_cache = {**self._sell_cache, "scannerProblem": problem}
         return self._sell_cache
+
+    @Property(dict, notify=payChanged)
+    def pay(self) -> dict[str, Any]:
+        return {**self._pay_view(), "clerk": self._seller} if self._screen == "pay" else {}
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
@@ -2495,6 +2603,8 @@ class Controller(
                 "picture": self._product_picture_url(pictured) if pictured is not None else "",
                 "name": first.group_name,
                 "price": f"{choices} choices",
+                "unitPrice": "",
+                "packPrice": "",
                 "left": "",
                 "lowStock": False,
                 "grouped": True,
@@ -2503,11 +2613,15 @@ class Controller(
             }
         p = entry[0]
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
+        if p.pack_size:
+            price += f" \u00b7 {p.pack_size}/{money(p.pack_price)}"
         return {
             "key": p.key,
             "picture": self._product_picture_url(p),
             "name": p.display_name,
             "price": price,
+            "unitPrice": money(p.price) if p.pack_size else price,
+            "packPrice": f"{p.pack_size}/{money(p.pack_price)}" if p.pack_size else "",
             "left": self._left(p),
             "lowStock": self._tile_low_stock(p),
             "grouped": False,
@@ -2663,6 +2777,11 @@ class Controller(
             "weighed": line.product.weighed,
             "packName": line.product.pack_name,
             "canDropPack": bool(line.product.pack_size) and line.quantity > line.product.pack_size * ONE,
+            "canStepDown": not line.product.weighed
+            and not line.custom
+            and not line.is_gift_card
+            and line.quantity > ONE,
+            "editing": self._line == index,
             "custom": line.custom,
             "taxExempt": line.tax_exempt or self.sale.tax_exempt,
             "giftCard": line.is_gift_card,
@@ -2797,8 +2916,9 @@ class Controller(
                 "name": product.name,
                 "price": price,
                 "allowDecimal": product.decimals,
-                # A pack line has no room for its Note button in the basket, so it is here.
-                "noteLine": self._line if existing is not None and existing.product.pack_size else -1,
+                "noteLine": self._line if existing is not None else -1,
+                "hasNote": bool(existing is not None and existing.note),
+                "note": existing.note if existing is not None else "",
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
@@ -2838,6 +2958,8 @@ class Controller(
             "name": product.name,
             "price": money(product.price) + f" / {unit}",
             "unit": unit,
+            "noteLine": self._line if existing is not None else -1,
+            "hasNote": bool(existing is not None and existing.note),
             "weighed": True,
             "replacing": replacing,
             "scaleConnected": self._live[0],
@@ -2955,6 +3077,16 @@ class Controller(
         cash_view = self._pay == "cash"
         found = self._paying_ctrl.in_use()
         items = self._item_count()
+        part_remaining = max(sale.due - received, 0)
+        zero_cash_due = (
+            sale.pending is None
+            and not sale.mismatch
+            and sale.due > 0
+            and sale.cash_due == 0
+            and (typed is None or received == 0)
+        )
+        split = self._split()
+        split_err = split_error(split, sale.due)
         return {
             "unsaved": self._unsaved is not None,
             "mode": self._pay,
@@ -2970,22 +3102,30 @@ class Controller(
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),
             "change": money(change),
+            "partRemaining": money(part_remaining),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
             "nothingDue": bool(sale.lines) and sale.total == 0 and not sale.mismatch,
-            "canAccept": (bool(sale.lines) and sale.total == 0 and not sale.mismatch)
-            or (
-                typed is not None
-                and not sale.mismatch
-                and sale.due > 0
-                and received % sale.cash_step == 0
-                and (received > 0 or sale.cash_due == 0)
+            "zeroCashDue": zero_cash_due,
+            "canAccept": sale.pending is None
+            and (
+                (bool(sale.lines) and sale.total == 0 and not sale.mismatch)
+                or zero_cash_due
+                or (
+                    typed is not None
+                    and not sale.mismatch
+                    and sale.due > 0
+                    and received % sale.cash_step == 0
+                    and received > 0
+                )
             ),
             "part": 0 < received < sale.cash_due,
             "payments": [{"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments],
             "earlier": max(len(sale.payments) - RECORDED_ROWS, 0),
             "earlierTotal": money(sum(p.applied for p in sale.payments[:-RECORDED_ROWS])),
             "cards": list(CARDS),
-            "splitAmount": money(self._split()),
+            "splitAmount": money(split),
+            "splitValid": not split_err,
+            "splitError": split_err,
             "stagedCard": self._staged_card,
             "canStageCard": self._paying_ctrl.can_stage,
             "locked": sale.frozen,
@@ -3204,6 +3344,9 @@ class Controller(
             "packSize": self._entry if self._pack_field == "size" else self._pack_size,
             "packPrice": self._entry if self._pack_field == "price" else self._pack_price,
             "packField": self._pack_field,
+            "packDirty": self._pack_dirty(p),
+            "packNotice": self._pack_notice,
+            "confirmDiscardPack": self._confirm_discard_pack,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._admin_panel == AdminPanel.THRESHOLD,
             "viewingHistory": viewing_history,
@@ -3240,6 +3383,8 @@ class Controller(
             "exportKind": self._admin_export_kind,
             "exportFileName": self._admin_export_file_name(),
             "delivery": self._delivery_view(),
+            "entry": "" if self._discounting == "code" else self._entry,
+            "adminNotice": self._admin_notice,
         }
 
     def _reset_delivery(self) -> None:
@@ -3759,6 +3904,8 @@ class Controller(
 
     @Slot(str)
     def go(self, screen: str) -> None:
+        if not self._allow_pack_exit(("screen", screen)):
+            return
         if (
             self.till.needs_setup
             or (screen == "agent" and self._agent is None)
@@ -4504,12 +4651,19 @@ class Controller(
             return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
+        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
+            p = self.products.get(self._admin)
+            if p is not None and p.decimals:
+                return
+        before = self._entry
         prefilled, self._threshold_prefilled = (
             self._admin_panel == AdminPanel.THRESHOLD and self._threshold_prefilled,
             False,
         )
         if pressed == "back":
             self._entry = self._entry[:-1]
+            if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                self._paying_ctrl.note_gift_card_edit()
         else:
             if prefilled:
                 self._entry = ""
@@ -4526,6 +4680,8 @@ class Controller(
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
+                    if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
+                        self._pack_notice, self._confirm_discard_pack = "", False
                     self._emit()
                 return
             quantity = self._drawer_action is None and (
@@ -4542,6 +4698,10 @@ class Controller(
                 return
             if len(candidate) <= 8:
                 self._entry = candidate
+                if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                    self._paying_ctrl.note_gift_card_edit()
+        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
+            self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
     @Slot()
@@ -5127,7 +5287,7 @@ class Controller(
 
     def _split(self) -> int:
         typed = self._typed_cents()
-        return min(typed, self.sale.due) if typed else self.sale.due
+        return typed if typed else self.sale.due
 
     def _keep(self) -> str:
         """Save the payments of the sale on screen for a restart. Returns what went wrong."""
@@ -5226,7 +5386,7 @@ class Controller(
 
     @Slot()
     def acceptCash(self) -> None:
-        if not self._pay_view()["canAccept"]:
+        if self.sale.pending is not None or not self._pay_view()["canAccept"]:
             return
         self._reversing, self._staged_card = False, ""
         if self.sale.total == 0:  # discounted to nothing: saved with no payment
@@ -6440,7 +6600,7 @@ class Controller(
 
     @Slot(str)
     def pick(self, key: str) -> None:
-        if not self._elevated or self._screen != "admin":
+        if not self._elevated or self._screen != "admin" or not self._allow_pack_exit(("product", key)):
             return
         self._admin = key
         self._admin_notice = ""
@@ -6448,6 +6608,7 @@ class Controller(
             self._attach_picked = True
         elif self._admin_panel != AdminPanel.MARKING:
             self._set_admin_panel(AdminPanel.DETAIL)
+        self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
     @Slot(int)
@@ -7267,28 +7428,57 @@ class Controller(
         self._pack_size = str(p.pack_size) if p.pack_size else ""
         self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
         self._pack_field, self._entry = "size", self._pack_size
+        self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
+
+    def _pack_draft(self) -> tuple[str, str, str]:
+        size = self._entry if self._pack_field == "size" else self._pack_size
+        price = self._entry if self._pack_field == "price" else self._pack_price
+        return self._pack_name, size, price
+
+    def _pack_dirty(self, p: Product) -> bool:
+        if self._admin_panel != AdminPanel.SELLING or p.decimals:
+            return False
+        saved_size = str(p.pack_size) if p.pack_size else ""
+        saved_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        return self._pack_draft() != (p.pack_name, saved_size, saved_price)
 
     @Slot(bool)
     def setDecimals(self, decimals: bool) -> None:
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
+        if decimals == p.decimals:
+            return
         if decimals and p.pack_size:
+            self._pack_notice, self._confirm_discard_pack = "", False
             self._emit("Remove the pack first.")
             return
         threshold = p.low_stock_threshold
         if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
             threshold = None  # an alert at part of a piece means nothing for whole ones
-        self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold)
+        if self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold):
+            updated = self.products[self._admin]
+            self._pack_name = updated.pack_name
+            self._pack_size = str(updated.pack_size) if updated.pack_size else ""
+            self._pack_price = (
+                f"{updated.pack_price // 100}.{updated.pack_price % 100:02d}" if updated.pack_size else ""
+            )
+            self._pack_field, self._entry = "size", self._pack_size
+            self._confirm_discard_pack = False
+            self._pack_notice = "Saved: Up to 2 decimals" if decimals else "Saved: Whole numbers"
+            self._emit()
 
     @Slot(str)
     def pickPackField(self, field: str) -> None:
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING) or field not in ("size", "price"):
             return
+        if self.products[self._admin].decimals:
+            return
         self._keep_pack_entry()
         self._pack_field = field
         self._entry = self._pack_size if field == "size" else self._pack_price
+        self._confirm_discard_pack = False
         self._emit()
 
     def _keep_pack_entry(self) -> None:
@@ -7301,9 +7491,12 @@ class Controller(
     def editPackName(self) -> None:
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
+        if self.products[self._admin].decimals:
+            return
 
         def take(name: str) -> str:
             self._pack_name = " ".join(name.split())
+            self._pack_notice, self._confirm_discard_pack = "", False
             return ""
 
         self._naming = Naming(
@@ -7321,6 +7514,7 @@ class Controller(
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
+        self._pack_notice, self._confirm_discard_pack = "", False
         if p.decimals:
             self._emit("Choose whole numbers first.")
             return
@@ -7339,7 +7533,12 @@ class Controller(
         if problem:
             self._emit(problem)
             return
-        self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price)
+        if self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price):
+            self._pack_size = str(size)
+            self._pack_price = f"{price // 100}.{price % 100:02d}"
+            self._entry = self._pack_size if self._pack_field == "size" else self._pack_price
+            self._pack_notice = f"Saved: {size} a {self._pack_name} for {money(price)}"
+            self._emit()
 
     @Slot()
     def removePack(self) -> None:
@@ -7347,7 +7546,32 @@ class Controller(
             return
         if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
             self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
+            self._confirm_discard_pack = False
+            self._pack_notice = "Saved: Pack removed"
             self._emit()
+
+    @Slot()
+    def closeSelling(self) -> None:
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
+            return
+        kind, target = self._pack_exit or ("product", self._admin)
+        if kind == "screen":
+            self.go(target)
+        else:
+            self.pick(target)
+
+    def _allow_pack_exit(self, destination: tuple[str, str]) -> bool:
+        if self._admin_panel == AdminPanel.PICKER and self._choosing and self._choosing.covered == AdminPanel.SELLING:
+            self._admin_panel = AdminPanel.SELLING
+            self._choosing = None
+        if self._screen != "admin" or self._admin_panel != AdminPanel.SELLING:
+            return True
+        p = self.products.get(self._admin)
+        if p is not None and self._pack_dirty(p) and self._pack_exit != destination:
+            self._pack_notice = ""
+            self._emit("Unsaved pack changes. Tap again to discard.", pack_exit=destination)
+            return False
+        return True
 
     @Slot()
     def openMarks(self) -> None:

@@ -4,7 +4,7 @@ import QtQuick
 Item {
     id: deliveryRoot
     required property Controller app
-    property var v: deliveryRoot.app.view
+    property var s: deliveryRoot.app.status
     property var a: deliveryRoot.app.admin
     readonly property var d: deliveryRoot.a.delivery || ({})
     readonly property var editing: deliveryRoot.d.editing || null
@@ -367,10 +367,10 @@ Item {
                     y: 522
                     width: 310
                     font.pixelSize: Theme.fontSm
-                    font.bold: !!deliveryRoot.v.message
-                    color: deliveryRoot.v.message ? Theme.danger : Theme.textMuted
+                    font.bold: !!deliveryRoot.s.message
+                    color: deliveryRoot.s.message ? Theme.danger : Theme.textMuted
                     elide: Text.ElideRight
-                    text: deliveryRoot.v.message || deliveryRoot.d.summaryNote || ""
+                    text: deliveryRoot.s.message || deliveryRoot.d.summaryNote || ""
                 }
                 Label {
                     objectName: "deliveryTotalValue"
@@ -481,7 +481,7 @@ Item {
                     wrapMode: Text.WordWrap
                     color: Theme.danger
                     font.bold: true
-                    text: deliveryRoot.v.message || (deliveryRoot.editing ? deliveryRoot.editing.hint : "")
+                    text: deliveryRoot.s.message || (deliveryRoot.editing ? deliveryRoot.editing.hint : "")
                 }
             }
         }
