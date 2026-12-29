@@ -120,13 +120,13 @@ def test_till_accepts_cash_drawer_protocol_and_preserves_events_when_unplugged()
 
     drawer = CashDrawerSimulator(connected=True)
     till = Till(store, saves=False, drawer=drawer)
-    assert till.opens_drawer
+    assert till.has_drawer and drawer.connected
 
     event, _, problem = till.record_drawer_event("req-1", "no_sale", 0, "Alex", "Check drawer", "4321", 10.0)
     assert event is not None and problem == "" and drawer.pulses == 1
 
     drawer.connected = False
-    assert not till.opens_drawer
+    assert till.has_drawer and not drawer.connected
     event2, _, problem2 = till.record_drawer_event("req-2", "no_sale", 0, "Alex", "Make change", "4321", 20.0)
     assert event2 is not None and "unplugged" in problem2.lower() and drawer.pulses == 1
     assert store.day_totals().events == 2

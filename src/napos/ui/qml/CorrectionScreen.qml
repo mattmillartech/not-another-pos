@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Put right how a saved sale was paid. The sale keeps what was rung up; this adds a record beside it.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var c: v.correction
@@ -22,6 +23,7 @@ Item {
         visible: !screen.done
         Column {
             x: 8; y: 64
+            id: paymentColumn
             property bool compact: (screen.c.pages || 1) > 1 && (screen.c.historyPages || 1) > 1
             spacing: compact ? 6 : 8
             width: 600
@@ -29,8 +31,9 @@ Item {
             Repeater {
                 model: screen.c.payments || []
                 Btn {
+                    required property var modelData
                     width: 600
-                    height: parent.compact ? 48 : 56
+                    height: paymentColumn.compact ? 48 : 56
                     size: 20
                     selected: modelData.on
                     enabled: modelData.enabled !== false
@@ -50,11 +53,12 @@ Item {
             Repeater {
                 model: screen.c.history || []
                 Label {
+                    required property var modelData
                     width: 600
                     wrapMode: Text.WordWrap
-                    maximumLineCount: parent.compact ? 2 : 3
+                    maximumLineCount: paymentColumn.compact ? 2 : 3
                     elide: Text.ElideRight
-                    font.pixelSize: parent.compact ? Theme.fontSm : Theme.fontBodySm
+                    font.pixelSize: paymentColumn.compact ? Theme.fontSm : Theme.fontBodySm
                     color: Theme.textMuted
                     text: modelData
                 }
@@ -77,7 +81,7 @@ Item {
                 columns: 3; spacing: 8
                 Repeater {
                     model: screen.c.targets || []
-                    Btn { width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.correctionMethod(modelData.key) }
+                    Btn { required property var modelData; width: 125; height: 48; size: 16; selected: modelData.on; text: modelData.name; onTapped: screen.app.correctionMethod(modelData.key) }
                 }
             }
             Label { width: 392; visible: !!screen.c.cashNote; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.c.cashNote || "" }

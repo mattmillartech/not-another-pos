@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: setup
     property var v: setup.app.view
     property var s: v.setup

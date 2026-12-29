@@ -260,7 +260,7 @@ def test_reversal_confirmation_buttons_use_danger_style_and_pay_keeps_primary(
         controller.invoiceConfirm()
         _enter_lock(controller)
         controller.invoiceDone()
-        controller.invoicesShow(False)
+        controller.invoicesTab("paid")
         controller.invoiceLook(1)
         controller.invoiceUndo()
         controller.invoiceReason("Paid by mistake")

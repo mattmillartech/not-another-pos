@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Which days, what each row is and which columns, with the layouts the owner has saved.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var r: v.reports || ({})
@@ -16,7 +17,7 @@ Item {
         x: 8; y: 152; columns: 4; spacing: 8
         Repeater {
             model: screen.r.periods || []
-            Btn { width: 144; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportPeriod(modelData.key) }
+            Btn { required property var modelData; width: 144; size: 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportPeriod(modelData.key) }
         }
     }
     Label { x: 8; y: 276; width: 600; height: 48; visible: !screen.pickingDate; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; text: screen.r.when || "" }
@@ -54,7 +55,7 @@ Item {
             y: 114; spacing: 4
             Repeater {
                 model: screen.cal.weekdays || []
-                Label { width: 82; height: 22; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData }
+                Label { required property var modelData; width: 82; height: 22; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter; font.bold: true; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: modelData }
             }
         }
         Grid {
@@ -62,15 +63,17 @@ Item {
             Repeater {
                 model: screen.cal.cells || []
                 Item {
+                    id: delegateItem
+                    required property var modelData
                     width: 82; height: 52
                     Btn {
                         anchors.fill: parent
-                        visible: modelData.day > 0
+                        visible: delegateItem.modelData.day > 0
                         size: 18
-                        text: modelData.day > 0 ? String(modelData.day) : ""
-                        enabled: !!modelData.enabled
-                        selected: !!modelData.selected
-                        onTapped: screen.app.reportPickDate(modelData.iso)
+                        text: delegateItem.modelData.day > 0 ? String(delegateItem.modelData.day) : ""
+                        enabled: !!delegateItem.modelData.enabled
+                        selected: !!delegateItem.modelData.selected
+                        onTapped: screen.app.reportPickDate(delegateItem.modelData.iso)
                     }
                 }
             }
@@ -83,7 +86,7 @@ Item {
         visible: !screen.pickingDate && (screen.r.groups || []).length > 1
         Repeater {
             model: screen.r.groups || []
-            Btn { width: screen.groupWidth; height: 52; size: (screen.r.groups || []).length > 6 ? 15 : 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
+            Btn { required property var modelData; width: screen.groupWidth; height: 52; size: (screen.r.groups || []).length > 6 ? 15 : 17; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportGroup(modelData.key) }
         }
     }
     Label { x: 8; y: 534; visible: !screen.pickingDate && screen.r.report === "sales"; font.bold: true; text: "Columns" }
@@ -92,7 +95,7 @@ Item {
         visible: !screen.pickingDate
         Repeater {
             model: screen.r.columns || []
-            Btn { width: screen.r.byMethod ? 144 : 113; height: 48; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
+            Btn { required property var modelData; width: screen.r.byMethod ? 144 : 113; height: 48; size: 15; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportColumn(modelData.key) }
         }
     }
     Label {
@@ -120,7 +123,7 @@ Item {
         x: 624; y: 152; spacing: 8
         Repeater {
             model: screen.r.layouts || []
-            Btn { width: 392; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportPick(modelData.id) }
+            Btn { required property var modelData; width: 392; selected: modelData.on; text: modelData.name; onTapped: screen.app.reportPick(modelData.id) }
         }
     }
     Pager {
