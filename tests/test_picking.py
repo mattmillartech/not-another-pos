@@ -383,3 +383,18 @@ def test_group_picker_choices_and_turn_picker_index_without_members_scans(monkey
     assert [c["note"] for c in page2["choices"]] == ["2 products", "2 products", "1 product"]
 
     assert calls == 0
+
+
+def test_product_filters_preserve_price_entry() -> None:
+    app = controller(shelves())
+    app.pick("p07")
+    app.editPrice()
+    app.key("4")
+    before = app.view["entry"]
+    assert before
+    app.openPicker("filter_category")
+    app.closePicker()
+    assert app.view["entry"] == before
+    app.openPicker("filter_group")
+    app.choose("")
+    assert app.view["entry"] == before

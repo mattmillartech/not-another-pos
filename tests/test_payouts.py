@@ -350,16 +350,24 @@ def test_payout_and_unpaid_receipt_queries_use_indexes(till: Till, service: Payo
 
     receipt_start = len(spy.plans)
     book.unpaid_receipts(100)
+    receipt_sqls = [sql for sql, _ in spy.plans[receipt_start:]]
     receipt_lines = [line for _, lines in spy.plans[receipt_start:] for line in lines]
 
     assert len([line for line in payout_lines if "SEARCH " in line and "payout_by_epoch" in line]) == 4, payout_lines
     assert not any(line.startswith("SCAN ") for line in payout_lines), payout_lines
     assert any("SEARCH " in line and "payout_by_epoch" in line for line in kinds_lines), kinds_lines
     assert not any("SCALAR SUBQUERY" in line or "reverses" in line for line in kinds_lines), kinds_lines
-    assert any("SEARCH " in line and "stock_by_kind_id" in line for line in receipt_lines), receipt_lines
-    assert not any(line.startswith("SCAN ") or "TEMP B-TREE FOR ORDER BY" in line for line in receipt_lines), (
-        receipt_lines
-    )
+    assert any("unpaid_stock_receipt" in sql for sql in receipt_sqls), receipt_sqls
+    assert any("SEARCH m USING INTEGER PRIMARY KEY" in line for line in receipt_lines), receipt_lines
+    assert not any(
+        "TEMP B-TREE FOR ORDER BY" in line
+        or "SUBQUERY" in line
+        or "EXISTS" in line
+        or "SCAN m" in line
+        or "SCAN stock_movement" in line
+        or "payout_receipt" in line
+        for line in receipt_lines
+    ), receipt_lines
 
 
 def test_a_renamed_payees_older_payouts_are_still_found(service: PayoutService) -> None:
@@ -449,3 +457,183 @@ def test_payout_desk_stock_lines_skips_unpaid_receipts_query_when_empty(
         "Already received: 3 \u00d7 Honey jar",
         "Already received: 2 \u00d7 Jam",
     ]
+
+
+def test_unpaid_delivery_snapshot_survives_repaint_and_invalidates_on_writes(
+    till: Till, service: PayoutService
+) -> None:
+    book = service.book
+    spy = _PlanSpy(till.store.db)
+    book.db = spy
+    till.receive_stock("jam", 6000, "back door")
+    first = book.unpaid_receipts()
+    assert len(first) == 1
+    first.clear()
+    assert len(book.unpaid_receipts()) == 1
+    assert len(spy.plans) == 1
+    till.receive_stock("jam", 3000, "second")
+    assert len(book.unpaid_receipts()) == 2
+    assert len(spy.plans) == 2
+    assert len(book.unpaid_receipts(1)) == 1
+
+
+def test_migration_backfills_unpaid_stock_receipt_and_triggers_stay_in_sync(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = create_key(tmp_path / "till.key")
+    db_path = tmp_path / "till.db"
+    before_unpaid_table = 47
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_unpaid_table])
+        db = database.connect(db_path, key)
+        with database.transaction(db):
+            db.execute("INSERT INTO setting VALUES ('setup.done', '1')")
+            db.execute(
+                "INSERT INTO product (key, name, price, category, weighed, unit, counted, tax)"
+                " VALUES ('jam', 'Jam', 500, 'Pantry', 0, '', 1, '')"
+            )
+            db.execute("INSERT INTO payee_kind (id, name, brings_stock, active) VALUES (1, 'Suppliers', 1, 1)")
+            db.execute("INSERT INTO payee (id, kind_id, name, active) VALUES (1, 1, 'Example Honey', 1)")
+            # m1: unpaid received
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (1, '2026-03-10T09:00:00+00:00', 'jam', 2000, 'received', 'unpaid lot')"
+            )
+            # m2: paid by standing payout p1
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (2, '2026-03-10T10:00:00+00:00', 'jam', 3000, 'received', 'paid lot')"
+            )
+            # m3: paid by p2, then p2 reversed by p3 -> unpaid again
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (3, '2026-03-10T11:00:00+00:00', 'jam', 4000, 'received', 'reversed lot')"
+            )
+            # m4, m5: non-received stock movements
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (4, '2026-03-10T12:00:00+00:00', 'jam', -1000, 'sold', 'sale')"
+            )
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (5, '2026-03-10T12:30:00+00:00', 'jam', 500, 'corrected', 'count')"
+            )
+            # m6: paid by p2 (reversed by p3), then paid again by standing payout p4 -> paid
+            db.execute(
+                "INSERT INTO stock_movement (id, at, product_key, quantity, kind, note)"
+                " VALUES (6, '2026-03-10T13:00:00+00:00', 'jam', 5000, 'received', 'repaid lot')"
+            )
+            payout_cols = "id, request, at, payee_id, payee, kind, unit, amount, paid, source, note, clerk, authorised_by, reverses"
+            db.execute(
+                f"INSERT INTO payout ({payout_cols})"
+                " VALUES (1, 'p1', '2026-03-10T14:00:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                " 1000, 1000, 'other', '', 'Alex', 'Admin', NULL)"
+            )
+            db.execute("INSERT INTO payout_receipt (payout_id, movement_id) VALUES (1, 2)")
+            db.execute(
+                f"INSERT INTO payout ({payout_cols})"
+                " VALUES (2, 'p2', '2026-03-10T14:05:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                " 2000, 2000, 'other', '', 'Alex', 'Admin', NULL)"
+            )
+            db.execute("INSERT INTO payout_receipt (payout_id, movement_id) VALUES (2, 3)")
+            db.execute("INSERT INTO payout_receipt (payout_id, movement_id) VALUES (2, 6)")
+            db.execute(
+                f"INSERT INTO payout ({payout_cols})"
+                " VALUES (3, 'p3', '2026-03-10T14:10:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                " -2000, -2000, 'other', 'Wrong amount', 'Alex', 'Admin', 2)"
+            )
+            db.execute(
+                f"INSERT INTO payout ({payout_cols})"
+                " VALUES (4, 'p4', '2026-03-10T14:15:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                " 1500, 1500, 'other', '', 'Alex', 'Admin', NULL)"
+            )
+            db.execute("INSERT INTO payout_receipt (payout_id, movement_id) VALUES (4, 6)")
+        db.close()
+
+    upgraded = database.connect(db_path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
+        rows = upgraded.execute("SELECT movement_id FROM unpaid_stock_receipt ORDER BY movement_id").fetchall()
+        assert [row[0] for row in rows] == [1, 3]
+
+        # Non-received movement does not touch unpaid_stock_receipt.
+        with database.transaction(upgraded):
+            upgraded.execute(
+                "INSERT INTO stock_movement (at, product_key, quantity, kind, note)"
+                " VALUES ('2026-03-10T15:00:00+00:00', 'jam', -1000, 'sold', 'sold after upgrade')"
+            )
+        rows = upgraded.execute("SELECT movement_id FROM unpaid_stock_receipt ORDER BY movement_id").fetchall()
+        assert [row[0] for row in rows] == [1, 3]
+
+        # Receiving stock inserts into unpaid_stock_receipt.
+        with database.transaction(upgraded):
+            added = upgraded.execute(
+                "INSERT INTO stock_movement (at, product_key, quantity, kind, note)"
+                " VALUES ('2026-03-10T15:05:00+00:00', 'jam', 6000, 'received', 'new delivery')"
+            )
+            new_id = int(added.lastrowid)
+        rows = upgraded.execute("SELECT movement_id FROM unpaid_stock_receipt ORDER BY movement_id").fetchall()
+        assert [row[0] for row in rows] == [1, 3, new_id]
+
+        # Paying it deletes it, reversing restores it.
+        payout_cols = (
+            "request, at, payee_id, payee, kind, unit, amount, paid, source, note, clerk, authorised_by, reverses"
+        )
+        with database.transaction(upgraded):
+            p5 = int(
+                upgraded.execute(
+                    f"INSERT INTO payout ({payout_cols})"
+                    " VALUES ('p5', '2026-03-10T15:10:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                    " 3000, 3000, 'other', '', 'Alex', 'Admin', NULL)"
+                ).lastrowid
+            )
+            upgraded.execute("INSERT INTO payout_receipt (payout_id, movement_id) VALUES (?, ?)", (p5, new_id))
+        rows = upgraded.execute("SELECT movement_id FROM unpaid_stock_receipt ORDER BY movement_id").fetchall()
+        assert [row[0] for row in rows] == [1, 3]
+
+        with database.transaction(upgraded):
+            upgraded.execute(
+                f"INSERT INTO payout ({payout_cols})"
+                " VALUES ('p6', '2026-03-10T15:15:00+00:00', 1, 'Example Honey', 'Suppliers', '',"
+                " -3000, -3000, 'other', 'Mistake', 'Alex', 'Admin', ?)",
+                (p5,),
+            )
+        rows = upgraded.execute("SELECT movement_id FROM unpaid_stock_receipt ORDER BY movement_id").fetchall()
+        assert [row[0] for row in rows] == [1, 3, new_id]
+
+        # Existing immutability triggers remain enforced.
+        for stmt in (
+            "UPDATE stock_movement SET quantity = 0 WHERE id = 1",
+            "DELETE FROM stock_movement WHERE id = 1",
+            "UPDATE payout_receipt SET movement_id = 1 WHERE payout_id = 1",
+            "DELETE FROM payout_receipt WHERE payout_id = 1",
+            "UPDATE payout SET paid = 0 WHERE id = 1",
+            "DELETE FROM payout WHERE id = 1",
+        ):
+            with pytest.raises(sqlcipher.DatabaseError):
+                upgraded.execute(stmt)
+    finally:
+        upgraded.close()
+
+
+def test_failed_payout_transaction_rolls_back_unpaid_stock_receipt_trigger_writes(
+    till: Till, service: PayoutService
+) -> None:
+    r1 = till.store.receive("jam", 2000, "first")
+    r2 = till.store.receive("honey", 3000, "second")
+    assert [r.id for r in service.book.unpaid_receipts()] == [r2, r1]
+
+    made = pay(service, Order(2, 1000, OTHER, receipts=(r1,)), "p1")
+    assert made is not None
+    assert [r.id for r in service.book.unpaid_receipts()] == [r2]
+
+    # Paying (r2, r1) deletes r2 via trigger before r1 trips payout_receipt_paid_once;
+    # rollback must restore r2 in unpaid_stock_receipt.
+    with pytest.raises(SaveFailed, match="not paid for"):
+        pay(service, Order(2, 2000, OTHER, receipts=(r2, r1)), "p2")
+    assert [r.id for r in service.book.unpaid_receipts()] == [r2]
+
+    # Receiving new stock alongside an already-paid receipt must also roll back cleanly.
+    with pytest.raises(SaveFailed, match="not paid for"):
+        pay(service, Order(2, 2000, OTHER, received=(("jam", 1000),), receipts=(r1,)), "p3")
+    assert [r.id for r in service.book.unpaid_receipts()] == [r2]

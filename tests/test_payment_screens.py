@@ -256,14 +256,14 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     shop.press("2")
     shop.tap((832, 500))  # Save the value
     shop.tap((770, 226))  # only for marked products
-    app.methodToggle("change")
+    app.methods.methodToggle("change")
     assert "Change would be cash" in app.view["message"]
-    app.methodToggle("active")  # blocked until at least one product is marked
+    app.methods.methodToggle("active")  # blocked until at least one product is marked
     assert "Mark products" in app.view["message"] and app.view["methods"]["one"]["active"] is False
-    app.methodOpenMarking()
-    app.methodToggleProduct("jam")
-    app.methodCloseMarking()
-    app.methodToggle("active")
+    app.methods.methodOpenMarking()
+    app.methods.methodToggleProduct("jam")
+    app.methods.methodCloseMarking()
+    app.methods.methodToggle("active")
     method = next(iter(app.till.others.values()))
     assert (method.face, method.restricted, method.same_form, method.change, method.active) == (
         200,
@@ -292,12 +292,12 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     shop.twice(START)
     assert app.sale.due == 599
     shop.admin("methods")  # changed while a sale is part paid
-    app.methodPick(method.key)
-    app.methodRename()
+    app.methods.methodPick(method.key)
+    app.methods.methodRename()
     for _ in range(40):
         app.nameBack()
     shop.write("pier token")
-    app.methodToggle("active")
+    app.methods.methodToggle("active")
 
     shop = trial()  # and the till stops
     app = shop.app
@@ -365,11 +365,11 @@ def test_a_held_basket_goes_by_the_methods_of_now(shop: Shop) -> None:
     app.tap("bread")
     app.holdCart()
     shop.admin("methods")
-    app.methodPick("Voucher")
-    app.methodToggle("restricted")
-    app.methodTypeFace()
+    app.methods.methodPick("Voucher")
+    app.methods.methodToggle("restricted")
+    app.methods.methodTypeFace()
     shop.press("3")
-    app.methodSaveFace()
+    app.methods.methodSaveFace()
     app.go("sell")
     app.resumeParked(1)
     if app.view["notice"]:
@@ -417,9 +417,9 @@ def test_as_many_methods_as_there_can_be_fit_every_screen(shop: Shop) -> None:
     assert app.view["admin"]["marksText"] == "Vouchers: 1 of 5"
     app.go("methods")
     QTest.qWait(30)
-    app.methodAdd()
+    app.methods.methodAdd()
     shop.write("ninth")
-    app.methodToggle("active")
+    app.methods.methodToggle("active")
     assert "At most 8" in app.view["message"]
     app.go("close")
     QTest.qWait(30)
@@ -435,13 +435,13 @@ def test_these_screens_need_the_admin(shop: Shop) -> None:
         app.go(screen)
         assert app.view["screen"] == "sell" and app.view["lock"]["title"] == "Admin passcode"
         app.lockCancel()
-    app.methodAdd()
-    app.methodToggle("active")
+    app.methods.methodAdd()
+    app.methods.methodToggle("active")
     app.invoicePay()
     app.openMarks()
     assert not app.view["naming"] and app.till.others["Voucher"].active
     shop.admin("methods")
-    app.methodAdd()
+    app.methods.methodAdd()
     app.idle()
     assert not app.view["naming"] and app.view["lock"]
 
@@ -451,11 +451,11 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
     # Add an unmarked Gifts item to an open unpaid sale cart.
     app.tap("soap")
     shop.admin("methods")
-    app.methodPick("Voucher")
-    app.methodOpenMarking()
+    app.methods.methodPick("Voucher")
+    app.methods.methodOpenMarking()
     assert app.view["methods"]["marking"] is True
-    app.methodToggleCategory("Gifts")
-    app.methodCloseMarking()
+    app.methods.methodToggleCategory("Gifts")
+    app.methods.methodCloseMarking()
     assert "Voucher" in app.products["soap"].eligible
     assert "Voucher" in app.sale.lines[0].product.eligible  # synced immediately into open sale
 

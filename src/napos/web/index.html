@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Catalogue · Not Another POS</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/app.js"></script>
+<header><strong>Not Another POS</strong><span>Administration</span></header>
+<main>
+<h1>Catalogue</h1>
+<p>Edit up to 16 products at a time. Return the till to Sign in before approving changes.</p>
+<details><summary>Shop &amp; receipts</summary>
+<label>Shop name<input disabled id="shop" maxlength="40"></label>
+<label>Receipt footer<input disabled id="footer" maxlength="40"></label></details>
+<section><input aria-label="Filter products" type="search" placeholder="Search by name or category" id="filter">
+<label><input type="checkbox" id="changed"> Edited only</label>
+<button id="review" disabled>Review changes</button></section>
+<p role="status" id="status"></p>
+<table><thead><tr><th>Product</th><th>Category · Size · Key</th><th>Price in cents</th></tr></thead><tbody></tbody></table>
+</main>
+<dialog aria-labelledby="heading"><h2 id="heading">Review changes</h2><ul></ul>
+<section><button id="cancel">Keep editing</button><button id="approve">Approve batch</button></section></dialog>
+</html>

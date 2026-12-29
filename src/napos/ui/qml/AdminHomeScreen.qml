@@ -4,7 +4,7 @@ import QtQuick
 // Where Admin opens: one large tile for each section.
 Item {
     id: screen
-    required property var app
+    required property Controller app
     property var v: screen.app.view
     property var lines: v.adminHome || ({})
     readonly property var sections: [

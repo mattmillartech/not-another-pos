@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from ..domain.sale import Product, StockMovement
+from ..domain.sale import Product, StockMovement, part_of_a_piece
 from .database import Connection, transaction
 
 
@@ -348,6 +348,11 @@ class CatalogStore:
             balance -= qty
         return movements, total
 
+    def _check_quantity(self, key: str, quantity: int) -> None:
+        row = self.db.execute("SELECT weighed, decimals FROM product WHERE key = ?", (key,)).fetchone()
+        if row and part_of_a_piece(quantity, bool(row[0]), bool(row[1])):
+            raise ValueError("The stock quantity is too precise for this product.")
+
     def move_stock(self, key: str, kind: str, quantity: int, note: str = "") -> None:
         """Record stock received or thrown out, or a correction."""
         if kind not in ("received", "corrected", "thrown out"):
@@ -355,6 +360,7 @@ class CatalogStore:
         if (kind == "received" and quantity <= 0) or (kind == "thrown out" and quantity >= 0):
             raise ValueError("the sign does not match the kind of movement")
         with transaction(self.db):
+            self._check_quantity(key, quantity)
             self._movement(key, kind, quantity, None, note)
 
     def correct_stock(self, key: str, counted: int, note: str) -> None:
@@ -363,8 +369,11 @@ class CatalogStore:
         if not cleaned:
             raise ValueError("a stock correction needs a reason")
         with transaction(self.db):
+            if not self._counted(key):
+                return
+            self._check_quantity(key, counted)
             difference = counted - self.stock(key)
-            if difference and self._counted(key):
+            if difference:
                 self._movement(key, "corrected", difference, None, cleaned)
 
     def receive(self, key: str, quantity: int, note: str) -> int:
@@ -374,6 +383,7 @@ class CatalogStore:
         with transaction(self.db):
             if not self._counted(key):
                 raise ValueError("the stock of that product is not counted")
+            self._check_quantity(key, quantity)
             return self._movement(key, "received", quantity, None, note)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
