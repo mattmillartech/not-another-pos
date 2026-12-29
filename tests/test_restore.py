@@ -862,3 +862,427 @@ def test_figures_reads_readonly_backup_and_fails_cleanly_when_missing(
     with pytest.raises(sqlcipher.OperationalError):
         restore._figures(missing, key)
     assert not missing.exists()
+
+
+def test_verify_backup_isolated(shop, monkeypatch, capsys) -> None:
+    folder, copy, key, _ = shop
+    before = {p: p.read_bytes() for p in folder.parent.rglob("*") if p.is_file()}
+    for supplied, status in ((key, 0), (bytes(32), 1)):
+        phrase = recovery_text(supplied)
+        monkeypatch.setattr(command.sys, "stdin", io.StringIO(phrase + "\n"))
+        assert main(["--verify-backup", str(copy)]) == status
+        output = capsys.readouterr()
+        assert phrase not in output.out + output.err
+        if status == 0:
+            assert "Sales recorded: 2" in output.out
+    assert before == {p: p.read_bytes() for p in folder.parent.rglob("*") if p.is_file()}
+
+
+def test_rotate_only_after_confirmation_and_keep_previous_files(shop) -> None:
+    folder, copy, key, taken = shop
+    with pytest.raises(restore.RestoreError):
+        restore.rotate_key(folder, lambda _: recovery_text(key))
+    assert read_key(folder / "till.key") == key
+    staged = folder / restore.PREPARING
+    assert not staged.exists()
+    staged.mkdir()
+    impostor = staged / "till.db"
+    impostor.mkdir()
+    with pytest.raises(restore.RestoreError, match="Unexpected files"):
+        restore.rotate_key(folder, lambda _: pytest.fail("Unexpected key prompt"))
+    assert impostor.is_dir()
+    impostor.rmdir()
+    for suffix in ("", "-wal", "-shm", "-journal"):
+        (staged / ("till.db" + suffix)).write_bytes(b"interrupted rotation")
+    from napos.data.database import open_encrypted
+
+    db = open_encrypted(folder / "till.db", key)
+    try:
+        for name in ("backup.last_good", "backup.folder", "backup.chosen_at", "backup.till"):
+            db.execute("INSERT OR REPLACE INTO setting VALUES (?, '123')", (name,))
+    finally:
+        db.close()
+    kept = restore.rotate_key(folder, lambda text: text)
+    db = open_encrypted(folder / "till.db", read_key(folder / "till.key"))
+    try:
+        for name in ("backup.last_good", "backup.folder", "backup.chosen_at", "backup.till"):
+            assert db.execute("SELECT value FROM setting WHERE name=?", (name,)).fetchone() == ("",)
+    finally:
+        db.close()
+    assert not staged.exists()
+    assert kept and read_key(kept / "till.key") == key
+    assert read_key(folder / "till.key") != key
+    assert read_totals(folder) == taken
+    assert restore.verify_backup(copy, lambda: recovery_text(key)) == 2
+
+
+def test_key_change_refuses_redirected_terminal(shop, monkeypatch, capsys) -> None:
+    folder, _, key, _ = shop
+    monkeypatch.setattr(command.sys, "stdin", io.StringIO(""))
+    assert main(["--rotate-key", str(folder)]) == 1
+    assert "private terminal" in capsys.readouterr().err
+    assert read_key(folder / "till.key") == key
+
+
+def test_health_reports_counts_without_files_or_secrets(shop, capsys) -> None:
+    folder, _, key, _ = shop
+    logs = folder / "logs"
+    logs.mkdir(exist_ok=True)
+    (logs / "napos.log").write_text(
+        "2026-01-01T01:00:00.123Z INFO napos start\ncontinued ERROR ignored\n2026-01-01T01:00:00.123Z ERROR napos "
+        + recovery_text(key)
+    )
+    (logs / "crash.log").write_text("private trace")
+    before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+    assert main(["--health", str(folder)]) == 0
+    assert (
+        capsys.readouterr().out.strip() == '{"status": "ok", "log_counts": {"WARNING": 0, "ERROR": 1, "CRITICAL": 0}}'
+    )
+    assert before == {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+def test_health_never_initializes_an_absent_till(tmp_path) -> None:
+    missing = tmp_path / "missing"
+    assert main(["--health", str(missing)]) == 1
+    assert not missing.exists()
+
+
+def test_health_rejects_missing_till_schema(shop, capsys) -> None:
+    from napos.data.database import open_encrypted
+
+    folder, _, key, _ = shop
+    path = folder / "till.db"
+    path.unlink()
+    db = open_encrypted(path, key)
+    try:
+        db.execute(f"PRAGMA user_version = {len(MIGRATIONS)}")
+    finally:
+        db.close()
+    assert main(["--health", str(folder)]) == 1
+    assert "incomplete till schema" in capsys.readouterr().out
+
+
+def test_health_rejects_missing_setting_primary_key(shop, capsys) -> None:
+    from napos.data.database import open_encrypted
+
+    folder, _, key, _ = shop
+    db = open_encrypted(folder / "till.db", key)
+    try:
+        db.execute("DROP TABLE setting")
+        db.execute("CREATE TABLE setting(name TEXT, value TEXT NOT NULL)")
+    finally:
+        db.close()
+    assert main(["--health", str(folder)]) == 1
+    assert "incomplete till schema" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("report_error", [False, True])
+def test_rotation_interruption_after_rename_reports_pending_restore(shop, monkeypatch, report_error) -> None:
+    folder, _, _, taken = shop
+    rename = Path.rename
+
+    def interrupt(path, target):
+        result = rename(path, target)
+        if target == folder / restore.RESTORING:
+            raise KeyboardInterrupt
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", interrupt)
+        with pytest.raises(restore.Unfinished, match="Run napos --resume"):
+            restore.rotate_key(folder, lambda text: text)
+    assert (folder / restore.RESTORING).is_dir()
+    with pytest.raises(restore.Unfinished, match="Run napos --resume"):
+        restore.rotate_key(folder, lambda text: text)
+    staged_key = folder / restore.RESTORING / "till.key"
+    marker = staged_key.parent / "replaced"
+    original = marker.read_bytes()
+    marker.write_bytes(b"damaged")
+    with pytest.raises(restore.Unfinished, match="Invalid maintenance note"):
+        restore.resume_pending(folder)
+    assert staged_key.is_file()
+    marker.write_bytes(original)
+    for name in ("unexpected", "till.db-wal", "till.db-journal"):
+        extra = staged_key.parent / name
+        extra.write_bytes(b"unexpected")
+        with pytest.raises(restore.Unfinished, match="Unexpected"):
+            restore.resume_pending(folder)
+        assert staged_key.is_file()
+        extra.unlink()
+    held = staged_key.rename(folder / "held.key")
+    with pytest.raises(restore.Unfinished):
+        restore.resume_pending(folder)
+    assert (folder / restore.RESTORING / "till.db").is_file()
+    held.rename(staged_key)
+    with monkeypatch.context() as patch:
+        patch.setattr(restore, "has_till_schema", lambda *args: False)
+        with pytest.raises(restore.Unfinished, match="schema"):
+            restore.resume_pending(folder)
+    assert staged_key.is_file()
+    if report_error:
+        with monkeypatch.context() as patch:
+            patch.setattr(restore, "_checked", lambda *args: (_ for _ in ()).throw(OSError("read failed")))
+            with pytest.raises(restore.Finished, match=r"Keep the new recovery key.*replaced-rotation"):
+                restore.resume_pending(folder)
+    else:
+        assert restore.resume_pending(folder).rotated
+    assert main(["--resume", str(folder)]) == 1
+    assert read_totals(folder) == taken
+
+
+def test_backup_verification_refuses_missing_settings_table(shop) -> None:
+    from napos.data.database import open_encrypted
+
+    _, copy, key, _ = shop
+    db = open_encrypted(copy, key)
+    try:
+        db.execute("DROP TABLE setting")
+    finally:
+        db.close()
+    with pytest.raises(restore.RestoreError, match="schema"):
+        restore.verify_backup(copy, lambda: recovery_text(key))
+
+
+def test_backup_verification_refuses_version_behind_schema(shop) -> None:
+    from napos.data.database import open_encrypted
+
+    _, copy, key, _ = shop
+    db = open_encrypted(copy, key)
+    try:
+        db.execute(f"PRAGMA user_version = {len(MIGRATIONS) - 1}")
+    finally:
+        db.close()
+    with pytest.raises(restore.RestoreError, match="schema"):
+        restore.verify_backup(copy, lambda: recovery_text(key))
+
+
+def test_rotation_refuses_missing_settings_before_confirmation(shop) -> None:
+    from napos.data.database import open_encrypted
+
+    folder, _, key, _ = shop
+    db = open_encrypted(folder / "till.db", key)
+    try:
+        db.execute("DROP TABLE setting")
+    finally:
+        db.close()
+    with pytest.raises(restore.RestoreError, match="schema"):
+        restore.rotate_key(folder, lambda _: pytest.fail("Unexpected key change"))
+
+
+def test_backup_rechecks_journal_after_recovery_prompt(shop) -> None:
+    _, copy, key, _ = shop
+
+    def prompt() -> str:
+        copy.with_name(copy.name + "-journal").touch()
+        return recovery_text(key)
+
+    with pytest.raises(restore.RestoreError, match="standalone"):
+        restore.verify_backup(copy, prompt)
+
+
+def test_backup_checks_application_objects_with_similar_sqlite_prefix(shop) -> None:
+    from napos.data.database import open_encrypted
+
+    _, copy, key, _ = shop
+    db = open_encrypted(copy, key)
+    try:
+        db.execute("CREATE TABLE sqliteCustom(id INTEGER)")
+    finally:
+        db.close()
+    with pytest.raises(restore.RestoreError, match="schema"):
+        restore.verify_backup(copy, lambda: recovery_text(key))
+
+
+def test_health_skips_logs_while_till_is_in_use(shop, monkeypatch, capsys) -> None:
+    from napos.data.lock import FolderLock
+    from napos.services import health
+
+    folder, _, _, _ = shop
+    monkeypatch.setattr(health, "log_counts", lambda _: pytest.fail("Read an active log"))
+    lock = FolderLock(folder)
+    try:
+        assert main(["--health", str(folder)]) == 1
+        assert '"log_counts": null' in capsys.readouterr().out
+    finally:
+        lock.release()
+
+
+def test_rotation_leaves_unrelated_directory_untouched(tmp_path) -> None:
+    with pytest.raises(restore.RestoreError, match="existing till"):
+        restore.rotate_key(tmp_path, lambda _: pytest.fail("Unexpected key prompt"))
+    assert not list(tmp_path.iterdir())
+
+
+def test_unavailable_health_logs_are_distinct_from_empty_logs(tmp_path: Path) -> None:
+    from napos.services.health import log_counts
+
+    assert log_counts(tmp_path) is None
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "napos.log").touch()
+    assert log_counts(tmp_path) == {"WARNING": 0, "ERROR": 0, "CRITICAL": 0}
+
+
+def test_rotation_refuses_invalid_pending_marker(tmp_path: Path) -> None:
+    marker = tmp_path / restore.RESTORING
+    marker.write_bytes(b"unexpected")
+    with pytest.raises(restore.RestoreError, match="Invalid pending"):
+        restore.rotate_key(tmp_path, lambda _: pytest.fail("Unexpected key prompt"))
+    assert marker.read_bytes() == b"unexpected"
+
+
+def test_verify_rejects_disposable_backup_before_key_prompt(tmp_path: Path) -> None:
+    partial = tmp_path / "till.db.partial-1234abcd"
+    partial.touch()
+    with pytest.raises(restore.RestoreError, match="finished backup"):
+        restore.verify_backup(partial, lambda: pytest.fail("Unexpected key prompt"))
+
+
+def test_verify_rejects_modified_source(shop, monkeypatch) -> None:
+    from napos.services import restore
+
+    _, backup, key, _ = shop
+    copy = restore.shutil.copyfileobj
+
+    def modify(source, target):
+        copy(source, target)
+        with backup.open("ab") as changed:
+            changed.write(b"changed")
+
+    monkeypatch.setattr(restore.shutil, "copyfileobj", modify)
+    with pytest.raises(restore.RestoreError, match="changed"):
+        restore.verify_backup(backup, lambda: recovery_text(key))
+
+
+def test_health_rejects_source_changed_during_copy(shop, monkeypatch) -> None:
+    from napos.services.health import check_health
+
+    folder, _, _, _ = shop
+    copy = restore.shutil.copyfileobj
+
+    def modify(source, target):
+        copy(source, target)
+        with (folder / restore.DATABASE).open("ab") as changed:
+            changed.write(b"changed")
+
+    monkeypatch.setattr(restore.shutil, "copyfileobj", modify)
+    assert check_health(folder) == ("database or key check failed", None)
+
+
+def test_rotation_reports_committed_switch_on_unlock_error(shop, monkeypatch) -> None:
+    folder, _, old, _ = shop
+    release = restore.FolderLock.release
+
+    def fail(lock):
+        release(lock)
+        raise OSError("unlock failed")
+
+    monkeypatch.setattr(restore.FolderLock, "release", fail)
+    with pytest.raises(restore.Finished, match="Keep the new recovery key"):
+        restore.rotate_key(folder, lambda text: text)
+    assert read_key(folder / "till.key") != old
+
+
+@pytest.mark.parametrize("working", [restore.PREPARING, restore.RESTORING])
+def test_verification_rejects_restore_working_files_before_prompt(shop, working) -> None:
+    folder, backup, _, _ = shop
+    staged = folder / working / restore.DATABASE
+    staged.parent.mkdir()
+    staged.write_bytes(backup.read_bytes())
+    with pytest.raises(restore.RestoreError, match="working directories"):
+        restore.verify_backup(staged, lambda: pytest.fail("Unexpected key prompt"))
+
+
+def test_rotation_refuses_replacement_during_confirmation(shop) -> None:
+    folder, backup, old, _ = shop
+    database = folder / restore.DATABASE
+
+    def confirm(text):
+        backup.replace(database)
+        return text
+
+    with pytest.raises(restore.RestoreError, match="changed"):
+        restore.rotate_key(folder, confirm)
+    assert read_key(folder / "till.key") == old
+    assert not (folder / restore.RESTORING).exists()
+
+
+@pytest.mark.parametrize("name", [restore.KEY, "unexpected"])
+def test_rotation_rejects_changes_to_staging_during_confirmation(shop, name) -> None:
+    folder, _, old, _ = shop
+
+    def change(text):
+        (folder / restore.PREPARING / name).write_bytes(old)
+        return text
+
+    with pytest.raises(restore.RestoreError):
+        restore.rotate_key(folder, change)
+    if name == "unexpected":
+        assert (folder / restore.PREPARING / name).read_bytes() == old
+    assert read_key(folder / "till.key") == old
+    assert not (folder / restore.RESTORING).exists()
+
+
+def test_rotation_does_not_create_lock_in_restore_directory(shop) -> None:
+    folder, backup, key, _ = shop
+    part = folder / restore.RESTORING
+    part.mkdir()
+    (part / restore.DATABASE).write_bytes(backup.read_bytes())
+    (part / restore.KEY).write_bytes(key)
+    with pytest.raises(restore.RestoreError, match="working directories"):
+        restore.rotate_key(part, lambda _: pytest.fail("Unexpected key prompt"))
+    assert not (part / "till.lock").exists()
+
+
+@pytest.mark.parametrize("missing", [False, True])
+def test_verify_refuses_working_database_before_prompt(shop, missing) -> None:
+    folder, _, _, _ = shop
+    if missing:
+        (folder / "till.lock").touch()
+        (folder / "till.key").unlink()
+    with pytest.raises(restore.RestoreError, match="independent backup"):
+        restore.verify_backup(folder / "till.db", lambda: pytest.fail("unexpected prompt"))
+
+
+@pytest.mark.parametrize("name", ["backup.last_good", "backup.chosen_at"])
+@pytest.mark.parametrize("value", ["invalid", "1e100", "nan"])
+def test_health_rejects_invalid_backup_time(shop, name, value) -> None:
+    from napos.data.database import open_encrypted
+
+    folder, _, key, _ = shop
+    db = open_encrypted(folder / "till.db", key)
+    try:
+        db.execute("INSERT OR REPLACE INTO setting(name, value) VALUES (?, ?)", (name, value))
+        db.commit()
+    finally:
+        db.close()
+    assert main(["--health", str(folder)]) == 1
+    backup = folder / "snapshot.db"
+    shutil.copyfile(folder / "till.db", backup)
+    with pytest.raises(restore.RestoreError, match="timestamp"):
+        restore.verify_backup(backup, lambda: recovery_text(key))
+
+
+@pytest.mark.parametrize("closed", [False, True])
+def test_recovery_input_without_console(monkeypatch, closed) -> None:
+    from io import StringIO
+
+    stream = StringIO()
+    stream.close()
+    monkeypatch.setattr(command.sys, "stdin", stream if closed else None)
+    with pytest.raises(restore.RestoreError, match="input"):
+        command.ask_recovery_key()
+
+
+def test_rotation_reports_new_key_when_final_cleanup_is_interrupted(shop, monkeypatch) -> None:
+    folder, _, _, taken = shop
+    finish = restore._finish
+
+    def interrupted(path):
+        finish(path)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(restore, "_finish", interrupted)
+    with pytest.raises(restore.Finished, match="Keep the new recovery key"):
+        restore.rotate_key(folder, lambda text: text)
+    assert read_totals(folder) == taken

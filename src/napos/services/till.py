@@ -161,13 +161,17 @@ class Till:
         # all but the one on the sale screen, or in the unfinished checkout
         self.parked = [cart for cart in store.parked_carts() if cart.id != paying]
 
-    def close(self) -> None:
+    def close(self, *, before_unlock: Callable[[], None] | None = None) -> None:
         """Close the database and let another copy of the till open its folder."""
         try:
             close_database(self.store.db)
         finally:
-            if self._lock:
-                self._lock.release()
+            try:
+                if before_unlock:
+                    before_unlock()
+            finally:
+                if self._lock:
+                    self._lock.release()
 
     @contextmanager
     def open_readonly_store(self) -> Iterator[Store]:
@@ -1173,7 +1177,7 @@ def _open_locked(
     log = database.with_name(f"{DATABASE}-wal")
     if (folder / RESTORING).exists():
         raise FileNotFoundError(
-            f"A restore into {folder} did not finish. Run the restore again, and do not move or delete any files there."
+            f"A restore into {folder} did not finish. Run napos --resume DIR. Keep all files in place."
         )
     # What to do with the log and its index before a database is put back beside them.
     aside = f"first move {log.name} and {DATABASE}-shm to another folder, and keep them: they may hold sales."
