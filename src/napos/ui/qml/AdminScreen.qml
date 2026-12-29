@@ -544,7 +544,7 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: componentRoot.a.correcting
+                visible: componentRoot.a.activePanel === "correcting"
                 Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (componentRoot.a.entry || "0") + (componentRoot.a.unit ? " " + componentRoot.a.unit : "") }
                 Row {
                     y: 40

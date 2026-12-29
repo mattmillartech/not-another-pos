@@ -101,7 +101,7 @@ from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
 from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
-from .methods import SettingUpMethods
+from .methods import MethodsController
 from .paying import PayingController, split_error
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
@@ -456,7 +456,6 @@ class Controller(
     ManagingCustomers,
     Correcting,
     Reporting,
-    SettingUpMethods,
     Choosing,
     QObject,
 ):
@@ -608,7 +607,15 @@ class Controller(
         self._start_invoicing(self.till.cash_step)
         self._start_customers()
         self._start_correcting()
-        self._new_methods()
+        self._methods_ctrl = MethodsController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            take_marks=self._take_marks,
+            parent=self,
+        )
+        self.changed.connect(self._methods_ctrl.changed)
         self._staff_ctrl = StaffController(
             self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
@@ -720,6 +727,9 @@ class Controller(
         def staff(self) -> StaffController: ...
 
         @property
+        def methods(self) -> MethodsController: ...
+
+        @property
         def paying(self) -> PayingController: ...
     else:
 
@@ -731,6 +741,10 @@ class Controller(
         def staff(self) -> StaffController:
             return self._staff_ctrl
 
+        @Property(MethodsController, constant=True)
+        def methods(self) -> MethodsController:
+            return self._methods_ctrl
+
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
@@ -741,6 +755,9 @@ class Controller(
         if isinstance(app, QGuiApplication):
             return app.styleHints().mouseDoubleClickInterval()
         return 400
+
+    def _set_entry(self, value: str) -> None:
+        self._entry = value
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -924,7 +941,7 @@ class Controller(
             self._device_scan = None
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
-            self._sync_methods()
+            self._methods_ctrl.sync_methods()
             message = f"{message} {names} is now switched off: no product is marked for it.".strip()
         self._message = message
         if self._admin not in self.products:  # a till that started with no products has some after an import
@@ -2309,7 +2326,7 @@ class Controller(
             "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
             "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
-            "methods": self._methods_view() if self._screen == "methods" and self._elevated else {},
+            "methods": self._methods_ctrl.build_view() if self._screen == "methods" and self._elevated else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "hasHardware": self.hardware is not None,
@@ -3679,7 +3696,7 @@ class Controller(
         if screen == "customers" and self._screen != "customers":
             self._new_customers()
         if screen == "methods" and self._screen != "methods":
-            self._new_methods()
+            self._methods_ctrl.reset()
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
@@ -5204,8 +5221,12 @@ class Controller(
         carried = self._message if keep_message else ""
         request = self._device_scan = object()
 
-        def scan() -> tuple[list[str], list[str]]:
-            return list(hardware.printers()), list(hardware.ports())
+        def scan() -> tuple[list[str], list[str], str]:
+            try:
+                printers = list(hardware.printers())
+            except DeviceError as problem:
+                return [], list(hardware.ports()), str(problem)
+            return printers, list(hardware.ports()), ""
 
         def done(result: Any, error: Exception | None) -> None:
             if self._device_scan is not request:
@@ -5215,13 +5236,16 @@ class Controller(
                 return
             keep = carried if carried and self._message == carried else ""
             if error is not None:
-                problem = "Could not scan for devices."
+                problem = str(error) if isinstance(error, DeviceError) else "Could not scan for devices."
                 self._emit(f"{keep} {problem}" if keep else problem)
                 return
-            printers, ports = result
+            printers, ports, warning = result
             self._found_printers = list(printers)
             self._found_ports = list(ports)
             self._devices_scanned = True
+            if warning:
+                self._emit(f"{keep} {warning}" if keep else warning)
+                return
             summary = scan_summary(len(self._found_printers), len(self._found_ports))
             self._emit(f"{keep} {summary}" if keep else Good(summary))
 
@@ -5283,64 +5307,64 @@ class Controller(
             self._apply_cash_step()
         return ""
 
-    @Slot()
-    def editShopName(self) -> None:
+    def _edit_shop_profile_field(
+        self,
+        text: str,
+        *,
+        title: str,
+        hint: str,
+        update: Callable[[ShopProfile, str], ShopProfile],
+        empty_error: str = "",
+    ) -> None:
         if not (self._elevated and self._screen == "shop"):
             return
 
-        def done(text: str) -> str:
-            if not text:
-                return "Type a shop name."
-            return self._save_shop_profile(replace(self.till.shop_profile, name=text))
+        def done(value: str) -> str:
+            if empty_error and not value:
+                return empty_error
+            return self._save_shop_profile(update(self.till.shop_profile, value))
 
-        self._naming = Naming(
-            "shop_profile",
+        self._open_naming("shop_profile", text, title=title, hint=hint, done=done)
+
+    @Slot()
+    def editShopName(self) -> None:
+        self._edit_shop_profile_field(
             self.till.shop_profile.name,
             title="Shop name",
             hint="Shown on the till screens and printed receipts.",
-            done=done,
+            update=lambda profile, text: replace(profile, name=text),
+            empty_error="Type a shop name.",
         )
-        self._emit()
 
     @Slot(int)
     def editReceiptHeader(self, line_index: int) -> None:
-        if not (self._elevated and self._screen == "shop") or line_index not in (0, 1):
+        if line_index not in (0, 1):
             return
         headers = list(self.till.shop_profile.header_lines)
         while len(headers) < 2:
             headers.append("")
 
-        def done(text: str) -> str:
+        def update(profile: ShopProfile, text: str) -> ShopProfile:
             updated = list(headers)
             updated[line_index] = text
             header = "\n".join(line for line in updated if line)
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_header=header))
+            return replace(profile, receipt_header=header)
 
-        self._naming = Naming(
-            "shop_profile",
+        self._edit_shop_profile_field(
             headers[line_index],
             title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
             hint="Optional address, phone number, or tax ID. Leave blank to remove.",
-            done=done,
+            update=update,
         )
-        self._emit()
 
     @Slot()
     def editReceiptFooter(self) -> None:
-        if not (self._elevated and self._screen == "shop"):
-            return
-
-        def done(text: str) -> str:
-            return self._save_shop_profile(replace(self.till.shop_profile, receipt_footer=text))
-
-        self._naming = Naming(
-            "shop_profile",
+        self._edit_shop_profile_field(
             self.till.shop_profile.receipt_footer,
             title="Receipt footer",
             hint="Optional return policy or thank-you note. Leave blank to remove.",
-            done=done,
+            update=lambda profile, text: replace(profile, receipt_footer=text),
         )
-        self._emit()
 
     @Slot(int)
     def setCashStep(self, step: int) -> None:
@@ -5431,7 +5455,7 @@ class Controller(
                 return self._payouts.pricing
             return False
         if screen == "methods":
-            return self._methods.pricing
+            return self._methods_ctrl.desk.pricing
         return False
 
     @property
@@ -6872,7 +6896,7 @@ class Controller(
             self._emit(str(error))
             return
         if name:
-            self._sync_methods()
+            self._methods_ctrl.sync_methods()
             self._emit(f"{name} is switched on again.")
 
     @Slot()
