@@ -16,9 +16,9 @@ Early, and not ready for real selling yet. The screens can be tried with made-up
 
 Ubuntu 24.04 LTS, Arch Linux and Fedora are the Linux targets, and Windows 10 and 11 are targets too. The tests run on each Linux and on Windows Server 2025, which stands in for Windows 10 and 11. The screens need a few system libraries:
 
-    sudo apt-get install libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libwayland-client0 libwayland-cursor0 libwayland-egl1    # Ubuntu
-    sudo pacman -S --needed libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm wayland                                                                     # Arch
-    sudo dnf install libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm libwayland-client libwayland-cursor libwayland-egl           # Fedora
+    sudo apt-get install libegl1 libgl1 libxkbcommon0 libxkbcommon-x11-0 libfontconfig1 libdbus-1-3 libglib2.0-0t64 libgssapi-krb5-2 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-util1 libwayland-client0 libwayland-cursor0 libwayland-egl1    # Ubuntu
+    sudo pacman -S --needed libglvnd libxkbcommon libxkbcommon-x11 fontconfig dbus glib2 krb5 libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm wayland                                                                     # Arch
+    sudo dnf install libglvnd-egl libglvnd-glx libxkbcommon libxkbcommon-x11 fontconfig dbus-libs glib2 krb5-libs libxcb xcb-util xcb-util-cursor xcb-util-image xcb-util-keysyms xcb-util-renderutil xcb-util-wm libwayland-client libwayland-cursor libwayland-egl           # Fedora
 
 With [uv](https://docs.astral.sh/uv/) installed:
 

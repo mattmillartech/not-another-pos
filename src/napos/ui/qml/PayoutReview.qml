@@ -1,8 +1,9 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 // Everything about one payout, to read back before it is paid.
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var p: v.payouts
@@ -24,7 +25,7 @@ Item {
             spacing: 4
             Repeater {
                 model: screen.lines.slice(screen.linePage * screen.pageSize, (screen.linePage + 1) * screen.pageSize)
-                Label { width: 976; text: modelData }
+                Label { required property var modelData; width: 976; text: modelData }
             }
         }
     }

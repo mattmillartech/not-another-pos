@@ -327,7 +327,7 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
             def open_naming(self, purpose: str, text: str = "", **kwargs: Any) -> None:
                 pass
 
-            def ask_admin(self, then: str, message: str = "", act: Any = None) -> None:
+            def ask_admin(self, then: str, message: str = "", act: Any = None, record: Any = None) -> None:
                 pass
 
             def split_amount(self) -> int:
@@ -348,7 +348,7 @@ def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_
                 self.finished_change.append(change)
 
         session = FakeSession()
-        paying = PayingController(session)
+        paying = PayingController(session, session)
         paying.stageCard("Debit")
         assert session.staged_card == "Debit"
         paying.startCard()
