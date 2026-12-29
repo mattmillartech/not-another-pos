@@ -153,8 +153,9 @@ Item {
             Text {
                 anchors.fill: parent
                 anchors.margins: 20
-                font.family: "monospace"
-                font.pixelSize: Theme.fontBodySm
+                objectName: "shopReceiptPaper"
+                font.family: Theme.receiptFamily
+                font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
                 lineHeight: 1.4
                 color: Theme.textPrimary
                 textFormat: Text.PlainText

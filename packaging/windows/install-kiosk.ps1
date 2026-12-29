@@ -74,7 +74,10 @@ try {
     & $venvPython -I -m pip --isolated install --disable-pip-version-check --force-reinstall --only-binary=:all: --require-hashes -r $requirements
     if ($LASTEXITCODE -ne 0) { throw "Installing locked dependencies failed." }
     if (-not $isWheelSource) {
-        & $uv.Source build --wheel --out-dir $build $projectDir
+        $buildConstraints = Join-Path $build "build-constraints.txt"
+        & $uv.Source export --project $projectDir --locked --only-group build --no-emit-project --quiet -o $buildConstraints
+        if ($LASTEXITCODE -ne 0) { throw "Exporting locked build dependencies failed." }
+        & $uv.Source build --wheel --build-constraints $buildConstraints --require-build-hashes --out-dir $build $projectDir
         if ($LASTEXITCODE -ne 0) { throw "Building Not Another POS failed." }
         $wheel = Get-ChildItem -LiteralPath $build -Filter "not_another_pos-*.whl" -File
         if (@($wheel).Count -ne 1) { throw "Expected one local application wheel." }

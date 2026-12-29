@@ -1087,3 +1087,9 @@ def test_a_log_without_its_database_is_kept_and_says_to_move_it_aside(tmp_path: 
         open_trial(tmp_path, demo.PRODUCTS, demo.TAX)
     assert (tmp_path / "till.db-wal").read_bytes() == b"sales"
     assert not (tmp_path / "till.db").exists()
+
+
+def test_resume_cannot_open_a_selling_till(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="Maintenance"):
+        start.till_for(["--resume", str(tmp_path)])
+    assert not list(tmp_path.iterdir())

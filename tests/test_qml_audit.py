@@ -243,8 +243,8 @@ def test_the_product_marking_panel_has_full_size_targets(app: QGuiApplication) -
     try:
         controller.start("Alex")
         admin(controller, "methods")
-        controller.methodPick("Voucher")
-        controller.methodOpenMarking()
+        controller.methods.methodPick("Voucher")
+        controller.methods.methodOpenMarking()
         _assert_no_overlap(_visible_labels(view))
         buttons = [
             item
