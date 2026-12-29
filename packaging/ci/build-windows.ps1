@@ -29,7 +29,8 @@ Remove-Item -Force -ErrorAction SilentlyContinue "$runtime\Lib\EXTERNALLY-MANAGE
 
 uv export --locked --no-dev --no-emit-project --quiet -o "$build\requirements.txt"
 & $python -I -m pip install --disable-pip-version-check --no-compile --only-binary=:all: --require-hashes -r "$build\requirements.txt"
-uv build --wheel --out-dir "$build\wheel"
+uv export --locked --only-group build --no-emit-project --quiet -o "$build\build-constraints.txt"
+uv build --wheel --build-constraints "$build\build-constraints.txt" --require-build-hashes --out-dir "$build\wheel"
 $wheel = (Get-Item "$build\wheel\*.whl").FullName
 & $python -I -m pip install --disable-pip-version-check --no-compile --no-deps $wheel
 
