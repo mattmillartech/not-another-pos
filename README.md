@@ -7,6 +7,7 @@ A free and open-source point of sale for small shops and market stalls.
 - Sells by item or by weight, with sizes, typed or stepped quantities and fractions.
 - Tracks each way of paying separately, including payment methods you define yourself.
 - Barcodes are supported and optional.
+- Optional customer-facing second display on an extended monitor.
 
 ## Status
 
@@ -48,5 +49,6 @@ product changes and new products. See the [agent connector setup](docs/agent-con
 
 ## Customer display
 
-Connect a second monitor before opening the till. Choose **Extend** in display settings.
-See the [display checklist](docs/RUNBOOK.md#customer-display) for troubleshooting.
+An optional customer-facing second display opens automatically on an extended monitor.
+Connect the monitor before opening the till and choose **Extend** in display settings.
+See [the customer's screen](docs/UI.md#the-customers-screen) for what it shows and the [display checklist](docs/RUNBOOK.md#customer-display) for setup and troubleshooting.
