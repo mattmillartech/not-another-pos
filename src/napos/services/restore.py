@@ -137,8 +137,23 @@ def _figures(path: Path, key: bytes) -> Figures:
         db.close()
 
 
+def _source_info(source: Path) -> os.stat_result:
+    """Compare like-for-like metadata, including Windows volume and file identifiers."""
+    info = source.lstat()
+    if not stat.S_ISREG(info.st_mode) or source.is_junction():
+        raise RestoreError("Source changed during verification. Try again.")
+    if os.name == "nt":
+        # Path and descriptor metadata may use different Windows APIs.
+        # Always sample the identity and timestamps from an open handle.
+        with source.open("rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or source.is_symlink() or source.is_junction():
+                raise RestoreError("Source changed during verification. Try again.")
+    return info
+
+
 def _require_unchanged(source: Path, opened: os.stat_result) -> None:
-    current = source.lstat()
+    current = _source_info(source)
     if (
         not os.path.samestat(opened, current)
         or opened.st_size != current.st_size
@@ -465,7 +480,7 @@ def rotate_key(folder: Path, confirm: Callable[[str], str]) -> Path | None:
                 raise RestoreError("Incomplete or inconsistent till schema.")
             expected = _figures(staged, old)
             new = create_key(part / KEY)
-            before_confirm = staged.lstat()
+            before_confirm = _source_info(staged)
             if not secrets.compare_digest(_from_recovery(confirm(recovery_text(new))), new):
                 raise RestoreError("The new recovery key was not confirmed.")
             _require_unchanged(staged, before_confirm)

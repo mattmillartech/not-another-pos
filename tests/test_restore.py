@@ -1286,3 +1286,15 @@ def test_rotation_reports_new_key_when_final_cleanup_is_interrupted(shop, monkey
     with pytest.raises(restore.Finished, match="Keep the new recovery key"):
         restore.rotate_key(folder, lambda text: text)
     assert read_totals(folder) == taken
+
+
+def test_copy_verification_uses_consistent_file_identity(tmp_path: Path) -> None:
+    source = tmp_path / "source.db"
+    source.write_bytes(b"sample")
+    opened = restore._copy_private(source, tmp_path / "staged.db")
+    restore._require_unchanged(source, opened)
+    replacement = tmp_path / "replacement.db"
+    replacement.write_bytes(b"sample")
+    replacement.replace(source)
+    with pytest.raises(restore.RestoreError, match="changed"):
+        restore._require_unchanged(source, opened)
