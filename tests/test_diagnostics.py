@@ -284,3 +284,116 @@ def test_main_logs_startup_exception_and_closes_handlers(tmp_path: Path, monkeyp
     content = (tmp_path / "logs" / "napos.log").read_text(encoding="utf-8")
     assert "ERROR napos.__main__ could not start till" in content
     assert "FileNotFoundError" in content
+
+
+def test_bootstrap_rejects_symlinked_crash_and_app_logs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    trial_dir = tmp_path / "trial"
+    log_dir = trial_dir / "logs"
+    log_dir.mkdir(parents=True)
+
+    crash_target = tmp_path / "victim-crash.txt"
+    crash_payload = "A" * 2048
+    crash_target.write_text(crash_payload, encoding="utf-8")
+
+    app_target = tmp_path / "victim-app.txt"
+    app_payload = "untouched-app-log\n"
+    app_target.write_text(app_payload, encoding="utf-8")
+
+    (log_dir / "crash.log").symlink_to(crash_target)
+    (log_dir / "napos.log").symlink_to(app_target)
+
+    session = diagnostics.bootstrap_diagnostics(trial_dir=trial_dir, max_bytes=512)
+    try:
+        assert session.log_dir == log_dir
+        assert session.log_file is None
+        assert session.crash_file_path is None
+        assert not faulthandler.is_enabled()
+        logging.getLogger("napos.services.till").warning("must not append through symlink")
+        session.flush()
+    finally:
+        session.close()
+
+    assert crash_target.read_text(encoding="utf-8") == crash_payload
+    assert app_target.read_text(encoding="utf-8") == app_payload
+
+
+def test_prepare_log_dir_skips_symlinked_folders_and_degrades(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stderr", None)
+    fallback_dir = tmp_path / "fallback" / "logs"
+    monkeypatch.setattr(diagnostics, "fallback_log_dir", lambda: fallback_dir)
+
+    # Case 1: symlinked logs subfolder falls back to user-private folder.
+    outside_logs = tmp_path / "outside-logs"
+    outside_logs.mkdir()
+    trial_with_linked_logs = tmp_path / "trial-linked-logs"
+    trial_with_linked_logs.mkdir()
+    (trial_with_linked_logs / "logs").symlink_to(outside_logs, target_is_directory=True)
+
+    session = diagnostics.bootstrap_diagnostics(trial_dir=trial_with_linked_logs)
+    try:
+        assert session.log_dir == fallback_dir
+        assert session.log_file == fallback_dir / "napos.log"
+    finally:
+        session.close()
+    assert list(outside_logs.iterdir()) == []
+
+    # Case 2: symlinked trial folder falls back to user-private folder.
+    outside_trial = tmp_path / "outside-trial"
+    outside_trial.mkdir()
+    linked_trial = tmp_path / "linked-trial"
+    linked_trial.symlink_to(outside_trial, target_is_directory=True)
+    assert diagnostics._prepare_log_dir(linked_trial) == fallback_dir
+    assert not (outside_trial / "logs").exists()
+
+    # Case 3: when fallback parent or fallback dir is also a symlink, degrade gracefully to None.
+    outside_fallback = tmp_path / "outside-fallback"
+    outside_fallback.mkdir()
+    linked_fallback_parent = tmp_path / "linked-fallback-parent"
+    linked_fallback_parent.symlink_to(outside_fallback, target_is_directory=True)
+    monkeypatch.setattr(diagnostics, "fallback_log_dir", lambda: linked_fallback_parent / "logs")
+
+    session2 = diagnostics.bootstrap_diagnostics(trial_dir=linked_trial)
+    try:
+        assert session2.log_dir is None
+        assert session2.log_file is None
+        assert session2.crash_file_path is None
+    finally:
+        session2.close()
+    assert not (outside_fallback / "logs").exists()
+
+
+def test_open_rejects_non_regular_file_without_leaking_fd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+
+    if hasattr(os, "mkfifo"):
+        fifo_crash = log_dir / "crash.log"
+        os.mkfifo(fifo_crash)
+        assert diagnostics._open_crash_file(log_dir, max_bytes=512) is None
+        fifo_crash.unlink()
+
+    # Simulate a non-regular open descriptor (e.g., FIFO with reader or device node) and verify fd is closed.
+    closed_fds: list[int] = []
+    real_close = os.close
+    real_fstat = os.fstat
+
+    def fake_fstat(fd: int) -> os.stat_result:
+        st = real_fstat(fd)
+        return os.stat_result((stat.S_IFIFO | 0o600, *st[1:]))
+
+    def track_close(fd: int) -> None:
+        closed_fds.append(fd)
+        real_close(fd)
+
+    monkeypatch.setattr(os, "fstat", fake_fstat)
+    monkeypatch.setattr(os, "close", track_close)
+
+    assert diagnostics._open_crash_file(log_dir, max_bytes=512) is None
+    if os.name != "nt":
+        assert len(closed_fds) == 1
+
+    with pytest.raises(OSError, match="not a regular file"):
+        diagnostics._RestrictedRotatingFileHandler(log_dir / "napos.log", delay=False)
+    if os.name != "nt":
+        assert len(closed_fds) == 2

@@ -12,6 +12,7 @@ import logging
 import logging.handlers
 import os
 import re
+import stat
 import sys
 import threading
 from collections.abc import Callable
@@ -23,7 +24,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import IO, TextIO, cast
 
-from .data.permissions import restrict_dir, restrict_file, try_to_restrict
+from .data.permissions import is_link, restrict_dir, restrict_file, try_to_restrict
 
 LOG_DIR_NAME = "logs"
 APP_LOG_NAME = "napos.log"
@@ -86,6 +87,12 @@ class _UtcFormatter(logging.Formatter):
         return sanitize_text(super().format(record))
 
 
+def _reject_link(path: Path) -> None:
+    """Raise OSError when `path` is a symlink or Windows directory junction."""
+    if is_link(path):
+        raise OSError(f"{path} is a link; its target is left alone")
+
+
 def _safe_restrict_file(path: Path) -> None:
     """Apply owner-only file permissions without raising or re-entering logging."""
     with suppress(OSError):
@@ -103,15 +110,32 @@ class _RestrictedRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
     def _open(self) -> TextIOWrapper:
         path = Path(self.baseFilename)
+        _reject_link(path)
         if os.name != "nt":
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if "a" in self.mode else os.O_TRUNC)
+            flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            if "a" in self.mode:
+                flags |= os.O_APPEND
             fd = os.open(path, flags, 0o600)
-            stream = cast(
-                TextIOWrapper,
-                open(fd, self.mode, encoding=self.encoding or "utf-8", errors=self.errors),  # noqa: SIM115
-            )
+            try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    raise OSError(f"{path} is not a regular file")
+                if "a" not in self.mode:
+                    os.ftruncate(fd, 0)
+                stream = cast(
+                    TextIOWrapper,
+                    open(fd, self.mode, encoding=self.encoding or "utf-8", errors=self.errors),  # noqa: SIM115
+                )
+            except BaseException:
+                os.close(fd)
+                raise
         else:
             stream = super()._open()
+            try:
+                if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                    raise OSError(f"{path} is not a regular file")
+            except BaseException:
+                stream.close()
+                raise
         _safe_restrict_file(path)
         return stream
 
@@ -159,14 +183,20 @@ def _prepare_log_dir(trial_dir: Path | None) -> Path | None:
         try:
             if is_trial and trial_dir is not None:
                 # Match open_trial's rule: only restrict the trial folder itself when new or empty.
+                _reject_link(trial_dir)
                 was_missing = not trial_dir.exists()
                 trial_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _reject_link(trial_dir)
                 if was_missing or not any(trial_dir.iterdir()):
                     try_to_restrict(trial_dir)
             else:
+                _reject_link(log_dir.parent)
                 log_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                _reject_link(log_dir.parent)
                 _safe_restrict_dir(log_dir.parent)
+            _reject_link(log_dir)
             log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            _reject_link(log_dir)
             _safe_restrict_dir(log_dir)
             return log_dir
         except OSError:
@@ -178,14 +208,34 @@ def _open_crash_file(log_dir: Path, max_bytes: int) -> IO[str] | None:
     """Open and restrict the dedicated faulthandler crash dump file."""
     crash_path = log_dir / CRASH_LOG_NAME
     try:
-        truncate = crash_path.exists() and crash_path.stat().st_size >= max_bytes
-        mode = "w" if truncate else "a"
+        _reject_link(crash_path)
         if os.name != "nt":
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if truncate else os.O_APPEND)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
             fd = os.open(crash_path, flags, 0o600)
-            handle: IO[str] = open(fd, mode, encoding="utf-8", errors="replace")  # noqa: SIM115
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"{crash_path} is not a regular file")
+                if info.st_size >= max_bytes:
+                    os.ftruncate(fd, 0)
+                    os.lseek(fd, 0, os.SEEK_SET)
+                handle: IO[str] = open(fd, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
+            except BaseException:
+                os.close(fd)
+                raise
         else:
-            handle = open(crash_path, mode, encoding="utf-8", errors="replace")  # noqa: SIM115
+            handle = open(crash_path, "a", encoding="utf-8", errors="replace")  # noqa: SIM115
+            try:
+                fd = handle.fileno()
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"{crash_path} is not a regular file")
+                if info.st_size >= max_bytes:
+                    os.ftruncate(fd, 0)
+                    handle.seek(0)
+            except BaseException:
+                handle.close()
+                raise
         _safe_restrict_file(crash_path)
         return handle
     except OSError:
