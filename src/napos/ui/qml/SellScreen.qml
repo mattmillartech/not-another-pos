@@ -845,7 +845,7 @@ Item {
                 Btn {
                     width: componentRoot.w.scaleConnected ? 136 : 192; height: 52; size: 18
                     selected: !!componentRoot.w.enteringTare
-                    text: "Type tare"
+                    text: "Manual tare"
                     onTapped: componentRoot.app.startTypeTare()
                 }
                 Btn {
@@ -858,7 +858,7 @@ Item {
                 Btn {
                     visible: !!componentRoot.w.scaleConnected
                     width: 192; height: 52; size: 18
-                    text: componentRoot.w.mode === "scale" ? "Type weight" : "Use scale"
+                    text: componentRoot.w.mode === "scale" ? "Manual weight" : "Use scale"
                     onTapped: componentRoot.w.mode === "scale" ? componentRoot.app.useManualWeight() : componentRoot.app.useScaleWeight()
                 }
             }
