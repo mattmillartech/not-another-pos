@@ -547,9 +547,8 @@ def test_invoice_queries_drive_from_invoice_table_and_use_composite_index(till: 
     assert not any(step == "SCAN s" or step.startswith("SCAN s ") for step in one_plan)
 
     page_plan = plan_for(lambda: book.customer_page("", limit=4, offset=0))
-    assert any("customer_by_active_recency" in step for step in page_plan)
-    assert not any("TEMP B-TREE" in step for step in page_plan)
-    assert not any("CORRELATED SCALAR SUBQUERY" in step for step in page_plan)
+    assert any("customer_recent" in step for step in page_plan)
+    assert not any("TEMP B-TREE" in step or "CORRELATED" in step for step in page_plan)
     assert not any("LEFT-JOIN" in step for step in page_plan)
 
     canonical_plan = plan_for(lambda: book.canonical_customer("Maple Hall"))
@@ -599,7 +598,7 @@ def test_customer_recency_migration_backfill_and_trigger(tmp_path: Path, monkeyp
 
     path = tmp_path / "upgrade_customer_recency.db"
     key = b"k" * 32
-    prior_version = next(i for i, sql in enumerate(database.MIGRATIONS) if "customer_by_active_recency" in sql)
+    prior_version = next(i for i, sql in enumerate(database.MIGRATIONS) if "customer_recent" in sql)
 
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:prior_version])
@@ -636,7 +635,7 @@ def test_customer_recency_migration_backfill_and_trigger(tmp_path: Path, monkeyp
     upgraded = database.connect(path, key)
     try:
         assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(database.MIGRATIONS)
-        backfilled = dict(upgraded.execute("SELECT name, last_sale_id FROM customer ORDER BY id").fetchall())
+        backfilled = dict(upgraded.execute("SELECT name, latest_sale FROM customer ORDER BY id").fetchall())
         assert backfilled == {
             "Alpha": 30,
             "Bravo": 20,
@@ -649,26 +648,26 @@ def test_customer_recency_migration_backfill_and_trigger(tmp_path: Path, monkeyp
         book = InvoiceStore(store)
         cstore = CustomerStore(store)
 
-        # Active customers ordered by last_sale_id DESC, name COLLATE NOCASE ASC; inactive excluded.
+        # Active customers ordered by latest_sale DESC, name COLLATE NOCASE ASC; inactive excluded.
         assert book.customers() == ["Alpha", "Bravo", "Aardvark", "Charlie"]
         assert book.customer_page("", limit=2, offset=0) == (["Alpha", "Bravo"], 4)
         assert book.customer_page("", limit=2, offset=2) == (["Aardvark", "Charlie"], 4)
         assert book.customer_page("", limit=2, offset=10) == (["Aardvark", "Charlie"], 4)
 
-        # Trigger updates last_sale_id when a new sale is inserted for a customer.
+        # Trigger updates latest_sale when a new sale is inserted for a customer.
         upgraded.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
             " VALUES (60, 'chk-60', '2026-01-03T00:00:00+00:00', 'Alex', 500, 0, 3, 'Charlie')"
         )
-        assert upgraded.execute("SELECT last_sale_id FROM customer WHERE id = 3").fetchone() == (60,)
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 3").fetchone() == (60,)
         assert book.customers() == ["Charlie", "Alpha", "Bravo", "Aardvark"]
 
-        # Walk-in sales (customer_id IS NULL) do not disturb any customer's last_sale_id.
+        # Walk-in sales (customer_id IS NULL) do not disturb any customer's latest_sale.
         upgraded.execute(
             "INSERT INTO sale (id, checkout, at, clerk, total, rounding, customer_id, customer_name)"
             " VALUES (70, 'chk-70', '2026-01-03T00:05:00+00:00', 'Alex', 500, 0, NULL, '')"
         )
-        assert dict(upgraded.execute("SELECT id, last_sale_id FROM customer").fetchall()) == {
+        assert dict(upgraded.execute("SELECT id, latest_sale FROM customer").fetchall()) == {
             1: 30,
             2: 20,
             3: 60,
@@ -676,11 +675,11 @@ def test_customer_recency_migration_backfill_and_trigger(tmp_path: Path, monkeyp
             5: 0,
         }
 
-        # Updating name and toggling active preserves last_sale_id and updates index visibility.
+        # Updating name and toggling active preserves latest_sale and updates index visibility.
         cstore.update(2, name="Bravo Renamed")
         cstore.update(1, active=False)
-        assert upgraded.execute("SELECT last_sale_id FROM customer WHERE id = 2").fetchone() == (20,)
-        assert upgraded.execute("SELECT last_sale_id FROM customer WHERE id = 1").fetchone() == (30,)
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 2").fetchone() == (20,)
+        assert upgraded.execute("SELECT latest_sale FROM customer WHERE id = 1").fetchone() == (30,)
         assert book.customers() == ["Charlie", "Bravo Renamed", "Aardvark"]
         cstore.update(4, active=True)
         assert book.customers() == ["Charlie", "Dormant", "Bravo Renamed", "Aardvark"]

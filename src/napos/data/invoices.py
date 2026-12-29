@@ -106,7 +106,7 @@ def _invoices_sql(where: str, source: str, order_base: str, order_outer: str) ->
     """
 
 
-_CUSTOMER_ORDER = "c.last_sale_id DESC, c.name COLLATE NOCASE ASC"
+_CUSTOMER_ORDER = "c.latest_sale DESC, c.name COLLATE NOCASE"
 
 
 class InvoiceStore:
@@ -189,10 +189,12 @@ class InvoiceStore:
                 offset = ((total - 1) // limit) * limit
             return matched[offset : offset + limit], total
         where, params = self._customer_where(cleaned)
+        # A window count forces SQLite to materialise and sort every matching row.
+        # Keep the total in the same snapshot, independent of the indexed page walk.
         page_sql = f"SELECT c.name FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
         sql = (
-            f"SELECT c.name, (SELECT count(*) FROM customer c {where})"
-            f" FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
+            f"SELECT c.name, (SELECT count(*) FROM customer c {where}) FROM customer c {where} "
+            f"ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
         )
         rows = self.db.execute(sql, (*params, *params, limit, offset)).fetchall()
         if rows:
