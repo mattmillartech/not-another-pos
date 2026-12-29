@@ -395,13 +395,6 @@ class ReportDesk:
         ]
         return closes_table(raw, local)
 
-    def _closes_table(self) -> Table:
-        records = self.book.close_history(
-            seconds=self._closes_seconds(),
-            variance_only=self.closes_variance_only,
-        )
-        return self._closes_table_from(records)
-
     def export(self) -> tuple[str, str]:
         return self.prepare_export()()
 
