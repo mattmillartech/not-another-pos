@@ -2008,19 +2008,19 @@ class Store:
 
     def _to_cards(
         self, context: _RefundContext, choice: Choice, cash_instead_of_card: bool, to_store_credit: bool = False
-    ) -> dict[tuple[int, str], int]:
-        """What goes back on each card payment, or each way an invoice was paid, by the payment's position
-        on the sale and the way.
+    ) -> dict[tuple[str, int, str], int]:
+        """What goes back on each card payment, or each way an invoice was paid, by the method key,
+        the payment's position on the sale, and the way.
 
         Card money given as cash before may have been rounded up. That came out of what was
         taken too, so a card gets no more than is left of it.
         """
         left = max(self._taken(context) - context.cards_before - context.paid_before, 0)
-        amounts: dict[tuple[int, str], int] = {}
+        amounts: dict[tuple[str, int, str], int] = {}
         for part, via, part_amount in self._money_allocations(context, choice, cash_instead_of_card, to_store_credit):
             if via not in (CASH_KEY, INVOICE):
                 given = min(part_amount, left)
-                amounts[part.payment, via] = amounts.get((part.payment, via), 0) + given
+                amounts[part.key, part.payment, via] = amounts.get((part.key, part.payment, via), 0) + given
                 left -= given
         return amounts
 
@@ -2060,7 +2060,7 @@ class Store:
                 back(part.key, amount, part.payment, via)
                 for part, via, part_amount in allocations
                 if via != CASH_KEY
-                and (amount := part_amount if via == INVOICE else to_cards.get((part.payment, via), 0))
+                and (amount := part_amount if via == INVOICE else to_cards.get((part.key, part.payment, via), 0))
             ]
         # The most cash this sale may give back in all: the money taken for it that has not gone back on
         # a card, rounded down to a coin.
@@ -2208,7 +2208,7 @@ class Store:
             ]
             for part, held, by, part_amount in rows:
                 as_paid = held or by in (CASH_KEY, INVOICE)
-                amount = part_amount if as_paid else to_cards.get((part.payment, by), 0)
+                amount = part_amount if as_paid else to_cards.get((part.key, part.payment, by), 0)
                 gc_code = ""
                 if not held and by == GIFT_CARD:
                     gc_code = code if to_store_credit else context.payment_codes.get(part.payment, "")
