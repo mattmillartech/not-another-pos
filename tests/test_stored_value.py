@@ -9,7 +9,7 @@ import pytest
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from sqlcipher3 import dbapi2 as sqlcipher
-from ui_helpers import ScreenHarness, admin, enter
+from ui_helpers import ScreenHarness, admin, assert_no_text_overlap, enter
 
 from napos.data import database
 from napos.data.database import MIGRATIONS, connect, transaction
@@ -1157,3 +1157,344 @@ def test_retries_must_match_the_original_card_entry(tmp_path: Path) -> None:
         sv.issue(request="one", code="GC-1000-0002", amount=500, clerk="Alex")
     assert sv.balance(code) == 500
     store.db.close()
+
+
+def test_ui_gift_card_reload_hides_new_code_fits_amount_and_tightens_gap(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    from PySide6.QtCore import QRectF
+    from ui_helpers import assert_no_text_overlap
+
+    def find_visible_btn(root: QQuickItem, text: str) -> QQuickItem | None:
+        stack: list[QQuickItem] = [root]
+        while stack:
+            item = stack.pop()
+            if item.isVisible() and item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+                return item
+            stack.extend(item.childItems())
+        return None
+
+    def find_visible_keypad(root: QQuickItem) -> QQuickItem:
+        stack: list[QQuickItem] = [root]
+        while stack:
+            item = stack.pop()
+            if item.isVisible() and item.metaObject().className().startswith("Keypad_"):
+                return item
+            stack.extend(item.childItems())
+        raise AssertionError("Visible Keypad not found")
+
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        QTest.qWait(50)
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        # Issue a card first so we can reload it.
+        ctrl.openGiftCardSell()
+        QTest.qWait(30)
+        assert find_visible_btn(root, "New code") is not None
+        ctrl.giftCardSellEnterCode()
+        ctrl.nameClear()
+        for ch in "GC-4829-1037":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        ctrl.giftCardSellQuick(2500)
+        ctrl.acceptGiftCardSell()
+        ctrl.go("pay")
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        ctrl.newSale()
+
+        # Open Gift card panel, switch to Reload existing card, and enter card + $1,000.00.
+        ctrl.openGiftCardSell()
+        ctrl.giftCardSellMode("reload")
+        ctrl.giftCardSellEnterCode()
+        ctrl.nameClear()
+        for ch in "GC-4829-1037":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        for ch in "1000":
+            ctrl.key(ch)
+        QTest.qWait(40)
+
+        # New code button is hidden in reload mode, and calling giftCardSellNewCode is a no-op.
+        assert find_visible_btn(root, "New code") is None
+        assert find_visible_btn(root, "Enter code") is not None
+        ctrl.giftCardSellNewCode()
+        assert ctrl._gc_sell_action == "reload"
+        assert ctrl._gc_sell_code == "GC-4829-1037"
+
+        # $1,000.00 fits inside the 264px amount card (panel x=8..272) with zero overlap against Keypad.
+        keypad = find_visible_keypad(root)
+        keypad_rect = keypad.mapRectToScene(QRectF(0, 0, keypad.width(), keypad.height()))
+        amount_words = [w for w in harness.words() if w.text == "$1,000.00"]
+        assert amount_words
+        amount_word = amount_words[0]
+        assert not amount_word.cut
+        assert amount_word.at.right() <= 8 + 264
+        assert amount_word.at.right() < keypad_rect.left()
+
+        # Vertical gap between Keypad bottom and Cancel/Reload action row top is under 48px.
+        add_btn = _find_visible(root, "sellGiftCardAddBtn")
+        add_rect = add_btn.mapRectToScene(QRectF(0, 0, add_btn.width(), add_btn.height()))
+        gap = add_rect.top() - keypad_rect.bottom()
+        assert 0 <= gap < 48, f"Expected gap < 48px, got {gap}px"
+
+        assert_no_text_overlap(harness.view)
+        assert not qt_messages
+    finally:
+        harness.close()
+
+
+def _find_item(root: QQuickItem, object_name: str) -> QQuickItem:
+    stack: list[QQuickItem] = [root]
+    while stack:
+        item = stack.pop()
+        if item.objectName() == object_name:
+            return item
+        stack.extend(item.childItems())
+    raise AssertionError(f"Could not find QML item {object_name!r}")
+
+
+def _visible_texts(root: QQuickItem) -> list[str]:
+    texts: list[str] = []
+    stack: list[QQuickItem] = [root]
+    while stack:
+        item = stack.pop()
+        if not item.isVisible():
+            continue
+        text = item.property("text")
+        if isinstance(text, str) and text:
+            texts.append(text)
+        stack.extend(item.childItems())
+    return texts
+
+
+def test_checkout_gift_card_typed_amount_and_distinct_cta_reasons(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    till = _open_till(tmp_path)
+    # Seed a $25.00 card and a $0.00 depleted card
+    issue_25 = Sale()
+    issue_25.add_gift_card(2500, "GC-4829-1037")
+    issue_25.pay_cash(2500)
+    till.store.save_sale("seed-25", "Owner", issue_25)
+
+    issue_zero = Sale()
+    issue_zero.add_gift_card(1500, "GC-0000-0000")
+    issue_zero.pay_cash(1500)
+    till.store.save_sale("seed-zero", "Owner", issue_zero)
+    spend_zero = Sale()
+    spend_zero.add(Product("shirt", "Shirt", 1500, "Goods"))
+    spend_zero.pay_gift_card("GC-0000-0000", 1500, 1500)
+    till.store.save_sale("spend-zero", "Owner", spend_zero)
+
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        ctrl.tap("mug")
+        ctrl.tap("shirt")  # $38.74 total due
+        ctrl.go("pay")
+        ctrl.paying.payGiftCard()
+        QTest.qWait(30)
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        # 1. Empty state: distinct label and reason, never duplicated
+        redeem_btn = _find_visible(root, "payGiftCardRedeemBtn")
+        assert redeem_btn.property("text") == "Redeem gift card"
+        assert redeem_btn.property("reason") == "Enter a gift card code"
+        assert not redeem_btn.isEnabled()
+
+        ctrl.key("1")
+        ctrl.key("back")
+        ctrl.paying.giftCardPayLookup("GC-4829-1037")
+        assert not ctrl.view["pay"]["giftCard"]["ready"]
+        assert ctrl.view["pay"]["giftCard"]["applying"] == "$0.00"
+
+        # 2. Depleted ($0.00) card: keeps redemption label and reports Card has no balance
+        ctrl.paying.giftCardPayLookup("GC-0000-0000")
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["ready"] is False
+        assert gc_view["action"] == "Redeem gift card"
+        assert gc_view["reason"] == "Card has no balance"
+        assert "$0.00 remaining" in gc_view["problem"]
+        assert redeem_btn.property("text") == "Redeem gift card"
+        assert redeem_btn.property("reason") == "Card has no balance"
+
+        # 3. Loaded $25.00 card: defaults to $25.00 before typing
+        ctrl.paying.giftCardPayLookup("GC-4829-1037")
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["ready"] is True
+        assert gc_view["applying"] == "$25.00"
+        assert gc_view["action"] == "Redeem $25.00 from gift card"
+
+        # 4. Typing an amount over balance ($30.00): shows typed box, inline error, Check amount
+        for ch in "30":
+            ctrl.key(ch)
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["typed"] == "$30.00"
+        assert gc_view["applying"] == "$30.00"
+        assert gc_view["remaining"] == "$0.00"
+        assert gc_view["ready"] is False
+        assert gc_view["action"] == "Redeem gift card"
+        assert gc_view["reason"] == "Check amount"
+        assert gc_view["problem"] == "Redemption amount exceeds the card balance."
+        typed_label = _find_visible(root, "payGiftCardTypedLabel")
+        assert typed_label.property("text") == "$30.00"
+        assert_no_text_overlap(harness.view)
+
+        # 5. Backspacing to empty does NOT snap Applying to sale back to $25.00
+        ctrl.key("back")
+        ctrl.key("back")
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["typed"] == "$0.00"
+        assert gc_view["applying"] == "$0.00"
+        assert gc_view["ready"] is False
+        assert gc_view["action"] == "Redeem gift card"
+        assert gc_view["reason"] == "Check amount"
+        assert gc_view["problem"] == "Redemption amount must be above zero."
+        assert typed_label.property("text") == "$0.00"
+
+        ctrl.paying.giftCardPayLookup("GC-4829-1037")
+        assert ctrl.view["pay"]["giftCard"]["applying"] == "$0.00"
+        assert not ctrl.view["pay"]["giftCard"]["ready"]
+
+        # 6. Typing "0" also stays at $0.00 without snapping back
+        ctrl.key("0")
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["typed"] == "$0.00"
+        assert gc_view["applying"] == "$0.00"
+        assert gc_view["ready"] is False
+        assert gc_view["reason"] == "Check amount"
+
+        # 7. Typing a valid split ($10.00) enables redemption for $10.00
+        ctrl.key("back")
+        for ch in "10":
+            ctrl.key(ch)
+        QTest.qWait(30)
+        gc_view = cast(dict[str, Any], ctrl.view)["pay"]["giftCard"]
+        assert gc_view["typed"] == "$10.00"
+        assert gc_view["applying"] == "$10.00"
+        assert gc_view["remaining"] == "$15.00"
+        assert gc_view["ready"] is True
+        assert gc_view["action"] == "Redeem $10.00 from gift card"
+    finally:
+        harness.close()
+        till.close()
+
+
+def test_sell_screen_reload_hides_new_code_and_guards_slot(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+        QTest.qWait(30)
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        new_code_btn = _find_item(root, "sellGiftCardNewCodeBtn")
+        code_box = _find_item(root, "sellGiftCardCodeBox")
+        assert new_code_btn.isVisible()
+        assert code_box.width() == 376
+
+        # Switch to Reload mode: hides New code, expands code box, guards slot
+        ctrl.giftCardSellMode("reload")
+        QTest.qWait(30)
+        assert not new_code_btn.isVisible()
+        assert code_box.width() == 488
+        assert_no_text_overlap(harness.view)
+
+        before = cast(dict[str, Any], ctrl.view)["giftCardSell"]
+        assert before["action"] == "reload"
+        ctrl.giftCardSellNewCode()
+        after = cast(dict[str, Any], ctrl.view)["giftCardSell"]
+        assert after["action"] == "reload"
+        assert after["code"] == before["code"]
+    finally:
+        harness.close()
+        till.close()
+
+
+def test_admin_gift_card_activity_history_and_inline_max_load_validation(
+    tmp_path: Path,
+    qt_app: object,
+    qt_messages: list[str],
+) -> None:
+    del qt_app
+    till = _open_till(tmp_path)
+    issue = Sale()
+    issue.add_gift_card(5000, "GC-4829-1037")
+    issue.pay_cash(5000)
+    till.store.save_sale("seed-admin", "Owner", issue)
+
+    ctrl = Controller(till)
+    harness = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        ctrl.start("Alex")
+        admin(ctrl, "gift_cards")
+        QTest.qWait(30)
+        root = cast(QQuickItem, harness.view.rootObject())
+        assert root is not None
+
+        # Plain history heading without storage jargon
+        texts = _visible_texts(root)
+        assert "Activity history" in texts
+        assert "Ledger history (append-only)" not in texts
+        assert_no_text_overlap(harness.view)
+
+        # Inline MAX_LOAD validation before submission
+        ctrl.giftCardStartAdjust()
+        ctrl.giftCardAdjustSign(1)
+        ctrl.giftCardAdjustReason()
+        for ch in "Correction":
+            ctrl.nameKey(ch)
+        ctrl.nameOk()
+        for ch in "1000.01":
+            ctrl.key(ch)
+        QTest.qWait(30)
+
+        adj = cast(dict[str, Any], ctrl.view)["giftCards"]["adjust"]
+        assert adj["problem"] == "Adjustment amount cannot exceed $1,000.00."
+        assert adj["ready"] is False
+        assert_no_text_overlap(harness.view)
+
+        # Deduct over MAX_LOAD also triggers the inline limit error
+        ctrl.giftCardAdjustSign(-1)
+        adj = cast(dict[str, Any], ctrl.view)["giftCards"]["adjust"]
+        assert adj["problem"] == "Adjustment amount cannot exceed $1,000.00."
+        assert adj["ready"] is False
+
+        # At exact MAX_LOAD ($1,000.00) with Add (+1), it becomes ready
+        ctrl.giftCardAdjustSign(1)
+        for _ in range(3):
+            ctrl.key("back")
+        adj = cast(dict[str, Any], ctrl.view)["giftCards"]["adjust"]
+        assert adj["amount"] == "$1,000.00"
+        assert adj["problem"] == ""
+        assert adj["ready"] is True
+    finally:
+        harness.close()
+        till.close()

@@ -6,8 +6,8 @@ Item {
     required property Controller app
     width: 400
     height: 696
-    property var v: componentRoot.app.view
-    property var p: v.pay
+    property var p: componentRoot.app.pay
+    property var c: componentRoot.app.cart
 
     Rectangle {
         id: summaryCard
@@ -86,20 +86,20 @@ Item {
                     text: "RECORDED PAYMENTS"
                 }
                 Label {
-                    visible: componentRoot.p.payments.length === 0 && !componentRoot.p.hasPending
+                    visible: (componentRoot.p.payments || []).length === 0 && !componentRoot.p.hasPending
                     font.pixelSize: Theme.fontMd
                     color: Theme.textSubtle
                     text: "No payments taken yet"
                 }
                 Label {
-                    visible: componentRoot.p.earlier > 0
+                    visible: (componentRoot.p.earlier || 0) > 0
                     width: 368
                     font.pixelSize: Theme.fontMd
                     color: Theme.textMuted
                     text: "and " + componentRoot.p.earlier + " earlier, " + componentRoot.p.earlierTotal
                 }
                 Repeater {
-                    model: componentRoot.p.payments.slice(componentRoot.p.earlier)
+                    model: (componentRoot.p.payments || []).slice(componentRoot.p.earlier || 0)
                     Item {
                         id: delegateItem
                         required property var modelData
@@ -217,8 +217,8 @@ Item {
         height: 64
         size: 24
         text: "Back to the sale"
-        enabled: componentRoot.v.count > 0 && !componentRoot.v.entering && !componentRoot.p.locked && !componentRoot.p.unsaved
-        reason: componentRoot.p.unsaved ? "Save sale first" : componentRoot.p.locked ? "Reverse payments first" : componentRoot.v.entering ? "Finish entry first" : "Basket is empty"
+        enabled: componentRoot.c.count > 0 && !componentRoot.c.entering && !componentRoot.p.locked && !componentRoot.p.unsaved
+        reason: componentRoot.p.unsaved ? "Save sale first" : componentRoot.p.locked ? "Reverse payments first" : componentRoot.c.entering ? "Finish entry first" : "Basket is empty"
         onTapped: componentRoot.app.go("sell")
     }
 }

@@ -97,7 +97,7 @@ Module {
             name: "customer"
             type: "QVariantMap"
             read: "customer"
-            notify: "changed"
+            notify: "customerChanged"
             index: 5
             isReadonly: true
         }
@@ -142,11 +142,19 @@ Module {
             isReadonly: true
         }
         Property {
+            name: "pay"
+            type: "QVariantMap"
+            read: "pay"
+            notify: "payChanged"
+            index: 11
+            isReadonly: true
+        }
+        Property {
             name: "admin"
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 11
+            index: 12
             isReadonly: true
         }
         Property {
@@ -154,7 +162,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 12
+            index: 13
             isReadonly: true
         }
         Property {
@@ -162,7 +170,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 13
+            index: 14
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -170,8 +178,10 @@ Module {
         Signal { name: "navigationChanged" }
         Signal { name: "sellChanged" }
         Signal { name: "cartChanged" }
+        Signal { name: "payChanged" }
         Signal { name: "adminChanged" }
         Signal { name: "statusChanged" }
+        Signal { name: "customerChanged" }
         Method {
             name: "_on_bg_done"
             Parameter { name: "a1"; type: "int" }
@@ -526,6 +536,7 @@ Module {
         Method { name: "editPackName" }
         Method { name: "savePack" }
         Method { name: "removePack" }
+        Method { name: "closeSelling" }
         Method { name: "openMarks" }
         Method { name: "closeMarks" }
         Method {
