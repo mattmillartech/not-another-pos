@@ -251,8 +251,8 @@ Item {
     }
     Label { x: 24; y: 624; width: 976; visible: screen.mode === "pay" || screen.mode === "undo"; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
     // Not where Record payment was, so a double tap records nothing.
-    Btn { x: 8; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "Undo payment" : "Choose a reason") : (screen.i.ready ? "Record " + (screen.i.amount || "") + " by " + screen.i.way.toLowerCase().replace("another way", "other means") : (!screen.i.way ? "Choose how" : "Enter a valid amount")); onTapped: screen.app.invoiceConfirm() }
-    Btn { x: 456; y: 688; width: 160; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; text: "Cancel"; onTapped: screen.app.invoiceCancel() }
+    Btn { x: 8; y: 688; width: 160; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; text: "Cancel"; onTapped: screen.app.invoiceCancel() }
+    Btn { x: 176; y: 688; width: 440; height: 72; visible: screen.mode === "pay" || screen.mode === "undo"; primary: screen.mode === "pay"; danger: screen.mode === "undo"; size: 22; enabled: !!screen.i.ready; text: screen.mode === "undo" ? (screen.i.ready ? "Undo payment" : "Choose a reason") : (screen.i.ready ? "Record " + (screen.i.amount || "") + " by " + screen.i.way.toLowerCase().replace("another way", "other means") : (!screen.i.way ? "Choose how" : "Enter a valid amount")); onTapped: screen.app.invoiceConfirm() }
 
     // ----- recorded -----
     Column {

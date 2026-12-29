@@ -131,7 +131,7 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     short_cents = round(float(expected.strip("$").replace(",", "")) * 100) - 100
     _type_and_save_count(app, f"{short_cents / 100:.2f}")
 
-    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits Keep editing
+    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits empty space
     finish_btn = qshop.read("Finish day")
     center = finish_btn.at.center().toPoint()
     qshop.tap_at(center.x(), center.y())
@@ -139,13 +139,20 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     assert app.view["close"]["confirming"] is True
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
     qshop.clear()
-    # Keep editing sits in the exact position of Finish day
+    # Keep editing sits left of Confirm close, and both sit clear of Finish day
     keep_btn = qshop.read("Keep editing")
-    assert abs(keep_btn.at.center().x() - center.x()) < 5
-    assert abs(keep_btn.at.center().y() - center.y()) < 5
+    confirm_btn = qshop.read("Confirm close")
+    assert keep_btn.at.center().x() < confirm_btn.at.center().x()
+    assert abs(confirm_btn.at.center().y() - center.y()) > 40
 
-    # Second tap at the exact same location cancels and returns to keypad without closing
+    # Second tap at Finish day's exact location confirms nothing and keeps the dialog open
     qshop.tap_at(center.x(), center.y())
+    assert app.view["screen"] == "close"
+    assert app.view["close"]["confirming"] is True
+    assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+
+    # Tapping Keep editing cancels and returns to keypad without closing
+    qshop.tap("Keep editing")
     assert app.view["screen"] == "close"
     assert app.view["close"]["confirming"] is False
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
