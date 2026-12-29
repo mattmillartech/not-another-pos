@@ -17,7 +17,7 @@ Item {
     readonly property string shownKey: componentRoot.a.key || ""
     onShownKeyChanged: removingPicture = false
     // So does anything that takes the buttons away: the question must not be waiting when they come back.
-    readonly property bool away: detail.busy || picturing || exporting || !!componentRoot.grp.open || !!componentRoot.nav.naming.title
+    readonly property bool away: detail.busy || picturing || exporting || !!componentRoot.grp.open || !!componentRoot.nav.naming.title || !!componentRoot.a.bulkMode
     onAwayChanged: if (away) removingPicture = false
     readonly property string backTarget: topBar.backText
     Header {
@@ -27,7 +27,7 @@ Item {
         section: true
         title: componentRoot.picturing ? "Product picture" : "Products"
         backText: componentRoot.grp.open && !componentRoot.exporting ? "Groups"
-            : componentRoot.exporting || componentRoot.picturing || componentRoot.a.activePanel === "picker" || componentRoot.a.activePanel === "history" ? "Products" : "Admin"
+            : componentRoot.exporting || componentRoot.picturing || componentRoot.a.activePanel === "picker" || componentRoot.a.activePanel === "history" || !!componentRoot.a.bulkMode ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
@@ -35,6 +35,7 @@ Item {
             else if (componentRoot.grp.open) componentRoot.app.closeGroup()
             else if (componentRoot.a.activePanel === "picker") componentRoot.app.closePicker()
             else if (componentRoot.a.activePanel === "history") componentRoot.app.closeStockHistory()
+            else if (componentRoot.a.bulkMode) componentRoot.app.toggleBulkMode()
             else componentRoot.app.go("admin_home")
         }
     }
@@ -100,14 +101,15 @@ Item {
                     width: 500
                     height: 54
                     size: 17
-                    selected: modelData.on
+                    checkable: !!componentRoot.a.bulkMode
+                    selected: componentRoot.a.bulkMode ? !!modelData.bulkOn : modelData.on
                     text: modelData.name
                     rightText: modelData.price
                     note: modelData.note
                     badgeText: modelData.badge || ""
                     badgeColor: modelData.outOfStock ? Theme.dangerSurface : Theme.warningSurface
                     badgeTextColor: modelData.outOfStock ? Theme.danger : Theme.warningText
-                    onTapped: componentRoot.app.pick(modelData.key)
+                    onTapped: componentRoot.a.bulkMode ? componentRoot.app.toggleBulkProduct(modelData.key) : componentRoot.app.pick(modelData.key)
                 }
             }
         }
@@ -155,12 +157,23 @@ Item {
             x: 8
             y: 624
             spacing: 6
-            visible: !detail.busy
-            Btn { width: 112; height: 64; primary: true; size: 16; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Btn { width: 91; height: 64; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-            Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+            visible: !detail.busy && !componentRoot.a.bulkMode
+            Btn { width: 92; height: 64; primary: true; size: 15; text: "New product"; onTapped: componentRoot.app.newProduct() }
+            Btn { objectName: "bulkSelectBtn"; width: 72; height: 64; size: 15; text: "Select"; onTapped: componentRoot.app.toggleBulkMode() }
+            Btn { width: 76; height: 64; size: 15; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+            Btn { width: 82; height: 64; size: 14; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+            Btn { width: 76; height: 64; size: 15; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+            Btn { width: 72; height: 64; size: 15; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+        }
+        Row {
+            objectName: "adminBulkActions"
+            x: 8
+            y: 624
+            spacing: 6
+            visible: !detail.busy && !!componentRoot.a.bulkMode
+            Btn { objectName: "bulkSelectVisibleBtn"; width: 176; height: 64; size: 16; text: "Select visible"; onTapped: componentRoot.app.selectVisibleBulk() }
+            Btn { objectName: "bulkClearSelectionBtn"; width: 156; height: 64; size: 16; enabled: (componentRoot.a.bulkCount || 0) > 0; text: "Clear"; onTapped: componentRoot.app.clearBulkSelection() }
+            Btn { objectName: "bulkDoneBtn"; width: 156; height: 64; size: 16; selected: true; text: "Done"; onTapped: componentRoot.app.toggleBulkMode() }
         }
         Pager {
             objectName: "adminPager"
@@ -181,7 +194,7 @@ Item {
             property bool busy: !!componentRoot.a.activePanel && componentRoot.a.activePanel !== "detail"
             id: detail
             Label {
-                visible: componentRoot.a.activePanel !== "history"
+                visible: componentRoot.a.activePanel !== "history" && !componentRoot.a.bulkMode
                 width: 344
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -190,18 +203,18 @@ Item {
                 font.bold: true
                 text: componentRoot.a.newName ? ("New: " + componentRoot.a.newName + (componentRoot.a.newBarcode ? " (" + componentRoot.a.newBarcode + ")" : "")) : componentRoot.a.attaching && !componentRoot.a.attachPicked ? "Pick a product on the left" : componentRoot.a.name
             }
-            Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !!componentRoot.a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
+            Btn { x: 360; width: 120; height: 52; visible: !detail.busy && !componentRoot.a.bulkMode && !!componentRoot.a.key; text: "Rename"; onTapped: componentRoot.app.renameProduct() }
 
             // The picture stands with the product it belongs to.
             Image {
                 y: 64; width: 56; height: 56
                 source: componentRoot.a.picture || ""
                 fillMode: Image.PreserveAspectFit
-                visible: !detail.busy && !!componentRoot.a.key
+                visible: !detail.busy && !componentRoot.a.bulkMode && !!componentRoot.a.key
             }
             Btn {
                 x: 64; y: 68; width: 232; height: 48
-                visible: !detail.busy && !!componentRoot.a.key
+                visible: !detail.busy && !componentRoot.a.bulkMode && !!componentRoot.a.key
                 text: componentRoot.a.picture ? "Change picture" : "Add picture"
                 onTapped: { componentRoot.removingPicture = false; componentRoot.app.openPictures() }
             }
@@ -209,7 +222,7 @@ Item {
             Column {
                 y: 128
                 spacing: 8
-                visible: !detail.busy && !!componentRoot.a.key
+                visible: !detail.busy && !componentRoot.a.bulkMode && !!componentRoot.a.key
                 Rectangle {
                     objectName: "priceCard"
                     width: 480
@@ -300,7 +313,308 @@ Item {
                     }
                 }
             }
-            Label { y: 644; width: 480; height: 48; visible: !detail.busy && componentRoot.a.adminNotice !== ""; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.primary; font.bold: true; text: componentRoot.a.adminNotice }
+            Label { y: 644; width: 480; height: 48; visible: !detail.busy && !componentRoot.a.bulkMode && componentRoot.a.adminNotice !== ""; verticalAlignment: Text.AlignVCenter; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.primary; font.bold: true; text: componentRoot.a.adminNotice }
+
+            Item {
+                objectName: "bulkEditPanel"
+                x: 0
+                y: 0
+                width: 480
+                height: 696
+                visible: !detail.busy && !!componentRoot.a.bulkMode
+
+                Rectangle {
+                    objectName: "bulkHeaderCard"
+                    x: 0; y: 0; width: 480; height: 76
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Label {
+                        x: 12; y: 10; width: 320; height: 30
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontHeading
+                        font.bold: true
+                        text: "Bulk edit"
+                    }
+                    Label {
+                        objectName: "bulkSelectedCount"
+                        x: 12; y: 42; width: 320; height: 22
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontSm
+                        color: Theme.textMuted
+                        text: componentRoot.a.bulkCountText || "0 products selected"
+                    }
+                    Btn {
+                        objectName: "bulkResetFieldsBtn"
+                        x: 344; y: 14; width: 124; height: 48
+                        size: 15
+                        enabled: !!componentRoot.a.bulkHasChanges
+                        text: "Reset fields"
+                        onTapped: componentRoot.app.resetBulkFields()
+                    }
+                }
+
+                Rectangle {
+                    objectName: "bulkCatalogueCard"
+                    visible: !componentRoot.a.bulkConfirming
+                    x: 0; y: 84; width: 480; height: 178
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Label {
+                        x: 10; y: 8; width: 460; height: 20
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontMd
+                        font.bold: true
+                        text: "Catalogue fields"
+                    }
+                    Row {
+                        x: 10; y: 34; spacing: 8
+                        Btn {
+                            objectName: "bulkCategoryBtn"
+                            width: 148; height: 52; size: 15
+                            selected: !!componentRoot.a.bulkCategoryStaged
+                            text: "Category: " + (componentRoot.a.bulkCategoryLabel || "No change")
+                            onTapped: componentRoot.app.openPicker("bulk_category")
+                        }
+                        Btn {
+                            objectName: "bulkTaxBtn"
+                            width: 148; height: 52; size: 15
+                            enabled: !!componentRoot.a.taxOn
+                            reason: "Turn on in Settings"
+                            selected: !!componentRoot.a.bulkTaxStaged
+                            text: componentRoot.a.taxOn ? ("Tax: " + (componentRoot.a.bulkTaxLabel || "No change")) : "Tax is off"
+                            onTapped: componentRoot.app.cycleBulkTax()
+                        }
+                        Btn {
+                            objectName: "bulkSupplierBtn"
+                            width: 148; height: 52; size: 15
+                            selected: !!componentRoot.a.bulkSupplierStaged
+                            text: "Supplier: " + (componentRoot.a.bulkSupplierLabel || "No change")
+                            onTapped: componentRoot.app.openPicker("bulk_supplier")
+                        }
+                    }
+                    Label {
+                        x: 10; y: 94; width: 460; height: 18
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontSm
+                        color: Theme.textMuted
+                        text: "Visibility"
+                    }
+                    Row {
+                        x: 10; y: 118; spacing: 8
+                        Btn {
+                            objectName: "bulkVisUnchangedBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkVisibility === "unchanged"
+                            text: "No change"
+                            onTapped: componentRoot.app.setBulkVisibility("unchanged")
+                        }
+                        Btn {
+                            objectName: "bulkVisShowBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkVisibility === "show"
+                            text: "Show on sale"
+                            onTapped: componentRoot.app.setBulkVisibility("show")
+                        }
+                        Btn {
+                            objectName: "bulkVisHideBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkVisibility === "hide"
+                            text: "Hide from sale"
+                            onTapped: componentRoot.app.setBulkVisibility("hide")
+                        }
+                    }
+                }
+
+                Rectangle {
+                    objectName: "bulkPriceCard"
+                    visible: !componentRoot.a.bulkConfirming
+                    x: 0; y: 270; width: 480; height: 196
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Label {
+                        x: 10; y: 8; width: 460; height: 20
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontMd
+                        font.bold: true
+                        text: "Price adjustment"
+                    }
+                    Row {
+                        x: 10; y: 34; spacing: 8
+                        Btn {
+                            objectName: "bulkPriceNoneBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkPriceMode === "none"
+                            text: "No change"
+                            onTapped: componentRoot.app.editBulkPrice("none", 0)
+                        }
+                        Btn {
+                            objectName: "bulkPricePercentBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkPriceMode === "percent"
+                            text: "Percent %"
+                            onTapped: componentRoot.app.editBulkPrice("percent", 0)
+                        }
+                        Btn {
+                            objectName: "bulkPriceFixedBtn"
+                            width: 148; height: 48; size: 15
+                            selected: componentRoot.a.bulkPriceMode === "fixed"
+                            text: "Fixed $"
+                            onTapped: componentRoot.app.editBulkPrice("fixed", 0)
+                        }
+                    }
+                    Rectangle {
+                        x: 10; y: 90; width: 460; height: 64
+                        radius: Theme.radiusMd
+                        color: Theme.surfaceMuted
+                        border.color: Theme.borderSubtle
+                        Label {
+                            anchors.fill: parent
+                            visible: componentRoot.a.bulkPriceMode === "none"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: Theme.fontSm
+                            color: Theme.textMuted
+                            text: "Choose Percent % or Fixed $ to adjust prices"
+                        }
+                        Row {
+                            x: 8; y: 8; spacing: 6
+                            visible: componentRoot.a.bulkPriceMode !== "none"
+                            Btn {
+                                objectName: "bulkPriceStepBigDown"
+                                width: 68; height: 48; size: 15
+                                text: componentRoot.a.bulkPriceMode === "percent" ? "-5%" : "-$1.00"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -5 : -100)
+                            }
+                            Btn {
+                                objectName: "bulkPriceStepSmallDown"
+                                width: 68; height: 48; size: 15
+                                text: componentRoot.a.bulkPriceMode === "percent" ? "-1%" : "-$0.25"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -1 : -25)
+                            }
+                        }
+                        Label {
+                            objectName: "bulkPriceValue"
+                            x: 152; y: 0; width: 156; height: 64
+                            visible: componentRoot.a.bulkPriceMode !== "none"
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                            font.pixelSize: Theme.fontHeading
+                            font.bold: true
+                            text: componentRoot.a.bulkPriceText || ""
+                        }
+                        Row {
+                            x: 310; y: 8; spacing: 6
+                            visible: componentRoot.a.bulkPriceMode !== "none"
+                            Btn {
+                                objectName: "bulkPriceStepSmallUp"
+                                width: 68; height: 48; size: 15
+                                text: componentRoot.a.bulkPriceMode === "percent" ? "+1%" : "+$0.25"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 1 : 25)
+                            }
+                            Btn {
+                                objectName: "bulkPriceStepBigUp"
+                                width: 68; height: 48; size: 15
+                                text: componentRoot.a.bulkPriceMode === "percent" ? "+5%" : "+$1.00"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 5 : 100)
+                            }
+                        }
+                    }
+                    Label {
+                        x: 10; y: 162; width: 460; height: 24
+                        verticalAlignment: Text.AlignVCenter
+                        font.pixelSize: Theme.fontSm
+                        color: Theme.textMuted
+                        text: "Prices round to nearest cent and stay above $0.00"
+                    }
+                }
+
+                Rectangle {
+                    objectName: "bulkSummaryCard"
+                    visible: !componentRoot.a.bulkConfirming
+                    x: 0; y: 474; width: 480; height: 76
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Label {
+                        objectName: "bulkSummaryText"
+                        x: 12; y: 8; width: 456; height: 60
+                        verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 3
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSm
+                        text: componentRoot.a.bulkSummary || ""
+                    }
+                }
+
+                Btn {
+                    objectName: "bulkReviewBtn"
+                    x: 0; y: 632; width: 480; height: 64
+                    primary: true
+                    visible: !componentRoot.a.bulkConfirming
+                    enabled: !!componentRoot.a.canReviewBulk
+                    reason: componentRoot.a.bulkDisabledReason || ""
+                    text: componentRoot.a.bulkReviewText || "Review & apply"
+                    onTapped: componentRoot.app.reviewBulkEdit()
+                }
+
+                Item {
+                    objectName: "bulkConfirmPanel"
+                    x: 0; y: 84; width: 480; height: 612
+                    Flickable {
+                        id: confirmationScroll
+                        x: 12; y: 96; width: 456; height: 348
+                        clip: true
+                        contentHeight: detailsText.implicitHeight
+                        boundsBehavior: Flickable.StopAtBounds
+                        onVisibleChanged: contentY = 0
+                        Label {
+                            id: detailsText
+                            width: 456
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Theme.fontHeading
+                            text: componentRoot.a.bulkDetails || ""
+                        }
+                    }
+                    visible: !!componentRoot.a.bulkConfirming
+                    Rectangle {
+                        x: 0; y: 0; width: 480; height: 88
+                        radius: Theme.radiusMd
+                        color: Theme.warningSurface
+                        border.color: Theme.warningBorder
+                        Label {
+                            x: 12; y: 6; width: 456; height: 76
+                            verticalAlignment: Text.AlignVCenter
+                            wrapMode: Text.WordWrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                            color: Theme.warningText
+                            text: "Apply these changes to " + (componentRoot.a.bulkCount || 0) + ((componentRoot.a.bulkCount || 0) === 1 ? " product" : " products") + " now? Existing basket lines keep their prices."
+                        }
+                    }
+                    Row {
+                        x: 0; y: 460; spacing: 8
+                        Btn {
+                            objectName: "bulkCancelConfirmBtn"
+                            width: 156; height: 64
+                            text: "Cancel"
+                            onTapped: componentRoot.app.cancelBulkEdit()
+                        }
+                        Btn {
+                            objectName: "bulkApplyBtn"
+                            width: 316; height: 64
+                            primary: true
+                            text: componentRoot.a.bulkApplyText || "Apply"
+                            onTapped: componentRoot.app.applyBulkEdit()
+                        }
+                    }
+                }
+            }
 
             Column {
                 y: 72

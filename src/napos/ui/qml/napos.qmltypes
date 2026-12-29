@@ -464,6 +464,27 @@ Module {
         Method { name: "openAdminSearch" }
         Method { name: "clearAdminFilters" }
         Method { name: "toggleAdminLowStock" }
+        Method { name: "toggleBulkMode" }
+        Method {
+            name: "toggleBulkProduct"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "selectVisibleBulk" }
+        Method { name: "clearBulkSelection" }
+        Method { name: "resetBulkFields" }
+        Method { name: "cycleBulkTax" }
+        Method {
+            name: "setBulkVisibility"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "editBulkPrice"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "int" }
+        }
+        Method { name: "reviewBulkEdit" }
+        Method { name: "cancelBulkEdit" }
+        Method { name: "applyBulkEdit" }
         Method { name: "editPrice" }
         Method { name: "editCost" }
         Method { name: "saveCost" }
