@@ -18,7 +18,14 @@ from trial import wait_for_passcode
 from napos import demo
 from napos.devices import BarcodeScannerSimulator, DeviceError, KeyboardScanner, ReceiptPrinterSimulator, escpos
 from napos.devices.printer import EscposPrinter
-from napos.domain.receipt import code128b_bars, parse_receipt_barcode, receipt_barcode, sample_receipt_barcode
+from napos.domain.receipt import (
+    SAMPLE_RECEIPT_BARCODE,
+    code128b_bars,
+    is_sample_receipt_barcode,
+    parse_receipt_barcode,
+    receipt_barcode,
+    sample_receipt_barcode,
+)
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -77,7 +84,11 @@ def test_receipt_barcode_token_meets_scanner_minimum_length() -> None:
     assert receipt_barcode(1) == "R-1"
     assert len(receipt_barcode(1)) >= KeyboardScanner.SHORTEST
     assert receipt_barcode(104) == "R-104"
-    assert sample_receipt_barcode() == "R-104"
+    assert sample_receipt_barcode() == SAMPLE_RECEIPT_BARCODE == "R-SAMPLE"
+    assert len(sample_receipt_barcode()) >= KeyboardScanner.SHORTEST
+    assert is_sample_receipt_barcode("R-SAMPLE")
+    assert is_sample_receipt_barcode("  r-sample  ")
+    assert not is_sample_receipt_barcode("R-104")
     with pytest.raises(ValueError):
         receipt_barcode(0)
     with pytest.raises(ValueError):
@@ -91,13 +102,25 @@ def test_parse_receipt_barcode_strict_and_plain_modes() -> None:
     assert parse_receipt_barcode("104") is None
     assert parse_receipt_barcode("104", allow_plain_number=True) == 104
     assert parse_receipt_barcode("0", allow_plain_number=True) is None
-    for invalid in ("", "R-", "R-0", "R-abc", "4006381333931", "GC-1234-5678", "SC-1234-5678", "R-12-34"):
+    for invalid in (
+        "",
+        "R-",
+        "R-0",
+        "R-abc",
+        SAMPLE_RECEIPT_BARCODE,
+        "r-sample",
+        "4006381333931",
+        "GC-1234-5678",
+        "SC-1234-5678",
+        "R-12-34",
+    ):
         assert parse_receipt_barcode(invalid) is None
+    assert parse_receipt_barcode(SAMPLE_RECEIPT_BARCODE, allow_plain_number=True) is None
 
 
 def test_code128b_bars_fit_58mm_and_80mm_thermal_paper() -> None:
-    for number in (1, 104, 999999, 99999999):
-        token = receipt_barcode(number)
+    tokens = [receipt_barcode(number) for number in (1, 104, 999999, 99999999)] + [sample_receipt_barcode()]
+    for token in tokens:
         bars, modules = code128b_bars(token)
         assert bars and modules == 11 * (len(token) + 2) + 13
         # 2 dots/module + 10-module quiet zones on each side must fit 58 mm (384 dots) and 80 mm (576 dots).
@@ -178,11 +201,11 @@ def test_printer_simulator_records_barcode_for_sale_refund_and_test_receipts(qt_
     assert printer.printed[-1].barcode == f"R-{sale_number}"
     assert printer.printed[-1].reprint
 
-    # 5. Shop test receipt emits sample barcode R-104
+    # 5. Shop test receipt emits reserved sample-only barcode R-SAMPLE
     app.go("shop")
     app.printTestReceipt()
     _wait_until(lambda: not app.view["shopSettings"]["printing"])
-    assert printer.printed[-1].barcode == "R-104"
+    assert printer.printed[-1].barcode == SAMPLE_RECEIPT_BARCODE
 
 
 def test_escpos_printer_used_for_sale_and_refund_receipts(qt_app: QGuiApplication) -> None:
@@ -343,13 +366,123 @@ def test_qml_shows_refund_scan_banner_and_receipt_barcode_previews(qt_app: QGuiA
         assert modal_barcode is not None and modal_barcode.isVisible()
         assert modal_barcode.property("code") == f"R-{sale_number}"
 
-        # ShopScreen live preview shows Code 128 barcode for sample receipt R-104
+        # ShopScreen live preview shows Code 128 barcode for reserved sample token R-SAMPLE
         app.closeReceiptPreview()
         app.go("shop")
         QTest.qWait(40)
         shop_barcode = view.rootObject().findChild(QQuickItem, "shopReceiptBarcode")
         assert shop_barcode is not None and shop_barcode.isVisible()
-        assert shop_barcode.property("code") == "R-104"
+        assert shop_barcode.property("code") == SAMPLE_RECEIPT_BARCODE
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
+def test_sample_receipt_barcode_never_opens_real_sale_104(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer, scanner=KeyboardScanner())
+    view = make_view(app)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.start("Alex")
+
+        # Seed a prior sale row with id=103 so the next saved sale is genuine sale #104.
+        with app.till.store.db:
+            app.till.store.db.execute(
+                "INSERT INTO sale (id, checkout, at, clerk, total, rounding)"
+                " VALUES (103, 'seed-103', '2026-12-27 12:00', 'Alex', 100, 0)"
+            )
+        sale_number = _make_cash_sale(app, "bread")
+        assert sale_number == 104
+        assert printer.printed[-1].barcode == "R-104"
+
+        # Print a Shop & receipts test receipt and confirm it emits the reserved sample barcode.
+        app.go("shop")
+        _unlock(app)
+        app.printTestReceipt()
+        _wait_until(lambda: not app.view["shopSettings"]["printing"])
+        sample_code = printer.printed[-1].barcode
+        assert sample_code == SAMPLE_RECEIPT_BARCODE
+        assert sample_code != "R-104"
+        assert parse_receipt_barcode(sample_code) is None
+        assert parse_receipt_barcode(sample_code, allow_plain_number=True) is None
+
+        # Returning to Sell drops elevation automatically, so we can test Sell un-elevated.
+        app.go("sell")
+        assert app._elevated is False
+
+        # 1. Sell screen (un-elevated): scanning sample barcode stays on Sell, does not prompt admin gate,
+        # does not open sale 104, and does not add anything to the basket.
+        _scan_burst(view, sample_code)
+        assert app.view["screen"] == "sell"
+        assert not app.view["lock"]
+        assert app._elevated is False
+        assert not app.sale.lines
+        assert "sample" in app.view["message"].lower()
+
+        # Product scanner behavior on Sell screen remains intact.
+        product = next(item for item in app.products.values() if item.barcode and not item.weighed)
+        _scan_burst(view, product.barcode)
+        assert app.view["screen"] == "sell"
+        assert any(line.product.key == product.key for line in app.sale.lines)
+        app.newSale()
+
+        # Genuine R-104 scan on Sell screen still requires admin passcode and then opens real sale 104.
+        _scan_burst(view, "R-104")
+        assert app.view["screen"] == "sell"
+        assert app.view["lock"]
+        assert app._elevated is False
+        _unlock(app)
+        assert app._elevated is True
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == 104
+
+        # 2. Refund list view (elevated): scanning sample barcode stays on list and never opens sale 104.
+        app.refundBack()
+        assert app.view["refund"]["mode"] == "list"
+        _scan_burst(view, sample_code)
+        assert app.view["refund"]["mode"] == "list"
+        assert "sample" in app.view["message"].lower()
+
+        # Genuine R-104 scan on Refund list opens real sale 104.
+        _scan_burst(view, "R-104")
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == 104
+
+        # 3. Refund search modal: scanning sample barcode keeps modal open with sample notice,
+        # never opens sale 104, and does not pollute the list filter.
+        app.refundBack()
+        app.refundSearch()
+        assert app.field_takes_scan is True
+        _scan_burst(view, sample_code)
+        assert app.view["naming"] != {}
+        assert "sample" in app.view["naming"]["message"].lower()
+        assert app.view["refund"]["mode"] == "list"
+        assert app.view["refund"]["query"] == ""
+
+        # Genuine R-104 scan inside refund_search still opens real sale 104 directly.
+        _scan_burst(view, "R-104")
+        assert app.view["naming"] == {}
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == 104
+
+        # 4. Sell screen (already elevated): scanning sample barcode stays on Sell and never opens sale 104.
+        app.go("sell")
+        app._elevated = True
+        _scan_burst(view, sample_code)
+        assert app.view["screen"] == "sell"
+        assert "sample" in app.view["message"].lower()
+        assert not app.sale.lines
+
+        # Genuine R-104 scan while already elevated opens real sale 104 directly.
+        _scan_burst(view, "R-104")
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == 104
     finally:
         view.setSource(QUrl())
         view.close()

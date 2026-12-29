@@ -11,6 +11,7 @@ from .shop import ShopProfile
 
 RECEIPT_BARCODE_PREFIX = "R-"
 SAMPLE_RECEIPT_NUMBER = 104
+SAMPLE_RECEIPT_BARCODE = "R-SAMPLE"
 
 # ISO/IEC 15417 Code 128 bar/space module patterns (values 0..106: data 0..94, Start B = 104, Stop = 106).
 _CODE128_PATTERNS: tuple[str, ...] = (
@@ -185,8 +186,17 @@ def code128b_bars(data: str) -> tuple[list[dict[str, int]], int]:
 
 
 def sample_receipt_barcode() -> str:
-    """Receipt barcode token corresponding to `sample_receipt()`."""
-    return receipt_barcode(SAMPLE_RECEIPT_NUMBER)
+    """Reserved, visibly marked sample-only barcode for live previews and test prints.
+
+    Never parses as a real receipt number so scanning a test print cannot open an
+    unrelated genuine sale (such as sale #104).
+    """
+    return SAMPLE_RECEIPT_BARCODE
+
+
+def is_sample_receipt_barcode(code: str) -> bool:
+    """Return True when `code` matches the reserved sample/test receipt barcode."""
+    return code.strip().upper() == SAMPLE_RECEIPT_BARCODE
 
 
 @dataclass(frozen=True)

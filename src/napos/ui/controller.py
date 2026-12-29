@@ -56,6 +56,7 @@ from ..domain.receipt import (
     format_receipt_line_parts,
     format_receipt_lines,
     format_refund_receipt,
+    is_sample_receipt_barcode,
     parse_receipt_barcode,
     receipt_barcode,
     sample_receipt,
@@ -5730,6 +5731,9 @@ class Controller(
             if code is None:
                 naming.message = "Not read. Scan again."
                 self._emit()
+            elif naming.purpose == "refund_search" and is_sample_receipt_barcode(code):
+                naming.message = "That is a sample test receipt barcode, not a real sale."
+                self._emit()
             elif (
                 naming.purpose == "refund_search"
                 and (sale_number := parse_receipt_barcode(code, allow_plain_number=True)) is not None
@@ -5863,6 +5867,9 @@ class Controller(
             self._emit()
             return
         if self._refund_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
             sale_number = parse_receipt_barcode(code)
             if sale_number is None:
                 self._emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
@@ -5881,6 +5888,9 @@ class Controller(
             return
         product = scanned(self.products.values(), code)
         if product is None:
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
             receipt_number = parse_receipt_barcode(code)
             if receipt_number is not None:
                 self._open_scanned_receipt_from_sell(receipt_number)
