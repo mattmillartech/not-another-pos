@@ -414,20 +414,28 @@ Item {
                     spacing: 8
                     enabled: !a.decimals
                     Btn { width: 156; height: 56; size: 16; text: "Name: " + (a.packName || "none"); onTapped: componentRoot.app.editPackName() }
-                    Btn { width: 156; height: 56; size: 16; selected: a.packField === "size"; text: "Pieces: " + (a.packSize || "none"); onTapped: componentRoot.app.pickPackField("size") }
-                    Btn { width: 152; height: 56; size: 16; selected: a.packField === "price"; text: "Price: $" + (a.packPrice || "0"); onTapped: componentRoot.app.pickPackField("price") }
+                    Btn { width: 156; height: 56; size: 16; selected: !a.decimals && a.packField === "size"; text: "Pieces: " + (a.packSize || "none"); onTapped: componentRoot.app.pickPackField("size") }
+                    Btn { width: 152; height: 56; size: 16; selected: !a.decimals && a.packField === "price"; text: "Price: $" + (a.packPrice || "0"); onTapped: componentRoot.app.pickPackField("price") }
                 }
-                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; allowDecimal: a.packField === "price" }
+                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; enabled: !a.decimals; allowDecimal: a.packField === "price" }
                 Column {
                     x: 344
                     y: 188
                     spacing: 8
-                    Btn { width: 136; height: 64; primary: true; text: "Save pack"; enabled: !a.decimals; reason: "Whole numbers only"; onTapped: componentRoot.app.savePack() }
+                    Btn { width: 136; height: 64; primary: true; text: "Save pack"; enabled: !a.decimals && !!a.packDirty; reason: a.decimals ? "Whole numbers only" : ""; onTapped: componentRoot.app.savePack() }
                     Btn { width: 136; height: 64; text: "Remove pack"; enabled: !!a.hasPack; onTapped: componentRoot.app.removePack() }
-                    Btn { width: 136; height: 64; text: "Done"; onTapped: componentRoot.app.pick(a.key) }
+                    Btn {
+                        width: 136
+                        height: 64
+                        danger: !!a.confirmDiscardPack
+                        selected: !!a.confirmDiscardPack
+                        size: a.confirmDiscardPack ? 15 : 18
+                        text: a.confirmDiscardPack ? "Tap again to discard" : "Done"
+                        onTapped: componentRoot.app.closeSelling()
+                    }
                 }
                 Label { y: 444; width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; font.pixelSize: Theme.fontSm; text: "A line with at least this many pieces is charged the pack's price per piece." }
-                Label { y: 492; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+                Label { y: 492; width: 480; wrapMode: Text.WordWrap; color: v.message ? Theme.danger : Theme.primary; font.bold: true; text: v.message || a.packNotice || "" }
             }
 
             Item {

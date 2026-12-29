@@ -358,7 +358,12 @@ class RefundDesk:
         lines = self.past.lines if self.past else []
         packed = quote is not None and any(n and line.packed for n, line in zip(quote.quantities, lines, strict=False))
         if not gives and nothing and packed:
-            gives = [{"label": "Nothing to give back", "amount": money(0)}]
+            gives = [
+                {
+                    "label": "Nothing to give back \u2014 remaining items revert to single-piece pricing",
+                    "amount": money(0),
+                }
+            ]
         return gives
 
     def _choices(self, quotes: list[Quote]) -> list[str]:

@@ -271,9 +271,12 @@ def test_a_return_for_nothing_says_so_and_can_restock(till: Till) -> None:
     desk.review()
     view = desk.view()
     assert view["ready"]
-    assert view["gives"] == [{"label": "Nothing to give back", "amount": "$0.00"}]
+    expected_give = [
+        {"label": "Nothing to give back \u2014 remaining items revert to single-piece pricing", "amount": "$0.00"}
+    ]
+    assert view["gives"] == expected_give
     assert desk.confirm("Sam") == ""
-    assert desk.view()["gives"] == [{"label": "Nothing to give back", "amount": "$0.00"}]
+    assert desk.view()["gives"] == expected_give
     assert till.products["bun"].stock == 9000
 
 
@@ -497,3 +500,170 @@ def test_a_long_pack_name_fits_the_cart(app: QGuiApplication, qt_messages: list[
     finally:
         ui.close(clear_source=True)
         till.close()
+
+
+def test_decimal_mode_disables_pack_keypad_and_clears_stale_entry(
+    app: QGuiApplication, till: Till, qt_messages: list[str]
+) -> None:
+    ui = ScreenHarness(till=till, messages=qt_messages)
+    try:
+        ui.admin()
+        ui.app.pick("pin")
+        ui.app.editSelling()
+        # Type unsaved pack text, then switch to decimal mode.
+        type_keys(ui.app, "6")
+        assert view_of(ui.app)["admin"]["packSize"] == "6"
+        assert view_of(ui.app)["admin"]["packDirty"]
+
+        ui.app.setDecimals(True)
+        admin_view = view_of(ui.app)["admin"]
+        assert admin_view["decimals"]
+        assert not admin_view["packDirty"]
+        assert admin_view["packNotice"] == "Saved: Up to 2 decimals"
+        assert admin_view["packSize"] == ""
+
+        # Keypad input is ignored in decimal mode and QML keypad + keys are disabled.
+        type_keys(ui.app, "99")
+        ui.app.key("back")
+        assert view_of(ui.app)["admin"]["packSize"] == ""
+        assert view_of(ui.app)["entry"] == ""
+
+        root = ui.view.rootObject()
+        assert root is not None
+        panel = root.findChild(object, "sellingPanel")
+        assert panel is not None
+        keypads = [child for child in panel.childItems() if child.property("bottomLeftKey") is not None]
+        assert len(keypads) == 1
+        assert not keypads[0].isEnabled()
+        # Every visible child key button inside the Keypad is also disabled.
+        key_buttons = [
+            btn
+            for slot in keypads[0].childItems()
+            for btn in slot.childItems()
+            if btn.property("text") is not None and btn.isVisible()
+        ]
+        assert key_buttons and all(not btn.isEnabled() for btn in key_buttons)
+        assert_no_text_overlap(ui.view)
+
+        # Switching back to Whole numbers re-enables the keypad with no stale entry text.
+        ui.app.setDecimals(False)
+        admin_view = view_of(ui.app)["admin"]
+        assert not admin_view["decimals"]
+        assert admin_view["packNotice"] == "Saved: Whole numbers"
+        assert admin_view["packSize"] == ""
+        assert view_of(ui.app)["entry"] == ""
+        assert keypads[0].isEnabled()
+        type_keys(ui.app, "4")
+        assert view_of(ui.app)["admin"]["packSize"] == "4"
+    finally:
+        ui.close(clear_source=True)
+
+
+def test_pack_save_state_confirmation_and_two_tap_discard(
+    app: QGuiApplication, till: Till, qt_messages: list[str]
+) -> None:
+    ui = ScreenHarness(till=till, messages=qt_messages)
+    try:
+        ui.admin()
+        ui.app.pick("pin")
+        ui.app.editSelling()
+        assert not view_of(ui.app)["admin"]["packDirty"]
+
+        # Unsaved edits mark packDirty and require two taps on Done to discard.
+        ui.app.editPackName()
+        ui.write("box")
+        type_keys(ui.app, "4")
+        ui.app.pickPackField("price")
+        type_keys(ui.app, "1.00")
+        assert view_of(ui.app)["admin"]["packDirty"]
+        assert not view_of(ui.app)["admin"]["confirmDiscardPack"]
+
+        ui.tap("Done")
+        assert view_of(ui.app)["admin"]["editingSelling"]
+        assert view_of(ui.app)["admin"]["confirmDiscardPack"]
+        assert "Unsaved pack changes" in view_of(ui.app)["message"]
+        assert_no_text_overlap(ui.view)
+
+        ui.tap("Tap again to discard")
+        assert not view_of(ui.app)["admin"]["editingSelling"]
+        assert not till.products["pin"].pack_size
+
+        # Saving shows confirmation notice and resets packDirty so Done exits in one tap.
+        ui.app.editSelling()
+        ui.app.editPackName()
+        ui.write("box")
+        type_keys(ui.app, "4")
+        ui.app.pickPackField("price")
+        type_keys(ui.app, "1")
+        ui.clear()
+        ui.tap("Save pack")
+        admin_view = view_of(ui.app)["admin"]
+        assert not admin_view["packDirty"]
+        assert admin_view["packNotice"] == "Saved: 4 a box for $1.00"
+        assert admin_view["packPrice"] == "1.00"
+        assert_no_text_overlap(ui.view)
+
+        # Remove pack shows confirmation notice and resets packDirty so Done exits on one tap.
+        ui.tap("Remove pack")
+        admin_view = view_of(ui.app)["admin"]
+        assert not admin_view["hasPack"]
+        assert not admin_view["packDirty"]
+        assert admin_view["packNotice"] == "Saved: Pack removed"
+        ui.tap("Done")
+        assert not view_of(ui.app)["admin"]["editingSelling"]
+    finally:
+        ui.close(clear_source=True)
+
+
+def test_sell_tiles_show_pack_pricing_and_entry_note_btn_reflects_note(
+    app: QGuiApplication, till: Till, qt_messages: list[str]
+) -> None:
+    weighed = Product("apple", "Apple", 299, "Food", weighed=True, unit="kg")
+    till.put_product(weighed)
+    ui = ScreenHarness(till=till, messages=qt_messages, start_clerk="Sam")
+    try:
+        tiles = {tile["key"]: tile["price"] for tile in view_of(ui.app)["tiles"]}
+        assert tiles["bun"] == "$1.00 \u00b7 12/$10.00"
+        assert tiles["roll"] == "$0.50 \u00b7 6/$2.50"
+        assert tiles["pin"] == "$0.30"
+        assert tiles["apple"] == "$2.99 / kg"
+        assert_no_text_overlap(ui.view)
+
+        # Packed line entryNoteBtn reflects selected state when a note is set.
+        ui.app.tap("bun")
+        ui.app.typeQuantity(0)
+        assert view_of(ui.app)["weigh"]["note"] == ""
+        root = ui.view.rootObject()
+        assert root is not None
+        note_btn = root.findChild(object, "entryNoteBtn")
+        assert note_btn is not None
+        assert not bool(note_btn.property("selected"))
+
+        ui.tap("Note")
+        ui.write("boxed")
+        assert view_of(ui.app)["weigh"]["note"] == "Boxed"
+        assert bool(note_btn.property("selected"))
+        assert_no_text_overlap(ui.view)
+    finally:
+        ui.close(clear_source=True)
+
+
+def test_partial_pack_zero_refund_explains_repricing_on_screen(
+    app: QGuiApplication, till: Till, qt_messages: list[str]
+) -> None:
+    number = save(till, sale_of(till, ("bun", 12000)))
+    ui = ScreenHarness(till=till, messages=qt_messages, start_clerk="Sam")
+    try:
+        ui.admin("refund")
+        ui.app.refundOpen(number)
+        ui.app.refundStep(0, 1)
+        gives = view_of(ui.app)["refund"]["gives"]
+        assert gives == [
+            {
+                "label": "Nothing to give back \u2014 remaining items revert to single-piece pricing",
+                "amount": "$0.00",
+            }
+        ]
+        assert_no_text_overlap(ui.view)
+    finally:
+        ui.close(clear_source=True)

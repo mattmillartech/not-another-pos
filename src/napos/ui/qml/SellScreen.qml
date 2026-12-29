@@ -689,7 +689,7 @@ Item {
             Label { y: 120; font.pixelSize: Theme.fontDisplayLg; text: (v.entry || "0") + " " + (w.unit || "") }
             Label { x: 340; y: 132; width: 260; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontDisplaySm; text: w.total || "" }
             Keypad { app: componentRoot.app; x: 136; y: 200; allowDecimal: !!w.allowDecimal }
-            Btn { objectName: "entryNoteBtn"; x: 472; y: 360; width: 128; height: 72; visible: w.noteLine >= 0; text: "Note"; onTapped: componentRoot.app.editLineNote(w.noteLine) }
+            Btn { objectName: "entryNoteBtn"; x: 472; y: 360; width: 128; height: 72; visible: w.noteLine >= 0; selected: !!w.note; text: "Note"; onTapped: componentRoot.app.editLineNote(w.noteLine) }
             Row {
                 y: 536
                 spacing: 8

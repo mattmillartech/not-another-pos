@@ -487,6 +487,8 @@ class Controller(
         self._editing_selling = False  # the panel for decimal quantities and the pack
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
+        self._pack_notice = ""  # confirmation message shown in the selling panel
+        self._confirm_discard_pack = False  # armed second tap on Done to discard unsaved pack edits
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._viewing_history = False
         self._history_page = 0
@@ -2383,6 +2385,8 @@ class Controller(
             }
         p = entry[0]
         price = money(p.price) + (f" / {p.unit}" if p.weighed else "")
+        if p.pack_size:
+            price += f" \u00b7 {p.pack_size}/{money(p.pack_price)}"
         return {
             "key": p.key,
             "picture": self._product_picture_url(p),
@@ -2673,6 +2677,7 @@ class Controller(
                 "allowDecimal": product.decimals,
                 # A pack line has no room for its Note button in the basket, so it is here.
                 "noteLine": self._line if existing is not None and existing.product.pack_size else -1,
+                "note": existing.note if existing is not None else "",
                 "unit": product.unit,
                 "weighed": False,
                 "replacing": replacing,
@@ -3064,6 +3069,9 @@ class Controller(
             "packSize": self._entry if self._pack_field == "size" else self._pack_size,
             "packPrice": self._entry if self._pack_field == "price" else self._pack_price,
             "packField": self._pack_field,
+            "packDirty": self._pack_dirty(p),
+            "packNotice": self._pack_notice,
+            "confirmDiscardPack": self._confirm_discard_pack,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._editing_threshold,
             "viewingHistory": self._viewing_history and p.stock is not None,
@@ -4185,6 +4193,11 @@ class Controller(
     def key(self, pressed: str) -> None:
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
+        if self._screen == "admin" and self._editing_selling:
+            p = self.products.get(self._admin)
+            if p is not None and p.decimals:
+                return
+        before = self._entry
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
         if pressed == "back":
             self._entry = self._entry[:-1]
@@ -4203,6 +4216,8 @@ class Controller(
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
+                    if self._screen == "admin" and self._editing_selling and self._entry != before:
+                        self._pack_notice, self._confirm_discard_pack = "", False
                     self._emit()
                 return
             quantity = self._drawer_action is None and (
@@ -4222,6 +4237,8 @@ class Controller(
                 return
             if len(candidate) <= 8:
                 self._entry = candidate
+        if self._screen == "admin" and self._editing_selling and self._entry != before:
+            self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
     @Slot()
@@ -6059,6 +6076,7 @@ class Controller(
         self._admin, self._pricing, self._editing_cost, self._editing_tare, self._entry = key, False, False, False, ""
         self._editing_threshold, self._viewing_history, self._history_page = False, False, 0
         self._editing_selling = False
+        self._pack_notice, self._confirm_discard_pack = "", False
         self._attach_picked = bool(self._attaching)
         self._new_name, self._new_barcode, self._receiving = "", "", False
         self._correcting, self._correction_reason, self._admin_notice = False, "", ""
@@ -6627,7 +6645,20 @@ class Controller(
         self._pack_size = str(p.pack_size) if p.pack_size else ""
         self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
         self._pack_field, self._entry = "size", self._pack_size
+        self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
+
+    def _pack_draft(self) -> tuple[str, str, str]:
+        size = self._entry if self._pack_field == "size" else self._pack_size
+        price = self._entry if self._pack_field == "price" else self._pack_price
+        return self._pack_name, size, price
+
+    def _pack_dirty(self, p: Product) -> bool:
+        if not self._editing_selling or p.decimals:
+            return False
+        saved_size = str(p.pack_size) if p.pack_size else ""
+        saved_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        return self._pack_draft() != (p.pack_name, saved_size, saved_price)
 
     @Slot(bool)
     def setDecimals(self, decimals: bool) -> None:
@@ -6635,20 +6666,34 @@ class Controller(
             return
         p = self.products[self._admin]
         if decimals and p.pack_size:
+            self._pack_notice, self._confirm_discard_pack = "", False
             self._emit("Remove the pack first.")
             return
         threshold = p.low_stock_threshold
         if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
             threshold = None  # an alert at part of a piece means nothing for whole ones
-        self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold)
+        if self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold):
+            updated = self.products[self._admin]
+            self._pack_name = updated.pack_name
+            self._pack_size = str(updated.pack_size) if updated.pack_size else ""
+            self._pack_price = (
+                f"{updated.pack_price // 100}.{updated.pack_price % 100:02d}" if updated.pack_size else ""
+            )
+            self._pack_field, self._entry = "size", self._pack_size
+            self._confirm_discard_pack = False
+            self._pack_notice = "Saved: Up to 2 decimals" if decimals else "Saved: Whole numbers"
+            self._emit()
 
     @Slot(str)
     def pickPackField(self, field: str) -> None:
         if not (self._elevated and self._editing_selling) or field not in ("size", "price"):
             return
+        if self.products[self._admin].decimals:
+            return
         self._keep_pack_entry()
         self._pack_field = field
         self._entry = self._pack_size if field == "size" else self._pack_price
+        self._confirm_discard_pack = False
         self._emit()
 
     def _keep_pack_entry(self) -> None:
@@ -6661,9 +6706,12 @@ class Controller(
     def editPackName(self) -> None:
         if not (self._elevated and self._editing_selling):
             return
+        if self.products[self._admin].decimals:
+            return
 
         def take(name: str) -> str:
             self._pack_name = " ".join(name.split())
+            self._pack_notice, self._confirm_discard_pack = "", False
             return ""
 
         self._naming = Naming(
@@ -6681,6 +6729,7 @@ class Controller(
         if not (self._elevated and self._editing_selling):
             return
         p = self.products[self._admin]
+        self._pack_notice, self._confirm_discard_pack = "", False
         if p.decimals:
             self._emit("Choose whole numbers first.")
             return
@@ -6699,7 +6748,12 @@ class Controller(
         if problem:
             self._emit(problem)
             return
-        self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price)
+        if self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price):
+            self._pack_size = str(size)
+            self._pack_price = f"{price // 100}.{price % 100:02d}"
+            self._entry = self._pack_size if self._pack_field == "size" else self._pack_price
+            self._pack_notice = f"Saved: {size} a {self._pack_name} for {money(price)}"
+            self._emit()
 
     @Slot()
     def removePack(self) -> None:
@@ -6707,7 +6761,23 @@ class Controller(
             return
         if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
             self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
+            self._confirm_discard_pack = False
+            self._pack_notice = "Saved: Pack removed"
             self._emit()
+
+    @Slot()
+    def closeSelling(self) -> None:
+        if not (self._elevated and self._editing_selling):
+            return
+        p = self.products.get(self._admin)
+        if p is not None and self._pack_dirty(p) and not self._confirm_discard_pack:
+            self._confirm_discard_pack = True
+            self._pack_notice = ""
+            self._emit("Unsaved pack changes. Tap again to discard.")
+            return
+        self._confirm_discard_pack = False
+        self._pack_notice = ""
+        self.pick(self._admin)
 
     @Slot()
     def openMarks(self) -> None:

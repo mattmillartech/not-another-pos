@@ -24,7 +24,7 @@ Grid {
                 visible: !parent.blank
                 size: 26
                 primary: index === 11 && keypad.bottomRightPrimary
-                enabled: !parent.blank && (index !== 11 || keypad.bottomRightEnabled)
+                enabled: keypad.enabled && !parent.blank && (index !== 11 || keypad.bottomRightEnabled)
                 text: modelData === "back" ? "\u232b" : modelData
                 onTapped: keypad.keyHandler ? keypad.keyHandler(modelData) : keypad.app.key(modelData)
             }
