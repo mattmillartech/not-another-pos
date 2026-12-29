@@ -1092,6 +1092,7 @@ class Controller(
         if not self.till.needs_setup:
             return {}
         groups = self.till.recovery_key.split()
+        digit_count = len(self._setup_entry)
         return {
             "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
             "confirmed": self._setup_confirmed,
@@ -1101,14 +1102,16 @@ class Controller(
             "prompt": "Type the admin passcode again"
             if self._setup_first
             else "Choose an admin passcode (4 to 8 digits)",
-            "dots": "\u25cf " * len(self._setup_entry),
-            "canSubmit": len(self._setup_entry) > 0,
+            "dots": "\u25cf " * digit_count,
+            "digitCount": digit_count,
+            "busy": self._setup_busy,
+            "canSubmit": digit_count > 0 and not self._setup_busy,
             "message": self._setup_message,
         }
 
     @Slot()
     def setupEditShopName(self) -> None:
-        if not self.till.needs_setup:
+        if not self.till.needs_setup or self._setup_busy:
             return
 
         def done(text: str) -> str:
@@ -1127,9 +1130,20 @@ class Controller(
 
     @Slot(int)
     def setupCashStep(self, step: int) -> None:
-        if not self.till.needs_setup or step not in CASH_STEPS:
+        if not self.till.needs_setup or self._setup_busy or step not in CASH_STEPS:
             return
         self._setup_cash_step = step
+        self._setup_message = ""
+        self._emit()
+
+    @Slot()
+    def setupRestart(self) -> None:
+        if not self.till.needs_setup or self._setup_busy:
+            return
+        if not self._setup_first and not self._setup_entry:
+            return
+        self._setup_first = ""
+        self._setup_entry = ""
         self._setup_message = ""
         self._emit()
 
@@ -1245,12 +1259,19 @@ class Controller(
         # Only the number of digits typed ever reaches the screen.
         digit_count = len(lock.entry)
         dots = "\u25cf " * digit_count
+        busy = bool(lock.busy or self._passcode_verifying)
+        busy_text = ("Saving..." if lock.kind == "set" else "Checking...") if busy else ""
+        lockout_seconds = self._lockout_seconds(lock)
         return {
             "title": title,
             "hint": hint,
             "dots": dots,
             "digitCount": digit_count,
-            "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
+            "busy": busy,
+            "busyText": busy_text,
+            "lockoutSeconds": lockout_seconds,
+            "confirming": lock.kind == "set" and bool(lock.first),
+            "canSubmit": digit_count > 0 and not busy and lockout_seconds == 0,
             "message": lock.message,
             "cancel": lock.cancel or "Cancel",
         }
@@ -1293,6 +1314,18 @@ class Controller(
             self._emit()
 
     @Slot()
+    def lockRestart(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or lock.kind != "set":
+            return
+        if not lock.first and not lock.entry:
+            return
+        lock.first = ""
+        lock.entry = ""
+        lock.message = ""
+        self._emit()
+
+    @Slot()
     def lockCancel(self) -> None:
         if self._lock is None:
             return
@@ -1327,6 +1360,27 @@ class Controller(
             return 0.0
         remaining = min(max(person.locked_until - wall_now, 0.0), float(MAX_WAIT))
         return mono_now + remaining if remaining > 0.0 else 0.0
+
+    def _lock_candidates(self, lock: Lock) -> list[Person]:
+        if lock.kind == "payout":
+            return self._payout_approvers()
+        if lock.kind != "clerk":
+            return self.till.admins()
+        person = self.till.people.get(lock.name)
+        return [person] if person is not None and person.active else []
+
+    def _lockout_seconds(self, lock: Lock) -> int:
+        mono_now = self.monotonic()
+        if lock.kind == "set":
+            left = self._clash_until - mono_now
+            return math.ceil(min(left, float(MAX_WAIT))) if left > 0 else 0
+        wall_now = self.now()
+        until = max(
+            (self._person_locked_monotonic(person, mono_now, wall_now) for person in self._lock_candidates(lock)),
+            default=0.0,
+        )
+        left = until - mono_now
+        return math.ceil(min(left, float(MAX_WAIT))) if left > 0 else 0
 
     def _set_passcode(self, lock: Lock, code: str) -> None:
         # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
@@ -1395,15 +1449,7 @@ class Controller(
         )
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
-        def candidates() -> list[Person]:
-            if lock.kind == "payout":
-                return self._payout_approvers()
-            if lock.kind != "clerk":
-                return self.till.admins()
-            person = self.till.people.get(lock.name)
-            return [person] if person is not None and person.active else []
-
-        snapshot = [replace(person) for person in candidates()]
+        snapshot = [replace(person) for person in self._lock_candidates(lock)]
         if not snapshot:
             self._lock = None
             self._emit("No active account can authorize this action.")
@@ -1429,7 +1475,7 @@ class Controller(
             current = self._lock is lock and lock.token == token
             if current:
                 lock.busy = False
-            if error is not None or candidates() != snapshot:
+            if error is not None or self._lock_candidates(lock) != snapshot:
                 if current:
                     lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
                     self._emit()

@@ -12,6 +12,7 @@ Grid {
     property bool allowDecimal: true
     property bool bottomRightPrimary: false
     property bool bottomRightEnabled: true
+    property bool keysEnabled: true
     property var keyHandler: null
     Repeater {
         model: ["7", "8", "9", "4", "5", "6", "1", "2", "3", keypad.bottomLeftKey, "0", keypad.bottomRightKey]
@@ -24,7 +25,7 @@ Grid {
                 visible: !parent.blank
                 size: 26
                 primary: index === 11 && keypad.bottomRightPrimary
-                enabled: !parent.blank && (index !== 11 || keypad.bottomRightEnabled)
+                enabled: !parent.blank && keypad.keysEnabled && (index !== 11 || keypad.bottomRightEnabled)
                 text: modelData === "back" ? "\u232b" : modelData
                 onTapped: keypad.keyHandler ? keypad.keyHandler(modelData) : keypad.app.key(modelData)
             }
