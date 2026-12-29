@@ -185,11 +185,11 @@ def plan_refund(
     amount = sum(amounts)
     kept_goods = sum(line.net - line.returned_amount - back for line, back in zip(lines, amounts, strict=True))
 
-    # Money that can still be given back. Each card payment is kept apart, and so is an invoice.
+    # Money that can still be given back. Each card, gift card, and invoice payment is kept apart.
     paid: dict[tuple[str, int], int] = {}
 
     def slot(key: str, payment: int) -> tuple[str, int]:
-        return (key, payment if key in (*CARDS, INVOICE) else 0)
+        return (key, payment if key in (*CARDS, INVOICE, GIFT_CARD) else 0)
 
     for tender in tenders:
         if not tender.method.held:
@@ -201,6 +201,18 @@ def plan_refund(
         for part in refund.money_parts:
             found = slot(part.key, part.payment)
             paid[found] = paid.get(found, 0) - part.amount
+    # Older refunds pooled every gift card under payment zero. Apply only its
+    # excess to later cards, after reserving all explicitly positioned returns.
+    pooled = max(0, -paid.get((GIFT_CARD, 0), 0))
+    if pooled:
+        paid[GIFT_CARD, 0] = 0
+        for found in sorted(paid):
+            if found[0] == GIFT_CARD:
+                used = min(pooled, max(0, paid[found]))
+                paid[found] -= used
+                pooled -= used
+        if pooled:
+            raise RefundBlocked("past gift card returns exceed the original payments")
     # Invoice first, then cards, then everything that is handed back as cash.
     order = sorted(paid, key=lambda s: (0 if s[0] == INVOICE else 1 if s[0] in CARDS else 2, s[0] == CASH, s[1]))
     money_left = sum(max(0, paid[found]) for found in order)

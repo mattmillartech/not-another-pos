@@ -22,6 +22,8 @@ from napos.data import database
 from napos.data.reports import ReportStore
 from napos.data.store import Store
 from napos.devices.printer import REPRINT_MARKER, ReceiptPrinterSimulator
+from napos.domain.money import ONE
+from napos.domain.sale import Product, Sale
 from napos.services.day_close import DENOMINATIONS, denomination_total, format_z_report
 from napos.services.till import Till
 from napos.ui.controller import Controller
@@ -844,3 +846,119 @@ def test_report_save_here_demo_in_memory_and_error_handling(
         assert "boom during report csv" in app.view["reports"]["files"]["error"]
     finally:
         app.close()
+
+
+def _cash_sale(app: Controller, checkout: str, *items: Product, gift_card: tuple[int, str] | None = None) -> int:
+    sale = Sale()
+    for item in items:
+        sale.add(item)
+    if gift_card is not None:
+        amount, code = gift_card
+        sale.add_gift_card(amount, code)
+    sale.pay_cash(sale.due)
+    return app.till.complete(checkout, "Alex", sale)
+
+
+def _cash_refund_all(app: Controller, checkout: str, sale_number: int) -> None:
+    receipt = app.till.store.sale_receipt(sale_number)
+    assert receipt is not None
+    quantities = [ONE for _ in receipt.lines]
+    quote = app.till.store.quotes(sale_number, quantities)[0]
+    app.till.refund(checkout, sale_number, "Alex", "Returned", quote, frozenset(), False)
+
+
+def _close_and_reopen_latest(
+    app: Controller, printer: ReceiptPrinterSimulator, counted: str
+) -> tuple[dict, tuple[str, ...], dict, tuple[str, ...]]:
+    _admin(app, "close")
+    _type_and_save_count(app, counted)
+    app.finishDay()
+    assert app.view["screen"] == "close_done"
+    live_done = dict(app.view["closeDone"])
+    printer.printed.clear()
+    app.printZReport()
+    _wait_bg(lambda: not app.view["closeDone"]["printing"])
+    live_lines = printer.printed[-1].lines
+    app.closeDone()
+
+    app.start("Alex")
+    _admin(app, "reports")
+    app.reportTab("closes")
+    close_id = app.view["reports"]["rows"][0]["id"]
+    app.reportOpenClose(close_id)
+    assert app.view["screen"] == "close_done"
+    hist_done = dict(app.view["closeDone"])
+    printer.printed.clear()
+    app.printZReport()
+    _wait_bg(lambda: not app.view["closeDone"]["printing"])
+    hist_lines = printer.printed[-1].lines
+    return live_done, live_lines, hist_done, hist_lines
+
+
+def test_historical_z_report_excludes_refunded_gift_card_from_total_refunds(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 1: Sell a $30.00 gift card and a $12.00 item for cash, then refund the gift card for cash.
+        card_sale = _cash_sale(app, "gc-1", gift_card=(3000, "GC-3000-1001"))
+        _cash_sale(app, "item-1", Product("mug", "Ceramic Mug", 1200, "Goods"))
+        _cash_refund_all(app, "gc-ref-1", card_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "12.00")
+
+        assert live_done["totalSales"] == "$12.00"
+        assert live_done["totalRefunds"] == "$0.00"
+        assert hist_done["totalSales"] == "$12.00"
+        assert hist_done["totalRefunds"] == "$0.00"
+        assert "Total  Sales $12.00  Ref $0.00" in live_lines
+        assert "Total  Sales $12.00  Ref $0.00" in hist_lines
+        assert "Card sales refunded  $30.00" in hist_lines
+        assert hist_lines[0] == REPRINT_MARKER
+    finally:
+        app.till.close()
+
+
+def test_historical_z_report_subtracts_only_gift_card_refunds_when_mixed_with_merchandise(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 2: Refund both a $40.00 gift card and a $15.00 item for cash on the same day.
+        card_sale = _cash_sale(app, "gc-2", gift_card=(4000, "GC-4000-2002"))
+        item_sale = _cash_sale(app, "item-2", Product("bowl", "Ceramic Bowl", 1500, "Goods"))
+        _cash_refund_all(app, "gc-ref-2", card_sale)
+        _cash_refund_all(app, "item-ref-2", item_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "0.00")
+
+        assert live_done["totalSales"] == "$15.00"
+        assert live_done["totalRefunds"] == "$15.00"
+        assert hist_done["totalSales"] == "$15.00"
+        assert hist_done["totalRefunds"] == "$15.00"
+        assert {row["method"]: row["refunds"] for row in hist_done["byMethod"]} == {"Cash": "$55.00"}
+        assert hist_done["refunds"] == "$55.00"
+        assert "Cash  Sales $55.00  Ref $55.00" in hist_lines
+        assert "Total  Sales $15.00  Ref $15.00" in live_lines
+        assert "Total  Sales $15.00  Ref $15.00" in hist_lines
+        assert "Cash refunds  $55.00" in hist_lines
+        assert "Card sales refunded  $40.00" in hist_lines
+    finally:
+        app.till.close()
+
+
+def test_historical_z_report_keeps_merchandise_refunds_without_gift_card_activity(tmp_path: Path) -> None:
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        # Scenario 3: Close a day with a $20.00 merchandise refund and zero gift card refunds.
+        item_sale = _cash_sale(app, "item-3", Product("plate", "Dinner Plate", 2000, "Goods"))
+        _cash_refund_all(app, "item-ref-3", item_sale)
+
+        live_done, live_lines, hist_done, hist_lines = _close_and_reopen_latest(app, printer, "0.00")
+
+        assert live_done["totalRefunds"] == "$20.00"
+        assert hist_done["totalRefunds"] == "$20.00"
+        assert "Total  Sales $20.00  Ref $20.00" in live_lines
+        assert "Total  Sales $20.00  Ref $20.00" in hist_lines
+        assert not any("Card sales refunded" in line for line in hist_lines)
+    finally:
+        app.till.close()
