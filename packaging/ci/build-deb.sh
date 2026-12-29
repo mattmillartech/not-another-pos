@@ -11,7 +11,8 @@ cd "$source_dir"
 
 uv python install 3.15 --no-bin --install-dir packaging/python
 sh packaging/prepare-wheelhouse.sh "$(echo packaging/python/cpython-3.15.*/bin/python3)"
-uv build --wheel --out-dir packaging/wheelhouse-app
+uv export --locked --only-group build --no-emit-project --quiet -o "$work/build-constraints.txt"
+uv build --wheel --build-constraints "$work/build-constraints.txt" --require-build-hashes --out-dir packaging/wheelhouse-app
 
 cp -R packaging/debian debian
 dpkg-buildpackage -b -us -uc
