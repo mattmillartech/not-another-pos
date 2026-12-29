@@ -322,6 +322,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         app.newSale()
     shop.admin("invoices")
     for number, customer in ((1, LONG_CUSTOMER), (2, "W" * 12 + " " + "M" * 12 + " Ash")):
+        app.invoicesTab("unpaid")
         app.invoiceLook(number)
         shop.clear()
         named = [words for words in shop.words() if words.text == customer]
@@ -337,6 +338,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
+        assert app.view["invoices"]["tab"] == "paid"
 
 
 def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
@@ -382,7 +384,7 @@ def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
     shop.admin("payouts")
     app.payoutPayee(1)
     app.payoutRate(1)  # by the hour
-    shop.read("Hours, or hours:minutes")
+    shop.read("Hours, or H:MM (for example, 7:20)")
     shop.read("Type the hours, then : and the minutes.")
     app.payoutRate(2)
     unit = app._payout_service.rates[2].unit
@@ -1142,6 +1144,128 @@ def test_saved_screen_adapts_hero_and_aligns_receipt_columns(shop: Shop) -> None
     assert hero.size == 60
     assert not any(words.text in ("Paid in full", "Invoice recorded") for words in shop.words())
     shop.clear()
+
+
+def test_saved_screen_pins_actions_and_scrolls_overflowing_receipt(shop: Shop) -> None:
+    app = shop.app
+    canvas = QRectF(0, 0, 1024, 768)
+
+    def find_item(name: str) -> QQuickItem:
+        QTest.qWait(50)
+        found: list[QQuickItem] = []
+
+        def look(item: QQuickItem) -> None:
+            if item.objectName() == name:
+                found.append(item)
+            for child in item.childItems():
+                look(child)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        look(root)
+        assert len(found) == 1, (name, len(found))
+        return found[0]
+
+    def scene_rect(item: QQuickItem) -> QRectF:
+        return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+    # 1. Short 1-item sale fits without overflowing or showing idle scroll cues.
+    app.tap("bread")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    flickable = find_item("savedFlickable")
+    thumb = find_item("savedScrollThumb")
+    divider = find_item("savedFooterDivider")
+    assert flickable.clip() is True
+    assert float(flickable.property("contentHeight")) <= float(flickable.property("height"))
+    assert not thumb.isVisible()
+    assert not divider.isVisible()
+    shop.clear()
+    app.newSale()
+
+    # 2. Overflowing 6-item cash sale with per-line notes, sale note, customer, alerts, and status message.
+    for index, key in enumerate(("bread", "pie", "sandwich", "coffee", "lemonade", "jam")):
+        app.tap(key)
+        app.editLineNote(index)
+        shop.write(f"Pack item {index + 1} separately")
+    app.editSaleNote()
+    shop.write("Call customer when order is ready for pickup")
+    app.sale.customer_name = "Harbour Bakery Wholesale"
+    app.go("pay")
+    tender = ((app.sale.due // 1000) + 2) * 1000
+    app.quickCash(tender)
+    app.acceptCash()
+    assert app.view["screen"] == "saved"
+    assert app.view["saved"]["hasChange"] is True
+    assert len(app.view["saved"]["items"]) == 6
+
+    app._saved = {
+        **app._saved,
+        "canReprint": True,
+        "printing": False,
+        "printerAlert": "The receipt did not print. The sale is saved.",
+        "drawerAlert": "Cash drawer did not open. Check the cable and open with the key.",
+    }
+    app._emit("Printer offline - reconnect and tap Reprint receipt.")
+
+    flickable = find_item("savedFlickable")
+    footer = find_item("savedFooter")
+    thumb = find_item("savedScrollThumb")
+    divider = find_item("savedFooterDivider")
+    message = find_item("savedMessage")
+    reprint_btn = shop.button("Reprint receipt")
+    new_sale_btn = shop.button("New sale")
+
+    flick_rect = scene_rect(flickable)
+    footer_rect = scene_rect(footer)
+    reprint_rect = scene_rect(reprint_btn)
+    new_sale_rect = scene_rect(new_sale_btn)
+    message_rect = scene_rect(message)
+
+    # Actions and status message stay pinned inside the 1024x768 canvas without overlapping.
+    assert flick_rect.top() == pytest.approx(56.0)
+    assert flick_rect.bottom() <= footer_rect.top()
+    assert canvas.contains(footer_rect)
+    assert canvas.contains(reprint_rect)
+    assert canvas.contains(new_sale_rect)
+    assert canvas.contains(message_rect)
+    assert not reprint_rect.intersects(new_sale_rect)
+    assert reprint_rect.bottom() < message_rect.top()
+    assert new_sale_rect.bottom() < message_rect.top()
+
+    # Body overflows, starts at top, and shows both scroll cues.
+    content_height = float(flickable.property("contentHeight"))
+    viewport_height = float(flickable.property("height"))
+    assert content_height > viewport_height
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert thumb.isVisible()
+    assert divider.isVisible()
+    thumb_y_top = thumb.y()
+
+    # Scrolling to the bottom reveals the sale note, moves the thumb, hides the bottom divider, and keeps footer pinned.
+    max_scroll = content_height - viewport_height
+    flickable.setProperty("contentY", max_scroll)
+    QTest.qWait(50)
+    assert float(flickable.property("contentY")) == pytest.approx(max_scroll, abs=1.0)
+    assert thumb.y() > thumb_y_top
+    assert not divider.isVisible()
+    sale_note = find_item("savedSaleNote")
+    sale_note_rect = scene_rect(sale_note)
+    assert sale_note_rect.top() >= flick_rect.top()
+    assert sale_note_rect.bottom() <= flick_rect.bottom()
+    assert scene_rect(reprint_btn) == reprint_rect
+    assert scene_rect(new_sale_btn) == new_sale_rect
+    assert scene_rect(message) == message_rect
+
+    # Changing the saved receipt resets scroll position to the top.
+    next_receipt = str(int(app._saved["receipt"]) + 1)
+    app._saved = {**app._saved, "receipt": next_receipt}
+    app.changed.emit()
+    QTest.qWait(50)
+    assert float(flickable.property("contentY")) == pytest.approx(0.0, abs=1.0)
+    assert divider.isVisible()
 
 
 def test_drawer_screen_uses_interactive_reason_buttons_and_aligned_footer(shop: Shop) -> None:

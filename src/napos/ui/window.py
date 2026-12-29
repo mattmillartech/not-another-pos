@@ -106,7 +106,7 @@ class TillView(QQuickView):
                     self._before_burst = controller.field_snapshot()
                 kb_scanner.key(text, at, repeated)
 
-        if mode == "barcode":
+        if mode in ("barcode", "name"):
             if key == Qt.Key.Key_Escape:
                 if not repeated:
                     controller.nameCancel()
@@ -133,41 +133,7 @@ class TillView(QQuickView):
                     controller.nameOk()
                 event.accept()
                 return
-            if text == "\t":
-                event.accept()
-                return
-            if not ctrl and len(text) == 1 and text.isprintable():
-                controller.nameKey(text)
-                event.accept()
-                return
-            super().keyPressEvent(event)
-            return
-
-        if mode == "name":
-            if key == Qt.Key.Key_Escape:
-                if not repeated:
-                    controller.nameCancel()
-                event.accept()
-                return
-            if is_enter:
-                if not repeated:
-                    controller.nameOk()
-                event.accept()
-                return
-            if is_clear:
-                controller.nameClear()
-                event.accept()
-                return
-            if key == Qt.Key.Key_Backspace:
-                controller.nameBack()
-                event.accept()
-                return
-            if key in (Qt.Key.Key_Left, Qt.Key.Key_Right):
-                controller.nameStep(-1 if key == Qt.Key.Key_Left else 1)
-                event.accept()
-                return
-            if key in (Qt.Key.Key_Home, Qt.Key.Key_End):
-                controller.nameCursor(0 if key == Qt.Key.Key_Home else 1 << 30)
+            if mode == "barcode" and text == "\t":
                 event.accept()
                 return
             if not ctrl and len(text) == 1 and text.isprintable():
@@ -221,7 +187,7 @@ class TillView(QQuickView):
                 controller.key("back")
                 event.accept()
                 return
-            if not ctrl and len(text) == 1 and text in "0123456789.":
+            if not ctrl and len(text) == 1 and text in "0123456789.:":
                 controller.key(text)
                 event.accept()
                 return
