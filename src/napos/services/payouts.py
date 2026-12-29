@@ -591,21 +591,7 @@ class PayoutDesk:
         return f"payouts-{slug or found.first.isoformat()}.csv"
 
     def export_history_csv(self, made_at: datetime) -> tuple[str, str]:
-        found = self._period()
-        bounds = found.bounds()
-        payouts = self.service.book.all_between(
-            bounds, payee=self.payee_filter, kind=self.kind_filter, source=self.source_filter
-        )
-        table = payout_table("payout", payouts, local)
-        about = [("Period", found.label)]
-        if self.payee_filter:
-            about.append(("Payee filter", self.payee_filter))
-        if self.kind_filter:
-            about.append(("Kind filter", self.kind_filter))
-        if self.source_filter:
-            about.append(("Source filter", SOURCE_NAMES[self.source_filter]))
-        about.append(("Made", made_at.strftime("%Y-%m-%d %H:%M")))
-        return self.history_export_name(), export_csv(table, about)
+        return self.prepare_history_export(made_at)()
 
     def prepare_history_export(self, made_at: datetime) -> Callable[[], tuple[str, str]]:
         """Snapshot export parameters on the UI thread and return a worker callable to build the CSV."""

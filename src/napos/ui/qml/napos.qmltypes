@@ -13,6 +13,7 @@ Module {
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Napos/BackupController 1.0"]
+        isCreatable: false
         exportMetaObjectRevisions: [256]
         Method { name: "tick" }
         Method { name: "choose" }
@@ -37,6 +38,7 @@ Module {
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Napos/Controller 1.0"]
+        isCreatable: false
         exportMetaObjectRevisions: [256]
         Property {
             name: "backups"
@@ -1092,6 +1094,7 @@ Module {
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Napos/PayingController 1.0"]
+        isCreatable: false
         exportMetaObjectRevisions: [256]
         Method {
             name: "stageCard"
@@ -1177,6 +1180,7 @@ Module {
         accessSemantics: "reference"
         prototype: "QObject"
         exports: ["Napos/StaffController 1.0"]
+        isCreatable: false
         exportMetaObjectRevisions: [256]
         Method {
             name: "turn"
