@@ -1206,3 +1206,299 @@ def test_report_desk_closes_pagination_lazy_export_and_setup_guards(till: Till) 
     assert zero_view["rows"] == []
     _, zero_csv = desk.export()
     assert "Total (0 closes)" in zero_csv
+
+
+def test_payout_and_voucher_sql_summaries_and_pages_match_full_python_tables(
+    till: Till, desk: ReportDesk, clock: Clock
+) -> None:
+    from napos.domain.reports import voucher_table
+    from napos.services.reports import ROWS
+
+    service = PayoutService(till, 5)
+    pickers = service.put_kind(PayeeKind(0, "Pickers"))
+    suppliers = service.put_kind(PayeeKind(0, "Suppliers"))
+
+    # Create 12 distinct payees including Unicode names, casefold ties, renames, and zero-net reversals.
+    sam_first = service.put_payee(Payee(0, pickers, "sam"))
+    emile_upper = service.put_payee(Payee(0, suppliers, "Émile"))
+    emile_lower = service.put_payee(Payee(0, pickers, "emile"))
+    alex_id = service.put_payee(Payee(0, pickers, "Alex Old"))
+    zeroed_id = service.put_payee(Payee(0, suppliers, "Zeroed"))
+    worker_ids = [
+        service.put_payee(Payee(0, pickers if i % 2 == 0 else suppliers, f"Worker {i:02d}")) for i in range(6)
+    ]
+
+    # Record payouts (> 1 page of 9), including a casefold tie between two distinct payee_ids.
+    p_sam1 = service.pay("p0", Order(sam_first, 1000, CASH), "Alex", "1234", 0.0)[0]
+    assert p_sam1
+    assert service.pay("p1", Order(alex_id, 1003, CASH), "Alex", "1234", 0.0)[0]
+    # Rename sam_first (without paying under the new name) so another payee can be created as "SAM" in Pickers.
+    service.put_payee(Payee(sam_first, pickers, "sam-archived"))
+    sam_second = service.put_payee(Payee(0, pickers, "SAM"))
+    assert service.pay("p2", Order(sam_second, 500, OTHER), "Alex", "1234", 0.0)[0]
+    p_zero = service.pay("p3", Order(zeroed_id, 750, CASH), "Alex", "1234", 0.0)[0]
+    assert p_zero
+    assert service.reverse("p3-undo", p_zero.id, "Alex", "Mistake", "1234", 0.0)[0]
+    # Rename Alex Old -> Alex New with a new kind, then pay again so latest (name, kind) wins.
+    service.put_payee(Payee(alex_id, suppliers, "Alex New"))
+    assert service.pay("p4", Order(alex_id, 2000, OTHER), "Alex", "1234", 0.0)[0]
+    for idx, pid in enumerate((emile_upper, emile_lower, *worker_ids), start=6):
+        assert service.pay(
+            f"p{idx}", Order(pid, 1003 + idx * 10, CASH if idx % 2 == 0 else OTHER), "Alex", "1234", 0.0
+        )[0]
+    assert service.pay("p-extra", Order(emile_upper, 300, OTHER), "Alex", "1234", 0.0)[0]
+
+    # Seed 14 voucher entries (11 sales + 3 refunds, > 1 page of 9) across two methods.
+    meal = OtherMethod("meal", "Meal card", restricted=True, same_form=True)
+    till.put_method(meal)
+    till.put_product(replace(till.products["bread"], eligible=frozenset({"Voucher", "meal"})))
+    sale_ids: list[int] = []
+    for i in range(11):
+        clock.at = NOON + timedelta(minutes=i)
+        sale = new_sale(till, "bread", "bread")
+        if i % 3 == 0:
+            sale.pay_other("meal", 650)
+            sale.pay_cash(sale.cash_due)
+        else:
+            sale.pay_other("Voucher", 1000)
+            sale.pay_cash(sale.cash_due)
+        sale_ids.append(ring(till, f"vs{i}", sale))
+    for i, sid in enumerate(sale_ids[:3]):
+        clock.at = NOON + timedelta(minutes=20 + i)
+        give_back(till, f"vr{i}", sid, [1000])
+
+    store = ReportStore(till.store)
+    reach = Reach()
+
+    # 1) Payouts by payee: full & paged parity + clamping + byte-identical CSV export.
+    expected_payee = payout_table("payee", store.payouts(reach), lambda at: datetime.fromisoformat(at).astimezone())
+    assert len(expected_payee.rows) > ROWS
+    desk.change()
+    desk.choose_report("payouts")
+    desk.choose_group("payee")
+    desk.choose_period("close")
+    desk.show()
+    assert desk.table is not None
+    assert len(desk.table.rows) == ROWS
+    assert desk.table.total == expected_payee.total
+    assert desk.table.lines == expected_payee.lines
+    v0 = desk.view()
+    assert v0["page"] == 0 and v0["pages"] == 2 and len(v0["rows"]) == ROWS
+    collected_payee_rows = list(desk.table.rows)
+    desk.turn(1)
+    assert desk.view()["page"] == 1
+    collected_payee_rows.extend(desk.table.rows)
+    assert tuple(collected_payee_rows) == expected_payee.rows
+    desk.turn(10)  # clamped at last page
+    assert desk.view()["page"] == 1
+    desk.turn(-10)  # clamped at page 0
+    assert desk.view()["page"] == 0
+    # Export from page 1 must match full expected_payee CSV byte-for-byte.
+    desk.turn(1)
+    _, payee_csv = desk.export()
+    expected_about = [
+        ("Report", expected_payee.title),
+        ("Period", desk.label),
+        ("Made", f"{clock.at:%Y-%m-%d %H:%M}"),
+        ("Demo", desk._demo_note()),
+    ]
+    assert payee_csv == export_csv(expected_payee, expected_about)
+
+    # 2) Every payout: full & paged parity + byte-identical CSV export.
+    expected_every = payout_table("payout", store.payouts(reach), lambda at: datetime.fromisoformat(at).astimezone())
+    assert len(expected_every.rows) > ROWS
+    desk.change()
+    desk.choose_group("payout")
+    desk.show()
+    assert desk.table is not None
+    assert len(desk.table.rows) == ROWS
+    assert desk.table.total == expected_every.total
+    assert desk.table.lines == expected_every.lines
+    collected_every_rows = list(desk.table.rows)
+    desk.turn(1)
+    collected_every_rows.extend(desk.table.rows)
+    assert tuple(collected_every_rows) == expected_every.rows
+    _, every_csv = desk.export()
+    expected_every_about = [
+        ("Report", expected_every.title),
+        ("Period", desk.label),
+        ("Made", f"{clock.at:%Y-%m-%d %H:%M}"),
+        ("Demo", desk._demo_note()),
+    ]
+    assert every_csv == export_csv(expected_every, expected_every_about)
+
+    # 3) Voucher claim sheet: full & paged parity + byte-identical CSV export.
+    expected_vouchers = voucher_table(store.vouchers(reach), till.method_name)
+    assert len(expected_vouchers.rows) > ROWS
+    desk.change()
+    desk.choose_report("vouchers")
+    desk.choose_period("close")
+    desk.show()
+    assert desk.table is not None
+    assert len(desk.table.rows) == ROWS
+    assert desk.table.total == expected_vouchers.total
+    assert desk.table.lines == expected_vouchers.lines
+    collected_voucher_rows = list(desk.table.rows)
+    desk.turn(1)
+    collected_voucher_rows.extend(desk.table.rows)
+    assert tuple(collected_voucher_rows) == expected_vouchers.rows
+    _, voucher_csv = desk.export()
+    expected_voucher_about = [
+        ("Report", expected_vouchers.title),
+        ("Period", desk.label),
+        ("Made", f"{clock.at:%Y-%m-%d %H:%M}"),
+    ]
+    assert voucher_csv == export_csv(expected_vouchers, expected_voucher_about)
+
+
+def test_paged_payout_and_voucher_exports_use_readonly_store_off_thread(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from napos.domain.reports import voucher_table
+    from napos.services.reports import ROWS
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        assert till.backups is not None
+        till.keep([till.admins()[0].__class__("Admin", True, hash_passcode("1234"))])
+        clock = Clock()
+        till.store.clock = clock
+        service = PayoutService(till, 5)
+        kind = service.put_kind(PayeeKind(0, "Pickers"))
+        for i in range(12):
+            pid = service.put_payee(Payee(0, kind, f"Payee {i:02d}"))
+            assert service.pay(f"p{i}", Order(pid, 1003 + i * 5, CASH), "Alex", "1234", 0.0)[0]
+        for i in range(11):
+            sale = new_sale(till, "bread", "bread")
+            sale.pay_other("Voucher", 1000)
+            sale.pay_cash(sale.cash_due)
+            ring(till, f"s{i}", sale)
+
+        desk = ReportDesk(till, lambda: clock.at, till.method_name)
+        store = ReportStore(till.store)
+        reach = Reach()
+
+        for report, group, expected_table in (
+            (
+                "payouts",
+                "payee",
+                payout_table("payee", store.payouts(reach), lambda at: datetime.fromisoformat(at).astimezone()),
+            ),
+            (
+                "payouts",
+                "payout",
+                payout_table("payout", store.payouts(reach), lambda at: datetime.fromisoformat(at).astimezone()),
+            ),
+            ("vouchers", "payment", voucher_table(store.vouchers(reach), till.method_name)),
+        ):
+            desk.change()
+            desk.choose_report(report)
+            desk.choose_group(group)
+            desk.choose_period("close")
+            desk.show()
+            assert desk.table is not None and len(desk.table.rows) == ROWS
+            desk.turn(1)  # export must include all rows even when viewing page 1
+            build = desk.prepare_export()
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                _, exported_csv = pool.submit(build).result(timeout=10)
+            expected_about = [
+                ("Report", expected_table.title),
+                ("Period", desk.label),
+                ("Made", f"{clock.at:%Y-%m-%d %H:%M}"),
+            ]
+            assert exported_csv == export_csv(expected_table, expected_about)
+    finally:
+        till.close()
+
+
+def test_report_payout_and_voucher_query_plans_omit_correlated_subqueries(till: Till) -> None:
+    spy = _PlanSpy(till.store.db)
+    reports = ReportStore(till.store)
+    reports.db = spy
+
+    start = int(NOON.replace(hour=0, minute=0, second=0).timestamp())
+    reaches = (Reach(seconds=(start, start + 86400)), Reach())
+    for reach in reaches:
+        reports.payout_summary(reach)
+        reports.payouts_by_payee(reach, limit=9, offset=0)
+        reports.payouts(reach, limit=9, offset=0)
+        reports.voucher_summary(reach)
+        reports.vouchers(reach, limit=9, offset=0)
+
+    all_lines = [line for _, lines in spy.plans for line in lines]
+    joined = "\n".join(all_lines)
+    assert not any("CORRELATED" in line for line in all_lines), joined
+    for table in ("payout", "sale", "payment", "refund", "refund_method"):
+        assert not any(line == f"SCAN {table}" or line.startswith(f"SCAN {table} ") for line in all_lines), (
+            table,
+            joined,
+        )
+    for index in ("payout_by_epoch", "sale_by_epoch", "refund_by_epoch"):
+        assert any("SEARCH " in line and index in line for line in all_lines), (index, joined)
+
+
+def test_large_payout_and_voucher_reports_bound_rows_and_memory(till: Till) -> None:
+    import tracemalloc
+
+    from napos.services.reports import ROWS
+
+    db = till.store.db
+    base = datetime(2026, 1, 1, 8, 0, tzinfo=UTC)
+    db.execute("BEGIN")
+    db.execute("INSERT INTO payee_kind (id, name, brings_stock, active) VALUES (1, 'Pickers', 0, 1)")
+    for i in range(1, 51):
+        db.execute("INSERT INTO payee (id, kind_id, name, active) VALUES (?, 1, ?, 1)", (i, f"Payee {i:03d}"))
+    for i in range(1, 5001):
+        at = (base + timedelta(seconds=i * 60)).isoformat(timespec="seconds")
+        pid = (i % 50) + 1
+        db.execute(
+            "INSERT INTO payout (id, request, at, payee_id, payee, kind, rate, unit, quantity, amount, paid,"
+            " source, note, clerk, authorised_by, reverses)"
+            " VALUES (?, ?, ?, ?, ?, 'Pickers', NULL, '', NULL, 1003, 1005, 'cash', '', 'Alex', 'Admin', NULL)",
+            (i, f"p{i}", at, pid, f"Payee {pid:03d}"),
+        )
+    for i in range(1, 4501):
+        at = (base + timedelta(seconds=i * 60)).isoformat(timespec="seconds")
+        db.execute(
+            "INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (?, ?, ?, 'Alex', 1000, 0)",
+            (i, f"c{i}", at),
+        )
+        db.execute(
+            "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
+            " restricted, same_form, gives_change) VALUES (?, 0, 'Voucher', 1000, 1000, 2, 500, 1, 1, 0)",
+            (i,),
+        )
+    for i in range(1, 501):
+        at = (base + timedelta(seconds=i * 300 + 30)).isoformat(timespec="seconds")
+        db.execute(
+            "INSERT INTO refund (id, request, sale_id, at, clerk, reason, money, money_paid, handover)"
+            " VALUES (?, ?, ?, ?, 'Alex', 'Back', 0, 0, 'none')",
+            (i, f"r{i}", i, at),
+        )
+        db.execute(
+            "INSERT INTO refund_method (refund_id, method, held, amount, vouchers, forfeited, given_by, payment)"
+            " VALUES (?, 'Voucher', 1, 500, 1, 0, '', 0)",
+            (i,),
+        )
+    db.execute("COMMIT")
+
+    desk = ReportDesk(till, lambda: datetime(2026, 6, 1, 12, 0), till.method_name)
+    for report, group, expected_pages in (
+        ("payouts", "payee", (50 - 1) // ROWS + 1),
+        ("payouts", "payout", (5000 - 1) // ROWS + 1),
+        ("vouchers", "payment", (5000 - 1) // ROWS + 1),
+    ):
+        desk.change()
+        desk.choose_report(report)
+        desk.choose_group(group)
+        desk.choose_period("dates")
+        desk.first = date(2026, 1, 1)
+        desk.last = date(2026, 2, 1)
+        tracemalloc.start()
+        desk.show()
+        _, peak_bytes = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert desk.table is not None
+        assert len(desk.table.rows) == ROWS
+        assert desk.view()["pages"] == expected_pages
+        assert peak_bytes < 1024 * 1024, (report, group, peak_bytes)
