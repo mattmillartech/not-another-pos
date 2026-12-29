@@ -13,7 +13,7 @@ from PySide6.QtCore import Slot
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
-from .state import ControllerHost
+from .state import AdminPanel, ControllerHost
 
 CHOICES = 21  # one page of the picker: three across and seven down
 UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
@@ -36,6 +36,7 @@ class Picking:
     key: str = ""  # the product it is chosen for, when it is not a filter of the list
     page: int = 0
     query: str = ""
+    covered: AdminPanel | None = None
     editing: GroupEdit | None = None  # opened from the list of groups, and covers it
 
 
@@ -134,12 +135,26 @@ class Choosing(ControllerHost):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
+        if picking.purpose in ("filter_category", "filter_group"):
+            if self._admin_panel == AdminPanel.PICKER:
+                return
+            picking.covered = self._admin_panel
+            self._admin_panel = AdminPanel.PICKER
+        else:
+            self._set_admin_panel(AdminPanel.PICKER)
         self._choosing = picking
         self._emit()
 
     @Slot()
     def closePicker(self) -> None:
-        self._choosing = None
+        picking = self._choosing
+        if picking is None or not self._in_products():
+            return
+        if picking.covered is None:
+            self._set_admin_panel(AdminPanel.DETAIL)
+        else:
+            self._admin_panel = picking.covered
+            self._choosing = None
         self._emit()
 
     @Slot(int)
@@ -181,8 +196,7 @@ class Choosing(ControllerHost):
                 return
             if not self._change_product(supplier=value):
                 return
-        self._choosing = None
-        self._emit()
+        self.closePicker()
 
     @Slot()
     def newChoice(self) -> None:
@@ -211,7 +225,7 @@ class Choosing(ControllerHost):
             return ""
         if not self._set_group([picking.key], name):
             return str(self._message)
-        self._choosing = None
+        self._set_admin_panel(AdminPanel.DETAIL)
         return ""
 
     @Slot()
