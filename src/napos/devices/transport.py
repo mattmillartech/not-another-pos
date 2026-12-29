@@ -157,6 +157,31 @@ if sys.platform == "win32":
     class _PrinterInfo(ctypes.Structure):  # PRINTER_INFO_4W
         _fields_ = [("name", wintypes.LPWSTR), ("server", wintypes.LPWSTR), ("attributes", wintypes.DWORD)]
 
+    class _PrinterInfo2(ctypes.Structure):  # PRINTER_INFO_2W
+        _fields_ = [
+            ("server", wintypes.LPWSTR),
+            ("name", wintypes.LPWSTR),
+            ("share", wintypes.LPWSTR),
+            ("port", wintypes.LPWSTR),
+            ("driver", wintypes.LPWSTR),
+            ("comment", wintypes.LPWSTR),
+            ("location", wintypes.LPWSTR),
+            ("devmode", ctypes.c_void_p),
+            ("sep_file", wintypes.LPWSTR),
+            ("print_processor", wintypes.LPWSTR),
+            ("datatype", wintypes.LPWSTR),
+            ("parameters", wintypes.LPWSTR),
+            ("security_descriptor", ctypes.c_void_p),
+            ("attributes", wintypes.DWORD),
+            ("priority", wintypes.DWORD),
+            ("default_priority", wintypes.DWORD),
+            ("start_time", wintypes.DWORD),
+            ("until_time", wintypes.DWORD),
+            ("status", wintypes.DWORD),
+            ("jobs", wintypes.DWORD),
+            ("average_ppm", wintypes.DWORD),
+        ]
+
     _spooler = ctypes.WinDLL("winspool.drv", use_last_error=True)
     _spooler.OpenPrinterW.argtypes = [wintypes.LPWSTR, ctypes.POINTER(wintypes.HANDLE), ctypes.c_void_p]
     _spooler.GetPrinterW.argtypes = [
@@ -199,9 +224,10 @@ if sys.platform == "win32":
     # Paused, error, deleting, offline, out of paper, deleted, blocked or awaiting intervention.
     _INTERRUPTED = 0x1 | 0x2 | 0x4 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
 
-    # GetPrinter level 6. Allow normal activity, warm-up, low toner and power saving.
-    # Stop on faults (including server offline), or any state we cannot interpret.
+    # GetPrinter level 2. Allow normal activity, warm-up, low toner and power saving.
+    # Stop on faults (including server offline), work-offline, or any state we cannot interpret.
     _NORMAL_PRINTER_STATES = 0x100 | 0x200 | 0x400 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x1000000
+    _WORK_OFFLINE = 0x00000400  # PRINTER_ATTRIBUTE_WORK_OFFLINE
 
     class WindowsQueue:
         """A printer installed in Windows, sent its own bytes, past the driver (the RAW data type)."""
@@ -222,14 +248,10 @@ if sys.platform == "win32":
                     raise DeviceError(f"Windows has no printer named {self.name}.", code="printer_missing")
                 try:
                     _time_left(deadline)
-                    status, needed = wintypes.DWORD(), wintypes.DWORD()
-                    if not _spooler.GetPrinterW(
-                        handle, 6, ctypes.byref(status), ctypes.sizeof(status), ctypes.byref(needed)
-                    ):
-                        raise DeviceError("Windows could not check the printer.", code="printer_status")
-                    if status.value & (0x10 | 0x20):
+                    status, attributes = self._printer_state(handle)
+                    if status & (0x10 | 0x20):
                         raise DeviceError("The printer needs paper.", code="printer_paper")
-                    if status.value & ~_NORMAL_PRINTER_STATES:
+                    if status & ~_NORMAL_PRINTER_STATES or attributes & _WORK_OFFLINE:
                         raise DeviceError("Check the printer cover and connection.", code="printer_offline")
                     _time_left(deadline)
                     job = self._submit(handle, data, deadline)
@@ -238,6 +260,22 @@ if sys.platform == "win32":
                     _spooler.ClosePrinter(handle)
             finally:
                 self._one_at_a_time.release()
+
+        def _printer_state(self, handle: wintypes.HANDLE) -> tuple[int, int]:
+            needed = wintypes.DWORD()
+            buffer = None
+            size = 0
+            # GetPrinter with a zero-sized buffer reports the size. Retry if the info grows between calls.
+            for _ in range(3):
+                if _spooler.GetPrinterW(handle, 2, buffer, size, ctypes.byref(needed)) and buffer is not None:
+                    info = _PrinterInfo2.from_buffer(buffer)
+                    return int(info.status), int(info.attributes)
+                error = ctypes.get_last_error()
+                if error != _INSUFFICIENT_BUFFER or needed.value < ctypes.sizeof(_PrinterInfo2) or needed.value <= size:
+                    raise DeviceError("Windows could not check the printer.", code="printer_status")
+                size = needed.value
+                buffer = ctypes.create_string_buffer(size)
+            raise DeviceError("Windows could not check the printer.", code="printer_status")
 
         def _submit(self, handle: wintypes.HANDLE, data: bytes, deadline: float) -> int:
             document = _DocInfo("Not Another POS", None, "RAW")
