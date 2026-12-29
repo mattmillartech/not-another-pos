@@ -779,10 +779,8 @@ def _read_row(
 
     stock = count("stock", "stock count", base.stock if base else None)
     if stock is not None:
-        # Pieces are whole unless parts of one have already been sold.
-        if part_of_a_piece(stock, weighed, decimals) and not (
-            base and part_of_a_piece(base.stock or 0, weighed, decimals)
-        ):
+        # Pieces are whole; an existing fractional count may only pass through unchanged.
+        if part_of_a_piece(stock, weighed, decimals) and not (base and stock == base.stock):
             fix = "Use at most two decimal places." if decimals else "Count whole items."
             what = "has too many decimal places" if decimals else "is not a whole number"
             row.fail("stock", f"Stock count '{cell('stock')}' {what}.", fix)
