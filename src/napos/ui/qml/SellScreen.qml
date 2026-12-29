@@ -94,12 +94,16 @@ Item {
         Row {
             spacing: 8
             Repeater {
-                model: componentRoot.v.categories
+                model: componentRoot.app.categoryModel
                 Btn {
-                    required property var modelData
-                    width: 113; height: 56; size: 17; text: modelData
-                    selected: !componentRoot.v.search && componentRoot.v.category === modelData
-                    onTapped: componentRoot.app.category(modelData)
+                    id: catTab
+                    required property string name
+                    width: 113; height: 56; size: 17; text: catTab.name
+                    selected: !componentRoot.v.search && componentRoot.v.category === catTab.name
+                    property bool retargeted: false
+                    onPressed: retargeted = false
+                    onNameChanged: if (down) retargeted = true
+                    onTapped: if (!retargeted) componentRoot.app.category(catTab.name)
                 }
             }
             Btn { visible: componentRoot.v.moreCategories !== ""; width: 113; height: 56; size: 17; text: componentRoot.v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
@@ -114,82 +118,97 @@ Item {
                 columns: 4
                 spacing: 8
                 Repeater {
-                    model: componentRoot.v.tiles
+                    model: componentRoot.app.tileModel
                     Rectangle {
                         id: delegateItem
-                        required property var modelData
-                        readonly property bool hasPack: !!delegateItem.modelData.packPrice
+                        required property string key
+                        required property string picture
+                        required property string name
+                        required property string price
+                        required property string stockLeft
+                        required property bool lowStock
+                        required property string unitPrice
+                        required property string packPrice
+                        readonly property bool hasPack: !!delegateItem.packPrice
                         width: 144; height: 110; radius: Theme.radiusMd
                         color: area.pressed ? Theme.surfacePressed : Theme.surface
                         border.color: Theme.border
                         // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
                             x: 4; y: 4; width: 136; height: parent.hasPack ? 42 : 60
-                            source: delegateItem.modelData.picture || ""
+                            source: delegateItem.picture || ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: delegateItem.modelData.picture ? (parent.hasPack ? 47 : 65) : 6
-                            width: 132; height: delegateItem.modelData.picture ? 20 : (parent.hasPack ? 38 : 54)
-                            text: delegateItem.modelData.name
-                            font.pixelSize: delegateItem.modelData.picture || parent.hasPack ? Theme.fontBodySm : Theme.fontBody
+                            x: 6; y: delegateItem.picture ? (parent.hasPack ? 47 : 65) : 6
+                            width: 132; height: delegateItem.picture ? 20 : (parent.hasPack ? 38 : 54)
+                            text: delegateItem.name
+                            font.pixelSize: delegateItem.picture || parent.hasPack ? Theme.fontBodySm : Theme.fontBody
                             font.bold: true
                             color: Theme.textPrimary
-                            wrapMode: delegateItem.modelData.picture ? Text.NoWrap : Text.WordWrap
-                            maximumLineCount: delegateItem.modelData.picture ? 1 : 2
+                            wrapMode: delegateItem.picture ? Text.NoWrap : Text.WordWrap
+                            maximumLineCount: delegateItem.picture ? 1 : 2
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignHCenter
                         }
                         Label {
-                            x: 6; y: (delegateItem.modelData.picture ? 86 : 62) - (parent.hasPack ? 17 : 0); width: 132
+                            x: 6; y: (delegateItem.picture ? 86 : 62) - (parent.hasPack ? 17 : 0); width: 132
                             horizontalAlignment: Text.AlignHCenter
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
-                            font.pixelSize: parent.hasPack ? 14 : delegateItem.modelData.picture ? Theme.fontMd : Theme.fontBody
-                            text: delegateItem.modelData.unitPrice || delegateItem.modelData.price
+                            font.pixelSize: parent.hasPack ? 14 : delegateItem.picture ? Theme.fontMd : Theme.fontBody
+                            text: delegateItem.unitPrice || delegateItem.price
                         }
                         Label {
                             visible: parent.hasPack
-                            x: 4; y: delegateItem.modelData.picture ? 86 : 63; width: 136
+                            x: 4; y: delegateItem.picture ? 86 : 63; width: 136
                             horizontalAlignment: Text.AlignHCenter
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11
                             font.pixelSize: 15
-                            text: delegateItem.modelData.packPrice || ""
+                            text: delegateItem.packPrice || ""
                         }
                         Rectangle {
-                            visible: !delegateItem.modelData.picture && !!delegateItem.modelData.lowStock && !!delegateItem.modelData.left
+                            visible: !delegateItem.picture && !!delegateItem.lowStock && !!delegateItem.stockLeft
                             anchors.horizontalCenter: parent.horizontalCenter
                             y: 84; width: Math.min(lowText.implicitWidth + 14, 132); height: 22; radius: 11
                             color: Theme.warningSurface
                             border.color: Theme.warningBorder
-                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.warningText; text: delegateItem.modelData.left || "" }
+                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.warningText; text: delegateItem.stockLeft || "" }
                         }
                         Label {
-                            visible: !delegateItem.modelData.picture && !delegateItem.modelData.lowStock
+                            visible: !delegateItem.picture && !delegateItem.lowStock
                             y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontMd
-                            font.bold: delegateItem.modelData.left === "0 left"
-                            color: delegateItem.modelData.left === "0 left" ? Theme.danger : Theme.textMuted
-                            text: delegateItem.modelData.left
+                            font.bold: delegateItem.stockLeft === "0 left"
+                            color: delegateItem.stockLeft === "0 left" ? Theme.danger : Theme.textMuted
+                            text: delegateItem.stockLeft
                         }
                         Rectangle {
-                            visible: !!delegateItem.modelData.picture && !!delegateItem.modelData.left
+                            visible: !!delegateItem.picture && !!delegateItem.stockLeft
                             x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 20; radius: Theme.radiusSm
-                            color: delegateItem.modelData.lowStock ? Theme.warningSurface : Theme.surface
-                            border.color: delegateItem.modelData.left === "0 left" ? Theme.danger : delegateItem.modelData.lowStock ? Theme.warningBorder : Theme.border
+                            color: delegateItem.lowStock ? Theme.warningSurface : Theme.surface
+                            border.color: delegateItem.stockLeft === "0 left" ? Theme.danger : delegateItem.lowStock ? Theme.warningBorder : Theme.border
                             Label {
                                 id: corner; anchors.centerIn: parent; font.pixelSize: Theme.fontSm
-                                font.bold: delegateItem.modelData.left === "0 left" || !!delegateItem.modelData.lowStock
-                                color: delegateItem.modelData.left === "0 left" ? Theme.danger : delegateItem.modelData.lowStock ? Theme.warningText : Theme.textMuted
-                                text: delegateItem.modelData.left || ""
+                                font.bold: delegateItem.stockLeft === "0 left" || !!delegateItem.lowStock
+                                color: delegateItem.stockLeft === "0 left" ? Theme.danger : delegateItem.lowStock ? Theme.warningText : Theme.textMuted
+                                text: delegateItem.stockLeft || ""
                             }
                         }
-                        MouseArea { id: area; anchors.fill: parent; onClicked: componentRoot.app.tap(delegateItem.modelData.key) }
+                        onKeyChanged: area.pressedKey = ""
+                        MouseArea {
+                            id: area
+                            property string pressedKey: ""
+                            anchors.fill: parent
+                            onPressed: pressedKey = delegateItem.key
+                            onCanceled: pressedKey = ""
+                            onClicked: if (pressedKey !== "" && pressedKey === delegateItem.key) componentRoot.app.tap(pressedKey)
+                        }
                     }
                 }
             }
             Label {
                 anchors.centerIn: parent
-                visible: !componentRoot.v.unknownCode && componentRoot.v.tiles.length === 0
+                visible: !componentRoot.v.unknownCode && componentRoot.app.tileModel.count === 0
                 color: Theme.textSubtle
                 font.pixelSize: Theme.fontTitle
                 text: "No matching products"

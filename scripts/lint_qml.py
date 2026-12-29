@@ -33,6 +33,7 @@ CONTROLLER_SOURCES = (
     "src/napos/ui/importing_ctrl.py",
     "src/napos/ui/invoicing.py",
     "src/napos/ui/methods.py",
+    "src/napos/ui/models.py",
     "src/napos/ui/paying.py",
     "src/napos/ui/paying_out.py",
     "src/napos/ui/picking.py",
@@ -47,6 +48,8 @@ CONTROLLER_SOURCES = (
 REGISTERED_CLASSES = (
     "AgentController",
     "BackupController",
+    "CartListModel",
+    "CategoryListModel",
     "CloseController",
     "CorrectionController",
     "CustomerController",
@@ -64,6 +67,7 @@ REGISTERED_CLASSES = (
     "ShopController",
     "StaffController",
     "TaxController",
+    "TileListModel",
     "Controller",
 )
 QOBJECT_TYPES = set(REGISTERED_CLASSES)

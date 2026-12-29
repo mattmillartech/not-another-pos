@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import inspect
 import threading
 from collections.abc import Callable, Sequence
+from time import monotonic
 from typing import Any
 
+from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
+from ..devices.printer import EscposPrinter
 from ..devices.serial_scale import SerialScale
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
 from ..domain.money import quantity_text
+from ..domain.receipt import code128b_bars, receipt_barcode
 from ..domain.scale import ScaleReading
 from .workers import DaemonPool
 
@@ -55,6 +60,71 @@ def scale_line(reading: ScaleReading) -> str:
         return "Too heavy for the scale."
     steady = "steady" if reading.stable else "moving"
     return f"Scale reads {quantity_text(reading.weight)} {reading.unit}, {steady}."
+
+
+def printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
+    try:
+        params = inspect.signature(printer.print_receipt).parameters
+    except (TypeError, ValueError):
+        return False
+    return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def send_receipt(
+    printer: ReceiptPrinter,
+    gate: Patience,
+    lines: tuple[str, ...],
+    *,
+    reprint: bool = False,
+    barcode: str = "",
+    wait: float = 5.0,
+) -> None:
+    if not isinstance(printer, EscposPrinter):
+        if barcode and printer_accepts_barcode(printer):
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode))
+        else:
+            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
+        return
+    deadline = monotonic() + wait
+    try:
+        gate.call(
+            lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, deadline=deadline),
+            deadline=deadline,
+        )
+    except DeviceError as error:
+        if error.code == "timeout":
+            raise DeviceError(
+                "The printer did not answer. Check the printer and its queue before retrying.",
+                code="printer_status_unknown",
+            ) from error
+        raise
+
+
+def build_receipt_preview(screen: str, number: int, lines: tuple[str, ...]) -> dict[str, Any]:
+    barcode = receipt_barcode(number)
+    bars, modules = code128b_bars(barcode)
+    return {
+        "screen": screen,
+        "number": number,
+        "title": f"Receipt #{number}",
+        "text": "\n".join(lines),
+        "barcode": barcode,
+        "barcodeBars": bars,
+        "barcodeModules": modules,
+    }
+
+
+def receipt_preview_view(preview: dict[str, Any], past_reprint: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "open": True,
+        "number": int(preview["number"]),
+        "title": str(preview["title"]),
+        "text": str(preview["text"]),
+        "barcode": str(preview.get("barcode", "")),
+        "barcodeBars": preview.get("barcodeBars", []),
+        "barcodeModules": int(preview.get("barcodeModules", 0)),
+        **past_reprint,
+    }
 
 
 class ScaleLifecycle:

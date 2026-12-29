@@ -807,9 +807,9 @@ def test_sell_view_scan_count_caching_and_uncounted_tap_signals(monkeypatch) -> 
             # 2) Duplicate Controller.sell reads reuse the cache with zero extra scans.
             counting.values_calls = 0
             first_sell = controller.sell
-            assert counting.values_calls == 2
+            assert counting.values_calls == 0
             second_sell = controller.sell
-            assert counting.values_calls == 2
+            assert counting.values_calls == 0
             assert second_sell is first_sell
 
             # External changed signal invalidates the sell cache before _sync_scoped_signals().

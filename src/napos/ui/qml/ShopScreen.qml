@@ -146,22 +146,46 @@ Item {
 
         Rectangle {
             width: 400
-            height: 348
+            height: 416
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
-            Text {
+            clip: true
+
+            Flickable {
                 anchors.fill: parent
                 anchors.margins: 20
-                objectName: "shopReceiptPaper"
-                font.family: Theme.receiptFamily
-                font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
-                lineHeight: 1.4
-                color: Theme.textPrimary
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
+                contentWidth: width
+                contentHeight: shopPreviewCol.implicitHeight
                 clip: true
-                text: screen.s.preview || ""
+                boundsBehavior: Flickable.StopAtBounds
+
+                Column {
+                    id: shopPreviewCol
+                    width: parent.width
+                    spacing: 12
+
+                    Text {
+                        width: parent.width
+                        objectName: "shopReceiptPaper"
+                        font.family: Theme.receiptFamily
+                        font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
+                        lineHeight: 1.4
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: screen.s.preview || ""
+                    }
+
+                    BarcodePreview {
+                        objectName: "shopReceiptBarcode"
+                        width: parent.width
+                        code: screen.s.barcode || ""
+                        bars: screen.s.barcodeBars || []
+                        totalModules: screen.s.barcodeModules || 0
+                        barHeight: 36
+                    }
+                }
             }
         }
 

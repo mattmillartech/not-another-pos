@@ -13,6 +13,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from .. import demo
 from ..devices import ReceiptPrinter
 from ..domain.corrections import blocked as correction_blocked
+from ..domain.receipt import is_sample_receipt_barcode, parse_receipt_barcode
 from ..domain.refunds import INVOICE
 from ..services.refunds import RefundDesk
 from .state import ShellHost
@@ -431,3 +432,13 @@ class RefundController(QObject):
 
             start_print = _start
         self._dispatch_drawer(pulses, self._emit_drawer_fallback, then=start_print)
+
+    def handle_scan(self, code: str) -> None:
+        if is_sample_receipt_barcode(code):
+            self._host.emit("That is a sample test receipt barcode, not a real sale.")
+            return
+        sale_number = parse_receipt_barcode(code)
+        if sale_number is None:
+            self._host.emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
+            return
+        self.refundOpen(sale_number)

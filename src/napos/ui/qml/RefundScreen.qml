@@ -100,11 +100,104 @@ Item {
             pages: screen.r.pages || 1
             onTurned: function(delta) { screen.app.refunds.refundTurn(delta) }
         }
-        Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: Theme.fontDisplayMd; text: screen.r.entry || "-" }
-        Keypad { app: screen.app; x: 652; y: 176; allowDecimal: false }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: (screen.r.entry || "") !== ""; reason: "Enter receipt number"; onTapped: screen.app.refunds.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
+        Rectangle {
+            id: scanBanner
+            objectName: "refundScanBanner"
+            x: 632; y: 64
+            width: 376; height: 84
+            radius: Theme.radiusMd
+            color: Theme.successSurface
+            border.color: Theme.successBorder
+
+            Rectangle {
+                x: 12; y: 18
+                width: 48; height: 48
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.successBorder
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Rectangle { width: 3; height: 22; color: Theme.successText }
+                    Rectangle { width: 1; height: 22; color: Theme.successText }
+                    Rectangle { width: 4; height: 22; color: Theme.successText }
+                    Rectangle { width: 2; height: 22; color: Theme.successText }
+                    Rectangle { width: 1; height: 22; color: Theme.successText }
+                    Rectangle { width: 3; height: 22; color: Theme.successText }
+                }
+            }
+
+            Column {
+                x: 72
+                anchors.verticalCenter: parent.verticalCenter
+                width: 292
+                spacing: 2
+
+                Label {
+                    width: parent.width
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.successText
+                    text: "Scan receipt barcode"
+                }
+                Label {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.successText
+                    text: "Scan receipt barcode or type number below (R-104)."
+                }
+            }
+        }
+
+        Rectangle {
+            x: 632; y: 160
+            width: 376; height: 496
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+
+            Label {
+                x: 16; y: 12
+                width: 344
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: "Or type the receipt number"
+            }
+            Rectangle {
+                x: 16; y: 38
+                width: 344; height: 56
+                radius: Theme.radiusMd
+                color: Theme.surfaceMuted
+                border.color: Theme.borderSubtle
+
+                Label {
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontH1
+                    font.bold: true
+                    text: screen.r.entry || "-"
+                }
+            }
+            Keypad {
+                app: screen.app
+                x: 16; y: 106
+                keyWidth: 109
+                keyHeight: 68
+                allowDecimal: false
+            }
+            Btn {
+                x: 16; y: 416
+                width: 344; height: 64
+                primary: true
+                text: "Open that sale"
+                enabled: (screen.r.entry || "") !== ""
+                reason: "Enter receipt number"
+                onTapped: screen.app.refunds.refundOpenTyped()
+            }
+        }
+        Label { x: 632; y: 668; width: 376; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
     }
 
     // ----- choosing what came back -----

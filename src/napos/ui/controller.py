@@ -26,7 +26,6 @@ from ..data.reports import ReportStore
 from ..data.store import SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
-from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, MAX_PRICE
 from ..domain.devices import DeviceSettings
@@ -41,6 +40,9 @@ from ..domain.receipt import (
     format_receipt_line_parts,
     format_receipt_lines,
     format_refund_receipt,
+    is_sample_receipt_barcode,
+    parse_receipt_barcode,
+    receipt_barcode,
 )
 from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.sale import (
@@ -85,13 +87,14 @@ from .backing_up import BackupController
 from .closing import CloseController, DrawerAction
 from .correcting import CorrectionController
 from .customers import CustomerController
-from .devices import ScaleLifecycle, scale_line
+from .devices import ScaleLifecycle, build_receipt_preview, receipt_preview_view, scale_line, send_receipt
 from .devices_ctrl import DevicesController
 from .gift_cards import GiftCardController
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_template_file
 from .importing_ctrl import MAX_IMPORT_PICTURE_BYTES, MAX_IMPORT_PICTURES, ImportController
 from .invoicing import InvoiceController
 from .methods import MethodsController
+from .models import CartListModel, CategoryListModel, TileListModel
 from .paying import PayingController, split_error
 from .paying_out import PayoutController, demo_payees
 from .picking import UNGROUPED, PickerController, Picking, counted
@@ -832,6 +835,11 @@ class Controller(QObject):
             parent=self,
         )
         self.changed.connect(self._agent_ctrl.changed)
+        self._tile_model = TileListModel(self)
+        self._cart_model = CartListModel(self)
+        self._category_model = CategoryListModel(self)
+        self._sync_cart_model()
+        self._sync_sell_models()
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
@@ -895,6 +903,15 @@ class Controller(QObject):
 
         @property
         def setup(self) -> SetupController: ...
+
+        @property
+        def tileModel(self) -> TileListModel: ...
+
+        @property
+        def cartModel(self) -> CartListModel: ...
+
+        @property
+        def categoryModel(self) -> CategoryListModel: ...
     else:
 
         @Property(BackupController, constant=True)
@@ -972,6 +989,18 @@ class Controller(QObject):
         @Property(SetupController, constant=True)
         def setup(self) -> SetupController:
             return self._setup_ctrl
+
+        @Property(TileListModel, constant=True)
+        def tileModel(self) -> TileListModel:
+            return self._tile_model
+
+        @Property(CartListModel, constant=True)
+        def cartModel(self) -> CartListModel:
+            return self._cart_model
+
+        @Property(CategoryListModel, constant=True)
+        def categoryModel(self) -> CategoryListModel:
+            return self._category_model
 
     _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
         "_corrections_ctrl",
@@ -1614,8 +1643,10 @@ class Controller(QObject):
         if not cart_only:
             self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self._sync_cart_model()
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self._sync_sell_models()
             self.sellChanged.emit()
         if self._screen == "pay" or prev_screen == "pay":
             self.payChanged.emit()
@@ -2713,6 +2744,20 @@ class Controller(QObject):
             "messageGood": isinstance(self._message, Good),
         }
 
+    def _visible_cart_rows(self) -> list[dict[str, Any]]:
+        count = len(self.sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return [self._row(i) | {"lineIdentity": self.sale.lines[i]} for i in range(first, end)]
+
+    def _sync_cart_model(self) -> None:
+        self._cart_model.sync(self._visible_cart_rows())
+
+    def _sync_sell_models(self) -> None:
+        snapshot = self._cached_sell()
+        self._category_model.sync(snapshot["categories"])
+        self._tile_model.sync(snapshot["tiles"])
+
     def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
@@ -2799,6 +2844,9 @@ class Controller(QObject):
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
+        return self._cached_sell()
+
+    def _cached_sell(self) -> dict[str, Any]:
         if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
             self._sell_cache = self._sell_view()
             self._sell_cache_rev = self._sell_rev
@@ -3035,6 +3083,8 @@ class Controller(QObject):
                 "picture": self._product_picture_url(pictured) if pictured is not None else "",
                 "name": first.group_name,
                 "price": f"{choices} choices",
+                "unitPrice": "",
+                "packPrice": "",
                 "left": "",
                 "lowStock": False,
                 "grouped": True,
@@ -5723,11 +5773,11 @@ class Controller(QObject):
 
     @property
     def field_takes_scan(self) -> bool:
-        """Whether the open field is one that a scan is meant for: a product search, or a discount code."""
+        """Whether the open field is one that a scan is meant for: a product search, refund search, or discount code."""
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search")
+            return self._naming.purpose in ("search", "admin_search", "refund_search")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -5740,6 +5790,15 @@ class Controller(QObject):
             if code is None:
                 naming.message = "Not read. Scan again."
                 self._emit()
+            elif naming.purpose == "refund_search" and is_sample_receipt_barcode(code):
+                naming.message = "That is a sample test receipt barcode, not a real sale."
+                self._emit()
+            elif (
+                naming.purpose == "refund_search"
+                and (sale_number := parse_receipt_barcode(code, allow_plain_number=True)) is not None
+            ):
+                self._naming = None
+                self._refunds_ctrl.refundOpen(sale_number)
             else:
                 naming.text = code[:NAME_LENGTH]
                 self.nameOk()
@@ -5783,6 +5842,39 @@ class Controller(QObject):
             and self._admin_panel == AdminPanel.DETAIL
         )
 
+    def _refund_scan_active(self) -> bool:
+        """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is None
+            and self._lock is None
+            and self._naming is None
+            and self._drawer_action is None
+            and not self._receipt_preview
+        )
+
+    def _open_scanned_receipt_from_sell(self, number: int) -> None:
+        """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
+        if self._unsaved is not None:
+            self._emit("Save this sale first.")
+            return
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._elevated:
+            self.go("refund")
+            self._refunds_ctrl.refundOpen(number)
+            return
+
+        def open_sale(by: str) -> None:
+            self._unknown_code = ""
+            self._elevated, self._approver = True, by
+            self.go("refund")
+            self._refunds_ctrl.refundOpen(number)
+
+        self._ask_admin("refund", f"To open receipt {receipt_barcode(number)} in Sales & refunds.", open_sale)
+
     def scan_not_read(self) -> None:
         """Say that a scan was lost, wherever one that was read would have said or done something."""
         message = "Not read. Scan again."
@@ -5792,7 +5884,9 @@ class Controller(QObject):
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+        elif self._refund_scan_active() or (
+            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        ):
             self._emit(message)
 
     def _on_scan(self, code: str) -> None:
@@ -5831,6 +5925,9 @@ class Controller(QObject):
             self._admin_notice = f"Found {product.name}."
             self._emit()
             return
+        if self._refund_scan_active():
+            self._refunds_ctrl.handle_scan(code)
+            return
         if not self._scan_active():
             if self._screen == "sell":
                 first = "finish this first"
@@ -5843,6 +5940,13 @@ class Controller(QObject):
             return
         product = scanned(self.products.values(), code)
         if product is None:
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            receipt_number = parse_receipt_barcode(code)
+            if receipt_number is not None:
+                self._open_scanned_receipt_from_sell(receipt_number)
+                return
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
         else:
@@ -6066,7 +6170,11 @@ class Controller(QObject):
                 self._emit(message)
 
         gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _clear_past_reprint(self) -> None:
         if not self._past_reprint.get("printing"):
@@ -6083,12 +6191,7 @@ class Controller(QObject):
             self._emit(f"There is no sale {number}.")
             return
         lines = self._receipt_for_saved(saved)
-        self._receipt_preview = {
-            "screen": screen,
-            "number": number,
-            "title": f"Receipt #{number}",
-            "text": "\n".join(lines),
-        }
+        self._receipt_preview = build_receipt_preview(screen, number, lines)
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
@@ -6096,13 +6199,7 @@ class Controller(QObject):
             return {"open": False}
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
-        return {
-            "open": True,
-            "number": number,
-            "title": str(self._receipt_preview["title"]),
-            "text": str(self._receipt_preview["text"]),
-            **self._past_reprint_view(screen, number),
-        }
+        return receipt_preview_view(self._receipt_preview, self._past_reprint_view(screen, number))
 
     def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]:
         same = (
@@ -6173,8 +6270,9 @@ class Controller(QObject):
                 self._emit(message)
 
         gate = self._printer_gate()
+        barcode = receipt_barcode(number)
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True, barcode=barcode), done)
 
     def _printer_gate(self) -> Patience:
         """The wait that belongs to the chosen printer. Take it along with the printer itself.
@@ -6185,21 +6283,15 @@ class Controller(QObject):
         return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
 
     def _send_receipt(
-        self, printer: ReceiptPrinter, gate: Patience, lines: tuple[str, ...], *, reprint: bool = False
+        self,
+        printer: ReceiptPrinter,
+        gate: Patience,
+        lines: tuple[str, ...],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
     ) -> None:
-        if not isinstance(printer, EscposPrinter):
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
-            return
-        deadline = monotonic() + PRINTER_WAIT
-        try:
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline)
-        except DeviceError as error:
-            if error.code == "timeout":
-                raise DeviceError(
-                    "The printer did not answer. Check the printer and its queue before retrying.",
-                    code="printer_status_unknown",
-                ) from error
-            raise
+        send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode, wait=PRINTER_WAIT)
 
     def _print(self, reprint: bool) -> None:
         """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
@@ -6228,7 +6320,11 @@ class Controller(QObject):
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:

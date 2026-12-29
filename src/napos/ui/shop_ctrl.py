@@ -13,7 +13,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..domain.invoices import TERM_DAYS, TERMS
 from ..domain.money import CASH_STEPS
-from ..domain.receipt import sample_receipt
+from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
 from ..domain.shop import ShopProfile
 from ..services.till import SaveFailed
 from .state import Good, ShellHost
@@ -38,7 +38,7 @@ class ShopController(QObject):
         get_test_print: Callable[[], object | None],
         set_test_print: Callable[[object | None], None],
         printer_gate: Callable[[], Patience],
-        send_receipt: Callable[[ReceiptPrinter, Patience, tuple[str, ...]], None],
+        send_receipt: Callable[..., None],
         apply_cash_step: Callable[[], None],
         parent: QObject | None = None,
     ) -> None:
@@ -60,6 +60,8 @@ class ShopController(QObject):
     def build_view(self) -> dict[str, Any]:
         profile = self._host.till.shop_profile
         headers = profile.header_lines
+        barcode = sample_receipt_barcode()
+        bars, modules = code128b_bars(barcode)
         return {
             "name": profile.name,
             "headerLine1": headers[0] if len(headers) > 0 else "",
@@ -71,6 +73,9 @@ class ShopController(QObject):
                 for key, label, _ in TERMS
             ],
             "preview": "\n".join(self._shop_preview_lines()),
+            "barcode": barcode,
+            "barcodeBars": bars,
+            "barcodeModules": modules,
             "hasPrinter": self._printer() is not None,
             "printing": self._get_test_print() is not None and self._host.screen() == "shop",
         }
@@ -187,5 +192,6 @@ class ShopController(QObject):
                 self._host.emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
 
         gate = self._printer_gate()
+        barcode = sample_receipt_barcode()
         self._host.emit()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode), done)
