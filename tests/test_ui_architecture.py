@@ -8,12 +8,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QObject, QSize, Qt
+from PySide6.QtCore import QObject, QSize, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtQuick import QQuickView
 from ui_helpers import admin
 
 from napos import demo
 from napos.agent.sdk import Connector
+from napos.devices.hardware import Devices, Hardware
+from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment, Product, Sale
 from napos.services.till import open_trial
 from napos.ui.backing_up import BackupController
@@ -22,7 +25,7 @@ from napos.ui.paying import PayingController
 from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
 from napos.ui.state import ControllerHost, Naming
-from napos.ui.window import make_view
+from napos.ui.window import CUSTOMER_QML, make_view
 from napos.ui.workers import DaemonPool
 
 
@@ -481,6 +484,13 @@ def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
                         else:
                             assert value == full[key], f"{name}.{key} diverged from Controller.view"
                 assert controller.admin == full["admin"]
+                if full["screen"] == "admin":
+                    assert controller.admin["entry"] == full["entry"]
+                    assert controller.admin["adminNotice"] == full["adminNotice"]
+                if full["screen"] == "pay":
+                    assert controller.pay == {**full["pay"], "clerk": full["clerk"]}
+                else:
+                    assert controller.pay == {}
 
             # Start screen
             assert_parity()
@@ -496,10 +506,187 @@ def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
             controller.go("pay")
             assert_parity()
 
-            # Admin Products screen
+            # Admin Products screen (including numeric entry state)
             admin(controller)
             assert_parity()
+            controller.editPrice()
+            controller.key("5")
+            assert_parity()
         finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_pay_and_admin_hot_taps_avoid_monolithic_view_and_unrelated_signals(monkeypatch: pytest.MonkeyPatch) -> None:
+    app = QGuiApplication.instance() or QGuiApplication([])
+    till = demo_till()
+
+    class _FakeHardware(Hardware):
+        def printers(self) -> list[str]:
+            return []
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            return Devices(None, None, None)
+
+    try:
+        controller = Controller(till, hardware=_FakeHardware())
+        till_view = make_view(controller)
+        cust_view = QQuickView()
+        cust_view.setInitialProperties({"app": controller})
+        cust_view.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
+        assert cust_view.status() == QQuickView.Status.Ready
+        try:
+            view_calls = 0
+            sell_view_calls = 0
+            customer_evals = 0
+            pay_emits = 0
+            customer_emits = 0
+            weighing_emits = 0
+
+            real_unfinished = controller._unfinished_view
+            real_sell_view = controller._sell_view
+
+            def spy_unfinished() -> dict[str, Any]:
+                nonlocal view_calls
+                view_calls += 1
+                return real_unfinished()
+
+            def spy_sell_view() -> dict[str, Any]:
+                nonlocal sell_view_calls
+                sell_view_calls += 1
+                return real_sell_view()
+
+            def reset_counts() -> None:
+                nonlocal view_calls, sell_view_calls, customer_evals, pay_emits, customer_emits, weighing_emits
+                view_calls = 0
+                sell_view_calls = 0
+                customer_evals = 0
+                pay_emits = 0
+                customer_emits = 0
+                weighing_emits = 0
+
+            def inc_customer_eval() -> None:
+                nonlocal customer_evals
+                customer_evals += 1
+
+            def inc_pay() -> None:
+                nonlocal pay_emits
+                pay_emits += 1
+
+            def inc_customer() -> None:
+                nonlocal customer_emits
+                customer_emits += 1
+
+            def inc_weighing() -> None:
+                nonlocal weighing_emits
+                weighing_emits += 1
+
+            monkeypatch.setattr(controller, "_unfinished_view", spy_unfinished)
+            monkeypatch.setattr(controller, "_sell_view", spy_sell_view)
+            cust_root = cust_view.rootObject()
+            assert cust_root is not None
+            cust_root.cChanged.connect(inc_customer_eval)
+            controller.payChanged.connect(inc_pay)
+            controller.customerChanged.connect(inc_customer)
+            controller.cartChanged.connect(lambda: controller.customer)
+            controller.weighingChanged.connect(inc_weighing)
+
+            # 1. Start sale -> customerChanged fires once.
+            controller.start("Alex")
+            app.processEvents()
+            reset_counts()
+            controller.tap("bread")
+            app.processEvents()
+            assert customer_emits == 1
+            assert customer_evals >= 1
+            assert weighing_emits == 0
+
+            # 2. PayScreen keypad digit -> 0 Controller.view, 0 _sell_view, 0 customerChanged, 0 weighingChanged.
+            controller.go("pay")
+            app.processEvents()
+            reset_counts()
+            controller.key("5")
+            app.processEvents()
+            assert view_calls == 0
+            assert sell_view_calls == 0
+            assert customer_emits == 0
+            assert customer_evals == 0
+            assert weighing_emits == 0
+            assert pay_emits == 1
+
+            # 3. Partial payment and finishing to "saved" DO emit customerChanged.
+            reset_counts()
+            controller.quickCash(100)
+            controller.acceptCash()
+            app.processEvents()
+            assert customer_emits == 1
+            reset_counts()
+            controller.quickCash(0)
+            controller.acceptCash()
+            app.processEvents()
+            assert controller.navigation["screen"] == "saved"
+            assert customer_emits == 1
+            assert controller.customer["mode"] == "done"
+
+            # 4. AdminScreen.pick -> 0 Controller.view, 0 _sell_view, 0 customerChanged/evals, 0 weighingChanged.
+            controller.newSale()
+            admin(controller)
+            app.processEvents()
+            reset_counts()
+            controller.pick("coffee")
+            app.processEvents()
+            assert view_calls == 0
+            assert sell_view_calls == 0
+            assert customer_evals == 0
+            assert customer_emits == 0
+            assert weighing_emits == 0
+            assert pay_emits == 0
+
+            # 5. Weighing lifecycle and Devices screen DO emit weighingChanged.
+            controller.go("sell")
+            app.processEvents()
+            reset_counts()
+            controller.tap("cheese")
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.key("1")
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.cancelEntry()
+            app.processEvents()
+            assert weighing_emits == 1
+            reset_counts()
+            controller.tap("bread")
+            app.processEvents()
+            assert weighing_emits == 0
+
+            reset_counts()
+            admin(controller, "devices")
+            app.processEvents()
+            assert controller.navigation["screen"] == "devices"
+            assert weighing_emits >= 1
+            reset_counts()
+            controller.go("admin_home")
+            app.processEvents()
+            assert weighing_emits == 1
+
+            # 6. Shop name change emits customerChanged.
+            reset_counts()
+            till.set_shop_profile(replace(till.shop_profile, name="Corner Bakery"))
+            controller._emit()
+            app.processEvents()
+            assert customer_emits == 1
+            assert controller.customer["shop"] == "Corner Bakery"
+        finally:
+            cust_view.setSource(QUrl())
+            cust_view.close()
+            till_view.close()
             controller.close()
     finally:
         till.close()

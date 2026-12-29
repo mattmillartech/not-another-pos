@@ -64,7 +64,11 @@ class GiftCards(ControllerHost):
         existing = self.till.gift_card_summary(code) if code else None
         problem = ""
         if not code:
-            problem = "Enter or generate a card code."
+            problem = (
+                "Scan or enter an existing card code."
+                if self._gc_sell_action == "reload"
+                else "Enter or generate a card code."
+            )
         elif self._gc_sell_action == "issue" and existing is not None:
             problem = f"Card {code} already exists. Switch to Reload."
         elif self._gc_sell_action == "reload" and existing is None:
@@ -116,9 +120,8 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or self._gc_sell_action != "issue":
             return
-        self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._emit()
 
@@ -226,8 +229,11 @@ class GiftCards(ControllerHost):
         adjust_typed = self._typed_cents() if self._gc_adjust_open else None
         adjust_delta = (adjust_typed or 0) * self._gc_adjust_sign
         adjust_problem = ""
-        if self._gc_adjust_open and selected_card is not None and adjust_typed and selected_balance + adjust_delta < 0:
-            adjust_problem = f"Balance cannot go below {money(0)}."
+        if self._gc_adjust_open and selected_card is not None and adjust_typed:
+            if abs(adjust_delta) > MAX_LOAD:
+                adjust_problem = f"Adjustment amount cannot exceed {money(MAX_LOAD)}."
+            elif selected_balance + adjust_delta < 0:
+                adjust_problem = f"Balance cannot go below {money(0)}."
         adjust_ready = (
             self._gc_adjust_open
             and selected_card is not None

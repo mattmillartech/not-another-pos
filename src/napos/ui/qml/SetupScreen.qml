@@ -41,6 +41,7 @@ Item {
             }
         }
         Btn {
+            objectName: "setupConfirmBtn"
             width: 556
             height: 60
             size: 20

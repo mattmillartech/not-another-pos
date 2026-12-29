@@ -6,11 +6,10 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var p: v.pay
-    property var o: p.other || ({})
-    property var bill: p.invoice || ({})
-    property var card: p.giftCard || ({})
+    property var p: screen.app.pay
+    property var o: screen.p.other || ({})
+    property var bill: screen.p.invoice || ({})
+    property var card: screen.p.giftCard || ({})
     width: 600
     height: 512
 
@@ -28,7 +27,7 @@ Item {
             Label { x: 20; y: 156; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: screen.p.splitAmount }
             Label { x: 20; y: 232; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "It is kept apart from debit in the reports and at Close day." }
         }
-        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + screen.p.stagedCard.toLowerCase() + " this once"; onTapped: screen.app.paying.takeException() }
+        Btn { y: 292; width: 600; height: 80; size: 22; danger: true; text: "Take " + (screen.p.stagedCard || "").toLowerCase() + " this once"; onTapped: screen.app.paying.takeException() }
         Btn { x: 164; y: 444; width: 436; height: 64; size: 20; text: "No, another way"; onTapped: screen.app.paying.cancelCard() }
     }
 
@@ -39,7 +38,7 @@ Item {
         Grid {
             y: 44; columns: 2; spacing: 8
             Repeater {
-                model: screen.p.mode === "pick" ? screen.p.others : []
+                model: screen.p.mode === "pick" ? (screen.p.others || []) : []
                 Btn { required property var modelData; width: 296; height: 80; size: 20; text: modelData.name; onTapped: screen.app.paying.payOther(modelData.key) }
             }
         }
@@ -186,7 +185,37 @@ Item {
         }
 
         Rectangle {
+            objectName: "payGiftCardTypedBox"
             y: 76
+            width: 264
+            height: 68
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+            Label {
+                x: 14
+                y: 10
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                color: Theme.textMuted
+                text: "TYPED AMOUNT"
+            }
+            Label {
+                objectName: "payGiftCardTypedLabel"
+                x: 14
+                y: 28
+                width: 236
+                font.pixelSize: Theme.fontHeading
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: 18
+                font.bold: true
+                color: screen.card.typed ? Theme.textPrimary : Theme.textSubtle
+                text: screen.card.typed || "—"
+            }
+        }
+
+        Rectangle {
+            y: 156
             width: 264
             height: 152
             radius: Theme.radiusMd
@@ -196,23 +225,23 @@ Item {
             Item {
                 x: 14; y: 16; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Card balance" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.balance || (screen.v.currency && screen.v.currency.zero) || "" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.balance || (screen.p.currency && screen.p.currency.zero) || "" }
             }
             Item {
                 x: 14; y: 52; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Applying to sale" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.applying || (screen.v.currency && screen.v.currency.zero) || "" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.applying || (screen.p.currency && screen.p.currency.zero) || "" }
             }
             Rectangle { x: 14; y: 94; width: 236; height: 1; color: Theme.borderSubtle }
             Item {
                 x: 14; y: 108; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Remaining on card" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.primary; text: screen.card.remaining || (screen.v.currency && screen.v.currency.zero) || "" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.primary; text: screen.card.remaining || (screen.p.currency && screen.p.currency.zero) || "" }
             }
         }
 
         Label {
-            y: 240
+            y: 320
             width: 264
             wrapMode: Text.WordWrap
             font.pixelSize: Theme.fontSm
@@ -221,7 +250,7 @@ Item {
             text: screen.card.problem || "Type a smaller amount to split, or redeem the full balance due."
         }
 
-        Keypad { app: screen.app; x: 272; y: 76; allowDecimal: !!(screen.v.currency && screen.v.currency.allowDecimal) }
+        Keypad { app: screen.app; x: 272; y: 76; allowDecimal: !!(screen.p.currency && screen.p.currency.allowDecimal) }
 
         Btn {
             y: 444
@@ -239,8 +268,8 @@ Item {
             primary: true
             size: 20
             enabled: !!screen.card.ready
-            reason: screen.card.problem ? "Check card or amount" : "Enter a gift card code"
-            text: screen.card.action || "Enter a gift card code"
+            reason: screen.card.reason || "Enter a gift card code"
+            text: screen.card.action || "Redeem gift card"
             onTapped: screen.app.paying.redeemGiftCard()
         }
     }

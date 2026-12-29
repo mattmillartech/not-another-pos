@@ -30,18 +30,19 @@ APP_LOG_NAME = "napos.log"
 CRASH_LOG_NAME = "crash.log"
 MAX_LOG_BYTES = 1_048_576  # 1 MiB per file
 BACKUP_COUNT = 5
+DEFERRED_LOG_CAPACITY = 256
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s %(message)s"
 
 # Patterns redacted to enforce docs/RUNBOOK.md logging privacy rules.
-_SPACED_RECOVERY_KEY_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f]{4}[\s-]){15}[0-9A-Fa-f]{4}(?![0-9A-Fa-f])")
-_CONTINUOUS_RECOVERY_KEY_RE = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])")
-_PRAGMA_KEY_RE = re.compile(r"(?i)(PRAGMA\s+key\s*=\s*)(?:\"[^\"]*\"|'[^']*'|[^\s;]+)")
+_RECOVERY_KEY_RE = re.compile(r"(?<![0-9A-Fa-f])(?:[0-9A-Fa-f][\s-]*+){63,}[0-9A-Fa-f](?![0-9A-Fa-f])")
+_PRAGMA_KEY_RE = re.compile(r"(?i)(PRAGMA\s+(?:re)?key\s*=\s*)(?:\"[^\"]*\"|'[^']*'|[^\s;]+)")
 _ARGON2_HASH_RE = re.compile(r"\$argon2(?:id|i|d)\$[^\s'\"`]+")
 _SECRET_KV_RE = re.compile(
     r"(?i)\b(passcode|password|recovery[_\s-]?key|secret|token|api[_\s-]?key|authorization)\b"
-    r"(\s*[:=]\s*)"
+    r"([\'\"]?\s*[:=]\s*)"
     r"(?:\"[^\"]*\"|'[^']*'|[^\s,;'\"]\S*)"
 )
+_AUTH_HEADER_RE = re.compile(r"(?i)(\bauthorization[\'\"]?\s*[:=]\s*)[^\r\n]+")
 _EMAIL_RE = re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b")
 
 
@@ -49,9 +50,9 @@ def sanitize_text(text: str) -> str:
     """Redact secrets, recovery keys, hashes, and contact addresses while preserving error codes."""
     result = _PRAGMA_KEY_RE.sub(r"\1[REDACTED]", text)
     result = _ARGON2_HASH_RE.sub("[REDACTED_HASH]", result)
-    result = _SPACED_RECOVERY_KEY_RE.sub("[REDACTED_KEY]", result)
-    result = _CONTINUOUS_RECOVERY_KEY_RE.sub("[REDACTED_KEY]", result)
+    result = _RECOVERY_KEY_RE.sub("[REDACTED_KEY]", result)
     result = _SECRET_KV_RE.sub(r"\1\2[REDACTED]", result)
+    result = _AUTH_HEADER_RE.sub(r"\1[REDACTED]", result)
     result = _EMAIL_RE.sub("[REDACTED_EMAIL]", result)
     return result
 
@@ -89,13 +90,31 @@ class _UtcFormatter(logging.Formatter):
 def _safe_restrict_file(path: Path) -> None:
     """Apply owner-only file permissions without raising or re-entering logging."""
     with suppress(OSError):
-        restrict_file(path)
+        if not path.is_symlink():
+            restrict_file(path)
 
 
 def _safe_restrict_dir(path: Path) -> None:
     """Apply owner-only directory permissions without raising."""
     with suppress(OSError):
-        restrict_dir(path)
+        if not path.is_symlink() and not path.is_junction():
+            restrict_dir(path)
+
+
+class _BoundedMemoryHandler(logging.handlers.MemoryHandler):
+    """MemoryHandler that stays bounded while buffering before a target handler is attached."""
+
+    def __init__(self, capacity: int) -> None:
+        super().__init__(capacity=capacity, flushLevel=logging.CRITICAL + 1, target=None, flushOnClose=False)
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.acquire()
+        try:
+            if self.target is None and len(self.buffer) >= self.capacity:
+                del self.buffer[0]
+            super().emit(record)
+        finally:
+            self.release()
 
 
 class _RestrictedRotatingFileHandler(logging.handlers.RotatingFileHandler):
@@ -103,8 +122,15 @@ class _RestrictedRotatingFileHandler(logging.handlers.RotatingFileHandler):
 
     def _open(self) -> TextIOWrapper:
         path = Path(self.baseFilename)
+        if path.is_symlink():
+            raise OSError("Linked log file")
         if os.name != "nt":
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_APPEND if "a" in self.mode else os.O_TRUNC)
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | getattr(os, "O_NOFOLLOW", 0)
+                | (os.O_APPEND if "a" in self.mode else os.O_TRUNC)
+            )
             fd = os.open(path, flags, 0o600)
             stream = cast(
                 TextIOWrapper,
@@ -160,6 +186,8 @@ def _prepare_log_dir(trial_dir: Path | None) -> Path | None:
                 log_dir.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 _safe_restrict_dir(log_dir.parent)
             log_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if log_dir.is_symlink() or log_dir.is_junction():
+                continue
             _safe_restrict_dir(log_dir)
             return log_dir
         except OSError:
@@ -171,10 +199,12 @@ def _open_crash_file(log_dir: Path, max_bytes: int) -> IO[str] | None:
     """Open and restrict the dedicated faulthandler crash dump file."""
     crash_path = log_dir / CRASH_LOG_NAME
     try:
+        if crash_path.is_symlink():
+            return None
         truncate = crash_path.exists() and crash_path.stat().st_size >= max_bytes
         mode = "w" if truncate else "a"
         if os.name != "nt":
-            flags = os.O_WRONLY | os.O_CREAT | (os.O_TRUNC if truncate else os.O_APPEND)
+            flags = os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | (os.O_TRUNC if truncate else os.O_APPEND)
             fd = os.open(crash_path, flags, 0o600)
             handle: IO[str] = open(fd, mode, encoding="utf-8", errors="replace")  # noqa: SIM115
         else:
@@ -207,6 +237,12 @@ class DiagnosticsSession:
     log_file: Path | None = None
     crash_file_path: Path | None = None
     _handlers: list[logging.Handler] = field(default_factory=list)
+    _max_bytes: int = MAX_LOG_BYTES
+    _backup_count: int = BACKUP_COUNT
+    _formatter: logging.Formatter = field(default_factory=lambda: _UtcFormatter(LOG_FORMAT))
+    _privacy_filter: logging.Filter = field(default_factory=PrivacyFilter)
+    _memory_handler: logging.handlers.MemoryHandler | None = None
+    _file_attached: bool = False
     _previous_napos_level: int = logging.NOTSET
     _crash_handle: IO[str] | None = None
     _faulthandler_enabled: bool = False
@@ -226,6 +262,69 @@ class DiagnosticsSession:
         if self._crash_handle is not None:
             with suppress(OSError, ValueError):
                 self._crash_handle.flush()
+
+    def attach_file_logging(
+        self,
+        trial_dir: Path | None,
+        *,
+        enable_faulthandler: bool = True,
+    ) -> None:
+        """Prepare the target log directory, attach rotating file logging, flush buffered records, and optionally enable faulthandler."""
+        if self._closed or self._file_attached:
+            return
+        self._file_attached = True
+
+        root_logger = logging.getLogger()
+        memory_handler = self._memory_handler
+        self._memory_handler = None
+        if memory_handler is not None:
+            root_logger.removeHandler(memory_handler)
+            if memory_handler in self._handlers:
+                self._handlers.remove(memory_handler)
+
+        file_handler: logging.Handler | None = None
+        log_dir = _prepare_log_dir(trial_dir)
+        self.log_dir = log_dir
+        if log_dir is not None:
+            log_file = log_dir / APP_LOG_NAME
+            try:
+                file_handler = _RestrictedRotatingFileHandler(
+                    log_file,
+                    maxBytes=self._max_bytes,
+                    backupCount=self._backup_count,
+                    encoding="utf-8",
+                    delay=False,
+                )
+                file_handler.setLevel(logging.INFO)
+                file_handler.setFormatter(self._formatter)
+                file_handler.addFilter(self._privacy_filter)
+                self.log_file = log_file
+            except OSError:
+                file_handler = None
+
+            if enable_faulthandler:
+                crash_handle = _open_crash_file(log_dir, max_bytes=self._max_bytes)
+                if crash_handle is not None:
+                    try:
+                        faulthandler.enable(file=crash_handle, all_threads=True)
+                        self._crash_handle = crash_handle
+                        self._faulthandler_enabled = True
+                        self.crash_file_path = log_dir / CRASH_LOG_NAME
+                    except (OSError, RuntimeError, ValueError):
+                        with suppress(OSError):
+                            crash_handle.close()
+
+        if memory_handler is not None:
+            if file_handler is not None:
+                with suppress(OSError, ValueError):
+                    memory_handler.setTarget(file_handler)
+                    memory_handler.flush()
+            with suppress(OSError, ValueError):
+                memory_handler.close()
+
+        if file_handler is not None:
+            root_logger.addHandler(file_handler)
+            self._handlers.append(file_handler)
 
     def install_qt_handler(self) -> bool:
         """Route Qt and QML warnings, critical messages, and fatal messages to the napos.qt logger."""
@@ -311,6 +410,7 @@ class DiagnosticsSession:
             with suppress(OSError, ValueError):
                 handler.close()
         self._handlers.clear()
+        self._memory_handler = None
         logging.getLogger("napos").setLevel(self._previous_napos_level)
 
 
@@ -320,14 +420,20 @@ def bootstrap_diagnostics(
     max_bytes: int = MAX_LOG_BYTES,
     backup_count: int = BACKUP_COUNT,
     install_qt: bool = False,
+    defer_file_logging: bool = False,
 ) -> DiagnosticsSession:
     """Configure rotating file logging, privacy filtering, faulthandler, and exception hooks.
 
     Degrades gracefully on permission or disk errors so the till can always start and sell offline.
     """
-    session = DiagnosticsSession()
     formatter = _UtcFormatter(LOG_FORMAT)
     privacy_filter = PrivacyFilter()
+    session = DiagnosticsSession(
+        _max_bytes=max_bytes,
+        _backup_count=backup_count,
+        _formatter=formatter,
+        _privacy_filter=privacy_filter,
+    )
 
     napos_logger = logging.getLogger("napos")
     session._previous_napos_level = napos_logger.level
@@ -335,37 +441,15 @@ def bootstrap_diagnostics(
 
     root_logger = logging.getLogger()
 
-    log_dir = _prepare_log_dir(trial_dir)
-    session.log_dir = log_dir
-    if log_dir is not None:
-        log_file = log_dir / APP_LOG_NAME
-        try:
-            file_handler = _RestrictedRotatingFileHandler(
-                log_file,
-                maxBytes=max_bytes,
-                backupCount=backup_count,
-                encoding="utf-8",
-                delay=False,
-            )
-            file_handler.setLevel(logging.INFO)
-            file_handler.setFormatter(formatter)
-            file_handler.addFilter(privacy_filter)
-            root_logger.addHandler(file_handler)
-            session._handlers.append(file_handler)
-            session.log_file = log_file
-        except OSError:
-            pass
-
-        crash_handle = _open_crash_file(log_dir, max_bytes=max_bytes)
-        if crash_handle is not None:
-            try:
-                faulthandler.enable(file=crash_handle, all_threads=True)
-                session._crash_handle = crash_handle
-                session._faulthandler_enabled = True
-                session.crash_file_path = log_dir / CRASH_LOG_NAME
-            except (OSError, RuntimeError, ValueError):
-                with suppress(OSError):
-                    crash_handle.close()
+    if defer_file_logging:
+        memory_handler = _BoundedMemoryHandler(DEFERRED_LOG_CAPACITY)
+        memory_handler.setLevel(logging.INFO)
+        memory_handler.addFilter(privacy_filter)
+        root_logger.addHandler(memory_handler)
+        session._handlers.append(memory_handler)
+        session._memory_handler = memory_handler
+    else:
+        session.attach_file_logging(trial_dir, enable_faulthandler=True)
 
     stderr = _writable_stderr()
     if stderr is not None:
@@ -388,7 +472,6 @@ def bootstrap_diagnostics(
         if not issubclass(exc_type, KeyboardInterrupt):
             crash_logger.critical("Unhandled exception", exc_info=(exc_type, exc_value, exc_tb))
             session.flush()
-        previous_sys_hook(exc_type, exc_value, exc_tb)
 
     session._previous_sys_excepthook = previous_sys_hook
     session._installed_sys_excepthook = _sys_excepthook
@@ -408,7 +491,6 @@ def bootstrap_diagnostics(
             else:
                 crash_logger.critical("Unhandled exception in thread %s: %s", thread_name, args.exc_type.__name__)
             session.flush()
-        previous_threading_hook(args)
 
     session._previous_threading_excepthook = previous_threading_hook
     session._installed_threading_excepthook = _threading_excepthook

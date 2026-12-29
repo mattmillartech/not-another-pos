@@ -424,7 +424,7 @@ def test_a_new_till_is_set_up_and_a_day_closed_by_touch(app: QGuiApplication, tm
 
     try:
         assert controller.view["screen"] == "setup"
-        tap(300, 435)  # the key is written down
+        tap(*_centre(view, "setupConfirmBtn"))  # the key is written down
         for _ in range(2):
             for _ in range(4):
                 tap(690, 405)  # 1

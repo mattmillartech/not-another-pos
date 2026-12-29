@@ -4,9 +4,9 @@ import QtQuick
 Item {
     id: componentRoot
     required property Controller app
-    property var v: componentRoot.app.view
-    property var p: v.pay
-    Header { app: componentRoot.app; title: "Pay  \u00b7  " + componentRoot.v.clerk }
+    property var p: componentRoot.app.pay
+    property var s: componentRoot.app.status
+    Header { app: componentRoot.app; title: "Pay  \u00b7  " + (componentRoot.p.clerk || "") }
     Btn { x: 896; y: 4; width: 120; height: 48; visible: componentRoot.p.canAdmin; text: "Admin"; onTapped: componentRoot.app.go("admin_home") }
 
     Item {
@@ -24,8 +24,8 @@ Item {
             width: 600
             wrapMode: Text.WordWrap
             maximumLineCount: 2
-            visible: componentRoot.p.payments.length > 0
-            text: "Taken: " + componentRoot.p.payments.map(function(taken) { return taken.method + " " + taken.amount }).join(", ")
+            visible: (componentRoot.p.payments || []).length > 0
+            text: "Taken: " + (componentRoot.p.payments || []).map(function(taken) { return taken.method + " " + taken.amount }).join(", ")
         }
 
         Label {
@@ -38,7 +38,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.danger
             font.bold: true
-            text: componentRoot.v.message || (componentRoot.p.mode === "cash" ? componentRoot.p.hint : "")
+            text: componentRoot.s.message || (componentRoot.p.mode === "cash" ? componentRoot.p.hint : componentRoot.p.mode === "others" ? componentRoot.p.splitError : "") || ""
         }
 
         Item {
@@ -52,17 +52,17 @@ Item {
                 spacing: 8
                 Btn { width: 108; height: 72; text: "Exact"; onTapped: componentRoot.app.quickCash(0) }
                 Repeater {
-                    model: (componentRoot.v.currency && componentRoot.v.currency.quickCash) || []
+                    model: (componentRoot.p.currency && componentRoot.p.currency.quickCash) || []
                     Btn { required property var modelData; width: 108; height: 72; size: 22; text: modelData.label; onTapped: componentRoot.app.quickCash(modelData.amount) }
                 }
             }
-            Keypad { app: componentRoot.app; x: 240; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
+            Keypad { app: componentRoot.app; x: 240; allowDecimal: !!(componentRoot.p.currency && componentRoot.p.currency.allowDecimal) }
             Label { y: 336; text: "Received" }
             Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: componentRoot.p.received }
-            Label { x: 240; y: 336; text: componentRoot.p.part ? "Part payment" : "Change" }
-            Label { x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: componentRoot.p.part ? componentRoot.p.received : componentRoot.p.change }
+            Label { objectName: "payCashRightTitle"; x: 240; y: 336; text: componentRoot.p.part ? "Remaining due" : "Change" }
+            Label { objectName: "payCashRightValue"; x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: componentRoot.p.part ? componentRoot.p.partRemaining : componentRoot.p.change }
             Btn { objectName: "payOtherMethodsBtn"; y: 444; width: 224; height: 64; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
-            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: componentRoot.p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: componentRoot.p.canAccept; reason: componentRoot.p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
+            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: componentRoot.p.nothingDue ? "Finish: nothing to pay" : componentRoot.p.zeroCashDue ? "Finish: " + ((componentRoot.p.currency && componentRoot.p.currency.zero) || "") + " cash due" : "Accept cash"; enabled: componentRoot.p.canAccept; reason: componentRoot.p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -73,25 +73,31 @@ Item {
             visible: !componentRoot.p.unsaved && componentRoot.p.mode === "others"
 
             Rectangle {
+                objectName: "paySplitBox"
                 width: 264
                 height: 80
                 radius: Theme.radiusMd
-                color: Theme.surface
-                border.color: Theme.borderSubtle
+                color: componentRoot.p.splitValid ? Theme.surface : Theme.dangerSurface
+                border.color: componentRoot.p.splitValid ? Theme.borderSubtle : Theme.danger
+                border.width: componentRoot.p.splitValid ? 1 : 2
                 Label {
                     x: 12
                     y: 10
                     font.pixelSize: Theme.fontXs
                     font.bold: true
-                    color: Theme.textMuted
+                    color: componentRoot.p.splitValid ? Theme.textMuted : Theme.danger
                     text: "SPLIT AMOUNT"
                 }
                 Label {
+                    objectName: "paySplitAmountLabel"
                     x: 12
                     y: 32
                     width: 240
                     font.pixelSize: Theme.fontH2
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontBody
                     font.bold: true
+                    color: componentRoot.p.splitValid ? Theme.textPrimary : Theme.danger
                     text: componentRoot.p.splitAmount
                 }
             }
@@ -101,48 +107,62 @@ Item {
                 columns: 2
                 spacing: 8
                 Btn {
+                    objectName: "payDebitBtn"
                     width: 128
                     height: 108
                     size: 20
                     selected: componentRoot.p.stagedCard === text
-                    enabled: componentRoot.p.canStageCard
-                    reason: "Nothing due"
-                    text: componentRoot.p.cards[0]
+                    enabled: !!componentRoot.p.canStageCard && componentRoot.p.splitValid
+                    reason: !componentRoot.p.canStageCard ? "Nothing due" : "Check split amount"
+                    text: (componentRoot.p.cards || ["", ""])[0]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
                 Btn {
                     width: 128
                     height: 108
                     size: 18
-                    enabled: componentRoot.p.canStageCard && componentRoot.p.others.length > 0
-                    text: componentRoot.p.othersText
+                    enabled: !!componentRoot.p.canStageCard && (componentRoot.p.others || []).length > 0
+                    text: componentRoot.p.othersText || ""
                     onTapped: componentRoot.app.paying.payOther("")
                 }
                 Btn {
+                    objectName: "payCreditBtn"
                     width: 128
                     height: 108
                     size: 20
                     selected: componentRoot.p.stagedCard === text
-                    enabled: componentRoot.p.canStageCard
-                    reason: "Nothing due"
-                    text: componentRoot.p.cards[1]
+                    enabled: !!componentRoot.p.canStageCard && componentRoot.p.splitValid
+                    reason: !componentRoot.p.canStageCard ? "Nothing due" : "Check split amount"
+                    text: (componentRoot.p.cards || ["", ""])[1]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: componentRoot.p.canStageCard && !componentRoot.p.hasInvoice; reason: componentRoot.p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.paying.payInvoice() }
+                Btn {
+                    objectName: "payInvoiceBtn"
+                    width: 128
+                    height: 108
+                    size: 20
+                    text: "Invoice"
+                    enabled: !!componentRoot.p.canStageCard && !componentRoot.p.hasInvoice && componentRoot.p.splitValid
+                    reason: componentRoot.p.hasInvoice ? "Already invoiced" : !componentRoot.p.canStageCard ? "Nothing due" : "Check split amount"
+                    onTapped: componentRoot.app.paying.payInvoice()
+                }
             }
 
-            Keypad { app: componentRoot.app; x: 272; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
+            Keypad { app: componentRoot.app; x: 272; allowDecimal: !!(componentRoot.p.currency && componentRoot.p.currency.allowDecimal) }
 
             Label {
+                objectName: "paySplitGuidance"
                 y: 318
                 width: 600
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 font.pixelSize: Theme.fontMd
-                color: componentRoot.p.stagedCard ? Theme.textPrimary : Theme.textMuted
-                text: componentRoot.p.stagedCard
-                    ? "Tap Start " + componentRoot.p.stagedCard + " when you are ready to key " + componentRoot.p.splitAmount + " into the terminal."
-                    : "Type a smaller amount to split, or leave blank for the full balance."
+                color: !componentRoot.p.splitValid ? Theme.danger : componentRoot.p.stagedCard ? Theme.textPrimary : Theme.textMuted
+                text: !componentRoot.p.splitValid
+                    ? "Use backspace to enter " + componentRoot.p.remainingDue + " or less."
+                    : componentRoot.p.stagedCard
+                        ? "Tap Start " + componentRoot.p.stagedCard + " when you are ready to key " + componentRoot.p.splitAmount + " into the terminal."
+                        : "Type a smaller amount to split, or leave blank for the full balance."
             }
 
             Btn {
@@ -153,7 +173,7 @@ Item {
                 height: 64
                 size: 20
                 text: "Gift card"
-                enabled: componentRoot.p.canStageCard
+                enabled: !!componentRoot.p.canStageCard
                 reason: "Nothing due"
                 onTapped: componentRoot.app.paying.payGiftCard()
             }
@@ -176,7 +196,8 @@ Item {
                     height: 64
                     primary: true
                     size: 22
-                    enabled: componentRoot.p.canStageCard
+                    enabled: !!componentRoot.p.canStageCard && componentRoot.p.splitValid
+                    reason: !componentRoot.p.canStageCard ? "Nothing due" : "Check split amount"
                     text: "Start " + componentRoot.p.stagedCard + " " + componentRoot.p.splitAmount
                     onTapped: componentRoot.app.paying.startCard()
                 }
@@ -201,7 +222,7 @@ Item {
         PayMethods { app: componentRoot.app;
             objectName: "payMethodsView"
             y: 184
-            visible: !p.unsaved
+            visible: !componentRoot.p.unsaved
         }
     }
 
@@ -210,8 +231,8 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: componentRoot.p.reversing
-        property var r: componentRoot.p.reversal
+        visible: !!componentRoot.p.reversing
+        property var r: componentRoot.p.reversal || ({})
         id: reversal
 
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: reversal.r.title || "" }
@@ -264,7 +285,7 @@ Item {
             maximumLineCount: 2
             color: Theme.danger
             font.bold: true
-            text: componentRoot.v.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
+            text: componentRoot.s.message || (reversal.r.ready ? "" : "Void each card charge on the terminal, then say so beside it.")
         }
         Btn {
             objectName: "payConfirmReversalBtn"
