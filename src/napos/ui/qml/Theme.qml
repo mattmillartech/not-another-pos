@@ -61,6 +61,7 @@ QtObject {
     readonly property color scrimBusy: "#66000000"
 
     // Typography scale
+    readonly property string monoFont: "JetBrains Mono"
     readonly property int fontXs: 12
     readonly property int fontSm: 14
     readonly property int fontBodySm: 15

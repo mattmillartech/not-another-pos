@@ -21,6 +21,7 @@ RunMode = Literal["demo", "trial"]
 QML = Path(__file__).parent / "qml" / "Main.qml"
 CUSTOMER_QML = QML.with_name("CustomerScreen.qml")
 FONTS = Path(__file__).parent / "fonts"
+MONO_FONT_FAMILY = "JetBrains Mono"
 
 
 def use_bundled_font() -> str:
@@ -28,9 +29,10 @@ def use_bundled_font() -> str:
 
     Each system has its own default font, and a wider one pushes text into the
     buttons. The screens are fixed at 1024x768, so they need one set of widths.
+    Also registers the bundled monospace font used by receipt previews.
     """
     families: list[str] = []
-    for name in ("Inter-Regular.otf", "Inter-Bold.otf"):
+    for name in ("Inter-Regular.otf", "Inter-Bold.otf", "JetBrainsMono-Regular.ttf"):
         number = QFontDatabase.addApplicationFont(str(FONTS / name))
         if number < 0:
             raise RuntimeError(f"the font {name} could not be loaded")

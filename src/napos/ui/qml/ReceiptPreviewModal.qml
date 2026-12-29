@@ -50,7 +50,7 @@ Rectangle {
                 Text {
                     id: receiptText
                     width: parent.width
-                    font.family: "monospace"
+                    font.family: Theme.monoFont
                     font.pixelSize: Theme.fontBodySm
                     lineHeight: 1.4
                     color: Theme.textPrimary

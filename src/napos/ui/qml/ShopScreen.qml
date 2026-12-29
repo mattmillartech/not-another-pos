@@ -153,7 +153,7 @@ Item {
             Text {
                 anchors.fill: parent
                 anchors.margins: 20
-                font.family: "monospace"
+                font.family: Theme.monoFont
                 font.pixelSize: Theme.fontBodySm
                 lineHeight: 1.4
                 color: Theme.textPrimary
