@@ -16,7 +16,7 @@ Item {
         x: 8
         y: 64
         spacing: 5
-        visible: !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open && !(v.giftCardSell && v.giftCardSell.open)
+        visible: v.activePanel === "grid"
         Row {
             spacing: 8
             Rectangle {
@@ -293,7 +293,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!s.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !(v.sellCustomer && v.sellCustomer.open) && !v.taxExemptPanel.open
+        visible: v.activePanel === "sizes"
         Label {
             x: 0
             y: 0
@@ -408,7 +408,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!sc.open && !v.weigh.name && !v.discount.mode && !v.custom.open && !v.parkedOpen && !v.sizes.open
+        visible: v.activePanel === "customer"
 
         // ----- Pick an active customer -----
         Item {
@@ -598,7 +598,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!d.mode
+        visible: v.activePanel === "discount"
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: off.d.title || "" }
         Label {
             y: 40; width: 600; color: Theme.textMuted
@@ -676,7 +676,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!w.name
+        visible: v.activePanel === "weigh"
 
         // Piece quantity replacement panel
         Item {
@@ -913,7 +913,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!c.open
+        visible: v.activePanel === "custom"
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Custom amount" }
         Row {
             y: 44
@@ -958,7 +958,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: v.parkedOpen
+        visible: v.activePanel === "parked"
         Label { y: 10; width: 460; font.pixelSize: Theme.fontH2; font.bold: true; text: "Parked baskets" }
         Btn { x: 472; y: 0; width: 128; height: 56; text: "Back"; onTapped: componentRoot.app.closeParked() }
         Item {
@@ -1023,7 +1023,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!te.open
+        visible: v.activePanel === "tax_exempt"
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
         Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: taxExemptPanel.te.subtitle || "Remove sales tax for this sale without changing till settings." }
         Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
@@ -1172,7 +1172,7 @@ Item {
         y: 64
         width: 600
         height: 696
-        visible: !!(v.giftCardSell && v.giftCardSell.open)
+        visible: v.activePanel === "gift_card_sell"
         property var card: v.giftCardSell || ({})
 
         Row {

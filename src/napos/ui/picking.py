@@ -13,7 +13,7 @@ from PySide6.QtCore import Slot
 from ..domain.sale import Product, supplier_problem
 from ..services.catalog import filter_products
 from ..services.names import alphabetical, as_known
-from .state import ControllerHost
+from .state import AdminPanel, ControllerHost
 
 CHOICES = 21  # one page of the picker: three across and seven down
 UNGROUPED = "\x01"  # the choice that shows the products in no group; no name can be typed like it
@@ -134,12 +134,13 @@ class Choosing(ControllerHost):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
+        self._set_admin_panel(AdminPanel.PICKER)
         self._choosing = picking
         self._emit()
 
     @Slot()
     def closePicker(self) -> None:
-        self._choosing = None
+        self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot(int)
@@ -181,7 +182,7 @@ class Choosing(ControllerHost):
                 return
             if not self._change_product(supplier=value):
                 return
-        self._choosing = None
+        self._set_admin_panel(AdminPanel.DETAIL)
         self._emit()
 
     @Slot()
@@ -211,7 +212,7 @@ class Choosing(ControllerHost):
             return ""
         if not self._set_group([picking.key], name):
             return str(self._message)
-        self._choosing = None
+        self._set_admin_panel(AdminPanel.DETAIL)
         return ""
 
     @Slot()

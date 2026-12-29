@@ -10,7 +10,7 @@ Item {
     readonly property var pkr: a.picker || ({})
     property bool exporting: !!a.exportFiles
     property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
-    readonly property bool picturing: !exporting && !!pic.open
+    readonly property bool picturing: !exporting && a.activePanel === "pictures"
     property bool removingPicture: false  // "Remove picture" was tapped and waits for an answer
     readonly property string shownKey: a.key || ""
     onShownKeyChanged: removingPicture = false
@@ -25,20 +25,20 @@ Item {
         section: true
         title: componentRoot.picturing ? "Product picture" : "Products"
         backText: componentRoot.grp.open && !componentRoot.exporting ? "Groups"
-            : componentRoot.exporting || componentRoot.picturing || componentRoot.pkr.open || a.viewingHistory ? "Products" : "Admin"
+            : componentRoot.exporting || componentRoot.picturing || a.activePanel === "picker" || a.activePanel === "history" ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
             else if (componentRoot.grp.open) componentRoot.app.closeGroup()
-            else if (componentRoot.pkr.open) componentRoot.app.closePicker()
-            else if (a.viewingHistory) componentRoot.app.closeStockHistory()
+            else if (a.activePanel === "picker") componentRoot.app.closePicker()
+            else if (a.activePanel === "history") componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
     }
     Item {
         anchors.fill: parent
-        visible: !componentRoot.exporting && !componentRoot.pkr.open  // nothing shows round a list being chosen from
+        visible: !componentRoot.exporting && a.activePanel !== "picker"  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
@@ -175,10 +175,10 @@ Item {
             y: 64
             width: 480
             height: 696
-            property bool busy: !!(a.pricing || a.editingCost || a.receiving || a.correcting || a.editingTare || a.editingThreshold || a.editingSelling || a.viewingHistory || a.attaching || a.marking || componentRoot.pkr.open)
+            property bool busy: !!a.activePanel && a.activePanel !== "detail"
             id: detail
             Label {
-                visible: !a.viewingHistory
+                visible: a.activePanel !== "history"
                 width: 344
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
@@ -303,7 +303,7 @@ Item {
                 y: 72
                 width: 480
                 spacing: 16
-                visible: !!a.attaching
+                visible: a.activePanel === "attaching"
                 Label { width: 480; font.pixelSize: Theme.fontTitle; text: "Scanned code " + a.attaching }
                 Label {
                     width: 480
@@ -324,10 +324,10 @@ Item {
             Column {
                 y: 64
                 spacing: 8
-                visible: !!a.marking
+                visible: a.activePanel === "marking"
                 Label { width: 480; wrapMode: Text.WordWrap; text: "Which of these may pay for it? Tap another product to go on to it." }
                 Repeater {
-                    model: a.marking ? a.marks : []
+                    model: a.activePanel === "marking" ? a.marks : []
                     Btn { width: 480; height: 48; selected: modelData.on; text: modelData.name + (modelData.on ? ": yes" : ": no"); onTapped: componentRoot.app.markProduct(modelData.key) }
                 }
                 Btn { width: 480; height: 64; primary: true; text: "Done"; onTapped: componentRoot.app.closeMarks() }
@@ -338,41 +338,41 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: detail.busy && !a.correcting && !a.attaching && !a.marking && !a.viewingHistory && !a.editingSelling && !componentRoot.pkr.open
+                visible: a.activePanel === "pricing" || a.activePanel === "cost" || a.activePanel === "receiving" || a.activePanel === "tare" || a.activePanel === "threshold"
                 Label {
                     font.pixelSize: Theme.fontH2
-                    text: a.editingThreshold
+                    text: a.activePanel === "threshold"
                         ? "Low alert" + (a.unit ? " (" + a.unit + ")" : "") + ": " + (v.entry || "off")
-                        : a.editingTare
+                        : a.activePanel === "tare"
                             ? "Default tare (" + (a.unit || "") + "): " + (v.entry || "0")
-                            : a.receiving
+                            : a.activePanel === "receiving"
                                 ? "Receive " + (v.entry || "0") + (a.unit ? " " + a.unit : "")
-                                : a.editingCost
+                                : a.activePanel === "cost"
                                     ? "Unit cost $" + (v.entry || "0")
                                     : "Price $" + (v.entry || "0")
                 }
                 Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
                 Btn {
-                    visible: !a.editingThreshold
-                    y: 348; width: a.editingCost ? 204 : 328; height: 64; primary: true
-                    text: a.editingTare ? "Save tare" : a.receiving ? "Receive stock" : a.editingCost ? "Save cost" : "Save price"
-                    enabled: a.editingTare ? v.entry !== "" : a.receiving ? v.entry !== "" : a.editingCost ? !!a.canSaveCost : !!a.canSavePrice
-                    reason: a.editingTare ? "Enter a tare" : a.receiving ? "Enter a quantity" : a.editingCost ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
-                    onTapped: a.editingTare ? componentRoot.app.saveTare() : a.receiving ? componentRoot.app.saveReceive() : a.editingCost ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
+                    visible: a.activePanel !== "threshold"
+                    y: 348; width: a.activePanel === "cost" ? 204 : 328; height: 64; primary: true
+                    text: a.activePanel === "tare" ? "Save tare" : a.activePanel === "receiving" ? "Receive stock" : a.activePanel === "cost" ? "Save cost" : "Save price"
+                    enabled: a.activePanel === "tare" ? v.entry !== "" : a.activePanel === "receiving" ? v.entry !== "" : a.activePanel === "cost" ? !!a.canSaveCost : !!a.canSavePrice
+                    reason: a.activePanel === "tare" ? "Enter a tare" : a.activePanel === "receiving" ? "Enter a quantity" : a.activePanel === "cost" ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
+                    onTapped: a.activePanel === "tare" ? componentRoot.app.saveTare() : a.activePanel === "receiving" ? componentRoot.app.saveReceive() : a.activePanel === "cost" ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
                 }
                 Btn {
                     x: 212; y: 348; width: 128; height: 64
-                    visible: !!a.editingCost
+                    visible: a.activePanel === "cost"
                     enabled: a.cost !== ""
                     text: "Clear cost"
                     onTapped: componentRoot.app.clearCost()
                 }
                 Btn {
-                    visible: !a.editingThreshold
-                    x: a.editingCost ? 348 : 336; y: 348; width: a.editingCost ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key)
+                    visible: a.activePanel !== "threshold"
+                    x: a.activePanel === "cost" ? 348 : 336; y: 348; width: a.activePanel === "cost" ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key)
                 }
                 Btn {
-                    visible: !!a.editingThreshold
+                    visible: a.activePanel === "threshold"
                     y: 348; width: 212; height: 64; primary: true
                     text: "Save alert"
                     enabled: v.entry !== ""
@@ -380,19 +380,19 @@ Item {
                     onTapped: componentRoot.app.saveThreshold()
                 }
                 Btn {
-                    visible: !!a.editingThreshold
+                    visible: a.activePanel === "threshold"
                     x: 220; y: 348; width: 120; height: 64
                     text: "Clear alert"
                     enabled: a.threshold !== "" || v.entry !== ""
                     onTapped: componentRoot.app.clearThreshold()
                 }
                 Btn {
-                    visible: !!a.editingThreshold
+                    visible: a.activePanel === "threshold"
                     x: 348; y: 348; width: 116; height: 64
                     text: "Cancel"
                     onTapped: componentRoot.app.pick(a.key)
                 }
-                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.pricing ? (a.priceHint || "") : a.editingCost ? (a.costHint || "") : "") }
+                Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.activePanel === "pricing" ? (a.priceHint || "") : a.activePanel === "cost" ? (a.costHint || "") : "") }
             }
 
             Item {
@@ -400,7 +400,7 @@ Item {
                 y: 64
                 width: 480
                 height: 572
-                visible: !!a.editingSelling
+                visible: a.activePanel === "selling"
                 Label { width: 480; font.bold: true; text: "Quantities sold by the piece" }
                 Row {
                     y: 28
@@ -435,7 +435,7 @@ Item {
                 y: 0
                 width: 480
                 height: 620
-                visible: !!a.viewingHistory
+                visible: a.activePanel === "history"
                 Label {
                     x: 0; y: 0; width: 360
                     font.pixelSize: 22; font.bold: true
@@ -529,7 +529,7 @@ Item {
                 y: 64
                 width: 480
                 height: 560
-                visible: a.correcting
+                visible: a.activePanel === "correcting"
                 Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "New count: " + (v.entry || "0") + (a.unit ? " " + a.unit : "") }
                 Row {
                     y: 40
@@ -577,14 +577,14 @@ Item {
             width: 1024
             height: 712
             z: 2
-            visible: !!componentRoot.pic.open
+            visible: a.activePanel === "pictures"
             pictures: componentRoot.pic
             productName: a.name || ""
             message: v.message
         }
     }
-    ChoicePicker { app: componentRoot.app; p: componentRoot.pkr; visible: !componentRoot.exporting && !!p.open && !componentRoot.grp.open }
-    GroupEditor { app: componentRoot.app; g: componentRoot.grp; visible: !componentRoot.exporting && !!g.open }
+    ChoicePicker { app: componentRoot.app; p: componentRoot.pkr; visible: !componentRoot.exporting && a.activePanel === "picker" && !componentRoot.grp.open }
+    GroupEditor { app: componentRoot.app; g: componentRoot.grp; visible: !componentRoot.exporting && a.activePanel === "picker" && !!g.open }
 
     // ----- where to save exported CSV -----
     Item {
