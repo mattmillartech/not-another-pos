@@ -362,7 +362,11 @@ def test_refund_confirm_auto_prints_after_drawer_and_reprints_without_drawer() -
     app.refundOpen(sale_number)
     sale_view = app.view["refund"]
     assert sale_view["mode"] == "sale"
-    assert sale_view["pastRefunds"] == [{"id": refund_id}]
+    assert len(sale_view["pastRefunds"]) == 1
+    entry = sale_view["pastRefunds"][0]
+    assert entry["id"] == refund_id
+    assert entry["total"] == "$6.50"
+    assert isinstance(entry["when"], str) and len(entry["when"]) > 0
     app.refundReprintSlip(refund_id)
     _wait_until(lambda: len(printer.printed) == printed_before + 3 and not app.view["refund"]["printing"])
     assert drawer.pulses == pulses_before + 1
@@ -465,3 +469,267 @@ def test_refund_receipt_no_printer_fallback() -> None:
     assert refund_view["printerAlert"] == ""
     assert refund_view["reprintStatus"] == ""
     app.refundReprintSlip(refund_view["refundId"] or 0)  # no-op
+
+
+def test_past_refunds_include_timestamp_and_total_newest_first() -> None:
+    from napos.services.refunds import RefundDesk
+    from napos.ui.controller import demo_till
+
+    till = demo_till()
+    store = till.store
+    # Sell 3 breads ($6.50 each) and 1 coffee ($3.50) = $23.00
+    items = [
+        (till.products["bread"], 3000),
+        (till.products["coffee"], 1000),
+    ]
+    from napos.domain.sale import Sale
+
+    sale = Sale()
+    for product, qty in items:
+        for _ in range(qty // 1000):
+            sale.add(product)
+    sale.pay_cash(sale.due)
+    sale_number = store.save_sale("sale-partial-test", "Alex", sale)
+
+    # Save two partial refunds: first 1 bread ($6.50), then 1 coffee ($2.75)
+    (q1,) = till.quotes(sale_number, [1000, 0], False)
+    r1 = till.refund("req-partial-1", sale_number, "Alex", "Changed their mind", q1, frozenset(), False)
+    assert r1 is not None
+    (q2,) = till.quotes(sale_number, [0, 1000], False)
+    r2 = till.refund("req-partial-2", sale_number, "Alex", "Damaged or spoiled", q2, frozenset(), False)
+    assert r2 is not None
+
+    r1_id = store.refund_id_for_request("req-partial-1")
+    r2_id = store.refund_id_for_request("req-partial-2")
+    assert r1_id is not None and r2_id is not None
+
+    desk = RefundDesk(till)
+    desk.open(sale_number)
+    past = desk.view()["pastRefunds"]
+    assert len(past) == 2
+    assert past[0]["id"] == r2_id
+    assert past[0]["total"] == "$2.75"
+    assert isinstance(past[0]["when"], str) and "," in past[0]["when"]
+    assert past[1]["id"] == r1_id
+    assert past[1]["total"] == "$6.50"
+    assert isinstance(past[1]["when"], str) and "," in past[1]["when"]
+
+
+def test_refund_screen_list_rows_scrollable_summary_and_modal_slip_picker(qt_app) -> None:
+    from PySide6.QtCore import QObject, QRectF
+    from PySide6.QtQuick import QQuickItem
+    from PySide6.QtTest import QTest
+    from ui_helpers import ScreenHarness
+
+    from napos.data.corrections import CorrectionStore
+    from napos.devices import ReceiptPrinterSimulator
+
+    assert qt_app
+    shop = ScreenHarness(start_clerk="Alex")
+    try:
+        app = shop.app
+        app.printer = ReceiptPrinterSimulator()
+
+        # Create 2 sales: one with 6 partial refunds (to trigger ModalOverlay pagination)
+        # and one corrected sale (to verify status markers in ListRow).
+        for _ in range(6):
+            app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        multi_sale = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        app.tap("bread")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        corrected_sale = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        # Perform 6 partial refunds of 1 coffee each on multi_sale.
+        for idx in range(6):
+            (quote,) = app.till.quotes(multi_sale, [1000], False)
+            app.till.refund(f"multi-ref-{idx}", multi_sale, "Alex", "Changed their mind", quote, frozenset(), False)
+
+        # Correct payment on corrected_sale.
+        book = CorrectionStore(app.till.store)
+        book.correct(
+            "corr-1", corrected_sale, book.standing(corrected_sale)[0], "Debit", "Wrong button", "Alex", "Admin"
+        )
+        app.till.saved()
+
+        # 1. Past-sales list uses ListRow with aligned totals and status markers without overlap.
+        shop.admin("refund")
+        QTest.qWait(50)
+        shop.clear()
+        root = shop.view.rootObject()
+        assert root is not None
+
+        list_rows: list[QQuickItem] = []
+
+        def find_list_rows(node: QQuickItem) -> None:
+            if not node.isVisible():
+                return
+            if node.metaObject().className().startswith("ListRow_"):
+                list_rows.append(node)
+            for child in node.childItems():
+                find_list_rows(child)
+
+        find_list_rows(root)
+        assert len(list_rows) >= 2
+        shop.read(f"Sale {multi_sale}")
+        shop.read("(has a refund)")
+        shop.read("(corrected)")
+
+        # 2. Multi-refund ModalOverlay slip picker with Pager.
+        app.refundOpen(multi_sale)
+        QTest.qWait(50)
+        assert len(app.view["refund"]["pastRefunds"]) == 6
+        shop.tap("Reprint refund")
+        QTest.qWait(50)
+
+        modal = root.findChild(QObject, "refundSlipPickerModal")
+        assert isinstance(modal, QQuickItem) and modal.isVisible()
+        shop.read("Which refund slip?")
+        shop.read("Page 1 of 2")
+        past = app.view["refund"]["pastRefunds"]
+        shop.read(f"Refund #{past[0]['id']}")
+        shop.read(f"Refund #{past[4]['id']}")
+
+        # Go to page 2 and verify the 6th refund appears.
+        shop.tap("Next")
+        QTest.qWait(50)
+        shop.read("Page 2 of 2")
+        shop.read(f"Refund #{past[5]['id']}")
+
+        # Cancel closes the modal.
+        shop.tap("Cancel")
+        QTest.qWait(50)
+        assert not modal.isVisible()
+
+        # Re-open and tap a slip row to trigger reprint and close modal.
+        printed_before = len(app.printer.printed)
+        shop.tap("Reprint refund")
+        QTest.qWait(50)
+        assert modal.isVisible()
+        shop.tap(f"Refund #{past[0]['id']}")
+        QTest.qWait(50)
+        assert not modal.isVisible()
+        _wait_until(lambda: len(app.printer.printed) == printed_before + 1 and not app.view["refund"]["printing"])
+
+        # 3. Dense sale-mode summary pane clips cleanly above reason grid and scrolls when overflowing.
+        app.refundBack()
+        app.go("sell")
+        app.tap("bread")
+        app.tap("pie")
+        app.go("pay")
+        app.payMode("others")
+        shop.press("5")
+        app.stageCard("Debit")
+        app.startCard()
+        app.takeException()
+        app.cardResult("approved")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        dense_sale = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        shop.admin("refund")
+        app.refundOpen(dense_sale)
+        app.refundAll(True)
+        app.refundStoreCredit()
+        QTest.qWait(50)
+
+        # Inject all optional summary/warning fields simultaneously via a synthetic refund view snapshot.
+        base_view = dict(app.view)
+        dense_refund = dict(base_view["refund"])
+        dense_refund.update(
+            {
+                "saleNote": "Gift wrap requested and call customer on arrival",
+                "gives": [
+                    {"amount": "$5.00", "label": "back to Debit"},
+                    {"amount": "$10.00", "label": "in cash from the drawer"},
+                ],
+                "choices": ["Card first", "Cash first"],
+                "choice": 0,
+                "cardPaid": True,
+                "cashInstead": False,
+                "cashInsteadText": "Card money as cash: no",
+                "storeCreditEligible": True,
+                "storeCredit": True,
+                "storeCreditCode": "SC-4821",
+                "storeCreditNote": "Reloads existing card (balance $12.00)",
+                "forfeited": "$1.25",
+                "problem": "Check card terminal before confirming.",
+            }
+        )
+        base_view["refund"] = dense_refund
+        refund_screen = root.findChild(QObject, "refundSummaryFlickable")
+        assert isinstance(refund_screen, QQuickItem)
+        # Override r directly on the RefundScreen instance to test the full worst-case combination.
+        screen_item = refund_screen.parentItem().parentItem()
+        assert screen_item is not None
+        screen_item.setProperty("r", dense_refund)
+        QTest.qWait(60)
+
+        flick_rect = refund_screen.mapRectToScene(QRectF(0, 0, refund_screen.width(), refund_screen.height()))
+        assert flick_rect.top() >= 64.0
+        assert flick_rect.bottom() <= 560.0
+        assert bool(refund_screen.property("clip")) is True
+        content_height = float(refund_screen.property("contentHeight"))
+        assert content_height > flick_rect.height()
+        assert bool(refund_screen.property("interactive")) is True
+
+        # Verify zero overlap among buttons/labels inside the scrollable summary column.
+        content_item = refund_screen.property("contentItem")
+        assert isinstance(content_item, QQuickItem)
+        summary_boxes: list[tuple[str, QRectF]] = []
+
+        def collect_summary(node: QQuickItem) -> None:
+            if not node.isVisible():
+                return
+            if node.metaObject().className().startswith("Btn_"):
+                rect = node.mapRectToScene(QRectF(0, 0, node.width(), node.height()))
+                assert rect.height() >= 48.0
+                summary_boxes.append((str(node.property("text")), rect))
+                return
+            if node.metaObject().className().startswith(("QQuickText", "Label_")) and node.property("text"):
+                rect = node.mapRectToScene(QRectF(0, 0, node.width(), node.height()))
+                summary_boxes.append((str(node.property("text")), rect))
+                return
+            for child in node.childItems():
+                collect_summary(child)
+
+        collect_summary(content_item)
+        assert len(summary_boxes) >= 8
+        for i, (t1, b1) in enumerate(summary_boxes):
+            for t2, b2 in summary_boxes[i + 1 :]:
+                inter = b1.intersected(b2)
+                assert inter.width() <= 1.0 or inter.height() <= 1.0, (t1, b1, t2, b2)
+
+        # Scroll to the bottom of the Flickable and confirm the bottom label is within the visible viewport.
+        max_y = content_height - flick_rect.height()
+        refund_screen.setProperty("contentY", max_y)
+        QTest.qWait(50)
+        scrolled_boxes: list[tuple[str, QRectF]] = []
+
+        def collect_scrolled(node: QQuickItem) -> None:
+            if not node.isVisible():
+                return
+            if node.metaObject().className().startswith(("QQuickText", "Label_")) and node.property("text"):
+                scrolled_boxes.append(
+                    (str(node.property("text")), node.mapRectToScene(QRectF(0, 0, node.width(), node.height())))
+                )
+            for child in node.childItems():
+                collect_scrolled(child)
+
+        collect_scrolled(content_item)
+        keeps_boxes = [rect for text, rect in scrolled_boxes if text.startswith("Customer keeps")]
+        assert keeps_boxes
+        assert keeps_boxes[0].bottom() <= flick_rect.bottom() + 1.0
+    finally:
+        shop.close()
