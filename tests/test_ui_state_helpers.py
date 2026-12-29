@@ -136,7 +136,7 @@ def test_method_does_prefixes_save_failed_and_syncs_in_finally() -> None:
     def fail() -> None:
         raise SaveFailed("disk full")
 
-    controller._method_does(fail)
+    controller.methods._method_does(fail)
     assert controller.view["message"] == "Not saved: disk full"
     assert controller.sale.methods == controller.till.methods
 

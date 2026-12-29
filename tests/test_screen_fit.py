@@ -654,13 +654,13 @@ def test_calendar_picker_and_bulk_marking_fit_the_screen(shop: Shop) -> None:
     app.reportCloseCalendar()
 
     shop.admin("methods")
-    app.methodPick("Voucher")
+    app.methods.methodPick("Voucher")
     shop.clear()
-    app.methodOpenMarking()
+    app.methods.methodOpenMarking()
     shop.clear()
-    app.methodTurnProducts(1)
+    app.methods.methodTurnProducts(1)
     shop.clear()
-    app.methodCloseMarking()
+    app.methods.methodCloseMarking()
 
 
 def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop) -> None:
