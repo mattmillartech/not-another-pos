@@ -22,6 +22,7 @@ Item {
         visible: !screen.done
         Column {
             x: 8; y: 64
+            id: paymentColumn
             property bool compact: (screen.c.pages || 1) > 1 && (screen.c.historyPages || 1) > 1
             spacing: compact ? 6 : 8
             width: 600
@@ -30,7 +31,7 @@ Item {
                 model: screen.c.payments || []
                 Btn {
                     width: 600
-                    height: parent.compact ? 48 : 56
+                    height: paymentColumn.compact ? 48 : 56
                     size: 20
                     selected: modelData.on
                     enabled: modelData.enabled !== false
@@ -52,9 +53,9 @@ Item {
                 Label {
                     width: 600
                     wrapMode: Text.WordWrap
-                    maximumLineCount: parent.compact ? 2 : 3
+                    maximumLineCount: paymentColumn.compact ? 2 : 3
                     elide: Text.ElideRight
-                    font.pixelSize: parent.compact ? Theme.fontSm : Theme.fontBodySm
+                    font.pixelSize: paymentColumn.compact ? Theme.fontSm : Theme.fontBodySm
                     color: Theme.textMuted
                     text: modelData
                 }
