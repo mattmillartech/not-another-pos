@@ -212,3 +212,43 @@ def test_gift_card_empty_state_appears_when_unselected(shop: ScreenHarness) -> N
     assert empty_state == QRectF(444, 64, 572, 696)
     shop.read("No gift cards or store credit yet")
     shop.clear()
+
+
+def test_admin_bulk_edit_panel_and_actions_stay_within_bounds(shop: ScreenHarness) -> None:
+    shop.admin("admin")
+    shop.tap("Select")
+
+    bulk_actions = box(item(shop, "adminBulkActions"))
+    assert bulk_actions.right() <= 508
+    assert box(item(shop, "adminProductList")).bottom() < bulk_actions.top()
+    assert bulk_actions.bottom() <= box(item(shop, "adminPager")).top() - 8
+    assert shop.button("Select visible").height() >= 64
+
+    panel = box(item(shop, "bulkEditPanel"))
+    assert panel.left() >= 532 and panel.right() <= 1024
+    assert panel.top() >= 64 and panel.bottom() <= 768
+
+    header = box(item(shop, "bulkHeaderCard"))
+    catalogue = box(item(shop, "bulkCatalogueCard"))
+    price = box(item(shop, "bulkPriceCard"))
+    summary = box(item(shop, "bulkSummaryCard"))
+    review = box(item(shop, "bulkReviewBtn"))
+
+    assert header.bottom() < catalogue.top()
+    assert catalogue.bottom() < price.top()
+    assert price.bottom() < summary.top()
+    assert summary.bottom() < review.top()
+    assert review.bottom() <= 768
+    assert review.height() >= 64
+
+    shop.tap("Select visible")
+    shop.tap("Hide from sale")
+    shop.tap("Percent %")
+    shop.tap("+5%")
+    shop.tap(shop.app.view["admin"]["bulkReviewText"])
+
+    confirm = box(item(shop, "bulkConfirmPanel"))
+    assert summary.bottom() < confirm.top()
+    assert confirm.bottom() <= 768
+    assert box(item(shop, "bulkApplyBtn")).height() >= 64
+    shop.clear()

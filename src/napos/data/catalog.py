@@ -74,87 +74,100 @@ class CatalogStore:
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
         """Add or change a product, with any audit entry in the same transaction."""
         with transaction(self.db):
-            before = None
-            if actor:
-                before = self.db.execute(
-                    "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0, cost, pack_name, pack_size,"
-                    " pack_price, decimals FROM product WHERE key = ?",
-                    (product.key,),
-                ).fetchone()
-            was_counted = self._counted(product.key)
-            known = "SELECT 1 FROM tax_rate WHERE key = ?"
-            if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
-                raise ValueError(f"there is no tax rate called {product.tax!r}")
-            self.db.execute(
-                "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
-                " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier,"
-                " low_stock_threshold, cost, pack_name, pack_size, pack_price, decimals)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-                " ON CONFLICT(key) DO UPDATE SET"
-                " name = excluded.name,"
-                " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
-                " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
-                " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
-                " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
-                " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
-                " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier,"
-                " low_stock_threshold = excluded.low_stock_threshold, cost = excluded.cost,"
-                " pack_name = excluded.pack_name, pack_size = excluded.pack_size, pack_price = excluded.pack_price,"
-                " decimals = excluded.decimals",
-                (
-                    product.key,
-                    product.name,
-                    product.price,
-                    product.category,
-                    product.weighed,
-                    product.unit,
-                    product.stock is not None,
-                    _marks(product.eligible),
-                    product.tax,
-                    product.hidden,
-                    product.tare,
-                    product.barcode,
-                    product.code,
-                    product.picture,
-                    product.favourite,
-                    product.favourite_order,
-                    product.group_name,
-                    product.size_label,
-                    product.supplier,
-                    product.low_stock_threshold,
-                    product.cost,
-                    product.pack_name,
-                    product.pack_size,
-                    product.pack_price,
-                    product.decimals,
-                ),
+            self._put_product(product, actor=actor, proposal=proposal)
+
+    def bulk_update_products(self, products: Iterable[Product], *, actor: str = "") -> int:
+        """Update multiple products atomically in one transaction, with optional audit rows."""
+        batch = list(products)
+        if not batch:
+            return 0
+        with transaction(self.db):
+            for product in batch:
+                self._put_product(product, actor=actor)
+        return len(batch)
+
+    def _put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
+        before = None
+        if actor:
+            before = self.db.execute(
+                "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0, cost, pack_name, pack_size,"
+                " pack_price, decimals FROM product WHERE key = ?",
+                (product.key,),
+            ).fetchone()
+        was_counted = self._counted(product.key)
+        known = "SELECT 1 FROM tax_rate WHERE key = ?"
+        if product.tax not in ("", "none") and not self.db.execute(known, (product.tax,)).fetchone():
+            raise ValueError(f"there is no tax rate called {product.tax!r}")
+        self.db.execute(
+            "INSERT INTO product (key, name, price, category, weighed, unit, counted, eligible, tax, hidden, tare,"
+            " barcode, code, picture, favourite, favourite_order, group_name, size_label, supplier,"
+            " low_stock_threshold, cost, pack_name, pack_size, pack_price, decimals)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(key) DO UPDATE SET"
+            " name = excluded.name,"
+            " price = excluded.price, category = excluded.category, weighed = excluded.weighed,"
+            " unit = excluded.unit, counted = excluded.counted, eligible = excluded.eligible,"
+            " tax = excluded.tax, hidden = excluded.hidden, tare = excluded.tare,"
+            " barcode = excluded.barcode, code = excluded.code, picture = excluded.picture,"
+            " favourite = excluded.favourite, favourite_order = excluded.favourite_order,"
+            " group_name = excluded.group_name, size_label = excluded.size_label, supplier = excluded.supplier,"
+            " low_stock_threshold = excluded.low_stock_threshold, cost = excluded.cost,"
+            " pack_name = excluded.pack_name, pack_size = excluded.pack_size, pack_price = excluded.pack_price,"
+            " decimals = excluded.decimals",
+            (
+                product.key,
+                product.name,
+                product.price,
+                product.category,
+                product.weighed,
+                product.unit,
+                product.stock is not None,
+                _marks(product.eligible),
+                product.tax,
+                product.hidden,
+                product.tare,
+                product.barcode,
+                product.code,
+                product.picture,
+                product.favourite,
+                product.favourite_order,
+                product.group_name,
+                product.size_label,
+                product.supplier,
+                product.low_stock_threshold,
+                product.cost,
+                product.pack_name,
+                product.pack_size,
+                product.pack_price,
+                product.decimals,
+            ),
+        )
+        # Counting starts, or starts again, from the count given now: sales made
+        # while it was off left no movement.
+        if product.stock is not None and not was_counted:
+            opening = product.stock - self.stock(product.key)
+            if opening:
+                self._movement(product.key, "corrected", opening, None, "opening count")
+        if actor:
+            after = _audit_product(
+                product.name,
+                product.price,
+                product.category,
+                product.weighed,
+                product.unit,
+                product.hidden,
+                bool(product.picture),
+                product.cost,
+                product.pack_name,
+                product.pack_size,
+                product.pack_price,
+                product.decimals,
             )
-            # Counting starts, or starts again, from the count given now: sales made
-            # while it was off left no movement.
-            if product.stock is not None and not was_counted:
-                opening = product.stock - self.stock(product.key)
-                if opening:
-                    self._movement(product.key, "corrected", opening, None, "opening count")
-            if actor:
-                after = _audit_product(
-                    product.name,
-                    product.price,
-                    product.category,
-                    product.weighed,
-                    product.unit,
-                    product.hidden,
-                    bool(product.picture),
-                    product.cost,
-                    product.pack_name,
-                    product.pack_size,
-                    product.pack_price,
-                    product.decimals,
-                )
-                was = _audit_product(*before) if before else None
-                # A save that changes nothing is not an event. A decided proposal always is: its row is what
-                # says it was decided.
-                if proposal or was != after:
-                    self._catalog_audit(actor, product.key, proposal, "approved", was, after)
+            was = _audit_product(*before) if before else None
+            # A save that changes nothing is not an event. A decided proposal always is: its row is what
+            # says it was decided.
+            if proposal or was != after:
+                self._catalog_audit(actor, product.key, proposal, "approved", was, after)
 
     def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
         with transaction(self.db):

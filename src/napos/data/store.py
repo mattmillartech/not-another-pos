@@ -275,6 +275,9 @@ class Store:
     def put_product(self, product: Product, *, actor: str = "", proposal: CatalogDecision | None = None) -> None:
         self.catalog.put_product(product, actor=actor, proposal=proposal)
 
+    def bulk_update_products(self, products: Iterable[Product], *, actor: str = "") -> int:
+        return self.catalog.bulk_update_products(products, actor=actor)
+
     def reject_product_proposal(self, actor: str, proposal: CatalogDecision) -> None:
         self.catalog.reject_product_proposal(actor, proposal)
 
