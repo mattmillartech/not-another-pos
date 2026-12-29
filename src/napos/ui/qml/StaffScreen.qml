@@ -11,6 +11,18 @@ Item {
     property bool picked: !!one.name
     property var c: v.clerkLimits || ({})
     readonly property bool editing: !!(v.editingStaffLimit || v.editingPayoutLimit)
+    property string armedAction: ""
+    readonly property string pickedName: one.name || ""
+    readonly property bool payoutPanelOpen: !!v.payoutPanel
+    readonly property bool passcodeSet: !!one.set
+    readonly property bool clerkActive: !!one.active
+
+    onPickedNameChanged: armedAction = ""
+    onEditingChanged: if (editing) armedAction = ""
+    onPayoutPanelOpenChanged: if (payoutPanelOpen) armedAction = ""
+    onPasscodeSetChanged: if (!passcodeSet && armedAction === "removePasscode") armedAction = ""
+    onClerkActiveChanged: if (!clerkActive && armedAction === "deactivate") armedAction = ""
+    onVisibleChanged: if (!visible) armedAction = ""
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -20,7 +32,10 @@ Item {
         section: true
         title: "Staff"
         backText: "Settings"
-        onBack: screen.app.go("settings")
+        onBack: {
+            screen.armedAction = ""
+            screen.app.go("settings")
+        }
     }
 
     Label {
@@ -41,7 +56,10 @@ Item {
                 required property var modelData
                 width: 488; height: 68
                 selected: !!modelData.on
-                onTapped: screen.app.staff.pick(modelData.name)
+                onTapped: {
+                    screen.armedAction = ""
+                    screen.app.staff.pick(modelData.name)
+                }
                 Label {
                     x: 14; y: 10; width: 460
                     font.pixelSize: Theme.fontBody; font.bold: true
@@ -72,7 +90,10 @@ Item {
         page: screen.s.page || 0
         pages: screen.s.pages || 1
         controlsEnabled: !screen.editing
-        onTurned: function(delta) { screen.app.staff.turn(delta) }
+        onTurned: function(delta) {
+            screen.armedAction = ""
+            screen.app.staff.turn(delta)
+        }
     }
 
     Column {
@@ -88,7 +109,13 @@ Item {
                 elide: Text.ElideRight
                 text: screen.one.name || ""
             }
-            Btn { width: 128; height: 48; text: "Rename"; onTapped: screen.app.staff.rename() }
+            Btn {
+                width: 128; height: 48; text: "Rename"
+                onTapped: {
+                    screen.armedAction = ""
+                    screen.app.staff.rename()
+                }
+            }
         }
 
         Column {
@@ -99,13 +126,25 @@ Item {
                 Btn {
                     width: 234; height: 56
                     text: screen.one.set ? "Change" : "Set"
-                    onTapped: screen.app.choosePasscode(screen.one.name)
+                    onTapped: {
+                        screen.armedAction = ""
+                        screen.app.choosePasscode(screen.one.name)
+                    }
                 }
                 Btn {
                     width: 234; height: 56
-                    text: "Remove"
+                    danger: true
+                    selected: screen.armedAction === "removePasscode"
+                    text: screen.armedAction === "removePasscode" ? "Tap again to remove" : "Remove"
                     enabled: !!screen.one.set
-                    onTapped: screen.app.removePasscode(screen.one.name)
+                    onTapped: {
+                        if (screen.armedAction === "removePasscode") {
+                            screen.armedAction = ""
+                            screen.app.removePasscode(screen.one.name)
+                        } else {
+                            screen.armedAction = "removePasscode"
+                        }
+                    }
                 }
             }
         }
@@ -115,8 +154,22 @@ Item {
             Btn {
                 width: 480; height: 56
                 primary: !screen.one.active
-                text: screen.one.active ? "Active on till. Tap to deactivate" : "Deactivated. Tap to reactivate"
-                onTapped: screen.app.staff.toggleActive()
+                danger: !!screen.one.active
+                selected: !!screen.one.active && screen.armedAction === "deactivate"
+                text: !screen.one.active ? "Deactivated. Tap to reactivate"
+                    : screen.armedAction === "deactivate" ? "Tap again to deactivate"
+                    : "Active on till. Tap to deactivate"
+                onTapped: {
+                    if (!screen.one.active) {
+                        screen.armedAction = ""
+                        screen.app.staff.toggleActive()
+                    } else if (screen.armedAction === "deactivate") {
+                        screen.armedAction = ""
+                        screen.app.staff.toggleActive()
+                    } else {
+                        screen.armedAction = "deactivate"
+                    }
+                }
             }
             Label {
                 width: 480
@@ -130,10 +183,10 @@ Item {
 
     Label {
         x: 528; y: 556; width: 480; height: 68
-        visible: !screen.editing && !screen.v.payoutPanel
+        visible: !screen.editing
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
-        color: Theme.danger
+        color: screen.v.messageGood ? Theme.primary : Theme.danger
         font.bold: true
         text: screen.v.message
     }
@@ -143,21 +196,36 @@ Item {
         size: Theme.fontMd
         visible: !screen.editing && !screen.v.payoutPanel
         text: "Staff discount limit: " + screen.v.staffLimit
-        onTapped: screen.app.editStaffDiscountLimit()
+        onTapped: {
+            screen.armedAction = ""
+            screen.app.editStaffDiscountLimit()
+        }
     }
     Item {
         x: 528; y: 72
         visible: !!screen.v.editingStaffLimit
-        Label { text: "Staff discount limit (0 means admin only)" }
-        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: (screen.v.entry || "0") + "%" }
-        Keypad { app: screen.app; y: 100 }
+        Label { width: 480; text: "Staff discount limit (0 means admin only)" }
+        Label {
+            y: 26; width: 480
+            font.pixelSize: Theme.fontMd
+            color: Theme.textMuted
+            text: "Current limit: " + (screen.v.staffLimit || "")
+        }
+        Label { y: 52; font.pixelSize: Theme.fontDisplayLg; text: (screen.v.entry || "0") + "%" }
+        Keypad { app: screen.app; y: 120 }
         Row {
-            y: 436
+            y: 452
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
             Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveStaffDiscountLimit() }
         }
-        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Label {
+            y: 536; width: 480
+            wrapMode: Text.WordWrap
+            color: screen.v.messageGood ? Theme.primary : Theme.danger
+            font.bold: true
+            text: screen.v.message
+        }
     }
 
     Btn {
@@ -165,7 +233,10 @@ Item {
         size: Theme.fontMd
         visible: !screen.editing && !screen.v.payoutPanel
         text: screen.c.per === "Off" ? "Clerk payouts: off (admin only)" : "Clerk payouts: up to " + (screen.c.per || "")
-        onTapped: screen.app.openClerkPayouts()
+        onTapped: {
+            screen.armedAction = ""
+            screen.app.openClerkPayouts()
+        }
     }
     Item {
         x: 528; y: 72
@@ -194,6 +265,7 @@ Item {
         x: 528; y: 72
         visible: !!screen.v.editingPayoutLimit
         Label {
+            width: 480
             text: {
                 const which = screen.v.editingPayoutLimit
                 const who = String(which).startsWith("own") ? screen.c.name : "a clerk"
@@ -202,15 +274,35 @@ Item {
                     : "Most " + who + " can pay out in a day (0 means no limit)"
             }
         }
-        Label { y: 28; font.pixelSize: Theme.fontDisplayLg; text: screen.v.payoutLimitTyped || "" }
-        Keypad { app: screen.app; y: 100 }
+        Label {
+            y: 26; width: 480
+            font.pixelSize: Theme.fontMd
+            color: Theme.textMuted
+            text: {
+                const which = screen.v.editingPayoutLimit
+                const current = which === "per" ? screen.c.per
+                    : which === "day" ? screen.c.day
+                    : which === "own_per" ? screen.c.ownPer
+                    : which === "own_day" ? screen.c.ownDay
+                    : ""
+                return "Current limit: " + (current || "")
+            }
+        }
+        Label { y: 52; font.pixelSize: Theme.fontDisplayLg; text: screen.v.payoutLimitTyped || "" }
+        Keypad { app: screen.app; y: 120 }
         Row {
-            y: 436
+            y: 452
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: screen.app.cancelStaffDiscountLimit() }
             Btn { width: 160; height: 72; primary: true; text: "Save limit"; enabled: screen.v.entry !== ""; onTapped: screen.app.saveClerkPayoutLimit() }
         }
-        Label { y: 520; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Label {
+            y: 536; width: 480
+            wrapMode: Text.WordWrap
+            color: screen.v.messageGood ? Theme.primary : Theme.danger
+            font.bold: true
+            text: screen.v.message
+        }
     }
     Btn {
         x: 788; y: 696; width: 220; height: 56
@@ -218,6 +310,9 @@ Item {
         enabled: !screen.editing
         selected: true
         text: "Add staff member"
-        onTapped: screen.app.staff.add()
+        onTapped: {
+            screen.armedAction = ""
+            screen.app.staff.add()
+        }
     }
 }

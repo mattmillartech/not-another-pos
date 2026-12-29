@@ -121,7 +121,7 @@ from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
-CUSTOMER_ROWS = 7  # the newest lines; 7 rows of 52 px end above the weighing box at y 536
+CUSTOMER_ROWS = 5  # the newest lines; 5 two-line 68 px rows end above the weighing card at y 506
 SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
@@ -1651,7 +1651,7 @@ class Controller(
         cleared = replace(person, passcode="", failures=0, locked_until=0.0)
         if self._save(lambda: self.till.keep([cleared])):
             self._locked_monotonic.pop(name, None)
-            self._emit()
+            self._emit(Good(f"{name}'s passcode removed."))
 
     # ----- what the screens read -----
 
@@ -1971,23 +1971,43 @@ class Controller(
         if self._screen == "saved" and self._saved:
             return view | {
                 "mode": "done",
-                "total": self._saved["total"],
+                "total": self._saved["roundedTotal"] if self._saved["cashRounded"] else self._saved["total"],
+                "cashRounded": self._saved["cashRounded"],
+                "roundedNote": self._saved["roundedNote"],
                 "change": self._saved["change"],
                 "hasChange": self._saved["hasChange"],
             }
         if not sale.lines:
             return view
-        rows = [self._row(i) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))]
+        rows = [
+            self._row(i, for_customer=True) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))
+        ]
+        cash_rounded = self._screen == "pay" and self._pay == "cash" and sale.cash_due != sale.due
         return view | {
             "mode": "sale",
-            "lines": [{"name": r["name"], "quantity": r["quantity"], "total": r["total"]} for r in rows],
+            "lines": [
+                {
+                    "name": r["name"],
+                    "quantity": r["quantity"],
+                    "total": r["total"],
+                    "detail": r["detail"],
+                    "weights": r["weights"],
+                }
+                for r in rows
+            ],
             "earlier": len(sale.lines) - len(rows),
             "subtotal": money(self._shown_subtotal()),
             "discount": self._discount_text(),
             "tax": self._tax_text(),
             "total": money(sale.total),
             "paid": money(sale.paid) if sale.paid else "",
-            "due": money(sale.due) if sale.paid else "",
+            "due": money(sale.cash_due if cash_rounded else sale.due) if sale.paid else "",
+            "cashDue": money(sale.cash_due),
+            "cashRounded": cash_rounded,
+            "roundedNote": f"{money(sale.due)} before rounding" if cash_rounded else "",
+            "hasPending": sale.pending is not None,
+            "pendingMethod": self._method_name(sale.pending.method) if sale.pending else "",
+            "pending": money(sale.pending.applied if sale.pending else 0),
         }
 
     @Property(dict, notify=weighingChanged)
@@ -2518,7 +2538,7 @@ class Controller(
             "action": "Sell anyway" if self._short else "Carry on",
         }
 
-    def _row(self, index: int) -> dict[str, Any]:
+    def _row(self, index: int, *, for_customer: bool = False) -> dict[str, Any]:
         line = self.sale.lines[index]
         unit = f" {line.product.unit}" if line.product.weighed else ""
         parts = self._price_parts(line)
@@ -2533,17 +2553,23 @@ class Controller(
         if line.custom:
             parts.append("Custom")
         if line.is_gift_card:
-            parts.append(f"Card {line.gift_card_code}")
+            if not for_customer:
+                parts.append(f"Card {line.gift_card_code}")
             parts.append("No tax")
         line_off = self._line_discount_text(line)
         if line_off:
             parts.append(line_off)
         if line.tax_exempt and not self.sale.tax_exempt:
-            parts.append(f"Tax exempt ({line.tax_exempt_reason})" if line.tax_exempt_reason else "Tax exempt")
-        if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
-            parts.append("Removed from catalogue")
-        if line.note:
-            parts.append(f"Note: {line.note}")
+            parts.append(
+                f"Tax exempt ({line.tax_exempt_reason})"
+                if line.tax_exempt_reason and not for_customer
+                else "Tax exempt"
+            )
+        if not for_customer:
+            if not line.custom and not line.is_gift_card and self._product_removed(line.product.key):
+                parts.append("Removed from catalogue")
+            if line.note:
+                parts.append(f"Note: {line.note}")
         shown_total = self._line_shown_subtotal(line)
         return {
             "index": index,
@@ -4205,6 +4231,10 @@ class Controller(
 
     @Slot(str)
     def key(self, pressed: str) -> None:
+        if pressed == ":" and not (
+            self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time
+        ):
+            return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
         prefilled, self._threshold_prefilled = self._editing_threshold and self._threshold_prefilled, False
@@ -4217,7 +4247,8 @@ class Controller(
             if self._screen == "payouts" and self._drawer_action is None and self._payouts.wants_time:
                 try:
                     clock_minutes(candidate)
-                except ValueError:
+                except ValueError as error:
+                    self._emit(str(error))
                     return
                 self._entry = candidate
                 self._emit()
@@ -5514,10 +5545,6 @@ class Controller(
             for line in self.sale.priced()
         ]
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return format_receipt_lines(self._sale_receipt_lines())
-
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
@@ -5903,6 +5930,9 @@ class Controller(
             "receipt": receipt_no,
             "customer": self.sale.customer_name,
             "total": money(self.sale.total),
+            "roundedTotal": money(self.sale.total + self.sale.rounding),
+            "cashRounded": self.sale.rounding != 0,
+            "roundedNote": f"{money(self.sale.total)} before rounding" if self.sale.rounding else "",
             "change": money(change),
             "hasChange": change > 0,
             "invoice": f"{money(bill.applied)} on an invoice to {bill.customer}, not paid yet" if bill else "",
@@ -6976,7 +7006,7 @@ class Controller(
         except SaveFailed as error:
             self._emit(f"Not saved: {error}")
             return
-        self._emit()
+        self._emit(Good(f"{name} now uses everyone's payout limits."))
 
     def _limited_clerk(self) -> str:
         """The clerk picked on the Staff screen, if limits apply to them (an admin has none)."""

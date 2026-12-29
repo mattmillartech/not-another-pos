@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from napos.domain.money import line_total
@@ -35,6 +37,24 @@ def test_what_can_be_typed(typed: str, minutes: int) -> None:
 @pytest.mark.parametrize("typed", ["", ":", ":30", "7.555", "7:5.0", "7:60", "7:65", "7:200", "12345"])
 def test_what_cannot(typed: str) -> None:
     with pytest.raises(ValueError):
+        clock_minutes(typed)
+
+
+@pytest.mark.parametrize(
+    ("typed", "expected"),
+    [
+        (":", "Type hours before : (for example, 0:30)."),
+        (":30", "Type hours before : (for example, 0:30)."),
+        ("7:60", "Minutes must be 00 to 59."),
+        ("7:65", "Minutes must be 00 to 59."),
+        ("", "Type hours, or H:MM (for example, 7:20)."),
+        ("7:200", "Type hours, or H:MM (for example, 7:20)."),
+        ("7.555", "Type hours, or H:MM (for example, 7:20)."),
+        ("7:5.0", "Type hours, or H:MM (for example, 7:20)."),
+    ],
+)
+def test_invalid_time_messages_are_specific(typed: str, expected: str) -> None:
+    with pytest.raises(ValueError, match=f"^{re.escape(expected)}$"):
         clock_minutes(typed)
 
 
