@@ -2950,6 +2950,71 @@ def test_import_screen_export_blocks_concurrent_taps(screen, monkeypatch: pytest
     assert (tmp_path / "napos-catalogue-template.csv").exists()
 
 
+def test_import_screen_export_catalog_completes_and_refreshes_entries(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.exportCatalog()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    dest = tmp_path / "napos-catalogue-export.csv"
+    assert imp["busy"] is False
+    assert imp["error"] == ""
+    assert imp["notice"] == f"Exported {len(controller.products)} products to napos-catalogue-export.csv"
+    assert dest.exists()
+    assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+    assert any(entry["name"] == "napos-catalogue-export.csv" for entry in imp["entries"])
+
+
+def test_import_screen_export_write_errors_clear_busy_and_notice(
+    screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    # Seed a notice before testing template export write failure
+    controller.exportTemplate()
+    wait_idle(controller)
+    assert controller.view["importing"]["notice"] == "Saved template: napos-catalogue-template.csv"
+
+    def failing_template(folder: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(controller_mod, "write_template_file", failing_template)
+    controller.exportTemplate()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    assert imp["busy"] is False
+    assert imp["error"] == "Could not export template: disk full"
+    assert imp["notice"] == ""
+
+    # Seed a notice before testing catalogue export write failure
+    controller.exportCatalog()
+    wait_idle(controller)
+    assert controller.view["importing"]["notice"] == (
+        f"Exported {len(controller.products)} products to napos-catalogue-export.csv"
+    )
+    assert controller.view["importing"]["error"] == ""
+
+    def failing_catalog(folder: Path, products, methods) -> Path:
+        raise OSError("read-only media")
+
+    monkeypatch.setattr(controller_mod, "write_catalog_file", failing_catalog)
+    controller.exportCatalog()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    assert imp["busy"] is False
+    assert imp["error"] == "Could not export catalogue: read-only media"
+    assert imp["notice"] == ""
+
+
 def preview_file(controller: Controller, path: Path, text: str) -> dict:
     path.write_text(text, encoding="utf-8")
     controller.importSelectFile(str(path))

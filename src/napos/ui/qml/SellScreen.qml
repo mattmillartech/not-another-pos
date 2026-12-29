@@ -4,6 +4,7 @@ import QtQuick
 Item {
     id: componentRoot
     required property Controller app
+    readonly property bool modalOpen: !!componentRoot.v.notice.title || componentRoot.v.ask !== ""
     property var v: componentRoot.app.sell
     property var w: componentRoot.app.weighing  // follows the scale without redrawing the rest
     Header { app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk; bannerCenter: componentRoot.v.offerPayouts ? 396 : 452; bannerRight: componentRoot.v.offerPayouts ? 472 : 584 }
@@ -93,12 +94,16 @@ Item {
         Row {
             spacing: 8
             Repeater {
-                model: componentRoot.v.categories
+                model: componentRoot.app.categoryModel
                 Btn {
-                    required property var modelData
-                    width: 113; height: 56; size: 17; text: modelData
-                    selected: !componentRoot.v.search && componentRoot.v.category === modelData
-                    onTapped: componentRoot.app.category(modelData)
+                    id: catTab
+                    required property string name
+                    width: 113; height: 56; size: 17; text: catTab.name
+                    selected: !componentRoot.v.search && componentRoot.v.category === catTab.name
+                    property bool retargeted: false
+                    onPressed: retargeted = false
+                    onNameChanged: if (down) retargeted = true
+                    onTapped: if (!retargeted) componentRoot.app.category(catTab.name)
                 }
             }
             Btn { visible: componentRoot.v.moreCategories !== ""; width: 113; height: 56; size: 17; text: componentRoot.v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
@@ -113,73 +118,97 @@ Item {
                 columns: 4
                 spacing: 8
                 Repeater {
-                    model: componentRoot.v.tiles
+                    model: componentRoot.app.tileModel
                     Rectangle {
                         id: delegateItem
-                        required property var modelData
+                        required property string key
+                        required property string picture
+                        required property string name
+                        required property string price
+                        required property string stockLeft
+                        required property bool lowStock
+                        required property string unitPrice
+                        required property string packPrice
+                        readonly property bool hasPack: !!delegateItem.packPrice
                         width: 144; height: 110; radius: Theme.radiusMd
                         color: area.pressed ? Theme.surfacePressed : Theme.surface
                         border.color: Theme.border
                         // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
-                            x: 4; y: 4; width: 136; height: 60
-                            source: delegateItem.modelData.picture || ""
+                            x: 4; y: 4; width: 136; height: parent.hasPack ? 42 : 60
+                            source: delegateItem.picture || ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: delegateItem.modelData.picture ? 65 : 6
-                            width: 132; height: delegateItem.modelData.picture ? 20 : 54
-                            text: delegateItem.modelData.name
-                            font.pixelSize: delegateItem.modelData.picture ? Theme.fontBodySm : Theme.fontBody
+                            x: 6; y: delegateItem.picture ? (parent.hasPack ? 47 : 65) : 6
+                            width: 132; height: delegateItem.picture ? 20 : (parent.hasPack ? 38 : 54)
+                            text: delegateItem.name
+                            font.pixelSize: delegateItem.picture || parent.hasPack ? Theme.fontBodySm : Theme.fontBody
                             font.bold: true
                             color: Theme.textPrimary
-                            wrapMode: delegateItem.modelData.picture ? Text.NoWrap : Text.WordWrap
-                            maximumLineCount: delegateItem.modelData.picture ? 1 : 2
+                            wrapMode: delegateItem.picture ? Text.NoWrap : Text.WordWrap
+                            maximumLineCount: delegateItem.picture ? 1 : 2
                             elide: Text.ElideRight
                             horizontalAlignment: Text.AlignHCenter
                         }
                         Label {
-                            x: 6; y: delegateItem.modelData.picture ? 86 : 62; width: 132
+                            x: 6; y: (delegateItem.picture ? 86 : 62) - (parent.hasPack ? 17 : 0); width: 132
                             horizontalAlignment: Text.AlignHCenter
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
-                            font.pixelSize: delegateItem.modelData.picture ? Theme.fontMd : Theme.fontBody
-                            text: delegateItem.modelData.price
-                        }
-                        Rectangle {
-                            visible: !delegateItem.modelData.picture && !!delegateItem.modelData.lowStock && !!delegateItem.modelData.left
-                            anchors.horizontalCenter: parent.horizontalCenter
-                            y: 84; width: Math.min(lowText.implicitWidth + 14, 132); height: 22; radius: 11
-                            color: "#ffdbcf"
-                            border.color: "#ffb59c"
-                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: 13; font.bold: true; color: "#7b2e10"; text: delegateItem.modelData.left || "" }
+                            font.pixelSize: parent.hasPack ? 14 : delegateItem.picture ? Theme.fontMd : Theme.fontBody
+                            text: delegateItem.unitPrice || delegateItem.price
                         }
                         Label {
-                            visible: !delegateItem.modelData.picture && !delegateItem.modelData.lowStock
-                            y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontMd
-                            font.bold: delegateItem.modelData.left === "0 left"
-                            color: delegateItem.modelData.left === "0 left" ? Theme.danger : Theme.textMuted
-                            text: delegateItem.modelData.left
+                            visible: parent.hasPack
+                            x: 4; y: delegateItem.picture ? 86 : 63; width: 136
+                            horizontalAlignment: Text.AlignHCenter
+                            fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11
+                            font.pixelSize: 15
+                            text: delegateItem.packPrice || ""
                         }
                         Rectangle {
-                            visible: !!delegateItem.modelData.picture && !!delegateItem.modelData.left
-                            x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 18; radius: Theme.radiusSm
-                            color: delegateItem.modelData.lowStock ? "#ffdbcf" : Theme.surface
-                            border.color: delegateItem.modelData.left === "0 left" ? Theme.danger : delegateItem.modelData.lowStock ? "#ffb59c" : Theme.border
+                            visible: !delegateItem.picture && !!delegateItem.lowStock && !!delegateItem.stockLeft
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 84; width: Math.min(lowText.implicitWidth + 14, 132); height: 22; radius: 11
+                            color: Theme.warningSurface
+                            border.color: Theme.warningBorder
+                            Label { id: lowText; anchors.centerIn: parent; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.warningText; text: delegateItem.stockLeft || "" }
+                        }
+                        Label {
+                            visible: !delegateItem.picture && !delegateItem.lowStock
+                            y: 86; width: 144; horizontalAlignment: Text.AlignHCenter; font.pixelSize: Theme.fontMd
+                            font.bold: delegateItem.stockLeft === "0 left"
+                            color: delegateItem.stockLeft === "0 left" ? Theme.danger : Theme.textMuted
+                            text: delegateItem.stockLeft
+                        }
+                        Rectangle {
+                            visible: !!delegateItem.picture && !!delegateItem.stockLeft
+                            x: 140 - width; y: 4; width: corner.implicitWidth + 8; height: 20; radius: Theme.radiusSm
+                            color: delegateItem.lowStock ? Theme.warningSurface : Theme.surface
+                            border.color: delegateItem.stockLeft === "0 left" ? Theme.danger : delegateItem.lowStock ? Theme.warningBorder : Theme.border
                             Label {
-                                id: corner; anchors.centerIn: parent; font.pixelSize: 13
-                                font.bold: delegateItem.modelData.left === "0 left" || !!delegateItem.modelData.lowStock
-                                color: delegateItem.modelData.left === "0 left" ? Theme.danger : delegateItem.modelData.lowStock ? "#7b2e10" : Theme.textMuted
-                                text: delegateItem.modelData.left || ""
+                                id: corner; anchors.centerIn: parent; font.pixelSize: Theme.fontSm
+                                font.bold: delegateItem.stockLeft === "0 left" || !!delegateItem.lowStock
+                                color: delegateItem.stockLeft === "0 left" ? Theme.danger : delegateItem.lowStock ? Theme.warningText : Theme.textMuted
+                                text: delegateItem.stockLeft || ""
                             }
                         }
-                        MouseArea { id: area; anchors.fill: parent; onClicked: componentRoot.app.tap(delegateItem.modelData.key) }
+                        onKeyChanged: area.pressedKey = ""
+                        MouseArea {
+                            id: area
+                            property string pressedKey: ""
+                            anchors.fill: parent
+                            onPressed: pressedKey = delegateItem.key
+                            onCanceled: pressedKey = ""
+                            onClicked: if (pressedKey !== "" && pressedKey === delegateItem.key) componentRoot.app.tap(pressedKey)
+                        }
                     }
                 }
             }
             Label {
                 anchors.centerIn: parent
-                visible: !componentRoot.v.unknownCode && componentRoot.v.tiles.length === 0
+                visible: !componentRoot.v.unknownCode && componentRoot.app.tileModel.count === 0
                 color: Theme.textSubtle
                 font.pixelSize: Theme.fontTitle
                 text: "No matching products"
@@ -187,6 +216,7 @@ Item {
             Timer {
                 id: dismissGuard
                 objectName: "dismissGuard"
+                // QStyleHints is exposed as QObject in the Qt type descriptions.
                 interval: Qt.styleHints.mouseDoubleClickInterval // qmllint disable missing-property
                 repeat: false
             }
@@ -325,11 +355,13 @@ Item {
             onTapped: componentRoot.app.closeSizes()
         }
         Grid {
+            id: sizeGrid
             y: 68
             columns: 2
             spacing: 8
             Repeater {
                 model: sizePicker.s.options || []
+                onModelChanged: sizeGrid.forceLayout()
                 Rectangle {
                     id: delegateItem2
                     required property var modelData
@@ -371,7 +403,7 @@ Item {
                         horizontalAlignment: Text.AlignHCenter
                         font.pixelSize: Theme.fontBodySm
                         font.bold: delegateItem2.modelData.left === "0 left" || !!delegateItem2.modelData.lowStock
-                        color: delegateItem2.modelData.left === "0 left" ? Theme.danger : delegateItem2.modelData.lowStock ? "#9a4525" : Theme.textMuted
+                        color: delegateItem2.modelData.left === "0 left" ? Theme.danger : delegateItem2.modelData.lowStock ? Theme.warningText : Theme.textMuted
                         text: delegateItem2.modelData.left
                     }
                     MouseArea {
@@ -383,6 +415,7 @@ Item {
             }
         }
         Pager {
+            id: sizePager
             y: 584
             visible: (sizePicker.s.pages || 1) > 1
             page: sizePicker.s.page || 0
@@ -391,7 +424,8 @@ Item {
             onTurned: function(delta) { componentRoot.app.turnSizes(delta) }
         }
         Label {
-            y: 656
+            objectName: "sizeBarcodeHint"
+            y: sizePager.visible ? 656 : sizeGrid.y + sizeGrid.height + 16
             width: 600
             visible: !componentRoot.v.message
             font.pixelSize: Theme.fontBodySm
@@ -692,33 +726,72 @@ Item {
             anchors.fill: parent
             visible: !componentRoot.w.weighed
             Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: componentRoot.w.name || "" }
-            Label { y: 40; text: componentRoot.w.price || "" }
+            Label { y: 40; width: componentRoot.w.discount ? 232 : 600; elide: Text.ElideRight; text: componentRoot.w.price || "" }
             Label { x: 240; y: 40; width: 360; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap; color: Theme.textMuted; visible: !!componentRoot.w.discount; text: "Line discount: " + (componentRoot.w.discount || "") }
             Label { y: 84; text: componentRoot.w.help || "" }
-            Label { y: 120; font.pixelSize: Theme.fontDisplayLg; text: (componentRoot.v.entry || "0") + " " + (componentRoot.w.unit || "") }
+            Label {
+                y: 120
+                width: 332
+                font.pixelSize: Theme.fontDisplayLg
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Theme.fontTitle
+                text: (componentRoot.v.entry || "0") + " " + (componentRoot.w.unit || "")
+            }
             Label { x: 340; y: 132; width: 260; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontDisplaySm; text: componentRoot.w.total || "" }
             Keypad { app: componentRoot.app; x: 136; y: 200; allowDecimal: !!componentRoot.w.allowDecimal }
-            Btn { objectName: "entryNoteBtn"; x: 472; y: 360; width: 128; height: 72; visible: componentRoot.w.noteLine >= 0; text: "Note"; onTapped: componentRoot.app.editLineNote(componentRoot.w.noteLine) }
             Row {
-                y: 536
+                y: 528
                 spacing: 8
-                Btn { width: componentRoot.w.replacing ? 160 : 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
-                Btn { width: componentRoot.w.replacing ? 240 : 352; height: 72; primary: true; text: componentRoot.w.action || "Add"; enabled: !!componentRoot.w.valid; reason: componentRoot.v.entry === "" ? "Enter a quantity" : componentRoot.w.allowDecimal ? "Above zero required" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
-                Btn { width: 184; height: 72; visible: !!componentRoot.w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
+                Btn { width: 240; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelEntry() }
+                Btn { width: 352; height: 72; primary: true; text: componentRoot.w.action || "Add"; enabled: !!componentRoot.w.valid; reason: componentRoot.v.entry === "" ? "Enter a quantity" : componentRoot.w.allowDecimal ? "Above zero required" : "Whole number required"; onTapped: componentRoot.app.acceptEntry() }
             }
-            Label { y: 624; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: componentRoot.v.message || (componentRoot.v.entry ? componentRoot.w.blocked || "" : "") }
-            Btn {
-                x: 472
-                y: 440
-                width: 128
-                height: 72
-                size: 16
-                visible: !!componentRoot.w.replacing && (!!componentRoot.w.canToggleTax || !!componentRoot.w.saleTaxExempt)
-                selected: !!componentRoot.w.taxExempt
-                enabled: !!componentRoot.w.canToggleTax
-                reason: componentRoot.w.saleTaxExempt ? "Sale is exempt" : ""
-                text: componentRoot.w.taxExempt ? "Tax exempt: on" : "Tax exempt"
-                onTapped: componentRoot.app.toggleLineTaxExempt()
+            Label {
+                y: 604
+                width: 600
+                height: 40
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
+                maximumLineCount: 2
+                fontSizeMode: Text.Fit
+                minimumPixelSize: Theme.fontSm
+                color: Theme.danger
+                font.bold: true
+                text: componentRoot.v.message || (componentRoot.v.entry ? componentRoot.w.blocked || "" : "")
+            }
+            Row {
+                objectName: "pieceLineActions"
+                visible: !!componentRoot.w.replacing
+                y: 648
+                spacing: 8
+                Btn {
+                    objectName: "entryNoteBtn"
+                    width: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 140 : 180
+                    height: 48
+                    size: Theme.fontMd
+                    visible: componentRoot.w.noteLine >= 0
+                    selected: !!componentRoot.w.hasNote
+                    text: "Note"
+                    onTapped: componentRoot.app.editLineNote(componentRoot.w.noteLine)
+                }
+                Btn {
+                    width: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 222 : 412
+                    height: 48
+                    size: Theme.fontMd
+                    visible: !!componentRoot.w.replacing
+                    text: "Discount item"
+                    onTapped: componentRoot.app.openLineDiscount()
+                }
+                Btn {
+                    width: 222
+                    height: 48
+                    size: Theme.fontMd
+                    visible: !!componentRoot.w.replacing && (!!componentRoot.w.canToggleTax || !!componentRoot.w.saleTaxExempt)
+                    selected: !!componentRoot.w.taxExempt
+                    enabled: !!componentRoot.w.canToggleTax
+                    reason: componentRoot.w.saleTaxExempt ? "Sale is exempt" : ""
+                    text: componentRoot.w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                    onTapped: componentRoot.app.toggleLineTaxExempt()
+                }
             }
         }
 
@@ -791,23 +864,45 @@ Item {
             }
 
             Label { y: 188; width: 600; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: componentRoot.w.help || "" }
-            Btn { y: 648; width: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 196 : 328; height: 48; visible: !!componentRoot.w.replacing; text: "Discount item"; onTapped: componentRoot.app.openLineDiscount() }
-            Btn {
-                x: 204
+            Row {
+                objectName: "weighedLineActions"
+                visible: !!componentRoot.w.replacing
                 y: 648
-                width: 196
-                height: 48
-                visible: !!componentRoot.w.replacing && (!!componentRoot.w.canToggleTax || !!componentRoot.w.saleTaxExempt)
-                selected: !!componentRoot.w.taxExempt
-                enabled: !!componentRoot.w.canToggleTax
-                reason: componentRoot.w.saleTaxExempt ? "Sale is exempt" : ""
-                text: componentRoot.w.taxExempt ? "Tax exempt: on" : "Tax exempt"
-                onTapped: componentRoot.app.toggleLineTaxExempt()
+                spacing: 8
+                Btn {
+                    objectName: "weighedNoteBtn"
+                    width: componentRoot.w.discount ? ((componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 104 : 132) : ((componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 140 : 180)
+                    height: 48
+                    size: Theme.fontMd
+                    visible: componentRoot.w.noteLine >= 0
+                    selected: !!componentRoot.w.hasNote
+                    text: "Note"
+                    onTapped: componentRoot.app.editLineNote(componentRoot.w.noteLine)
+                }
+                Btn {
+                    width: componentRoot.w.discount ? ((componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 156 : 200) : ((componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 222 : 412)
+                    height: 48
+                    size: Theme.fontMd
+                    visible: !!componentRoot.w.replacing
+                    text: "Discount item"
+                    onTapped: componentRoot.app.openLineDiscount()
+                }
+                Btn {
+                    width: componentRoot.w.discount ? 164 : 222
+                    height: 48
+                    size: Theme.fontMd
+                    visible: !!componentRoot.w.replacing && (!!componentRoot.w.canToggleTax || !!componentRoot.w.saleTaxExempt)
+                    selected: !!componentRoot.w.taxExempt
+                    enabled: !!componentRoot.w.canToggleTax
+                    reason: componentRoot.w.saleTaxExempt ? "Sale is exempt" : ""
+                    text: componentRoot.w.taxExempt ? "Tax exempt: on" : "Tax exempt"
+                    onTapped: componentRoot.app.toggleLineTaxExempt()
+                }
             }
             Label {
-                x: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 408 : 340
+                x: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 448 : 348
                 y: 661
-                width: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 192 : 260
+                width: (componentRoot.w.canToggleTax || componentRoot.w.saleTaxExempt) ? 152 : 252
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: 12
                 color: Theme.textMuted
@@ -1037,56 +1132,24 @@ Item {
         Label { width: 600; font.pixelSize: Theme.fontH2; font.bold: true; text: "Tax exemption" }
         Label { y: 36; width: 600; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: taxExemptPanel.te.subtitle || "Remove sales tax for this sale without changing till settings." }
         Label { y: 74; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "REASON" }
-        Grid {
-            y: 98
-            columns: 2
-            spacing: 8
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[0] || "Charity / non-profit"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[1] || "School / government"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[2] || "Reseller"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-            Btn {
-                width: 296
-                height: 58
-                size: Theme.fontMd
-                text: (taxExemptPanel.te.reasons || [])[3] || "Agricultural"
-                rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-                selected: taxExemptPanel.te.reason === text
-                onTapped: componentRoot.app.selectTaxExemptReason(text)
-            }
-        }
-        Btn {
-            y: 230
+        Flow {
             width: 600
-            height: 58
-            size: Theme.fontMd
-            text: (taxExemptPanel.te.reasons || [])[4] || "Other"
-            rightText: taxExemptPanel.te.reason === text ? "Selected" : ""
-            selected: taxExemptPanel.te.reason === text
-            onTapped: componentRoot.app.selectTaxExemptReason(text)
+            y: 98
+            spacing: 8
+            Repeater {
+                id: reasons
+                model: taxExemptPanel.te.reasons || []
+                delegate: Btn {
+                    required property int index
+                    required property string modelData
+                    width: index === reasons.count - 1 && reasons.count % 2 === 1 ? 600 : 296
+                    height: 58
+                    size: Theme.fontMd
+                    text: modelData
+                    selected: taxExemptPanel.te.reason === text
+                    onTapped: componentRoot.app.selectTaxExemptReason(text)
+                }
+            }
         }
         Label { y: 306; font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textMuted; text: "CERTIFICATE / ID (optional)" }
         Row {
@@ -1164,13 +1227,44 @@ Item {
                 text: taxExemptPanel.te.after || "$0.00"
             }
         }
-        Label { y: 498; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: componentRoot.v.message }
+        Label {
+            id: taxExemptMessage
+            y: 492
+            width: 600
+            visible: !!componentRoot.v.message
+            wrapMode: Text.WordWrap
+            color: Theme.danger
+            font.bold: true
+            text: componentRoot.v.message
+        }
         Row {
-            y: 620
+            y: taxExemptMessage.visible ? 492 + taxExemptMessage.height + 12 : 500
             spacing: 8
-            Btn { width: 194; height: 68; text: "Cancel"; onTapped: componentRoot.app.closeTaxExempt() }
-            Btn { width: 196; height: 68; primary: true; text: "Apply tax-exempt"; enabled: !!taxExemptPanel.te.canApply; reason: "Pick a reason"; onTapped: componentRoot.app.applyTaxExempt() }
-            Btn { width: 194; height: 68; danger: true; text: "Restore tax"; enabled: !!taxExemptPanel.te.active; reason: "Not exempt"; onTapped: componentRoot.app.clearTaxExempt() }
+            Btn {
+                width: taxExemptPanel.te.active ? 194 : 240
+                height: 68
+                text: "Cancel"
+                onTapped: componentRoot.app.closeTaxExempt()
+            }
+            Btn {
+                width: taxExemptPanel.te.active ? 196 : 352
+                height: 68
+                primary: true
+                text: "Apply tax-exempt"
+                enabled: !!taxExemptPanel.te.canApply
+                reason: "Pick a reason"
+                onTapped: componentRoot.app.applyTaxExempt()
+            }
+            Btn {
+                width: 194
+                height: 68
+                visible: !!taxExemptPanel.te.active
+                danger: true
+                text: "Restore tax"
+                enabled: !!taxExemptPanel.te.active
+                reason: "Not exempt"
+                onTapped: componentRoot.app.clearTaxExempt()
+            }
         }
     }
 
@@ -1201,30 +1295,36 @@ Item {
             }
         }
 
-        Rectangle {
+        Row {
             y: 64
-            width: 376
-            height: 64
-            radius: Theme.radiusMd
-            color: Theme.surface
-            border.color: Theme.borderSubtle
-            Label { x: 14; y: 8; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "GIFT CARD CODE" }
-            Label {
-                x: 14; y: 28; width: 348; elide: Text.ElideRight
-                font.pixelSize: Theme.fontHeading; font.bold: true
-                color: gcSellPanel.card.code ? Theme.textPrimary : Theme.textSubtle
-                text: gcSellPanel.card.code || "Scan or enter card code"
+            spacing: 8
+            Rectangle {
+                objectName: "sellGiftCardCodeBox"
+                width: gcSellPanel.card.action === "reload" ? 488 : 376
+                height: 64
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.borderSubtle
+                Label { x: 14; y: 8; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "GIFT CARD CODE" }
+                Label {
+                    x: 14; y: 28; width: parent.width - 28; elide: Text.ElideRight
+                    font.pixelSize: Theme.fontHeading; font.bold: true
+                    color: gcSellPanel.card.code ? Theme.textPrimary : Theme.textSubtle
+                    text: gcSellPanel.card.code || "Scan or enter card code"
+                }
             }
-        }
-        Btn {
-            x: 384; y: 64; width: 104; height: 64; size: 15
-            text: "Enter code"
-            onTapped: componentRoot.app.giftCardSellEnterCode()
-        }
-        Btn {
-            x: 496; y: 64; width: 104; height: 64; size: 15
-            text: "New code"
-            onTapped: componentRoot.app.giftCardSellNewCode()
+            Btn {
+                width: 104; height: 64; size: 15
+                text: "Enter code"
+                onTapped: componentRoot.app.giftCardSellEnterCode()
+            }
+            Btn {
+                objectName: "sellGiftCardNewCodeBtn"
+                visible: gcSellPanel.card.action !== "reload"
+                width: 104; height: 64; size: 15
+                text: "New code"
+                onTapped: componentRoot.app.giftCardSellNewCode()
+            }
         }
 
         Column {
@@ -1235,7 +1335,14 @@ Item {
                 width: 264; height: 112; radius: Theme.radiusMd
                 color: Theme.surface; border.color: Theme.borderSubtle
                 Label { x: 14; y: 12; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "AMOUNT TO LOAD" }
-                Label { x: 14; y: 34; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: gcSellPanel.card.amount || "$0.00" }
+                Label {
+                    x: 14; y: 34; width: 236
+                    font.pixelSize: Theme.fontDisplaySm
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontBody
+                    font.bold: true
+                    text: gcSellPanel.card.amount || "$0.00"
+                }
                 Label {
                     x: 14; y: 82; width: 236; elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm; color: Theme.primary
@@ -1264,7 +1371,7 @@ Item {
         Keypad { app: componentRoot.app; x: 272; y: 140 }
 
         Row {
-            y: 624
+            y: 472
             spacing: 8
             Btn { width: 156; height: 64; text: "Cancel"; onTapped: componentRoot.app.cancelGiftCardSell() }
             Btn {

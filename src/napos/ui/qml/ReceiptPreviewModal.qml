@@ -40,21 +40,36 @@ ModalOverlay {
             anchors.bottomMargin: 16
             anchors.rightMargin: 8
             contentWidth: width
-            contentHeight: receiptText.implicitHeight
+            contentHeight: receiptCol.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
 
-            Text {
-                id: receiptText
-                objectName: "modalReceiptPaper"
+            Column {
+                id: receiptCol
                 width: receiptFlick.width - 16
-                font.family: Theme.receiptFamily
-                font.pixelSize: Theme.fontBodySm
-                lineHeight: 1.4
-                color: Theme.textPrimary
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                text: modal.p.text || ""
+                spacing: 14
+
+                Text {
+                    id: receiptText
+                    objectName: "modalReceiptPaper"
+                    width: parent.width
+                    font.family: Theme.receiptFamily
+                    font.pixelSize: Theme.fontBodySm
+                    lineHeight: 1.4
+                    color: Theme.textPrimary
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: modal.p.text || ""
+                }
+
+                BarcodePreview {
+                    objectName: "modalReceiptBarcode"
+                    width: parent.width
+                    code: modal.p.barcode || ""
+                    bars: modal.p.barcodeBars || []
+                    totalModules: modal.p.barcodeModules || 0
+                    barHeight: 44
+                }
             }
 
             Controls.ScrollBar.vertical: Controls.ScrollBar {

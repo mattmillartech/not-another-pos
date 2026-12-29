@@ -508,11 +508,12 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         controller.closeDiscount()
         controller.till.set_staff_discount_limit(10)
 
-        # 2. Piece quantity panel (3 buttons when replacing a cart line)
+        # 2. Piece quantity panel (2 primary buttons + bottom secondary action row)
         controller.typeQuantity(0)
         QTest.qWait(40)
         assert round(_find_visible_keypad(view).mapToScene(QPoint(0, 0)).x()) == 144
-        _assert_action_row_spans_left_pane(view, ["Cancel", controller.weighing["action"], "Discount item"])
+        _assert_action_row_spans_left_pane(view, ["Cancel", controller.weighing["action"]])
+        _assert_action_row_spans_left_pane(view, ["Note", "Discount item"])
         _assert_no_text_overlap(view)
         controller.cancelEntry()
 
@@ -615,3 +616,102 @@ def test_drawing_a_folder_does_not_look_for_drives_again(tmp_path: Path, monkeyp
     picker.browse(tmp_path / "pulled-out")
     picker.folder_view()
     assert len(looks) == 3
+
+
+def test_piece_and_weighed_panels_bound_text_and_share_secondary_action_row(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    from napos.domain.sale import Product
+    from napos.domain.tax import TaxRate, TaxSettings
+
+    controller = Controller()
+    controller.start("Alex")
+    controller.till.set_tax(TaxSettings(enabled=True, rates=(TaxRate("std", "Sales tax", 800),), default="std"))
+    controller.sale.tax = controller.till.tax
+    # Pack product (long w.price next to line discount) and decimal product (long decimal quantity + unit).
+    pack_piece = Product(
+        "soda",
+        "Craft Ginger Beer",
+        350,
+        "Drinks",
+        unit="bottles",
+        pack_size=6,
+        pack_price=1800,
+        pack_name="6-pack",
+    )
+    dec_piece = Product("ribbon", "Silk Ribbon", 250, "Craft", unit="metres", decimals=True)
+    weighed = Product("cheese", "Aged Farmhouse Cheddar", 1600, "Deli", weighed=True, unit="kg")
+    controller.sale.add(pack_piece, 1000)
+    controller.sale.set_line_discount(0, "percent", 1500, "Promo")
+    controller.sale.add(dec_piece, 1000)
+    controller.sale.add(weighed, 500)
+    controller._emit()
+    qt_messages.clear()
+
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        # 1a. Pack piece-quantity panel: long pack price + line discount and 3-button secondary row.
+        controller.typeQuantity(0)
+        for ch in "12345":
+            controller.key(ch)
+        QTest.qWait(40)
+
+        w = controller.weighing
+        price_item = _find_visible_text(view, w["price"])
+        discount_item = _find_visible_text(view, "Line discount: " + w["discount"])
+        qty_item = _find_visible_text(view, "12345 bottles")
+        total_item = _find_visible_text(view, w["total"])
+        assert price_item is not None and discount_item is not None
+        assert qty_item is not None and total_item is not None
+        price_rect = price_item.mapRectToScene(QRectF(0, 0, price_item.width(), price_item.height()))
+        discount_rect = discount_item.mapRectToScene(QRectF(0, 0, discount_item.width(), discount_item.height()))
+        qty_rect = qty_item.mapRectToScene(QRectF(0, 0, qty_item.width(), qty_item.height()))
+        total_rect = total_item.mapRectToScene(QRectF(0, 0, total_item.width(), total_item.height()))
+        assert price_rect.right() < discount_rect.left()
+        assert qty_rect.right() < total_rect.left()
+
+        _assert_action_row_spans_left_pane(view, ["Cancel", w["action"]])
+        _assert_action_row_spans_left_pane(view, ["Note", "Discount item", "Tax exempt"])
+        piece_note = _find_visible_btn(view, "Note")
+        piece_secondary_y = round(piece_note.mapToScene(QPoint(0, 0)).y())
+        assert piece_note.objectName() == "entryNoteBtn"
+        _assert_no_text_overlap(view)
+        controller.cancelEntry()
+
+        # 1b. Decimal piece-quantity panel: long decimal quantity + unit fits left of w.total.
+        controller.typeQuantity(1)
+        for ch in "1234.56":
+            controller.key(ch)
+        QTest.qWait(40)
+        w = controller.weighing
+        dec_qty_item = _find_visible_text(view, "1234.56 metres")
+        dec_total_item = _find_visible_text(view, w["total"])
+        assert dec_qty_item is not None and dec_total_item is not None
+        assert (
+            dec_qty_item.mapRectToScene(QRectF(0, 0, dec_qty_item.width(), dec_qty_item.height())).right()
+            < dec_total_item.mapRectToScene(QRectF(0, 0, dec_total_item.width(), dec_total_item.height())).left()
+        )
+        _assert_no_text_overlap(view)
+        controller.cancelEntry()
+
+        # 2. Weighed-item panel: Note, Discount item, and Tax exempt appear in the same bottom secondary row.
+        controller.typeQuantity(2)
+        QTest.qWait(40)
+        w = controller.weighing
+        _assert_action_row_spans_left_pane(view, ["Cancel", w["action"]])
+        _assert_action_row_spans_left_pane(view, ["Note", "Discount item", "Tax exempt"])
+        weighed_note = _find_visible_btn(view, "Note")
+        assert round(weighed_note.mapToScene(QPoint(0, 0)).y()) == piece_secondary_y
+        _assert_no_text_overlap(view)
+
+        # With a line discount on the weighed item too, all 3 buttons and Line discount stay separated.
+        controller.sale.set_line_discount(2, "percent", 1000, "Deli")
+        controller._emit()
+        QTest.qWait(40)
+        _assert_no_text_overlap(view)
+        controller.cancelEntry()
+    finally:
+        view.close()
+    assert not [m for m in qt_messages if ".qml" in m]

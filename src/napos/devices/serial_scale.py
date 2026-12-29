@@ -14,6 +14,7 @@ import re
 import sys
 import threading
 from collections.abc import Callable
+from contextlib import suppress
 from decimal import Decimal, InvalidOperation
 from functools import reduce
 from operator import xor
@@ -141,6 +142,8 @@ class SerialScale:
         self._reading: ScaleReading | None = None
         self._fault = ""
         self._stop = threading.Event()
+        self._link_lock = threading.Lock()
+        self._link: Link | None = None
         self._thread = threading.Thread(target=self._listen, daemon=True)
         self._thread.start()
 
@@ -149,6 +152,10 @@ class SerialScale:
             try:
                 link = self._opener(self.port, self._baud)
                 try:
+                    with self._link_lock:
+                        if self._stop.is_set():
+                            return
+                        self._link = link
                     self._fault = ""
                     waiting = b""
                     while not self._stop.is_set():
@@ -156,8 +163,13 @@ class SerialScale:
                         reading, waiting = take_frames(waiting, self._clock())
                         self._reading = reading or self._reading
                 finally:
+                    with self._link_lock:
+                        if self._link is link:
+                            self._link = None
                     link.close()
             except (serial.SerialException, OSError, ValueError) as error:
+                if self._stop.is_set():
+                    return
                 if not self._fault:
                     logging.getLogger(__name__).warning("the scale port failed: %s", type(error).__name__)
                 self._fault = _port_fault(self.port, error)
@@ -166,7 +178,13 @@ class SerialScale:
 
     def close(self) -> None:
         """Stop listening and give the port back."""
-        self._stop.set()
+        with self._link_lock:
+            self._stop.set()
+            link = self._link
+            cancel = getattr(link, "cancel_read", None)
+            if callable(cancel):
+                with suppress(serial.SerialException, OSError, ValueError):
+                    cancel()
         self._thread.join(RETRY_WAIT)
 
     @property

@@ -6,6 +6,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from ui_helpers import ScreenHarness
@@ -255,14 +256,14 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     shop.press("2")
     shop.tap((832, 500))  # Save the value
     shop.tap((770, 226))  # only for marked products
-    app.methodToggle("change")
+    app.methods.methodToggle("change")
     assert "Change would be cash" in app.view["message"]
-    app.methodToggle("active")  # blocked until at least one product is marked
+    app.methods.methodToggle("active")  # blocked until at least one product is marked
     assert "Mark products" in app.view["message"] and app.view["methods"]["one"]["active"] is False
-    app.methodOpenMarking()
-    app.methodToggleProduct("jam")
-    app.methodCloseMarking()
-    app.methodToggle("active")
+    app.methods.methodOpenMarking()
+    app.methods.methodToggleProduct("jam")
+    app.methods.methodCloseMarking()
+    app.methods.methodToggle("active")
     method = next(iter(app.till.others.values()))
     assert (method.face, method.restricted, method.same_form, method.change, method.active) == (
         200,
@@ -291,12 +292,12 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     shop.twice(START)
     assert app.sale.due == 599
     shop.admin("methods")  # changed while a sale is part paid
-    app.methodPick(method.key)
-    app.methodRename()
+    app.methods.methodPick(method.key)
+    app.methods.methodRename()
     for _ in range(40):
         app.nameBack()
     shop.write("pier token")
-    app.methodToggle("active")
+    app.methods.methodToggle("active")
 
     shop = trial()  # and the till stops
     app = shop.app
@@ -364,11 +365,11 @@ def test_a_held_basket_goes_by_the_methods_of_now(shop: Shop) -> None:
     app.tap("bread")
     app.holdCart()
     shop.admin("methods")
-    app.methodPick("Voucher")
-    app.methodToggle("restricted")
-    app.methodTypeFace()
+    app.methods.methodPick("Voucher")
+    app.methods.methodToggle("restricted")
+    app.methods.methodTypeFace()
     shop.press("3")
-    app.methodSaveFace()
+    app.methods.methodSaveFace()
     app.go("sell")
     app.resumeParked(1)
     if app.view["notice"]:
@@ -416,9 +417,9 @@ def test_as_many_methods_as_there_can_be_fit_every_screen(shop: Shop) -> None:
     assert app.view["admin"]["marksText"] == "Vouchers: 1 of 5"
     app.go("methods")
     QTest.qWait(30)
-    app.methodAdd()
+    app.methods.methodAdd()
     shop.write("ninth")
-    app.methodToggle("active")
+    app.methods.methodToggle("active")
     assert "At most 8" in app.view["message"]
     app.go("close")
     QTest.qWait(30)
@@ -434,13 +435,13 @@ def test_these_screens_need_the_admin(shop: Shop) -> None:
         app.go(screen)
         assert app.view["screen"] == "sell" and app.view["lock"]["title"] == "Admin passcode"
         app.lockCancel()
-    app.methodAdd()
-    app.methodToggle("active")
+    app.methods.methodAdd()
+    app.methods.methodToggle("active")
     app.invoicePay()
     app.openMarks()
     assert not app.view["naming"] and app.till.others["Voucher"].active
     shop.admin("methods")
-    app.methodAdd()
+    app.methods.methodAdd()
     app.idle()
     assert not app.view["naming"] and app.view["lock"]
 
@@ -450,11 +451,11 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
     # Add an unmarked Gifts item to an open unpaid sale cart.
     app.tap("soap")
     shop.admin("methods")
-    app.methodPick("Voucher")
-    app.methodOpenMarking()
+    app.methods.methodPick("Voucher")
+    app.methods.methodOpenMarking()
     assert app.view["methods"]["marking"] is True
-    app.methodToggleCategory("Gifts")
-    app.methodCloseMarking()
+    app.methods.methodToggleCategory("Gifts")
+    app.methods.methodCloseMarking()
     assert "Voucher" in app.products["soap"].eligible
     assert "Voucher" in app.sale.lines[0].product.eligible  # synced immediately into open sale
 
@@ -676,3 +677,138 @@ def test_other_payment_remaining_preview_for_partial_no_change_and_invalid_offer
     shop.press("5")
     other = shop.see()["other"]
     assert (other["ready"], other["remaining"]) == (False, "$3.02")
+
+
+def test_over_balance_split_shows_raw_entry_disables_actions_and_clears_on_backspace(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2374, "Basket", "")
+    app.go("pay")
+    app.payMode("others")
+    shop.press("150")
+    pay = shop.see()
+    assert pay["splitAmount"] == "$150.00"
+    assert pay["splitValid"] is False
+    assert "$23.74" in pay["splitError"]
+
+    root = shop.view.rootObject()
+    assert root is not None
+    split_label = root.findChild(QObject, "paySplitAmountLabel")
+    banner = root.findChild(QObject, "payMessageBanner")
+    guidance = root.findChild(QObject, "paySplitGuidance")
+    debit_btn = root.findChild(QObject, "payDebitBtn")
+    credit_btn = root.findChild(QObject, "payCreditBtn")
+    invoice_btn = root.findChild(QObject, "payInvoiceBtn")
+    start_btn = root.findChild(QObject, "payStartCardBtn")
+    assert all(
+        obj is not None for obj in (split_label, banner, guidance, debit_btn, credit_btn, invoice_btn, start_btn)
+    )
+    assert split_label.property("text") == "$150.00"  # type: ignore[union-attr]
+    assert "$23.74" in str(banner.property("text"))  # type: ignore[union-attr]
+    assert "$23.74" in str(guidance.property("text"))  # type: ignore[union-attr]
+    assert not bool(debit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert not bool(credit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert not bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
+
+    # Direct slot calls cannot stage cards, start cards, or open invoices while over-balance.
+    app.paying.stageCard("Debit")
+    assert shop.see()["stagedCard"] == ""
+    app.paying.startCard()
+    assert shop.see()["mode"] == "others" and app.sale.pending is None
+    app.paying.payInvoice()
+    assert shop.see()["mode"] == "others"
+
+    # Backspace immediately drops $150.00 -> $15.00 and clears the error.
+    app.key("back")
+    pay = shop.see()
+    assert (pay["splitAmount"], pay["splitValid"], pay["splitError"]) == ("$15.00", True, "")
+    assert split_label.property("text") == "$15.00"  # type: ignore[union-attr]
+    assert bool(debit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert bool(credit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
+
+    # Staging a card then typing over balance disables Start <card> and blocks startCard().
+    app.paying.stageCard("Debit")
+    shop.press("0")
+    pay = shop.see()
+    assert (pay["stagedCard"], pay["splitAmount"], pay["splitValid"]) == ("Debit", "$150.00", False)
+    assert bool(start_btn.property("visible")) and not bool(start_btn.property("enabled"))  # type: ignore[union-attr]
+    app.paying.startCard()
+    assert shop.see()["mode"] == "others" and app.sale.pending is None
+
+    # Backspace restores valid split and allows starting Debit for $15.00.
+    app.key("back")
+    pay = shop.see()
+    assert (pay["splitAmount"], pay["splitValid"]) == ("$15.00", True)
+    assert bool(start_btn.property("enabled"))  # type: ignore[union-attr]
+    app.paying.startCard()
+    pay = shop.see()
+    assert (pay["mode"], pay["pendingMethod"], pay["pending"]) == ("card", "Debit", "$15.00")
+
+
+def test_partial_cash_displays_received_and_remaining_due(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2374, "Basket", "")
+    app.go("pay")
+    shop.press("10")
+    pay = shop.see()
+    assert (pay["part"], pay["received"], pay["partRemaining"], pay["canAccept"]) == (True, "$10.00", "$13.74", True)
+
+    root = shop.view.rootObject()
+    assert root is not None
+    right_title = root.findChild(QObject, "payCashRightTitle")
+    right_value = root.findChild(QObject, "payCashRightValue")
+    assert right_title is not None and right_value is not None
+    assert right_title.property("text") == "Remaining due"
+    assert right_value.property("text") == "$13.74"
+
+    app.acceptCash()
+    pay = shop.see()
+    assert pay["remainingDue"] == "$13.74"
+    assert app.sale.due == 1374
+
+
+def test_zero_rounded_cash_due_enables_accept_without_typing_zero(shop: Shop) -> None:
+    app = shop.app
+    assert app.sale.cash_step == 5
+    app.sale.add_custom(2, "Two cent item", "")
+    assert app.sale.due == 2 and app.sale.cash_due == 0
+    app.go("pay")
+    pay = shop.see()
+    assert (pay["nothingDue"], pay["zeroCashDue"], pay["canAccept"], pay["due"]) == (False, True, True, "$0.00")
+
+    root = shop.view.rootObject()
+    assert root is not None
+    accept_btn = root.findChild(QObject, "payAcceptCashBtn")
+    assert accept_btn is not None
+    assert bool(accept_btn.property("enabled"))
+    assert accept_btn.property("text") == "Finish: $0.00 cash due"
+
+    # Typing an invalid coin multiple still disables acceptance until cleared.
+    shop.press("0.03")
+    pay = shop.see()
+    assert (pay["zeroCashDue"], pay["canAccept"]) == (False, False)
+    assert not bool(accept_btn.property("enabled"))
+    for _ in range(4):
+        app.key("back")
+    pay = shop.see()
+    assert (pay["zeroCashDue"], pay["canAccept"]) == (True, True)
+    assert bool(accept_btn.property("enabled"))
+
+    # Tapping/accepting settles the sale via sale.pay_cash(0) without typing 0.
+    app.acceptCash()
+    QTest.qWait(30)
+    assert app.view["screen"] == "saved"
+    assert app.sale.due == 0 and app.sale.rounding == -2
+
+
+def test_pending_debit_blocks_rounded_zero_cash(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2, "Two cent item", "")
+    app.go("pay")
+    app.paying.stageCard("Debit")
+    app.paying.startCard()
+    pending = app.sale.pending
+    assert pending is not None and app.sale.cash_due == 0
+    assert not app.pay["canAccept"]
+    app.acceptCash()
+    assert app.sale.pending is pending and not app.sale.payments

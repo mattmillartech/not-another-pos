@@ -25,7 +25,9 @@ CONTROLLER_SOURCES = (
     "src/napos/ui/controller.py",
     "src/napos/ui/backing_up.py",
     "src/napos/ui/staff.py",
+    "src/napos/ui/methods.py",
     "src/napos/ui/paying.py",
+    "src/napos/ui/models.py",
 )
 
 CONTROLLER_MIXIN_SOURCES = (
@@ -35,11 +37,19 @@ CONTROLLER_MIXIN_SOURCES = (
     "src/napos/ui/customers.py",
     "src/napos/ui/correcting.py",
     "src/napos/ui/reporting.py",
-    "src/napos/ui/methods.py",
     "src/napos/ui/picking.py",
 )
 
-REGISTERED_CLASSES = ("BackupController", "StaffController", "PayingController", "Controller")
+REGISTERED_CLASSES = (
+    "BackupController",
+    "StaffController",
+    "PayingController",
+    "MethodsController",
+    "TileListModel",
+    "CartListModel",
+    "CategoryListModel",
+    "Controller",
+)
 QOBJECT_TYPES = set(REGISTERED_CLASSES)
 
 

@@ -19,6 +19,10 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
 AGENTS_MD = ROOT / "AGENTS.md"
+README_MD = ROOT / "README.md"
+DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
+ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
+FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -515,3 +519,378 @@ def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
         )
     ]
     assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+def _extract_install_packages(command: str, *, manager: str) -> list[str]:
+    """Return package names installed by an apt-get, pacman, or dnf shell command."""
+    for part in command.split("&&"):
+        tokens = shlex.split(part, comments=True)
+        if manager not in tokens:
+            continue
+        start = tokens.index(manager) + 1
+        rest = tokens[start:]
+        if manager in {"apt-get", "dnf"}:
+            if "install" not in rest:
+                continue
+            rest = rest[rest.index("install") + 1 :]
+        elif manager == "pacman":
+            if not any(token.startswith("-S") for token in rest):
+                continue
+        else:
+            raise AssertionError(f"Unsupported package manager: {manager}")
+        return [token for token in rest if not token.startswith("-")]
+    raise AssertionError(f"Expected a `{manager}` install command in: {command!r}")
+
+
+def _readme_linux_setup_packages() -> dict[str, list[str]]:
+    """Parse the Ubuntu, Arch, and Fedora library install commands from README.md."""
+    lines = README_MD.read_text(encoding="utf-8").splitlines()
+    specs = (
+        ("ubuntu", "apt-get"),
+        ("arch", "pacman"),
+        ("fedora", "dnf"),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, manager in specs:
+        matches = [line for line in lines if manager in line and "libxkbcommon" in line]
+        assert len(matches) == 1, f"Expected one {distro} ({manager}) setup command in README.md, found: {matches}"
+        packages[distro] = _extract_install_packages(matches[0], manager=manager)
+    return packages
+
+
+def _ci_display_library_packages() -> dict[str, list[str]]:
+    """Parse the `Display libraries` steps from .github/workflows/ci.yml."""
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    specs = (
+        ("ubuntu", "test", "apt-get", set()),
+        ("arch", "arch", "pacman", {"git"}),
+        ("fedora", "fedora", "dnf", {"git"}),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, job_name, manager, ci_only in specs:
+        assert job_name in jobs, f"Expected `{job_name}` job in .github/workflows/ci.yml"
+        run_commands: list[str] = []
+        for step in _iter_step_blocks(jobs[job_name]):
+            if not any(re.match(r"^\s*-\s+name:\s*Display libraries\s*(?:#.*)?$", line) for _, line in step):
+                continue
+            for _, line in step:
+                match = re.match(r"^\s*run:\s*(?P<cmd>.+?)\s*$", line)
+                if match:
+                    run_commands.append(match.group("cmd"))
+                    break
+        assert len(run_commands) == 1, (
+            f"Expected one `Display libraries` run command in CI job `{job_name}`, found: {run_commands}"
+        )
+        extracted = _extract_install_packages(run_commands[0], manager=manager)
+        packages[distro] = [pkg for pkg in extracted if pkg not in ci_only]
+    return packages
+
+
+def _debian_control_depends() -> set[str]:
+    """Parse binary package runtime dependencies from packaging/debian/control."""
+    lines = DEBIAN_CONTROL.read_text(encoding="utf-8").splitlines()
+    raw_items: list[str] = []
+    in_depends = False
+    for line in lines:
+        if not in_depends:
+            if line.startswith("Depends:"):
+                in_depends = True
+                raw_items.append(line.split(":", 1)[1])
+            continue
+        if not line.startswith((" ", "\t")):
+            break
+        raw_items.append(line)
+    assert raw_items, "Expected a Depends: field in packaging/debian/control"
+    packages: set[str] = set()
+    for entry in ",".join(raw_items).split(","):
+        token = entry.strip()
+        if not token or token.startswith("${"):
+            continue
+        packages.add(token.split()[0])
+    return packages
+
+
+def _arch_pkgbuild_depends() -> set[str]:
+    """Parse top-level depends=(...) entries from packaging/arch/PKGBUILD."""
+    text = ARCH_PKGBUILD.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^depends=\((?P<body>.*?)\)", text)
+    assert match, "Expected a top-level depends=(...) array in packaging/arch/PKGBUILD"
+    packages: set[str] = set()
+    for token in shlex.split(match.group("body"), comments=True):
+        name = re.split(r"[<>=]", token, maxsplit=1)[0].strip()
+        if name:
+            packages.add(name)
+    return packages
+
+
+def _fedora_spec_requires() -> set[str]:
+    """Parse Requires: entries from packaging/fedora/not-another-pos.spec."""
+    packages: set[str] = set()
+    for line in FEDORA_SPEC.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^Requires:\s*(?P<value>.+?)\s*$", line)
+        if not match:
+            continue
+        packages.add(match.group("value").split()[0])
+    assert packages, "Expected Requires: entries in packaging/fedora/not-another-pos.spec"
+    return packages
+
+
+def test_linux_setup_ci_and_manifests_stay_aligned() -> None:
+    readme_packages = _readme_linux_setup_packages()
+    ci_packages = _ci_display_library_packages()
+    manifest_packages = {
+        "ubuntu": _debian_control_depends(),
+        "arch": _arch_pkgbuild_depends(),
+        "fedora": _fedora_spec_requires(),
+    }
+    required_qt_runtime = {
+        "ubuntu": {"libglib2.0-0t64", "libgssapi-krb5-2"},
+        "arch": {"glib2", "krb5"},
+        "fedora": {"glib2", "krb5-libs"},
+    }
+
+    for distro, required in required_qt_runtime.items():
+        readme_list = readme_packages[distro]
+        ci_list = ci_packages[distro]
+        readme_set = set(readme_list)
+        ci_set = set(ci_list)
+        manifest_set = manifest_packages[distro]
+
+        assert len(readme_list) == len(readme_set), f"Duplicate {distro} packages in README.md: {readme_list}"
+        assert len(ci_list) == len(ci_set), f"Duplicate {distro} packages in .github/workflows/ci.yml: {ci_list}"
+        assert readme_set == ci_set, (
+            f"{distro} packages in README.md ({sorted(readme_set)}) "
+            f"do not match .github/workflows/ci.yml ({sorted(ci_set)})"
+        )
+        assert required <= readme_set, (
+            f"{distro} README.md missing required Qt6 runtime packages: {required - readme_set}"
+        )
+        assert required <= ci_set, f"{distro} CI step missing required Qt6 runtime packages: {required - ci_set}"
+        assert required <= manifest_set, (
+            f"{distro} packaging manifest missing required Qt6 runtime packages: {required - manifest_set}"
+        )
+        assert readme_set <= manifest_set, (
+            f"{distro} setup packages missing from packaging manifest: {sorted(readme_set - manifest_set)}"
+        )
+
+
+PACKAGE_ARTIFACT_GLOBS = {
+    "package-deb": "build/packages/*.deb",
+    "package-arch": "build/packages/*.pkg.tar.*",
+    "package-rpm": "build/packages/*.rpm",
+    "package-windows": "build/packages/*.exe",
+}
+
+INSTALL_JOBS = ("install-deb", "install-arch", "install-rpm", "install-windows")
+
+
+def _parse_permissions_block(lines: list[str], *, expected_indent: int | None = None) -> dict[str, str]:
+    """Return key -> value pairs from a `permissions:` mapping block."""
+    permissions: dict[str, str] = {}
+    in_permissions = False
+    permissions_indent = 0
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_permissions:
+            if (expected_indent is None or indent == expected_indent) and re.match(
+                r"^\s*permissions:\s*(?:#.*)?$", raw_line
+            ):
+                in_permissions = True
+                permissions_indent = indent
+            continue
+
+        if indent <= permissions_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under permissions:, got: {raw_line!r}"
+        permissions[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return permissions
+
+
+def _step_text(step: list[tuple[int, str]]) -> str:
+    return "\n".join(line for _, line in step)
+
+
+def test_ci_workflow_scopes_attestation_permissions_to_main_pushes() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    top_permissions = _parse_permissions_block(workflow_text.splitlines(), expected_indent=0)
+    assert top_permissions == {"contents": "read"}, (
+        f"Expected top-level permissions to stay {{'contents': 'read'}}, got: {top_permissions}"
+    )
+
+    jobs = _parse_workflow_jobs(workflow_text)
+    for job_name, job_lines in jobs.items():
+        job_permissions = _parse_permissions_block(job_lines)
+        if job_name.startswith("attest-"):
+            assert "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in job_lines
+            assert not any("actions/checkout@" in line or "run:" in line for line in job_lines)
+            assert job_permissions == {
+                "contents": "read",
+                "id-token": "write",
+                "attestations": "write",
+            }, f"Unexpected permissions on {job_name}: {job_permissions}"
+        else:
+            assert "id-token" not in job_permissions and "attestations" not in job_permissions, (
+                f"Non-packaging job {job_name!r} must not grant attestation permissions: {job_permissions}"
+            )
+
+
+def test_ci_package_jobs_generate_and_upload_sha256sums_and_attest_main() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name, artifact_glob in PACKAGE_ARTIFACT_GLOBS.items():
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        checksum_idx: int | None = None
+        attestation = "\n".join(jobs[job_name.replace("package-", "attest-")])
+        assert f"needs: {job_name}" in attestation
+        assert f"name: {job_name}" in attestation
+        assert "actions/attest-build-provenance@" in attestation
+        assert f"subject-path: {artifact_glob}" in attestation
+        upload_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "SHA256SUMS" in text and ("sha256sum" in text or "Get-FileHash" in text):
+                checksum_idx = idx
+            if "actions/upload-artifact@" in text:
+                upload_idx = idx
+                assert artifact_glob in text, f"{job_name} upload step must include {artifact_glob!r}"
+                assert "build/packages/SHA256SUMS" in text, (
+                    f"{job_name} upload step must include 'build/packages/SHA256SUMS'"
+                )
+
+        assert checksum_idx is not None, f"{job_name} is missing a SHA256SUMS generation step"
+        assert upload_idx is not None, f"{job_name} is missing an actions/upload-artifact step"
+        assert checksum_idx < upload_idx, f"{job_name} must generate SHA256SUMS before uploading artifacts"
+
+
+def test_ci_install_jobs_verify_sha256sums_before_installing() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name in INSTALL_JOBS:
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        download_idx: int | None = None
+        verify_idx: int | None = None
+        install_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "actions/download-artifact@" in text:
+                download_idx = idx
+            elif "SHA256SUMS" in text and ("sha256sum --" in text or "Get-FileHash" in text):
+                if "Get-FileHash" in text:
+                    assert "$files.Count -ne 1" in text and "$name -cne $files[0].Name" in text
+                else:
+                    assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
+                verify_idx = idx
+            elif any(
+                marker in text for marker in ("apt-get install", "pacman -U", "dnf install", "verify-windows.ps1")
+            ):
+                install_idx = idx
+
+        assert download_idx is not None, f"{job_name} is missing an actions/download-artifact step"
+        assert verify_idx is not None, f"{job_name} is missing a SHA256SUMS verification step"
+        assert install_idx is not None, f"{job_name} is missing an install step"
+        assert download_idx < verify_idx < install_idx, (
+            f"{job_name} must verify SHA256SUMS after downloading and before installing "
+            f"(download={download_idx}, verify={verify_idx}, install={install_idx})"
+        )
+
+
+def _parse_pre_commit_local_hook(hook_id: str) -> dict[str, str]:
+    """Return key -> value fields for a hook under `repo: local` in `.pre-commit-config.yaml`."""
+    lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    in_local_repo = False
+    repo_indent = 0
+    in_target_hook = False
+    hook_indent = 0
+    fields: dict[str, str] = {}
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_local_repo:
+            if re.match(r"^\s*-\s+repo:\s*local\s*(?:#.*)?$", raw_line):
+                in_local_repo = True
+                repo_indent = indent
+            continue
+
+        if indent <= repo_indent and stripped.startswith("- "):
+            break
+
+        if not in_target_hook:
+            if re.match(rf"^\s*-\s+id:\s*{re.escape(hook_id)}\s*(?:#.*)?$", raw_line):
+                in_target_hook = True
+                hook_indent = indent
+                fields["id"] = hook_id
+            continue
+
+        if indent <= hook_indent and stripped.startswith("- "):
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        if match:
+            fields[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return fields
+
+
+def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    dev_deps = pyproject.get("dependency-groups", {}).get("dev", [])
+    assert any(
+        dep == "actionlint-py" or dep.startswith(("actionlint-py=", "actionlint-py>", "actionlint-py<"))
+        for dep in dev_deps
+    ), f"Expected `actionlint-py` in [dependency-groups].dev, got: {dev_deps}"
+
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    test_steps = _iter_step_blocks(jobs["test"])
+
+    shellcheck_indices: list[int] = []
+    actionlint_steps: list[tuple[int, list[tuple[int, str]]]] = []
+    for index, step in enumerate(test_steps):
+        step_body = "\n".join(line for _, line in step)
+        if "shellcheck" in step_body:
+            shellcheck_indices.append(index)
+        if any(re.match(r"^\s*(?:-\s+)?run:\s*uv run --locked actionlint\s*(?:#.*)?$", line) for _, line in step):
+            actionlint_steps.append((index, step))
+
+    assert len(shellcheck_indices) == 1, (
+        f"Expected exactly one shellcheck step in CI test job, found: {shellcheck_indices}"
+    )
+    assert len(actionlint_steps) == 1, (
+        f"Expected exactly one `uv run --locked actionlint` step in CI test job, found: {len(actionlint_steps)}"
+    )
+
+    actionlint_index, actionlint_step = actionlint_steps[0]
+    assert actionlint_index > shellcheck_indices[0], (
+        "Expected `actionlint` step in CI test job to run after `shellcheck` so shellcheck is on PATH"
+    )
+    assert any(re.match(r"^\s*if:\s*runner\.os == 'Linux'\s*(?:#.*)?$", line) for _, line in actionlint_step), (
+        "Expected `actionlint` step in CI test job to declare `if: runner.os == 'Linux'`"
+    )
+
+    hook = _parse_pre_commit_local_hook("actionlint")
+    assert hook, "Expected a local `actionlint` hook under `repo: local` in .pre-commit-config.yaml"
+    assert hook.get("entry") == "uv run --locked actionlint"
+    assert hook.get("language") == "system"
+    assert hook.get("files") == r"^\.github/workflows/.*\.ya?ml$"
+    assert hook.get("pass_filenames") == "false"
+
+    agents_text = AGENTS_MD.read_text(encoding="utf-8")
+    assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"

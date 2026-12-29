@@ -15,7 +15,7 @@ Item {
     onReceiptFooterChanged: {
         if (screen.ready) {
             previewFlick.scrollToBottomPending = true
-            Qt.callLater(previewFlick.applyScroll)
+            Qt.callLater(previewFlick.scrollToBottom)
         }
     }
 
@@ -157,7 +157,7 @@ Item {
 
         Rectangle {
             width: 400
-            height: 348
+            height: 416
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
@@ -180,29 +180,49 @@ Item {
                     }
                 }
 
+                function scrollToBottom() {
+                    shopPreviewCol.forceLayout()
+                    applyScroll()
+                }
+
                 anchors.fill: parent
                 anchors.leftMargin: 14
                 anchors.topMargin: 20
                 anchors.bottomMargin: 20
                 anchors.rightMargin: 8
                 contentWidth: width
-                contentHeight: previewText.implicitHeight
+                contentHeight: shopPreviewCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 onContentHeightChanged: applyScroll()
                 onHeightChanged: applyScroll()
 
-                Text {
-                    id: previewText
-                    objectName: "shopReceiptPaper"
+                Column {
+                    id: shopPreviewCol
                     width: previewFlick.width - 16
-                    font.family: Theme.receiptFamily
-                    font.pixelSize: 12  // 48 fixed-width columns inside the 362 px paper area
-                    lineHeight: 1.4
-                    color: Theme.textPrimary
-                    textFormat: Text.PlainText
-                    wrapMode: Text.Wrap
-                    text: screen.s.preview || ""
+                    spacing: 12
+
+                    Text {
+                        id: previewText
+                        objectName: "shopReceiptPaper"
+                        width: parent.width
+                        font.family: Theme.receiptFamily
+                        font.pixelSize: 12  // 48 fixed-width columns inside the 362 px paper area
+                        lineHeight: 1.4
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: screen.s.preview || ""
+                    }
+
+                    BarcodePreview {
+                        objectName: "shopReceiptBarcode"
+                        width: parent.width
+                        code: screen.s.barcode || ""
+                        bars: screen.s.barcodeBars || []
+                        totalModules: screen.s.barcodeModules || 0
+                        barHeight: 36
+                    }
                 }
 
                 Controls.ScrollBar.vertical: Controls.ScrollBar {
