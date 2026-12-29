@@ -5492,10 +5492,6 @@ class Controller(
             for line in self.sale.priced()
         ]
 
-    def _receipt_lines(self) -> list[str]:
-        """Each line of the sale on screen as the customer pays it."""
-        return format_receipt_lines(self._sale_receipt_lines())
-
     def _receipt(self, number: int, lines: list[str], change: int) -> tuple[str, ...]:
         """The whole receipt for the sale on screen, for the printer."""
         sale = self.sale
