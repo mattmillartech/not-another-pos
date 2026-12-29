@@ -272,6 +272,41 @@ def test_a_count_below_zero_goes_out_and_back_unchanged() -> None:
     assert dry_run(text).errors[0].column == "stock"
 
 
+def test_fractional_stock_exemption_requires_unchanged_stock() -> None:
+    twine = Product("twine", "Twine", 400, "Hardware", decimals=True, stock=1500)
+    existing = {"twine": twine}
+
+    rejected = dry_run("key,name,price,decimals,stock\ntwine,Twine,4.00,no,2.555\n", existing)
+    assert not rejected.can_commit
+    assert [(e.row, e.column) for e in rejected.errors] == [(2, "stock")]
+    assert "whole number" in rejected.errors[0].message
+
+    same = dry_run("key,name,price,decimals,stock\ntwine,Twine,4.00,no,1.5\n", existing)
+    assert same.can_commit and not same.errors
+    assert same.updated_products == (replace(twine, decimals=False),)
+    assert same.stock_counts == {}
+
+    whole = dry_run("key,name,price,decimals,stock\ntwine,Twine,4.00,no,2\n", existing)
+    assert whole.can_commit and not whole.errors
+    assert whole.updated_products == (replace(twine, decimals=False, stock=2000),)
+    assert whole.stock_counts == {"twine": 2000}
+
+    blank = dry_run("key,name,price,decimals,stock\ntwine,Twine,4.00,no,\n", existing)
+    assert blank.can_commit and not blank.errors
+    assert blank.updated_products == (replace(twine, decimals=False),)
+    assert blank.stock_counts == {}
+
+    cord = Product("cord", "Cord", 500, "Hardware", decimals=True, stock=1255)
+    cord_existing = {"cord": cord}
+    too_fine = dry_run("key,name,price,decimals,stock\ncord,Cord,5.00,yes,2.345\n", cord_existing)
+    assert not too_fine.can_commit
+    assert [(e.row, e.column) for e in too_fine.errors] == [(2, "stock")]
+    assert "too many decimal places" in too_fine.errors[0].message
+
+    unchanged_cord = dry_run("key,name,price,decimals,stock\ncord,Cord,5.00,yes,1.255\n", cord_existing)
+    assert not unchanged_cord.errors and unchanged_cord.unchanged_count == 1
+
+
 def test_a_row_with_too_many_cells_is_an_error() -> None:
     result = dry_run("key,name,price\nboat,Boat,1,234.50\nbun,Bun,1.00\n")
     assert [(e.row, e.column) for e in result.errors] == [(2, "row")]
