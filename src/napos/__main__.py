@@ -4,6 +4,8 @@
 `napos --trial DIR`               made-up products, sales saved in an encrypted database in DIR.
 `napos --trial DIR --fullscreen`  open fullscreen for kiosk displays.
 `napos --restore BACKUP --trial DIR`  put a backup back into DIR, which no till may have open.
+`napos --verify-backup BACKUP [--key KEY]`  verify a backup read-only and print reconciliation figures.
+`napos --rekey DIR`               rotate the database encryption key in DIR while the till is closed.
 
 Neither is for real selling yet.
 """
@@ -33,7 +35,7 @@ from .devices.hardware import Hardware
 from .diagnostics import bootstrap_diagnostics
 from .domain.money import money
 from .domain.scale import ScaleSimulator
-from .services.restore import Finished, RestoreError, Unfinished, restore
+from .services.restore import Amounts, Finished, RestoreError, Unfinished, rekey, restore, verify_backup
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
@@ -55,6 +57,9 @@ class LaunchOptions:
     agent_dir: Path | None = None
     restore: Path | None = None  # a backup to put back into trial_dir, instead of starting the till
     sample_payouts: bool = False  # add invented payees and payouts to trial_dir, instead of starting the till
+    verify_backup: Path | None = None  # a backup to check read-only, instead of starting the till
+    key_file: Path | None = None  # optional key file for --verify-backup
+    rekey: Path | None = None  # a till folder whose encryption key to rotate offline, instead of starting the till
 
 
 def parse_args(arguments: list[str]) -> LaunchOptions:
@@ -62,6 +67,18 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
+    mode.add_argument(
+        "--verify-backup",
+        type=Path,
+        metavar="BACKUP",
+        help="verify a backup read-only and print reconciliation figures, then stop",
+    )
+    mode.add_argument(
+        "--rekey",
+        type=Path,
+        metavar="DIR",
+        help="rotate the database encryption key in DIR while the till is closed, then stop",
+    )
     parser.add_argument(
         "--fullscreen",
         action="store_true",
@@ -72,11 +89,33 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         "--restore", type=Path, metavar="BACKUP", help="put this backup into the --trial folder, then stop"
     )
     parser.add_argument(
+        "--key",
+        type=Path,
+        metavar="KEY",
+        help="path to a key file for --verify-backup (omit to enter the recovery key interactively or via stdin)",
+    )
+    parser.add_argument(
         "--sample-payouts",
         action="store_true",
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
     chosen = parser.parse_args(arguments)
+    if chosen.verify_backup is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--verify-backup takes optional --key KEY and nothing else")
+        return LaunchOptions(mode="trial", verify_backup=chosen.verify_backup, key_file=chosen.key)
+    if chosen.rekey is not None:
+        if (
+            chosen.fullscreen
+            or chosen.agent_dir is not None
+            or chosen.restore is not None
+            or chosen.sample_payouts
+            or chosen.key is not None
+        ):
+            parser.error("--rekey takes DIR and nothing else")
+        return LaunchOptions(mode="trial", rekey=chosen.rekey)
+    if chosen.key is not None:
+        parser.error("--key requires --verify-backup")
     if chosen.sample_payouts:
         if chosen.trial is None or chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None:
             parser.error("--sample-payouts takes --trial DIR and nothing else")
@@ -161,6 +200,17 @@ def ask_recovery_key() -> str:
     return sys.stdin.readline()
 
 
+def _print_figures(last_sale: str, tenders: Amounts, refunds: Amounts, invoices: Amounts) -> None:
+    if last_sale:
+        print(f"The last of them was saved at {last_sale} (UTC).")
+    for method, amount in tenders:
+        print(f"  {method}: {money(amount)}")
+    for way, amount in refunds:
+        print(f"  Refunded by {way}: {money(amount)}")
+    for way, amount in invoices:
+        print(f"  Invoices paid by {way}: {money(amount)}")
+
+
 def put_back(source: Path, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
     try:
@@ -180,14 +230,7 @@ def put_back(source: Path, folder: Path) -> int:
             " if it is a different one, run the restore again."
         )
     print(f"Restored {done.sales} sales, {money(done.total)} in all, into {folder}.")
-    if done.last_sale:
-        print(f"The last of them was saved at {done.last_sale} (UTC).")
-    for method, amount in done.tenders:
-        print(f"  {method}: {money(amount)}")
-    for way, amount in done.refunds:
-        print(f"  Refunded by {way}: {money(amount)}")
-    for way, amount in done.invoices:
-        print(f"  Invoices paid by {way}: {money(amount)}")
+    _print_figures(done.last_sale, done.tenders, done.refunds, done.invoices)
     if done.kept is not None:
         print(f"What was there is in {done.kept}. Keep it: it may hold later sales.")
     elif done.resumed:  # the earlier try got past saying which
@@ -195,10 +238,62 @@ def put_back(source: Path, folder: Path) -> int:
     return 0
 
 
+def check_backup(source: Path, key_file: Path | None) -> int:
+    """Verify a backup strictly read-only and print its reconciliation figures."""
+    try:
+        done = verify_backup(source, key_file=key_file, recovery=ask_recovery_key)
+    except (RestoreError, OSError) as error:
+        print(f"Backup verification failed. {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Backup verification was stopped.", file=sys.stderr)
+        return 1
+    print(f"Verified {done.sales} sales, {money(done.total)} in all, in {source}.")
+    _print_figures(done.last_sale, done.tenders, done.refunds, done.invoices)
+    return 0
+
+
+def rotate_key(folder: Path) -> int:
+    """Rotate the database encryption key in `folder` while the till is closed."""
+    try:
+        done = rekey(folder)
+    except (Unfinished, Finished) as error:
+        print(error, file=sys.stderr)
+        return 1
+    except (TillInUse, RestoreError, OSError) as error:
+        print(f"Nothing was changed. {error}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("Nothing was changed. It was stopped.", file=sys.stderr)
+        return 1
+    if done.resumed:
+        print("An earlier key rotation had not finished, and is finished now.")
+    print(f"Rotated key for {done.sales} sales, {money(done.total)} in all, in {folder}.")
+    _print_figures(done.last_sale, done.tenders, done.refunds, done.invoices)
+    print(f"New recovery key: {done.recovery_key}")
+    print("Write down the new recovery key and store it safely away from the till.")
+    print("Older backups made before this rotation still need the old key to open.")
+    if done.kept is not None:
+        print(
+            f"The old key and database are in {done.kept}. Handle or remove that folder securely"
+            " once you have verified the till and taken a new backup."
+        )
+    elif done.resumed:
+        print(
+            f"The old key and database are in a replaced- folder in {folder}. Handle or remove that folder securely"
+            " once you have verified the till and taken a new backup."
+        )
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     options = parse_args(sys.argv[1:] if argv is None else argv)
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
+    if options.verify_backup is not None:
+        return check_backup(options.verify_backup, options.key_file)
+    if options.rekey is not None:
+        return rotate_key(options.rekey)
     diagnostics = bootstrap_diagnostics(trial_dir=options.trial_dir)
     log = logging.getLogger(__name__)
     try:

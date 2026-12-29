@@ -21,8 +21,28 @@ from pathlib import Path
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.database import MIGRATIONS, WrongKey, check_copy, open_encrypted
-from ..data.keys import key_from_recovery, read_key, restore_key, sync_folder
+from ..data.database import (
+    MIGRATIONS,
+    DamagedLog,
+    StaleLog,
+    UncheckedLog,
+    WrongKey,
+    _check_log,
+    _export,
+    check_copy,
+    open_encrypted,
+)
+from ..data.keys import (
+    LENGTH as KEY_LENGTH,
+)
+from ..data.keys import (
+    key_from_recovery,
+    read_key,
+    recovery_text,
+    restore_key,
+    sync_folder,
+    write_key,
+)
 from ..data.lock import FolderLock
 from ..data.permissions import owned_by_another_windows_user, try_to_restrict, windows_is_admin
 from ..data.store import CHANGE
@@ -57,6 +77,29 @@ class Restored:
     invoices: tuple[tuple[str, int], ...]  # cents paid on invoices by each way, less payments undone
     kept: Path | None  # where the files that were there are now
     resumed: bool = False  # this finished an earlier restore, and read no other backup
+
+
+@dataclass(frozen=True)
+class Verified:
+    sales: int
+    total: int  # cents
+    last_sale: str  # when, or empty without any
+    tenders: tuple[tuple[str, int], ...]
+    refunds: tuple[tuple[str, int], ...]
+    invoices: tuple[tuple[str, int], ...]
+
+
+@dataclass(frozen=True)
+class Rekeyed:
+    sales: int
+    total: int  # cents
+    last_sale: str  # when, or empty without any
+    tenders: tuple[tuple[str, int], ...]
+    refunds: tuple[tuple[str, int], ...]
+    invoices: tuple[tuple[str, int], ...]
+    recovery_key: str
+    kept: Path | None  # where the old key and database are now
+    resumed: bool = False  # this finished an earlier key rotation
 
 
 Amounts = tuple[tuple[str, int], ...]
@@ -299,27 +342,27 @@ def _finish(folder: Path) -> Path | None:
     return kept if kept is not None and kept.is_dir() else None
 
 
-def _go_forward(folder: Path) -> Path | None:
-    """Finish a restore that is committed to. Whatever stops it, say which side of the end that was."""
+def _go_forward(folder: Path, *, what: str = "restore") -> Path | None:
+    """Finish a restore or key rotation that is committed to. Whatever stops it, say which side of the end that was."""
     try:
         sync_folder(folder)  # the commit is on the disk before anything moves
         return _finish(folder)
     except BaseException as error:
         if (folder / RESTORING).is_dir():
-            raise _unfinished(folder, error) from error
-        raise _finished(folder, None, error) from error
+            raise _unfinished(folder, error, what=what) from error
+        raise _finished(folder, None, error, what=what) from error
 
 
-def _unfinished(folder: Path, error: BaseException) -> Unfinished:
+def _unfinished(folder: Path, error: BaseException, *, what: str = "restore") -> Unfinished:
     return Unfinished(
-        f"The restore is not finished: {str(error) or 'it was stopped'}. Run the restore again."
+        f"The {what} is not finished: {str(error) or 'it was stopped'}. Run the {what} again."
         f" Do not move or delete any files in {folder}."
     )
 
 
-def _finished(folder: Path, kept: Path | None, error: BaseException) -> Finished:
+def _finished(folder: Path, kept: Path | None, error: BaseException, *, what: str = "restore") -> Finished:
     return Finished(
-        f"The restore is finished, but it could not report what it put in place: {str(error) or 'it was stopped'}."
+        f"The {what} is finished, but it could not report what it put in place: {str(error) or 'it was stopped'}."
         f" Any files that were there are in {kept or f'a replaced- folder in {folder}'}. Keep them."
     )
 
@@ -332,3 +375,126 @@ def _resume(folder: Path) -> Restored:
     except BaseException as error:
         raise _finished(folder, kept, error) from error
     return Restored(*figures, kept, resumed=True)
+
+
+def verify_backup(
+    source: Path,
+    *,
+    key_file: Path | None = None,
+    recovery: Callable[[], str] | None = None,
+) -> Verified:
+    """Verify a finished backup strictly read-only, making zero writes anywhere."""
+    _refuse_unfinished_backup(source)
+    if key_file is not None:
+        try:
+            key = read_key(key_file)
+        except (OSError, ValueError) as error:
+            raise RestoreError(f"Could not read key file {key_file}: {error}") from error
+    else:
+        if recovery is None:
+            raise RestoreError("No recovery key was given.")
+        key = _from_recovery(recovery())
+    try:
+        figures = _checked(source, source, key)
+    except (WrongKey, RuntimeError, sqlcipher.DatabaseError) as error:
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF in _DISK_TROUBLE:
+            raise RestoreError(
+                f"{source} could not be checked: {error}. Nothing says the backup is bad. Check the disk and"
+                " its free space, then try again."
+            ) from error
+        which = "the key file" if key_file is not None else "that key"
+        raise RestoreError(
+            f"{source} failed verification: it is damaged, or {which} does not open it. ({error})"
+        ) from error
+    return Verified(*figures)
+
+
+def rekey(folder: Path) -> Rekeyed:
+    """Rotate `till.key` and `till.db` in `folder` offline using forward-only staging."""
+    _refuse_another_account(folder)
+    if not folder.is_dir():
+        raise RestoreError(f"{folder} is not a till folder.")
+    lock = FolderLock(folder)
+    try:
+        if (folder / RESTORING).is_dir():
+            return _resume_rekey(folder)
+        return _rekey_locked(folder)
+    finally:
+        lock.release()
+
+
+def _rekey_locked(folder: Path) -> Rekeyed:
+    database, key_file, part = folder / DATABASE, folder / KEY, folder / PREPARING
+    if not database.is_file() or database.stat().st_size == 0:
+        raise RestoreError(f"{database} is missing or empty.")
+    if not key_file.exists():
+        raise RestoreError(f"{key_file} is missing.")
+    if part.exists():  # an earlier try stopped before committing
+        shutil.rmtree(part)
+    try:
+        figures, new_key = _prepare_rekey(folder)
+        part.rename(folder / RESTORING)
+    except BaseException as error:
+        if (folder / RESTORING).is_dir():
+            raise _unfinished(folder, error, what="key rotation") from error
+        shutil.rmtree(part, ignore_errors=True)
+        raise
+    return Rekeyed(*figures, recovery_text(new_key), _go_forward(folder, what="key rotation"))
+
+
+def _prepare_rekey(folder: Path) -> tuple[Figures, bytes]:
+    """Stage a fresh 32-byte key and re-encrypted database in `till.restoring.part`, changing nothing else."""
+    part, key_file, database = folder / PREPARING, folder / KEY, folder / DATABASE
+    try:
+        old_key = read_key(key_file)
+    except (OSError, ValueError) as error:
+        raise RestoreError(f"{key_file} cannot be read: {error}") from error
+    try:
+        _check_log(database, old_key)
+    except (WrongKey, StaleLog, DamagedLog, UncheckedLog) as error:
+        raise RestoreError(str(error)) from error
+    except (RuntimeError, sqlcipher.DatabaseError) as error:
+        raise RestoreError(f"{database} could not be checked: {error}") from error
+
+    staged = part / DATABASE
+    part.mkdir(mode=0o700)
+    try_to_restrict(part)
+    new_key = write_key(part / KEY, secrets.token_bytes(KEY_LENGTH))
+    try:
+        exported_version, exported_sales = _export(str(database), staged, old_key, destination_key=new_key)
+        with staged.open("r+b") as file:
+            os.fsync(file.fileno())
+        version, sales = check_copy(staged, new_key)
+        if version != exported_version or sales < exported_sales:
+            raise RuntimeError("the re-encrypted database does not match the original")
+        if not 1 <= version <= len(MIGRATIONS):
+            newer = "was made by a newer version of the till" if version else "is empty"
+            raise RestoreError(f"{database} {newer}.")
+        figures = _figures(staged, new_key)
+    except (WrongKey, RuntimeError, sqlcipher.DatabaseError) as error:
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF in _DISK_TROUBLE:
+            raise RestoreError(
+                f"{database} could not be re-encrypted: {error}. Check the disk and its free space, then try again."
+            ) from error
+        raise RestoreError(
+            f"{database} cannot be re-encrypted: it is damaged, or the key file does not open it. ({error})"
+        ) from error
+    for suffix in _LOGS:
+        (part / f"{DATABASE}{suffix}").unlink(missing_ok=True)
+    with (part / _NOTE).open("x", encoding="ascii") as note:
+        note.write(f"replaced-{datetime.now():%Y%m%d-%H%M%S}-{secrets.token_hex(2)}")
+        note.flush()
+        os.fsync(note.fileno())
+    sync_folder(part)
+    return figures, new_key
+
+
+def _resume_rekey(folder: Path) -> Rekeyed:
+    kept = _go_forward(folder, what="key rotation")
+    database = folder / DATABASE
+    try:
+        new_key = read_key(folder / KEY)
+        figures = _checked(database, database, new_key)
+    except BaseException as error:
+        raise _finished(folder, kept, error, what="key rotation") from error
+    return Rekeyed(*figures, recovery_text(new_key), kept, resumed=True)

@@ -1412,14 +1412,15 @@ def _private_file(path: Path) -> None:
     try_to_restrict(path)  # encrypted, and often on a USB stick
 
 
-def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
+def _export(source: str, local: Path, key: bytes, *, destination_key: bytes | None = None) -> tuple[int, int]:
     """Write one moment of the database at `source` into `local`. Returns its schema version and sales."""
     _private_file(local)
+    target_key = key if destination_key is None else destination_key
     # mode=rw: a database that has been moved or unmounted is an error, not a new empty one,
     # and a closed WAL database without a -shm file needs write access to initialize -shm.
     reader = open_encrypted(source, key, mode="rw")
     try:
-        reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{key.hex()}'\"", (str(local),))
+        reader.execute(f"ATTACH DATABASE ? AS copy KEY \"x'{target_key.hex()}'\"", (str(local),))
         reader.execute("BEGIN")
         try:
             version = reader.execute("PRAGMA user_version").fetchone()[0]

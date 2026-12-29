@@ -131,6 +131,68 @@ A log left beside `till.db` is checked on a copy made in `DIR`, so a restart nee
 
 A backup of a running till does not check the log: the till did when it started. While a till is still starting, or another backup is checking, a backup is refused; try again shortly. So it is for a running till that could not mark itself open: close it first. A till started during that check says so.
 
+### Verifying a backup
+
+To check a backup file and its key locally without restoring it or writing to any till folder, run the verification command for your install:
+
+- Source checkout (from the repository root):
+
+  ```
+  uv run --locked napos --verify-backup BACKUP.db --key DIR/till.key
+  uv run --locked napos --verify-backup BACKUP.db
+  ```
+
+- Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora:
+
+  ```
+  napos --verify-backup BACKUP.db --key DIR/till.key
+  napos --verify-backup BACKUP.db
+  ```
+
+- Packaged Windows 10 and Windows 11 (Command Prompt):
+
+  ```
+  napos --verify-backup BACKUP.db --key DIR\till.key
+  napos --verify-backup BACKUP.db
+  ```
+
+Pass `--key` with the path to a key file (such as `DIR/till.key`, or `%LOCALAPPDATA%\napos\till\till.key` on Windows), or omit `--key` to enter the written 64-hex recovery key interactively without echo (or pipe it on standard input). Raw recovery keys are never accepted as command-line arguments.
+
+The command is strictly read-only and makes zero writes to the backup file, its parent folder, or any till directory. It refuses unfinished backups that have a non-empty `-wal` file beside them, verifies SQLCipher page integrity, SQLite integrity, foreign keys, and schema version bounds, and prints the same reconciliation figures as `--restore` (sales count, total, last sale UTC timestamp, tenders, refunds, and invoice payments). Compare those figures with the till's close records and terminal totals.
+
+### Rotating the database encryption key
+
+If `till.key` or the written recovery key may have been exposed, close the till and rotate the database encryption key offline (the packaged kiosk keeps `DIR` in `~/.local/share/napos/till` on Linux, and the Windows shortcuts use `%LOCALAPPDATA%\napos\till`):
+
+- Source checkout (from the repository root):
+
+  ```
+  uv run --locked napos --rekey DIR
+  ```
+
+- Packaged Ubuntu 24.04 LTS, Arch Linux and Fedora:
+
+  ```
+  napos --rekey DIR
+  ```
+
+- Packaged Windows 10 and Windows 11 (Command Prompt):
+
+  ```
+  napos --rekey DIR
+  ```
+
+Run it as the account that runs the till. It refuses to run while a till holds the folder lock on `DIR` or when run as another user account. It stages a fresh 32-byte key and a re-encrypted copy of `till.db` (via `sqlcipher_export()`, preserving `user_version`) in `DIR/till.restoring.part`, verifies the staged database, commits by renaming to `DIR/till.restoring`, and swaps `till.key` and `till.db` forward-only into place while moving the old `till.key`, `till.db`, and any log files into `DIR/replaced-DATE-TIME-xxxx`.
+
+The till refuses to start while `DIR/till.restoring` exists. If `--rekey` is interrupted by a crash or power cut after committing, do not move or delete any files in `DIR` — run `napos --rekey DIR` again to finish the rotation cleanly and print the new recovery key.
+
+After rotation completes:
+
+1. Write down the new 64-hex recovery key printed by `--rekey` and store it safely away from the till.
+2. Start the till with `--trial DIR` to confirm it opens cleanly, and take a fresh backup under the new key.
+3. Remember that backups made before the rotation are still encrypted with the old key and still need the old key to open or verify.
+4. Once you have verified the rotated till and taken a fresh backup, handle or securely remove the `DIR/replaced-DATE-TIME-xxxx` folder, which still holds the old `till.key` and old `till.db`.
+
 ## Delivery gates
 
 1. **Sell in demo.** All money rules and tests including vouchers, invoices, discounts, custom amounts, payment reversals on unfinished checkouts, refunds and post-sale payment corrections. Encrypted storage, product sizes, manual weights, stock counts, cash rounding and tax, split checkout and crash recovery. Try the packaged app early on low-end hardware with rapid scans, scrolling photos and an unplugged printer. Check each scan appears exactly once and touch remains responsive.
@@ -171,5 +233,5 @@ Each gate requires passing CI, hands-on checks of its screens at 1024×768 and u
      ```
 
    Never copy `till.key` into database backups. At close reconcile cash, terminal totals, vouchers, invoices and payouts.
-4. Never copy only the live database because [committed changes can remain in WAL](https://www.sqlite.org/wal.html#the_wal_file). A consistent [SQLCipher export](https://www.zetetic.net/sqlcipher/sqlcipher-api/#sqlcipher_export) to a fresh keyed destination, as the till's backups are, needs no pause in selling. It copies `user_version`, and is reopened and checked (pages, integrity, foreign keys, schema version, no sales missing) before it takes its name and before any older copy is removed. Before every release, and before switching from the incumbent, prove a restore on an isolated second machine with `--restore` and the written recovery key (the command for each install is under [Putting a backup back](#putting-a-backup-back)), compare the printed count and totals with the till's own report, start it and test a simulated sale (resealing for replacement hardware is planned future behavior once TPM 2.0 sealing is built). Keep the shop's backup sticks out of that machine: the restored till still has the same folder setting, and would write its copies there and rotate the till's own.
+4. Never copy only the live database because [committed changes can remain in WAL](https://www.sqlite.org/wal.html#the_wal_file). A consistent [SQLCipher export](https://www.zetetic.net/sqlcipher/sqlcipher-api/#sqlcipher_export) to a fresh keyed destination, as the till's backups are, needs no pause in selling. It copies `user_version`, and is reopened and checked (pages, integrity, foreign keys, schema version, no sales missing) before it takes its name and before any older copy is removed. For routine local checks of a backup file and written recovery key on the same machine, run `--verify-backup` ([Verifying a backup](#verifying-a-backup)). Before every release, and before switching from the incumbent, prove a full restore on an isolated second machine with `--restore` and the written recovery key (the command for each install is under [Putting a backup back](#putting-a-backup-back)), compare the printed count and totals with the till's own report, start it and test a simulated sale (resealing for replacement hardware is planned future behavior once TPM 2.0 sealing is built). Keep the shop's backup sticks out of that machine: the restored till still has the same folder setting, and would write its copies there and rotate the till's own.
 5. Update outside trading. Resolve pending tenders, block new sales, retain the old package and verify a pre-update snapshot. Install, migrate, reopen and compare schema and totals before unlocking. On failure keep the failed state separately, reinstall the old package and restore the matched snapshot into a clean directory, then verify again. A package from before `--restore` needs the files copied by hand, as under [Putting a backup back](#putting-a-backup-back). If trading resumed, stop and preserve later records for reconciliation before any rollback.
