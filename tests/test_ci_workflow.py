@@ -515,3 +515,141 @@ def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
         )
     ]
     assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+PACKAGE_ARTIFACT_GLOBS = {
+    "package-deb": "build/packages/*.deb",
+    "package-arch": "build/packages/*.pkg.tar.*",
+    "package-rpm": "build/packages/*.rpm",
+    "package-windows": "build/packages/*.exe",
+}
+
+INSTALL_JOBS = ("install-deb", "install-arch", "install-rpm", "install-windows")
+
+
+def _parse_permissions_block(lines: list[str], *, expected_indent: int | None = None) -> dict[str, str]:
+    """Return key -> value pairs from a `permissions:` mapping block."""
+    permissions: dict[str, str] = {}
+    in_permissions = False
+    permissions_indent = 0
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_permissions:
+            if (expected_indent is None or indent == expected_indent) and re.match(
+                r"^\s*permissions:\s*(?:#.*)?$", raw_line
+            ):
+                in_permissions = True
+                permissions_indent = indent
+            continue
+
+        if indent <= permissions_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under permissions:, got: {raw_line!r}"
+        permissions[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return permissions
+
+
+def _step_text(step: list[tuple[int, str]]) -> str:
+    return "\n".join(line for _, line in step)
+
+
+def test_ci_workflow_scopes_attestation_permissions_to_package_jobs() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    top_permissions = _parse_permissions_block(workflow_text.splitlines(), expected_indent=0)
+    assert top_permissions == {"contents": "read"}, (
+        f"Expected top-level permissions to stay {{'contents': 'read'}}, got: {top_permissions}"
+    )
+
+    jobs = _parse_workflow_jobs(workflow_text)
+    for job_name, job_lines in jobs.items():
+        job_permissions = _parse_permissions_block(job_lines)
+        if job_name in PACKAGE_ARTIFACT_GLOBS:
+            assert job_permissions == {
+                "contents": "read",
+                "id-token": "write",
+                "attestations": "write",
+            }, f"Unexpected permissions on {job_name}: {job_permissions}"
+        else:
+            assert "id-token" not in job_permissions and "attestations" not in job_permissions, (
+                f"Non-packaging job {job_name!r} must not grant attestation permissions: {job_permissions}"
+            )
+
+
+def test_ci_package_jobs_generate_and_upload_sha256sums_and_attest_main() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name, artifact_glob in PACKAGE_ARTIFACT_GLOBS.items():
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        checksum_idx: int | None = None
+        attest_idx: int | None = None
+        upload_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "SHA256SUMS" in text and ("sha256sum" in text or "Get-FileHash" in text):
+                checksum_idx = idx
+            if "actions/attest-build-provenance@" in text:
+                attest_idx = idx
+                assert "if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in text, (
+                    f"{job_name} attestation step must be gated to push on refs/heads/main"
+                )
+                assert f"subject-path: {artifact_glob}" in text, (
+                    f"{job_name} attestation step must set subject-path to {artifact_glob!r}"
+                )
+            if "actions/upload-artifact@" in text:
+                upload_idx = idx
+                assert artifact_glob in text, f"{job_name} upload step must include {artifact_glob!r}"
+                assert "build/packages/SHA256SUMS" in text, (
+                    f"{job_name} upload step must include 'build/packages/SHA256SUMS'"
+                )
+
+        assert checksum_idx is not None, f"{job_name} is missing a SHA256SUMS generation step"
+        assert attest_idx is not None, f"{job_name} is missing an actions/attest-build-provenance step"
+        assert upload_idx is not None, f"{job_name} is missing an actions/upload-artifact step"
+        assert checksum_idx < upload_idx, f"{job_name} must generate SHA256SUMS before uploading artifacts"
+
+
+def test_ci_install_jobs_verify_sha256sums_before_installing() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name in INSTALL_JOBS:
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        download_idx: int | None = None
+        verify_idx: int | None = None
+        install_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "actions/download-artifact@" in text:
+                download_idx = idx
+            elif "SHA256SUMS" in text and ("sha256sum --" in text or "Get-FileHash" in text):
+                if "Get-FileHash" in text:
+                    assert "$files.Count -ne 1" in text and "$name -cne $files[0].Name" in text
+                else:
+                    assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
+                verify_idx = idx
+            elif any(
+                marker in text for marker in ("apt-get install", "pacman -U", "dnf install", "verify-windows.ps1")
+            ):
+                install_idx = idx
+
+        assert download_idx is not None, f"{job_name} is missing an actions/download-artifact step"
+        assert verify_idx is not None, f"{job_name} is missing a SHA256SUMS verification step"
+        assert install_idx is not None, f"{job_name} is missing an install step"
+        assert download_idx < verify_idx < install_idx, (
+            f"{job_name} must verify SHA256SUMS after downloading and before installing "
+            f"(download={download_idx}, verify={verify_idx}, install={install_idx})"
+        )

@@ -31,14 +31,39 @@ The Linux scripts fetch the wheels and, for the `.deb`, the Python first; `dpkg-
 
 ## What CI verifies
 
-For each of the four packages, one job builds it and a second job installs it on a fresh runner or container and runs the installed program from outside the checkout:
+For each of the four packages, one job builds it, writes a `SHA256SUMS` file alongside the package, and (on `main`) publishes a GitHub build provenance attestation; a second job downloads the artifact, verifies `SHA256SUMS`, installs the package on a fresh runner or container, and runs the installed program from outside the checkout:
 
+- The downloaded package matches `SHA256SUMS` before installation begins.
 - The installed Python, `napos`, `sqlcipher3` and PySide6 are the packaged ones.
 - The packaged driver reports a cipher version, opens a fixture with the right key, and refuses a schema read with a wrong key or with plain SQLite.
 - The installed screens load, from bytecode the package already carried.
 - The installed launcher (Linux) or Startup shortcut (Windows) opens the till's window in fullscreen trial mode, and the database it makes passes the same key checks.
 - Linux: the X11 and Wayland window plugins find all their libraries, checked before any display server is installed, and installing does not enable the kiosk for every account (the `.deb` is the one that would).
 - Windows: setup and uninstall refuse while the till is running, the kiosk supervisor restarts a killed till after 3 seconds and exits cleanly on a clean close, `napos.cmd` is registered on the user `PATH` for terminal commands such as `napos --restore`, setting up again without the kiosk box removes the Startup shortcut, and uninstalling removes the program, wrappers, shortcuts, and `PATH` entry while keeping the till's data.
+
+## Verifying a downloaded package
+
+Each CI package artifact includes a `SHA256SUMS` file. After unzipping the downloaded artifact:
+
+- Linux:
+  ```bash
+  sha256sum -c SHA256SUMS
+  ```
+- Windows (PowerShell):
+  ```powershell
+  Get-Content SHA256SUMS | ForEach-Object {
+      $expected, $name = $_ -split '  ', 2
+      $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $name).Hash.ToLowerInvariant()
+      if ($actual -ne $expected.ToLowerInvariant()) { throw "Checksum mismatch for $name" }
+      "OK: $name"
+  }
+  ```
+
+Packages built from `main` also publish a GitHub build provenance attestation, which can be verified with the GitHub CLI:
+
+```bash
+gh attestation verify <package-file> --repo mattmillartech/not-another-pos
+```
 
 ## Still to check on a real machine
 

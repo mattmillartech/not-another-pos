@@ -202,6 +202,10 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: ubuntu:24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Build tools
         run: apt-get update && apt-get install -y --no-install-recommends ca-certificates git build-essential debhelper
@@ -217,10 +221,21 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-deb.sh
+      - name: Generate SHA-256 checksums
+        run: |
+          cd build/packages
+          sha256sum -- *.deb > SHA256SUMS
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: build/packages/*.deb
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-deb
-          path: build/packages/*.deb
+          path: |
+            build/packages/*.deb
+            build/packages/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -239,6 +254,11 @@ jobs:
         with:
           name: package-deb
           path: download
+      - name: Verify SHA-256 checksums
+        run: |
+          cd download
+          actual=$(sha256sum -- *.deb)
+          test "$actual" = "$(cat SHA256SUMS)"
       - name: Install the package
         run: apt-get update && apt-get install -y --no-install-recommends ./download/*.deb
       - name: Verify the installed till
@@ -249,6 +269,10 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: archlinux:latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Build tools
         run: pacman -Syu --noconfirm --needed base-devel git python python-build python-hatchling python-pip
@@ -264,10 +288,21 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-arch.sh
+      - name: Generate SHA-256 checksums
+        run: |
+          cd build/packages
+          sha256sum -- *.pkg.tar.* > SHA256SUMS
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: build/packages/*.pkg.tar.*
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-arch
-          path: build/packages/*.pkg.tar.*
+          path: |
+            build/packages/*.pkg.tar.*
+            build/packages/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -286,6 +321,11 @@ jobs:
         with:
           name: package-arch
           path: download
+      - name: Verify SHA-256 checksums
+        run: |
+          cd download
+          actual=$(sha256sum -- *.pkg.tar.*)
+          test "$actual" = "$(cat SHA256SUMS)"
       - name: Install the package
         run: pacman -Syu --noconfirm && pacman -U --noconfirm ./download/*.pkg.tar.*
       - name: Verify the installed till
@@ -296,6 +336,10 @@ jobs:
     timeout-minutes: 30
     runs-on: ubuntu-24.04
     container: fedora:45
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - name: Build tools
         run: dnf install -y git rpm-build python3-devel python3-hatchling python3-pip systemd-rpm-macros
@@ -311,10 +355,21 @@ jobs:
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           sh packaging/ci/build-rpm.sh
+      - name: Generate SHA-256 checksums
+        run: |
+          cd build/packages
+          sha256sum -- *.rpm > SHA256SUMS
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: build/packages/*.rpm
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-rpm
-          path: build/packages/*.rpm
+          path: |
+            build/packages/*.rpm
+            build/packages/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -333,6 +388,11 @@ jobs:
         with:
           name: package-rpm
           path: download
+      - name: Verify SHA-256 checksums
+        run: |
+          cd download
+          actual=$(sha256sum -- *.rpm)
+          test "$actual" = "$(cat SHA256SUMS)"
       - name: Install the package
         run: dnf install -y --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
       - name: Verify the installed till
@@ -342,6 +402,10 @@ jobs:
     name: package (windows)
     timeout-minutes: 30
     runs-on: windows-2025
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -356,10 +420,33 @@ jobs:
         run: New-Item -ItemType File -Force build/payload/napos-runtime/left-by-an-earlier-build.txt | Out-Null
       - name: Build the installer
         run: ./packaging/ci/build-windows.ps1
+      - name: Generate SHA-256 checksums
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = @(Get-ChildItem -Path build/packages -Filter '*.exe' -File | Sort-Object Name)
+          if ($files.Count -eq 0) {
+            throw 'No .exe packages found in build/packages.'
+          }
+          $lines = foreach ($file in $files) {
+            $hash = (Get-FileHash -Algorithm SHA256 -Path $file.FullName).Hash.ToLowerInvariant()
+            "$hash  $($file.Name)"
+          }
+          [System.IO.File]::WriteAllText(
+            (Join-Path (Resolve-Path 'build/packages').Path 'SHA256SUMS'),
+            (($lines -join "`n") + "`n"),
+            [System.Text.UTF8Encoding]::new($false)
+          )
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: build/packages/*.exe
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-windows
-          path: build/packages/*.exe
+          path: |
+            build/packages/*.exe
+            build/packages/SHA256SUMS
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
@@ -377,6 +464,37 @@ jobs:
         with:
           name: package-windows
           path: download
+      - name: Verify SHA-256 checksums
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $checksumFile = 'download/SHA256SUMS'
+          if (-not (Test-Path -LiteralPath $checksumFile -PathType Leaf)) {
+            throw "Missing checksum file: $checksumFile"
+          }
+          $lines = @(Get-Content -LiteralPath $checksumFile | Where-Object { $_.Trim() -ne '' })
+          if ($lines.Count -eq 0) {
+            throw "Checksum file is empty: $checksumFile"
+          }
+          $files = @(Get-ChildItem -LiteralPath download -File -Filter '*.exe')
+          if ($files.Count -ne 1 -or $lines.Count -ne 1) {
+            throw 'Expected one installer and one checksum'
+          }
+          foreach ($line in $lines) {
+            if ($line -notmatch '^([0-9a-fA-F]{64})  (.+)$') {
+              throw "Malformed checksum line: $line"
+            }
+            $expected = $Matches[1].ToLowerInvariant()
+            $name = $Matches[2]
+            if ($name -cne $files[0].Name) { throw 'Installer name mismatch' }
+            $target = $files[0].FullName
+            if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+              throw "Missing file listed in SHA256SUMS: $name"
+            }
+            $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+            if ($actual -ne $expected) {
+              throw "SHA-256 mismatch for ${name}: expected $expected, got $actual"
+            }
+          }
       - name: Install and verify
         run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName
 
