@@ -158,6 +158,22 @@ class Reporting(ControllerHost):
     def reportClosesResetFilters(self) -> None:
         self._report_does(self._reports.reset_closes_filters)
 
+    @Slot(str)
+    def reportAuditDatePreset(self, preset: str) -> None:
+        self._report_does(lambda: self._reports.set_audit_date_preset(preset))
+
+    @Slot(str)
+    def reportAuditEventType(self, event_type: str) -> None:
+        self._report_does(lambda: self._reports.set_audit_event_type(event_type))
+
+    @Slot()
+    def reportAuditCycleClerk(self) -> None:
+        self._report_does(self._reports.cycle_audit_clerk)
+
+    @Slot()
+    def reportAuditResetFilters(self) -> None:
+        self._report_does(self._reports.reset_audit_filters)
+
     # ----- exporting it -----
 
     @Slot()

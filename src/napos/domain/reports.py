@@ -22,7 +22,7 @@ from .sale import CUSTOM_GROUP, CUSTOM_LABEL, NO_SUPPLIER
 from .stored_value import StoredValueSummary
 from .tax import tax_on
 
-SALES, VOUCHERS, PAYOUTS, CLOSES = "sales", "vouchers", "payouts", "closes"
+SALES, VOUCHERS, PAYOUTS, CLOSES, AUDIT = "sales", "vouchers", "payouts", "closes", "audit"
 REPORTS = (SALES, VOUCHERS, PAYOUTS)
 
 SINCE_CLOSE, DATES = "close", "dates"
@@ -916,6 +916,149 @@ def closes_table(
         sum(row[12] for row in records),
     )
     return Table("Day closes", heads, entries, total)
+
+
+_AUDIT_EVENT_LABELS = {
+    "no_sale": "No sale",
+    "cash_drop": "Cash drop",
+    "float_top_up": "Float top-up",
+    "payment_reversal": "Payment reversal",
+    "payment_correction": "Payment correction",
+}
+
+
+def audit_event_label(kind: str) -> str:
+    """Human-readable label for a drawer, reversal, or correction audit event."""
+    return _AUDIT_EVENT_LABELS.get(kind, kind.replace("_", " ").capitalize())
+
+
+def audit_signed_amount(kind: str, amount: int) -> str:
+    """Signed currency text for an audit event row on screen."""
+    if kind == "float_top_up" and amount > 0:
+        return f"+{money(amount)}"
+    return money(amount)
+
+
+def audit_amount_kind(kind: str, amount: int) -> str:
+    """Semantic sign class for styling an audit event amount on screen."""
+    if kind in ("cash_drop", "payment_reversal") or amount < 0:
+        return "negative"
+    if kind == "float_top_up" and amount > 0:
+        return "positive"
+    return "neutral"
+
+
+def audit_detail(
+    kind: str,
+    reason: str = "",
+    authorised_by: str = "",
+    method: str = "",
+    sale_id: int = 0,
+    old_method: str = "",
+    old_amount: int = 0,
+    new_method: str = "",
+    new_amount: int = 0,
+    method_name: Callable[[str], str] = str,
+) -> str:
+    """Secondary detail line for an audit event on screen, including approver attribution."""
+    parts: list[str] = []
+    if kind == "payment_reversal":
+        parts.append(f"{method_name(method)} aborted before sale finished")
+    elif kind == "payment_correction":
+        change = f"Sale #{sale_id}: {method_name(old_method)} to {method_name(new_method)}"
+        if old_amount != new_amount:
+            change += f" ({money(old_amount)} to {money(new_amount)})"
+        parts.append(change)
+        if reason:
+            parts.append(reason)
+    elif reason:
+        parts.append(reason)
+    if authorised_by:
+        parts.append(f"Allowed by {authorised_by}")
+    return " \u00b7 ".join(parts)
+
+
+def audit_csv_detail(
+    kind: str,
+    reason: str = "",
+    method: str = "",
+    old_method: str = "",
+    old_amount: int = 0,
+    new_method: str = "",
+    new_amount: int = 0,
+    method_name: Callable[[str], str] = str,
+) -> str:
+    """Detail cell for CSV export (Allowed by and Reference have their own columns)."""
+    if kind == "payment_reversal":
+        return f"{method_name(method)} aborted before sale finished"
+    if kind == "payment_correction":
+        change = f"{method_name(old_method)} to {method_name(new_method)}"
+        if old_amount != new_amount:
+            change += f" ({money(old_amount)} to {money(new_amount)})"
+        return f"{change} \u00b7 {reason}" if reason else change
+    return reason
+
+
+def audit_table(
+    records: Sequence[tuple[str, str, str, str, str, int, str, str, int, str, int, str, int, str]],
+    local: Callable[[str], datetime],
+    method_name: Callable[[str], str] = str,
+) -> Table:
+    """Build an audit log Table for CSV export from raw audit tuples.
+
+    Each tuple is:
+      (at, category, kind, clerk, authorised_by, amount, reason, method,
+       sale_id, old_method, old_amount, new_method, new_amount, reference)
+    """
+    heads = (
+        Column("Timestamp", "time"),
+        Column("Event", "text"),
+        Column("Detail", "text"),
+        Column("Clerk", "text"),
+        Column("Allowed by", "text"),
+        Column("Reference", "text"),
+        Column("Amount", "money"),
+    )
+    entries = tuple(
+        (
+            local(at),
+            audit_event_label(kind),
+            audit_csv_detail(kind, reason, method, old_method, old_amount, new_method, new_amount, method_name),
+            clerk,
+            authorised_by,
+            reference,
+            amount,
+        )
+        for (
+            at,
+            _category,
+            kind,
+            clerk,
+            authorised_by,
+            amount,
+            reason,
+            method,
+            _sale_id,
+            old_method,
+            old_amount,
+            new_method,
+            new_amount,
+            reference,
+        ) in records
+    )
+    count = len(records)
+    no_sales = sum(1 for row in records if row[2] == "no_sale")
+    net_drawer = sum(row[5] for row in records if row[1] == "drawer")
+    reversals = sum(abs(row[5]) for row in records if row[1] == "reversal")
+    count_label = f"{count} event" if count == 1 else f"{count} events"
+    no_sale_label = f"{no_sales} no-sale open" if no_sales == 1 else f"{no_sales} no-sale opens"
+    total = (f"Total ({count_label})", None, None, None, None, None, net_drawer)
+    lines = (
+        ("Net cash drawer movement", net_drawer),
+        ("Total reversed", reversals),
+    )
+    notes = (f"{count_label} \u00b7 {no_sale_label}",)
+    return Table("Audit log", heads, entries, total, lines=lines, notes=notes)
 
 
 # ----- on the screen, and in a file -----

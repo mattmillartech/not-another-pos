@@ -210,7 +210,7 @@ Confirming asks for the admin passcode, also from the admin screens. The passcod
 
 ## Reports
 
-**Admin → Reports** has five tabs: **Sales**, **Voucher claim**, **Payouts**, **Day closes** and **Close day**. Choose what to show, then **Show report**, then **Export CSV**.
+**Admin → Reports** has six tabs: **Sales**, **Voucher claim**, **Payouts**, **Day closes**, **Audit log** and **Close day**. Choose what to show, then **Show report**, then **Export CSV**.
 
 - **Which days**: today, yesterday, this or last week (from Monday), this or last month, since the last close, or any dates, stepped by day or month. **Since last close** takes in exactly the records that Close day does, and **Day closed before** goes back through the days already closed.
 - **One row for each** product, category, supplier, way of paying, day, hour or clerk. By supplier, sales count under the supplier the product had when it was sold, less what came back; products that had none are under **No supplier**, and custom amounts keep a row of their own. **Columns** switches each column on or off:
@@ -227,6 +227,7 @@ Confirming asks for the admin passcode, also from the admin screens. The passcod
 - **Voucher claim** lists every voucher payment with its receipt number, count and face value, how much of that was used and how much was not, then the vouchers handed back. The total to claim is the count and face value left.
 - **Payouts** has one row per payee or per payout, less what was reversed.
 - **Day closes** lists past day closes, newest first, with **Date**, **Admin**, **Expected**, **Counted** and **Over / short**, the total over or short under the list, and **Export CSV**. **All**, **Today**, **7 days**, **30 days** and **Variance only** narrow the list and its file, and **Reset** clears them. Tap a row or its **Z-report** button to open that close's summary, and **‹ Day closes** to return.
+- **Audit log** lists immutable cash drawer events (**No sale**, **Cash drop**, **Float top-up**), **Payment reversal** and **Payment correction** records newest first, with **All**, **Today**, **7 days**, **30 days**, **All events**, **Drawer**, **Reversals**, **Corrections**, **Clerk** and **Reset** filters, a summary bar (matching events, no-sale opens, net cash drawer movement and total reversed), pagination and **Export CSV** across all matching rows.
 - **Export CSV** asks for a folder, as product files do, and never replaces a file. The file has headings, rows and the total first, then the lines under the total, the days and when it was made. Weights typed and from the scale have columns of their own. Amounts are plain numbers, a reversed payout has its quantity below zero as well as its amounts, and text that a spreadsheet would run as a formula gets an apostrophe in front. The file is not encrypted.
 
 **Show report**, **Export CSV** and **Save here** have nothing that acts under a second tap. The demo's Close day starts from made-up takings that no sale stands behind, and its report since the last close says so.

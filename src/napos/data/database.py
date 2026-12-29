@@ -1120,6 +1120,10 @@ MIGRATIONS = (
         SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
     END;
     """,
+    # 49: epoch-second expression index on cash_drawer_event for offset-agnostic audit log date filters.
+    """
+    CREATE INDEX cash_drawer_event_by_epoch ON cash_drawer_event(CAST(strftime('%s', at) AS INTEGER));
+    """,
 )
 
 
