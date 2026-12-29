@@ -650,3 +650,179 @@ def test_stock_history_uses_pager_with_left_to_right_navigation(screen: ScreenHa
     assert _admin_view(screen.app)["history"]["page"] == 0
     assert not newer.isEnabled()
     assert older.isEnabled()
+
+
+def test_store_stock_history_offsets_negative_balances_and_limit_zero() -> None:
+    store = _memory_store()
+    loaf = Product("loaf", "Sourdough Loaf", 650, "Food", stock=0)
+    store.initialise([loaf], TaxSettings())
+
+    # Sequence producing negative, zero, and positive running balances:
+    # 1: -3 -> -3
+    # 2: -2 -> -5
+    # 3: +5 -> 0
+    # 4: -4 -> -4
+    # 5: +6 -> 2
+    # 6: -3 -> -1
+    store._movement("loaf", "sold", -3 * ONE, None, "oversell 1")
+    store._movement("loaf", "sold", -2 * ONE, None, "oversell 2")
+    store.move_stock("loaf", "received", 5 * ONE, "restock")
+    store.move_stock("loaf", "thrown out", -4 * ONE, "spoiled")
+    store.move_stock("loaf", "received", 6 * ONE, "delivery")
+    store._movement("loaf", "sold", -3 * ONE, None, "oversell 3")
+
+    assert store.stock("loaf") == -1 * ONE
+
+    expected_newest_first = [
+        ("sold", -3 * ONE, -1 * ONE, "oversell 3"),
+        ("received", 6 * ONE, 2 * ONE, "delivery"),
+        ("thrown out", -4 * ONE, -4 * ONE, "spoiled"),
+        ("received", 5 * ONE, 0, "restock"),
+        ("sold", -2 * ONE, -5 * ONE, "oversell 2"),
+        ("sold", -3 * ONE, -3 * ONE, "oversell 1"),
+    ]
+    total_expected = len(expected_newest_first)
+
+    # limit=0 returns count without rows
+    rows_zero, total_zero = store.stock_history("loaf", limit=0, offset=0)
+    assert rows_zero == [] and total_zero == total_expected
+    rows_zero_off, total_zero_off = store.stock_history("loaf", limit=0, offset=2)
+    assert rows_zero_off == [] and total_zero_off == total_expected
+
+    # Verify page 0 and every non-zero offset against expected running balances
+    for offset in range(total_expected):
+        page, total = store.stock_history("loaf", limit=2, offset=offset)
+        assert total == total_expected
+        assert [(m.kind, m.quantity, m.balance, m.note) for m in page] == expected_newest_first[offset : offset + 2]
+
+    # Out-of-range offsets return empty list and accurate total
+    for offset in (total_expected, total_expected + 5):
+        empty, total = store.stock_history("loaf", limit=2, offset=offset)
+        assert empty == [] and total == total_expected
+
+
+def test_store_stock_history_uses_indexes_without_temp_btree() -> None:
+    store = _memory_store()
+    loaf = Product("loaf", "Sourdough Loaf", 650, "Food", stock=0)
+    store.initialise([loaf], TaxSettings())
+    for i in range(20):
+        store.move_stock("loaf", "received", 1 * ONE, f"batch {i}")
+
+    executed: list[str] = []
+    store.db.set_trace_callback(executed.append)
+    try:
+        # limit=0 and offset>=total execute only the single aggregate query
+        executed.clear()
+        assert store.stock_history("loaf", limit=0, offset=0) == ([], 20)
+        assert len(executed) == 1
+
+        executed.clear()
+        assert store.stock_history("loaf", limit=7, offset=20) == ([], 20)
+        assert len(executed) == 1
+
+        # Page 0 executes aggregate + page query (no newer-row sum query)
+        executed.clear()
+        page0, total0 = store.stock_history("loaf", limit=7, offset=0)
+        assert len(page0) == 7 and total0 == 20
+        assert len(executed) == 2
+
+        # Non-zero offset executes aggregate + page query + newer-row sum query
+        executed.clear()
+        page1, total1 = store.stock_history("loaf", limit=7, offset=7)
+        assert len(page1) == 7 and total1 == 20
+        assert len(executed) == 3
+    finally:
+        store.db.set_trace_callback(None)
+
+    count_plan = " ".join(
+        str(row[3])
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT count(*), coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+            ("loaf",),
+        ).fetchall()
+    )
+    assert "COVERING INDEX stock_by_product" in count_plan
+    assert "TEMP B-TREE" not in count_plan
+
+    page_plan = " ".join(
+        str(row[3])
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT id, product_key, at, kind, quantity, sale_id, note"
+            " FROM stock_movement WHERE product_key = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+            ("loaf", 7, 7),
+        ).fetchall()
+    )
+    assert "stock_by_product_id" in page_plan
+    assert "TEMP B-TREE" not in page_plan
+
+    newer_plan = " ".join(
+        str(row[3])
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ? AND id > ?",
+            ("loaf", 10),
+        ).fetchall()
+    )
+    assert "stock_by_product_id" in newer_plan
+    assert "TEMP B-TREE" not in newer_plan
+
+
+def test_stock_history_view_makes_single_store_call_and_clamps_out_of_range_page() -> None:
+    controller = Controller()
+    try:
+        controller.start("Alex")
+        admin(controller)
+        controller.pick("bread")
+        for i in range(HISTORY_ROWS + 1):
+            controller.till.receive_stock("bread", 1 * ONE, f"Delivery #{i + 1}")
+
+        calls: list[tuple[str, int, int]] = []
+        original = controller.till.stock_history
+
+        def spy(key: str, *, limit: int = 50, offset: int = 0) -> Any:
+            calls.append((key, limit, offset))
+            return original(key, limit=limit, offset=offset)
+
+        controller.till.stock_history = spy  # type: ignore[method-assign]
+        bread = controller.products["bread"]
+
+        # Page 0: single call
+        controller._history_page = 0
+        calls.clear()
+        view0 = controller._stock_history_view(bread)
+        assert calls == [("bread", HISTORY_ROWS, 0)]
+        assert view0["page"] == 0
+        assert view0["pages"] == 2
+        assert view0["total"] == HISTORY_ROWS + 2
+        assert len(view0["rows"]) == HISTORY_ROWS
+
+        # Page 1 (in range): single call
+        controller._history_page = 1
+        calls.clear()
+        view1 = controller._stock_history_view(bread)
+        assert calls == [("bread", HISTORY_ROWS, HISTORY_ROWS)]
+        assert view1["page"] == 1
+        assert view1["pages"] == 2
+        assert len(view1["rows"]) == 2
+
+        # Out-of-range page: clamps to last page and re-fetches once
+        controller._history_page = 5
+        calls.clear()
+        view_clamped = controller._stock_history_view(bread)
+        assert calls == [
+            ("bread", HISTORY_ROWS, 5 * HISTORY_ROWS),
+            ("bread", HISTORY_ROWS, HISTORY_ROWS),
+        ]
+        assert view_clamped["page"] == 1
+        assert view_clamped["pages"] == 2
+        assert len(view_clamped["rows"]) == 2
+
+        # Empty history with out-of-range page: single call (no redundant re-fetch)
+        empty_product = Product("empty-item", "Empty Item", 500, "Food", stock=0)
+        controller._history_page = 3
+        calls.clear()
+        view_empty = controller._stock_history_view(empty_product)
+        assert calls == [("empty-item", HISTORY_ROWS, 3 * HISTORY_ROWS)]
+        assert view_empty == {"rows": [], "page": 0, "pages": 1, "total": 0}
+    finally:
+        controller.close()
+        controller.till.close()

@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import site
 import stat
@@ -261,6 +262,11 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
     cmd = (ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd").read_text(encoding="utf-8")
     assert "--trial" in cmd and "--fullscreen" in cmd
     assert "LOCALAPPDATA" in cmd
+    assert "--locked" in ps1 and "--require-hashes" in ps1 and "--only-binary=:all:" in ps1
+    assert "--force-reinstall --only-binary=:all: --require-hashes" in ps1
+    for script in (cmd, ps1):
+        assert "pythonw.exe" in script and "-I -m napos --trial" in script
+    assert "napos-gui" not in cmd and "exit /b 1" in cmd
 
 
 def _load_windows_supervisor() -> ModuleType:
@@ -509,6 +515,40 @@ def test_windows_kiosk_supervisor_handles_missing_captured_stdout(
     assert supervisor._run_windows_tool("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
     supervisor._fallback_windows_acl(tmp_path / "logs", "(OI)(CI)(F)")
     assert permissions._run("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
+
+
+def test_windows_verify_script_filters_child_processes_by_till_command() -> None:
+    verify_windows = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
+    match = re.search(
+        r"function Wait-ChildTillWindow\s*\{(?P<body>.*?)\n\}\r?\n",
+        verify_windows,
+        re.DOTALL,
+    )
+    assert match is not None
+    body = match.group("body")
+    assert "Win32_Process" in body
+    assert '$_.Name -ieq "pythonw.exe"' in body
+    assert "-not [string]::IsNullOrWhiteSpace($_.CommandLine)" in body
+
+    pattern_match = re.search(r"\$_\.CommandLine\s+-match\s+'(?P<pattern>[^']+)'", body)
+    assert pattern_match is not None
+    cmd_re = re.compile(pattern_match.group("pattern"), re.IGNORECASE)
+
+    assert cmd_re.search(
+        r'"C:\Users\runner\AppData\Local\Programs\Not Another POS\napos-runtime\pythonw.exe" -I -m napos'
+    )
+    assert cmd_re.search(r'"C:\Program Files\Not Another POS\napos-runtime\pythonw.exe" -I -m napos --fullscreen')
+    assert cmd_re.search(r'"C:\app\pythonw.exe" -I -m napos --trial C:\temp\trial')
+    assert not cmd_re.search(r'"C:\Windows\System32\whoami.exe" /user /fo csv /nh')
+    assert not cmd_re.search(r'"C:\Windows\System32\icacls.exe" C:\logs /inheritance:r')
+    assert not cmd_re.search(r'"C:\app\pythonw.exe" -I "C:\app\napos-kiosk-watch.pyw"')
+    assert not cmd_re.search(r'"C:\app\pythonw.exe" -I -m napos_other')
+
+    # Keep the finally cleanup loop unfiltered so all stray children of the supervisor are terminated.
+    assert (
+        'foreach ($stray in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($supervisor.Id)"))'
+        in verify_windows
+    )
 
 
 def test_linux_install_runtime_and_verify_scripts_use_python_isolated_mode() -> None:

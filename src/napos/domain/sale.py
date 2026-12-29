@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from copy import copy
 from dataclasses import dataclass, field, replace
 
 from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
@@ -327,6 +328,20 @@ class Payment:
         return 0 if self.gives_change else max(self.received - self.applied, 0)
 
 
+@dataclass(frozen=True, slots=True)
+class _PricingSnapshot:
+    """Cached line pricing and totals for a Sale, invalidated on any pricing-affecting mutation."""
+
+    lines: tuple[Line, ...]
+    total: int
+    tax_total: int
+    tax_added: int
+    tax_included: int
+    discount_total: int
+    inputs: tuple[object, ...]
+    shares_fn: Callable[[int, Sequence[int]], list[int]]
+
+
 @dataclass
 class Sale:
     cash_step: int = 1
@@ -345,6 +360,34 @@ class Sale:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     tax_exempt_by: str = ""
+    _snapshot: _PricingSnapshot | None = field(default=None, init=False, repr=False, compare=False)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        # A basket owns its list, even after assigning another basket's lines.
+        if name == "lines" and isinstance(value, list):
+            value = value.copy()
+        super().__setattr__(name, value)
+
+    def _pricing_inputs(self) -> tuple[object, ...]:
+        # Line fields are scalars or frozen values. Capture values, never references to mutable Lines.
+        return (
+            self.discount,
+            self.tax_exempt,
+            self.tax_exempt_reason,
+            self.tax_exempt_ref,
+            self.tax_exempt_by,
+            tuple((id(line), *vars(line).values()) for line in self.lines),
+        )
+
+    @property
+    def _pricing_cache(self) -> _PricingSnapshot | None:
+        cached = self._snapshot
+        if cached is not None and cached.shares_fn is shares and cached.inputs == self._pricing_inputs():
+            return cached
+        return None
+
+    def _invalidate_pricing(self) -> None:
+        self._snapshot = None
 
     @property
     def shelf_total(self) -> int:
@@ -357,10 +400,7 @@ class Sale:
 
     @property
     def discount_total(self) -> int:
-        if self.discount and not self.discount.label.startswith(STAFF):
-            merchandise = sum(line.subtotal for line in self.lines if not line.is_gift_card)
-            return self.discount.off(merchandise)
-        return sum(self._staff_sale_shares()) if self.discount else 0
+        return self._pricing().discount_total
 
     def _staff_sale_shares(self) -> list[int]:
         """A staff percentage rounds down on each line, so a spare cent cannot exceed its allowance."""
@@ -369,13 +409,22 @@ class Sale:
             0 if line.is_gift_card else line.subtotal * self.discount.points // PERCENT_POINTS for line in self.lines
         ]
 
-    def priced(self) -> list[Line]:
-        """The lines as they will be charged, each with its share of the whole-sale discount."""
-        if self.discount and self.discount.label.startswith(STAFF):
+    def _compute_pricing(self) -> _PricingSnapshot:
+        if self.discount is None:
+            discount_total = 0
+            offs: list[int] | None = None
+        elif self.discount.label.startswith(STAFF):
             offs = self._staff_sale_shares()
+            discount_total = sum(offs)
         else:
-            offs = shares(self.discount_total, [0 if line.is_gift_card else line.subtotal for line in self.lines])
-        return [
+            totals = [0 if line.is_gift_card else line.subtotal for line in self.lines]
+            discount_total = self.discount.off(sum(totals))
+            offs = shares(discount_total, totals) if discount_total else None
+
+        # Revalidate each line once on a cache miss, including its derived discount.
+        if offs is None:
+            offs = [0] * len(self.lines)
+        priced_lines = tuple(
             replace(
                 line,
                 off=off,
@@ -385,23 +434,59 @@ class Sale:
                 tax_exempt_by=line.tax_exempt_by or (self.tax_exempt_by if self.tax_exempt else ""),
             )
             for line, off in zip(self.lines, offs, strict=True)
-        ]
+        )
+
+        total = 0
+        tax_total = 0
+        tax_added = 0
+        tax_included = 0
+        for line in priced_lines:
+            line_tax = line.tax
+            total += line.gross
+            tax_total += line_tax
+            if line.tax_included:
+                tax_included += line_tax
+            else:
+                tax_added += line_tax
+
+        return _PricingSnapshot(
+            lines=priced_lines,
+            total=total,
+            tax_total=tax_total,
+            tax_added=tax_added,
+            tax_included=tax_included,
+            discount_total=discount_total,
+            inputs=self._pricing_inputs(),
+            shares_fn=shares,
+        )
+
+    def _pricing(self) -> _PricingSnapshot:
+        cached = self._pricing_cache
+        if cached is not None:
+            return cached
+        snapshot = self._compute_pricing()
+        self._snapshot = snapshot
+        return snapshot
+
+    def priced(self) -> list[Line]:
+        """The lines as they will be charged, each with its share of the whole-sale discount."""
+        return [copy(line) for line in self._pricing().lines]
 
     @property
     def total(self) -> int:
-        return sum(line.gross for line in self.priced())
+        return self._pricing().total
 
     @property
     def tax_total(self) -> int:
-        return sum(line.tax for line in self.priced())
+        return self._pricing().tax_total
 
     @property
     def tax_added(self) -> int:
-        return sum(line.tax for line in self.priced() if not line.tax_included)
+        return self._pricing().tax_added
 
     @property
     def tax_included(self) -> int:
-        return sum(line.tax for line in self.priced() if line.tax_included)
+        return self._pricing().tax_included
 
     def set_discount(self, discount: Discount | None) -> None:
         self._editable()
@@ -707,6 +792,7 @@ class Sale:
                     and line.note == new.note
                 ):
                     line.quantity += quantity
+                    self._invalidate_pricing()
                     return
         self.lines.append(new)
 
@@ -826,6 +912,7 @@ class Sale:
                 raise ValueError(_count_problem(line.product.decimals))
             line.quantity = quantity
         line.recompute_discount()
+        self._invalidate_pricing()
 
     def remove(self, index: int) -> None:
         self._editable()
