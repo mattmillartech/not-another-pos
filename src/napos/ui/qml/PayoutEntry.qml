@@ -62,6 +62,30 @@ Item {
         Label { x: 272; y: 128; width: 336; text: screen.p.asks || "Pick a rate, or type an amount" }
         Label { x: 272; y: 156; width: 336; visible: !!screen.p.chosen; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; text: screen.p.shown || "" }
         Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen; bottomLeftKey: screen.p.timeKey ? ":" : "." }
+        Rectangle {
+            objectName: "payoutTimeFeedback"
+            x: 272; y: 540; width: 336
+            height: Math.max(44, payoutFeedbackLabel.implicitHeight + 20)
+            radius: Theme.radiusMd
+            visible: !!screen.p.chosen && !!(screen.v.message || screen.p.timeHint)
+            color: screen.v.message ? Theme.dangerSurface : Theme.warningSurface
+            border.color: screen.v.message ? Theme.dangerBorder : Theme.warningBorder
+            border.width: 1
+            Label {
+                id: payoutFeedbackLabel
+                objectName: "payoutTimeFeedbackText"
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontBodySm
+                font.bold: !!screen.v.message
+                color: screen.v.message ? Theme.danger : Theme.warningText
+                text: screen.v.message || screen.p.timeHint || ""
+            }
+        }
     }
 
     // ----- the stock that came with it -----
@@ -121,9 +145,10 @@ Item {
         x: 624; y: 600; width: 392; height: 80
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
-        color: screen.v.message ? Theme.danger : Theme.textMuted
-        font.bold: !!screen.v.message
-        text: screen.v.message || screen.p.problem || ""
+        readonly property string sideMessage: screen.mode === "amount" && screen.p.chosen ? "" : (screen.v.message || "")
+        color: sideMessage ? Theme.danger : Theme.textMuted
+        font.bold: !!sideMessage
+        text: sideMessage || screen.p.problem || ""
     }
     Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; text: "Review"; enabled: !!screen.p.ready; onTapped: screen.app.payoutReview() }
 }

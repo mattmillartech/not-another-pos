@@ -242,3 +242,10 @@ On the screen keyboard, tap in the text to put the cursor there, or step it with
 ## The customer's screen
 
 When the computer has a second screen showing something of its own, the till opens a second window on it. It shows the shop name, the newest lines of the sale with the totals, the weight as it is taken, and the total and change once the sale is saved. It takes no taps or typing, and nothing from the admin screens, passcode keypads or reports appears there. A duplicated display counts as one screen, so set the two to extend. The window is opened when the till starts.
+
+## Agent proposals
+
+In trial mode, open **Admin → Agent proposals**. A count next to **Admin** on Start
+and Sell indicates pending proposals. Review individual changes or use **Review
+picture batch** to check six pictures per page. **Approve N pictures** shows the
+number ready to apply and prompts for an administrator passcode.

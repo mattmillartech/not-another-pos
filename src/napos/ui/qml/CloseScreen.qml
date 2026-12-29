@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var c: v.close
@@ -19,8 +20,8 @@ Item {
         backText: screen.listing ? "Close day" : "Reports"
         onBack: screen.listing ? screen.listing = false : screen.app.go("reports")
     }
-    Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!c.corrections || (c.correctionEntries || []).length > 0) && !screen.listing; text: c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
-    CorrectionsList { visible: screen.listing; ways: c.correctionWays || []; entries: c.correctionEntries || []; note: c.correctionNote || ""; onDone: screen.listing = false }
+    Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!screen.c.corrections || (screen.c.correctionEntries || []).length > 0) && !screen.listing; text: screen.c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    CorrectionsList { visible: screen.listing; ways: screen.c.correctionWays || []; entries: screen.c.correctionEntries || []; note: screen.c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
         visible: !screen.listing
@@ -29,32 +30,34 @@ Item {
         width: 560
         spacing: 4
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: c.since || "" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.c.since || "" }
         Column {
             spacing: 0
             Repeater {
-                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(c.pagedMethods || [], [{ "method": "Total", "sales": c.totalSales, "refunds": c.totalRefunds }])
+                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(screen.c.pagedMethods || [], [{ "method": "Total", "sales": screen.c.totalSales, "refunds": screen.c.totalRefunds }])
                 Item {
+                    id: delegateItem
+                    required property var modelData
                     property bool strong: modelData.method === "" || modelData.method === "Total"
                     width: 560
                     height: screen.rowHeight
-                    Label { width: 250; elide: Text.ElideRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.method }
-                    Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.sales || "" }
-                    Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: modelData.refunds || "" }
+                    Label { width: 250; elide: Text.ElideRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.method }
+                    Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.sales || "" }
+                    Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.refunds || "" }
                 }
             }
         }
         Pager {
-            visible: (c.methodPages || 1) > 1
+            visible: (screen.c.methodPages || 1) > 1
             barHeight: 48
             buttonWidth: 176
             labelWidth: 192
-            page: c.methodPage || 0
-            pages: c.methodPages || 1
+            page: screen.c.methodPage || 0
+            pages: screen.c.methodPages || 1
             onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
         }
-        Label { visible: !!c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (c.invoicesPaid || "") }
-        Label { visible: !!c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: c.storedValue || "" }
+        Label { visible: !!screen.c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (screen.c.invoicesPaid || "") }
+        Label { visible: !!screen.c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: screen.c.storedValue || "" }
 
         Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
 
@@ -62,12 +65,14 @@ Item {
         Column {
             spacing: 0
             Repeater {
-                model: [["Opening float", c.float], ["Cash sales", c.sales]].concat(c.invoiceCash ? [["Invoices paid in cash", c.invoiceCash]] : [], c.cashCorrections ? [["Cash corrections", c.cashCorrections]] : [], [["Float top-ups", c.topUps], ["Cash refunds", c.refunds], ["Cash payouts", c.payouts], ["Cash drops", c.drops]])
+                model: [["Opening float", screen.c.float], ["Cash sales", screen.c.sales]].concat(screen.c.invoiceCash ? [["Invoices paid in cash", screen.c.invoiceCash]] : [], screen.c.cashCorrections ? [["Cash corrections", screen.c.cashCorrections]] : [], [["Float top-ups", screen.c.topUps], ["Cash refunds", screen.c.refunds], ["Cash payouts", screen.c.payouts], ["Cash drops", screen.c.drops]])
                 Item {
+                    id: delegateItem2
+                    required property var modelData
                     width: 560
                     height: screen.rowHeight
-                    Label { font.pixelSize: screen.rowSize; text: modelData[0] }
-                    Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: modelData[1] || "" }
+                    Label { font.pixelSize: screen.rowSize; text: delegateItem2.modelData[0] }
+                    Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: delegateItem2.modelData[1] || "" }
                 }
             }
         }
@@ -76,25 +81,25 @@ Item {
             width: 560
             height: 30
             Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer" }
-            Label { objectName: "closeExpectedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontHeading; font.bold: true; text: c.expected || "" }
+            Label { objectName: "closeExpectedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.c.expected || "" }
         }
         Item {
-            visible: !!c.counted
+            visible: !!screen.c.counted
             width: 560
             height: screen.rowHeight
-            Label { font.pixelSize: screen.rowSize; text: c.countedLabel || "" }
-            Label { objectName: "closeCountedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: c.counted || "" }
+            Label { font.pixelSize: screen.rowSize; text: screen.c.countedLabel || "" }
+            Label { objectName: "closeCountedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: screen.c.counted || "" }
         }
         Item {
-            visible: !!c.difference
+            visible: !!screen.c.difference
             width: 560
             height: screen.rowHeight
-            Label { font.pixelSize: screen.rowSize; font.bold: !!c.hasVariance; color: c.hasVariance ? Theme.danger : Theme.textPrimary; text: "Difference" }
-            Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: !!c.hasVariance; color: c.hasVariance ? Theme.danger : Theme.textPrimary; text: c.difference || "" }
+            Label { font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: "Difference" }
+            Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: screen.c.difference || "" }
         }
         Label {
             id: staleWarning
-            visible: !!c.stale
+            visible: !!screen.c.stale
             width: 560
             wrapMode: Text.WordWrap
             font.pixelSize: Theme.fontBody
@@ -117,12 +122,12 @@ Item {
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(c.stale && v.message.endsWith(staleWarning.text)); text: v.message }
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.v.message.endsWith(staleWarning.text)); text: screen.v.message }
     }
 
     // Entry column (default when not confirming)
     Item {
-        visible: !c.confirming && !screen.listing
+        visible: !screen.c.confirming && !screen.listing
         // Mode switch: Lump sum vs Count bills & coins
         Row {
             x: 608
@@ -132,7 +137,7 @@ Item {
                 width: 200
                 height: 48
                 size: Theme.fontBodySm
-                selected: c.mode !== "denominations"
+                selected: screen.c.mode !== "denominations"
                 text: "Lump sum"
                 onTapped: screen.app.setCloseMode("lump_sum")
             }
@@ -140,7 +145,7 @@ Item {
                 width: 200
                 height: 48
                 size: Theme.fontBodySm
-                selected: c.mode === "denominations"
+                selected: screen.c.mode === "denominations"
                 text: "Count bills & coins"
                 onTapped: screen.app.setCloseMode("denominations")
             }
@@ -149,69 +154,75 @@ Item {
         // Lump-sum numeric keypad mode
         Item {
             id: lumpSum
-            visible: c.mode !== "denominations"
+            visible: screen.c.mode !== "denominations"
             // After a count is saved, show it rather than "$0" until another is typed.
             // A count the drawer or a later change has overtaken is not shown as the saved one.
-            readonly property bool showingSaved: !!c.counted && !v.entry && !c.stale && !c.unsaved
+            readonly property bool showingSaved: !!screen.c.counted && !screen.v.entry && !screen.c.stale && !screen.c.unsaved
             Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
-            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? c.counted : "$" + (v.entry || "0") }
+            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : "$" + (screen.v.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
         }
 
         // Bill & coin denomination counter mode
         Item {
-            visible: c.mode === "denominations"
+            visible: screen.c.mode === "denominations"
 
             // Running total and Clear
             Label {
                 x: 608
                 y: 112
-                width: 320
+                width: 272
                 height: 32
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
-                text: c.denominationTotal || "$0.00"
+                text: screen.c.denominationTotal || "$0.00"
             }
             Label {
                 x: 608
                 y: 144
-                width: 320
+                width: 272
                 height: 20
                 font.pixelSize: Theme.fontSm
-                font.bold: c.denominationDiff < 0
-                color: c.denominationDiff === 0 ? Theme.primary : c.denominationDiff < 0 ? Theme.danger : Theme.textMuted
-                text: c.denominationStatus || ""
+                font.bold: screen.c.denominationDiff < 0
+                color: screen.c.denominationDiff === 0 ? Theme.primary : screen.c.denominationDiff < 0 ? Theme.danger : Theme.textMuted
+                text: screen.c.denominationStatus || ""
             }
             Btn {
-                x: 936
-                y: 116
-                width: 80
+                objectName: "clearDenominationsBtn"
+                x: 888
+                y: 114
+                width: 128
                 height: 48
                 size: Theme.fontBodySm
-                text: "Clear"
+                danger: !!screen.c.confirmClear
+                selected: !!screen.c.confirmClear
+                enabled: !screen.c.typing && !!screen.c.hasDenominations
+                text: screen.c.confirmClear ? "Confirm clear" : "Clear"
                 onTapped: screen.app.clearDenominations()
             }
 
             // Two columns of six: tap a row to type its count, or step it.
             Grid {
-                visible: !c.typing
+                visible: !screen.c.typing
                 x: 608
                 y: 172
                 rows: 6
                 flow: Grid.TopToBottom
                 spacing: 8
                 Repeater {
-                    model: c.denominations || []
+                    model: screen.c.denominations || []
                     Item {
+                        id: delegateItem3
+                        required property var modelData
                         width: 200
                         height: 48
                         Btn {
                             width: 96
                             height: 48
                             size: Theme.fontBodySm
-                            text: modelData.label + " \u00d7 " + modelData.count
-                            note: modelData.subtotal
-                            onTapped: screen.app.typeDenomination(modelData.cents)
+                            text: delegateItem3.modelData.label + " \u00d7 " + delegateItem3.modelData.count
+                            note: delegateItem3.modelData.subtotal
+                            onTapped: screen.app.typeDenomination(delegateItem3.modelData.cents)
                         }
                         Btn {
                             x: 100
@@ -219,8 +230,8 @@ Item {
                             height: 48
                             size: Theme.fontHeading
                             text: "-"
-                            enabled: modelData.count > 0
-                            onTapped: screen.app.stepDenomination(modelData.cents, -1)
+                            enabled: delegateItem3.modelData.count > 0
+                            onTapped: screen.app.stepDenomination(delegateItem3.modelData.cents, -1)
                         }
                         Btn {
                             x: 152
@@ -228,26 +239,39 @@ Item {
                             height: 48
                             size: Theme.fontHeading
                             text: "+"
-                            onTapped: screen.app.stepDenomination(modelData.cents, 1)
+                            onTapped: screen.app.stepDenomination(delegateItem3.modelData.cents, 1)
                         }
                     }
                 }
             }
 
             Item {
-                visible: !!c.typing
+                visible: !!screen.c.typing
                 Label {
                     x: 608
-                    y: 176
-                    width: 408
+                    y: 168
+                    width: 300
+                    height: 48
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.fontHeading
                     font.bold: true
-                    text: "How many " + (c.typingLabel || "") + "?   " + (c.typingCount || 0)
+                    text: "How many " + (screen.c.typingLabel || "") + "?   " + (screen.c.typingCount || 0)
+                }
+                Btn {
+                    objectName: "cancelDenominationBtn"
+                    x: 916
+                    y: 168
+                    width: 100
+                    height: 48
+                    size: Theme.fontBodySm
+                    text: "Cancel"
+                    onTapped: screen.app.cancelDenomination()
                 }
                 Keypad {
                     app: screen.app
                     x: 608
-                    y: 216
+                    y: 222
                     keyWidth: 130
                     keyHeight: 64
                     allowDecimal: false
@@ -257,8 +281,8 @@ Item {
             }
         }
 
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: !c.canFinish; text: "Save count"; enabled: !!c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!c.canFinish; text: "Finish day"; enabled: !!c.canFinish; reason: c.stale ? "Count drawer again" : (c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.finishDay() }
+        Btn { x: 608; y: 508; width: 200; height: 64; primary: !screen.c.canFinish; text: "Save count"; enabled: !!screen.c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
+        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!screen.c.canFinish; text: "Finish day"; enabled: !!screen.c.canFinish; reason: screen.c.stale ? "Count drawer again" : (screen.c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : screen.c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.finishDay() }
         Column {
             x: 620
             y: 580
@@ -270,25 +294,25 @@ Item {
                 font.pixelSize: Theme.fontBody
                 font.bold: true
                 color: Theme.danger
-                visible: !c.canFinish && !!c.finishReason && c.finishReason !== staleWarning.text
-                text: c.finishReason || ""
+                visible: !screen.c.canFinish && !!screen.c.finishReason && screen.c.finishReason !== staleWarning.text
+                text: screen.c.finishReason || ""
             }
             Label {
-                visible: c.parkedCount > 0
+                visible: screen.c.parkedCount > 0
                 width: 392
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontMd
                 font.bold: true
                 color: Theme.danger
-                text: (c.parkedCount === 1 ? "1 parked basket is still open." : c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (c.parkedCount === 1 ? "it" : "them") + " held."
+                text: (screen.c.parkedCount === 1 ? "1 parked basket is still open." : screen.c.parkedCount + " parked baskets are still open.") + " Resume or discard first, or finish the day and leave " + (screen.c.parkedCount === 1 ? "it" : "them") + " held."
             }
         }
     }
 
     // Inline confirmation panel when closing with a cash variance or open parked baskets.
-    // Keep editing occupies the exact slot of Finish day (x: 816, y: 508) so a double tap cancels.
+    // Positioned at y: 424 (above Finish day at y: 508) so a double tap on Finish day confirms nothing.
     Item {
-        visible: !!c.confirming && !screen.listing
+        visible: !!screen.c.confirming && !screen.listing
         Rectangle {
             x: 620
             y: 68
@@ -307,38 +331,38 @@ Item {
                     width: 340
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontBody
-                    text: "Counted " + (c.counted || "") + " (expected " + (c.expected || "") + ")."
+                    text: "Counted " + (screen.c.counted || "") + " (expected " + (screen.c.expected || "") + ")."
                 }
                 Label {
-                    visible: !!c.hasVariance
+                    visible: !!screen.c.hasVariance
                     width: 340
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontBody
                     font.bold: true
                     color: Theme.danger
-                    text: "Cash drawer difference: " + (c.difference || "") + "."
+                    text: "Cash drawer difference: " + (screen.c.difference || "") + "."
                 }
                 Label {
-                    visible: c.parkedCount > 0
+                    visible: screen.c.parkedCount > 0
                     width: 340
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontBody
                     font.bold: true
                     color: Theme.danger
-                    text: c.parkedCount === 1
+                    text: screen.c.parkedCount === 1
                         ? "1 parked basket is still open and will remain held."
-                        : c.parkedCount + " parked baskets are still open and will remain held."
+                        : screen.c.parkedCount + " parked baskets are still open and will remain held."
                 }
                 Label {
                     width: 340
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontMd
                     color: Theme.textMuted
-                    text: "Closing the day is final and cannot be undone. Next day opens with " + (c.counted || "") + "."
+                    text: "Closing the day is final and cannot be undone. Next day opens with " + (screen.c.counted || "") + "."
                 }
             }
         }
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
-        Btn { x: 816; y: 508; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 608; y: 424; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
+        Btn { x: 816; y: 424; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
     }
 }

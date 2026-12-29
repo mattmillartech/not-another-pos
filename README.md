@@ -45,3 +45,8 @@ The screens use the Inter font, which is under the SIL Open Font License 1.1. Se
 
 Administrators can share the catalogue with an MCP client and review proposed pictures,
 product changes and new products. See the [agent connector setup](docs/agent-connector.md).
+
+## Customer display
+
+Connect a second monitor before opening the till. Choose **Extend** in display settings.
+See the [display checklist](docs/RUNBOOK.md#customer-display) for troubleshooting.

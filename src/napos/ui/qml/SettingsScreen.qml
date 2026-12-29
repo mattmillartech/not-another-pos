@@ -1,17 +1,18 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls
 
 // The links to each part of the settings, the switches that have no page of their own, and passcodes.
 Item {
     id: componentRoot
-    required property var app
+    required property Controller app
     property var v: componentRoot.app.view
     property string confirmingCode: ""
-    readonly property bool addingCode: !!(v.newCode && v.newCode.title)
-    readonly property string codesSignature: (v.codes || []).map(function(c) { return c.code }).join(",")
-    onCodesSignatureChanged: confirmingCode = ""
-    onAddingCodeChanged: if (addingCode) confirmingCode = ""
-    onVisibleChanged: if (!visible) confirmingCode = ""
+    readonly property bool addingCode: !!(componentRoot.v.newCode && componentRoot.v.newCode.title)
+    readonly property string codesSignature: (componentRoot.v.codes || []).map(function(c) { return c.code }).join(",")
+    onCodesSignatureChanged: componentRoot.confirmingCode = ""
+    onAddingCodeChanged: if (componentRoot.addingCode) componentRoot.confirmingCode = ""
+    onVisibleChanged: if (!componentRoot.visible) componentRoot.confirmingCode = ""
     readonly property string backTarget: topBar.backText
     Header {
         id: topBar
@@ -22,12 +23,12 @@ Item {
         backText: "Admin"
         onBack: componentRoot.app.go("admin_home")
     }
-    Btn { x: 16; y: 72; width: 238; height: 64; text: "Sales tax: " + (v.taxSettings.enabled ? "on" : "off"); onTapped: componentRoot.app.go("tax") }
+    Btn { x: 16; y: 72; width: 238; height: 64; text: "Sales tax: " + (componentRoot.v.taxSettings.enabled ? "on" : "off"); onTapped: componentRoot.app.go("tax") }
     Btn { x: 262; y: 72; width: 238; height: 64; text: "Staff"; onTapped: componentRoot.app.go("staff") }
     Btn { x: 16; y: 144; width: 238; height: 64; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") }
     Btn { x: 262; y: 144; width: 238; height: 64; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
-    Btn { x: 16; y: 216; width: 238; height: 64; visible: !!v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
-    Btn { x: 262; y: 216; width: 238; height: 64; visible: !!v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
+    Btn { x: 16; y: 216; width: 238; height: 64; visible: !!componentRoot.v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
+    Btn { x: 262; y: 216; width: 238; height: 64; visible: !!componentRoot.v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
 
     Label { x: 16; y: 296; width: 484; text: "Weighing (when a scale is connected)" }
     Row {
@@ -36,14 +37,14 @@ Item {
         spacing: 8
         Btn {
             width: 238; height: 56; size: Theme.fontMd
-            selected: !!(v.weighSettings && v.weighSettings.manualWeightAdmin)
-            text: (v.weighSettings && v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+            selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin)
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
             onTapped: componentRoot.app.toggleManualWeightAdmin()
         }
         Btn {
             width: 238; height: 56; size: Theme.fontMd
-            selected: !!(v.weighSettings && v.weighSettings.manualTareAdmin)
-            text: (v.weighSettings && v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+            selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin)
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
             onTapped: componentRoot.app.toggleManualTareAdmin()
         }
     }
@@ -54,14 +55,14 @@ Item {
         spacing: 8
         Btn {
             width: 238; height: 64; size: Theme.fontMd
-            selected: !!v.customPasscode
-            text: v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
+            selected: !!componentRoot.v.customPasscode
+            text: componentRoot.v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
             onTapped: componentRoot.app.toggleCustomPasscode()
         }
         Btn {
             width: 238; height: 64; size: Theme.fontMd
-            selected: !!v.drawerPasscode
-            text: v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
+            selected: !!componentRoot.v.drawerPasscode
+            text: componentRoot.v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
             onTapped: componentRoot.app.toggleDrawerPasscode()
         }
     }
@@ -88,20 +89,23 @@ Item {
             spacing: 8
             Label { width: rightColumn.width; text: "Admin passcodes" }
             Repeater {
-                model: (v.people || []).filter(function(p) { return p.admin })
+                model: (componentRoot.v.people || []).filter(function(p) { return p.admin })
                 Row {
+                    id: delegateItem
+                    required property var modelData
                     spacing: 8
-                    Label { width: 344; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: modelData.name }
-                    Btn { width: 120; text: modelData.set ? "Change" : "Set"; onTapped: componentRoot.app.choosePasscode(modelData.name) }
+                    Label { width: 344; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: delegateItem.modelData.name }
+                    Btn { width: 120; text: delegateItem.modelData.set ? "Change" : "Set"; onTapped: componentRoot.app.choosePasscode(delegateItem.modelData.name) }
                 }
             }
             Item { width: 1; height: 8 }
             Label { width: rightColumn.width; text: "Discount codes, 4 at most" }
             Repeater {
-                model: v.codes
+                model: componentRoot.v.codes
                 Item {
                     id: codeRow
-                    readonly property bool confirming: componentRoot.confirmingCode === modelData.code
+                    required property var modelData
+                    readonly property bool confirming: componentRoot.confirmingCode === codeRow.modelData.code
                     width: rightColumn.width
                     height: 56
                     Label {
@@ -109,7 +113,7 @@ Item {
                         width: codeRow.confirming ? 216 : 344
                         height: 56
                         verticalAlignment: Text.AlignVCenter
-                        text: modelData.code + "  takes off " + modelData.off
+                        text: codeRow.modelData.code + "  takes off " + codeRow.modelData.off
                     }
                     Btn {
                         x: 352
@@ -117,7 +121,7 @@ Item {
                         danger: true
                         visible: !codeRow.confirming
                         text: "Remove"
-                        onTapped: componentRoot.confirmingCode = modelData.code
+                        onTapped: componentRoot.confirmingCode = codeRow.modelData.code
                     }
                     // Keep takes the exact place of Remove, so a double tap keeps the code.
                     Btn {
@@ -128,7 +132,7 @@ Item {
                         visible: codeRow.confirming
                         text: "Confirm"
                         onTapped: {
-                            const code = modelData.code
+                            const code = codeRow.modelData.code
                             componentRoot.confirmingCode = ""
                             componentRoot.app.removeCode(code)
                         }
@@ -142,7 +146,7 @@ Item {
                     }
                 }
             }
-            Btn { width: rightColumn.width; text: "Add a code"; visible: (v.codes || []).length < 4; onTapped: componentRoot.app.startCode() }
+            Btn { width: rightColumn.width; text: "Add a code"; visible: (componentRoot.v.codes || []).length < 4; onTapped: componentRoot.app.startCode() }
         }
     }
     Item {
@@ -151,20 +155,20 @@ Item {
         y: 72
         width: 484
         visible: componentRoot.addingCode
-        Label { width: 484; wrapMode: Text.WordWrap; text: v.newCode.title || "" }
+        Label { width: 484; wrapMode: Text.WordWrap; text: componentRoot.v.newCode.title || "" }
         DiscountEntry { app: componentRoot.app;
             y: 32
             keypadY: 140
-            enteringValue: !!v.newCode.code
-            byAmount: !!v.newCode.byAmount
-            entry: v.entry || ""
+            enteringValue: !!componentRoot.v.newCode.code
+            byAmount: !!componentRoot.v.newCode.byAmount
+            entry: componentRoot.v.entry || ""
         }
         Row {
             y: 508
             spacing: 8
             Btn { width: 160; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelCode() }
-            Btn { width: 160; height: 72; primary: true; text: v.newCode.code ? "Save" : "Next"; enabled: v.entry !== ""; reason: v.newCode.code ? "Enter a value" : "Enter a code"; onTapped: componentRoot.app.saveCode() }
+            Btn { width: 160; height: 72; primary: true; text: componentRoot.v.newCode.code ? "Save" : "Next"; enabled: componentRoot.v.entry !== ""; reason: componentRoot.v.newCode.code ? "Enter a value" : "Enter a code"; onTapped: componentRoot.app.saveCode() }
         }
     }
-    Label { objectName: "settingsErrorLabel"; x: 16; y: 720; width: 484; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
+    Label { objectName: "settingsErrorLabel"; x: 16; y: 720; width: 484; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: componentRoot.v.message }
 }

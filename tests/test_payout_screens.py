@@ -327,7 +327,7 @@ def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, qt_messages: 
     controller.payoutSavePrice()
     assert "from $0.01" in controller.view["message"]
     press(controller, "20.50")
-    tap(696, 556)  # Save rate
+    tap(832, 556)  # Save rate
     controller.payoutNextKind()
     controller.payoutNextKind()
     assert payouts(controller)["picked"] == {
@@ -387,3 +387,84 @@ def test_the_keypad_takes_hours_and_minutes(screen) -> None:
     assert shown["timeKey"] is True
     assert shown["shown"].startswith("7:20 ")
     assert shown["sum"].startswith("7 h 20 min ")
+
+
+def test_inline_time_errors_clear_on_next_valid_key_and_hint_single_minute_digit(app, qt_messages: list[str]) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller = Controller()
+    view, _ = shown(controller, qt_messages)
+    try:
+        controller.start("Alex")
+        controller.go("payouts")
+        enter(controller)
+        QTest.qWait(30)
+        sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+        hour_rate_id = next(r.id for r in controller._payout_service.rates.values() if r.unit == "hour")
+        controller.payoutPayee(sam_id)
+        controller.payoutRate(hour_rate_id)
+        QTest.qWait(30)
+
+        feedback = view.rootObject().findChild(QQuickItem, "payoutTimeFeedback")
+        feedback_text = view.rootObject().findChild(QQuickItem, "payoutTimeFeedbackText")
+        assert feedback is not None and feedback_text is not None
+        assert not feedback.isVisible()
+
+        # Leading colon surfaces a specific error inline
+        controller.key(":")
+        QTest.qWait(20)
+        assert controller.view["entry"] == ""
+        assert controller.view["message"] == "Type hours before : (for example, 0:30)."
+        assert feedback.isVisible()
+        assert feedback_text.property("text") == "Type hours before : (for example, 0:30)."
+
+        # Next valid key clears the error
+        controller.key("7")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7"
+        assert controller.view["message"] == ""
+        assert not feedback.isVisible()
+
+        # Typing 7: stays valid with no error and no hint yet
+        controller.key(":")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7:"
+        assert controller.view["message"] == ""
+        assert payouts(controller)["timeHint"] == ""
+        assert not feedback.isVisible()
+
+        # Typing 7:5 shows the single-digit minute hint without blocking typing 0 for 7:50
+        controller.key("5")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7:5"
+        assert controller.view["message"] == ""
+        hint = payouts(controller)["timeHint"]
+        assert "7 h 05 min" in hint and "7:50" in hint
+        assert feedback.isVisible()
+        assert feedback_text.property("text") == hint
+
+        controller.key("0")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7:50"
+        assert payouts(controller)["timeHint"] == ""
+        assert not feedback.isVisible()
+
+        # Backspacing to 7: and typing 6 then 0 triggers minutes-over-59 error
+        controller.key("back")
+        controller.key("back")
+        press(controller, "60")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7:6"
+        assert controller.view["message"] == "Minutes must be 00 to 59."
+        assert feedback.isVisible()
+        assert feedback_text.property("text") == "Minutes must be 00 to 59."
+
+        # Backspace clears the error
+        controller.key("back")
+        QTest.qWait(20)
+        assert controller.view["entry"] == "7:"
+        assert controller.view["message"] == ""
+        assert not feedback.isVisible()
+    finally:
+        view.close()
+        assert not [m for m in qt_messages if ".qml" in m]
