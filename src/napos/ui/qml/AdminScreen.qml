@@ -315,8 +315,8 @@ Item {
                 }
                 Row {
                     spacing: 8
-                    Btn { width: 328; height: 72; primary: true; text: a.attachPicked ? "Save as its barcode" : "Pick a product first"; enabled: !!a.attachPicked; onTapped: componentRoot.app.saveAttached() }
                     Btn { width: 144; height: 72; text: "Cancel"; onTapped: componentRoot.app.cancelAttach() }
+                    Btn { width: 328; height: 72; primary: true; text: a.attachPicked ? "Save as its barcode" : "Pick a product first"; enabled: !!a.attachPicked; onTapped: componentRoot.app.saveAttached() }
                 }
                 Message { app: componentRoot.app; width: 480 }
             }
@@ -354,14 +354,10 @@ Item {
                 Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
                 Btn {
                     visible: a.activePanel !== "threshold"
-                    y: 348; width: a.activePanel === "cost" ? 204 : 328; height: 64; primary: true
-                    text: a.activePanel === "tare" ? "Save tare" : a.activePanel === "receiving" ? "Receive stock" : a.activePanel === "cost" ? "Save cost" : "Save price"
-                    enabled: a.activePanel === "tare" ? v.entry !== "" : a.activePanel === "receiving" ? v.entry !== "" : a.activePanel === "cost" ? !!a.canSaveCost : !!a.canSavePrice
-                    reason: a.activePanel === "tare" ? "Enter a tare" : a.activePanel === "receiving" ? "Enter a quantity" : a.activePanel === "cost" ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
-                    onTapped: a.activePanel === "tare" ? componentRoot.app.saveTare() : a.activePanel === "receiving" ? componentRoot.app.saveReceive() : a.activePanel === "cost" ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
+                    x: 0; y: 348; width: a.activePanel === "cost" ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key)
                 }
                 Btn {
-                    x: 212; y: 348; width: 128; height: 64
+                    x: 124; y: 348; width: 128; height: 64
                     visible: a.activePanel === "cost"
                     enabled: a.cost !== ""
                     text: "Clear cost"
@@ -369,28 +365,32 @@ Item {
                 }
                 Btn {
                     visible: a.activePanel !== "threshold"
-                    x: a.activePanel === "cost" ? 348 : 336; y: 348; width: a.activePanel === "cost" ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key)
+                    x: a.activePanel === "cost" ? 260 : 136; y: 348; width: a.activePanel === "cost" ? 204 : 328; height: 64; primary: true
+                    text: a.activePanel === "tare" ? "Save tare" : a.activePanel === "receiving" ? "Receive stock" : a.activePanel === "cost" ? "Save cost" : "Save price"
+                    enabled: a.activePanel === "tare" ? v.entry !== "" : a.activePanel === "receiving" ? v.entry !== "" : a.activePanel === "cost" ? !!a.canSaveCost : !!a.canSavePrice
+                    reason: a.activePanel === "tare" ? "Enter a tare" : a.activePanel === "receiving" ? "Enter a quantity" : a.activePanel === "cost" ? "Enter a cost" : (a.priceHint ? "Price must be over $0" : "Enter a price")
+                    onTapped: a.activePanel === "tare" ? componentRoot.app.saveTare() : a.activePanel === "receiving" ? componentRoot.app.saveReceive() : a.activePanel === "cost" ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
                 }
                 Btn {
                     visible: a.activePanel === "threshold"
-                    y: 348; width: 212; height: 64; primary: true
-                    text: "Save alert"
-                    enabled: v.entry !== ""
-                    reason: "Enter a threshold"
-                    onTapped: componentRoot.app.saveThreshold()
+                    x: 0; y: 348; width: 116; height: 64
+                    text: "Cancel"
+                    onTapped: componentRoot.app.pick(a.key)
                 }
                 Btn {
                     visible: a.activePanel === "threshold"
-                    x: 220; y: 348; width: 120; height: 64
+                    x: 124; y: 348; width: 120; height: 64
                     text: "Clear alert"
                     enabled: a.threshold !== "" || v.entry !== ""
                     onTapped: componentRoot.app.clearThreshold()
                 }
                 Btn {
                     visible: a.activePanel === "threshold"
-                    x: 348; y: 348; width: 116; height: 64
-                    text: "Cancel"
-                    onTapped: componentRoot.app.pick(a.key)
+                    x: 252; y: 348; width: 212; height: 64; primary: true
+                    text: "Save alert"
+                    enabled: v.entry !== ""
+                    reason: "Enter a threshold"
+                    onTapped: componentRoot.app.saveThreshold()
                 }
                 Label { y: 424; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message || (a.activePanel === "pricing" ? (a.priceHint || "") : a.activePanel === "cost" ? (a.costHint || "") : "") }
             }
@@ -561,14 +561,14 @@ Item {
                     text: a.correctionReason ? "Reason: " + a.correctionReason : "Choose or type a reason (required)"
                 }
                 Keypad { app: componentRoot.app; y: 180; keyHeight: 54 }
+                Btn { x: 0; y: 428; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
                 Btn {
-                    y: 428; width: 328; height: 64; primary: true
+                    x: 136; y: 428; width: 328; height: 64; primary: true
                     text: "Save count"
                     enabled: v.entry !== "" && !!a.correctionReason
                     reason: !a.correctionReason ? "Choose a reason" : "Enter a count"
                     onTapped: componentRoot.app.saveCorrection()
                 }
-                Btn { x: 336; y: 428; width: 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(a.key) }
                 Label { y: 500; width: 464; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: v.message }
             }
         }

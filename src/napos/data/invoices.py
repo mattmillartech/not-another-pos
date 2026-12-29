@@ -222,6 +222,30 @@ class InvoiceStore:
             raise ValueError("there is no such invoice")
         return _invoices(rows)[0]
 
+    def position(self, number: int, tab: str, *, query: str, bounds: tuple[int, int] | None, today: date) -> int | None:
+        """Rank a filtered invoice in one pass without loading payment rows."""
+        source, params = self._source(query, bounds)
+        order = "number DESC"
+        if tab == "overdue":
+            where = OVERDUE
+            order = "due_at, number"
+            params.append(today.isoformat())
+        else:
+            where = OWED if tab == "unpaid" else f"NOT ({OWED})"
+        sql = f"""
+            WITH base AS (
+                SELECT v.sale_id AS number, v.amount, v.due_at,
+                    {_returned("v.sale_id")} AS returned, {_settled("v.sale_id")} AS settled
+                {source}
+            ), ranked AS (
+                SELECT number, row_number() OVER (ORDER BY {order}) - 1 AS position
+                FROM base WHERE {where}
+            )
+            SELECT position FROM ranked WHERE number = ?
+        """
+        row = self.db.execute(sql, (*params, number)).fetchone()
+        return int(row[0]) if row else None
+
     def invoices(
         self,
         owed: bool | str,

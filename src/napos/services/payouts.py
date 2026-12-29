@@ -163,9 +163,7 @@ class PayoutService:
             return None, attempt, problem
         by = attempt.person
         # A repeat of a payout already recorded is not counted against the limit a second time.
-        if not by.admin and (
-            by.name != clerk or (not self.book.recorded(request) and self.refusal(clerk, order.amount))
-        ):
+        if not by.admin and (by.name != clerk or (not self.book.recorded(request) and self.refusal(clerk, paid))):
             raise ValueError("an admin has to allow this payout")
         with writing():
             payout, new = self.book.save(request, order, paid, clerk, attempt.person.name)
@@ -177,7 +175,7 @@ class PayoutService:
         """What this clerk has paid out today on their own passcode, reversed payouts left out."""
         today = local(self.till.store.clock()).date()
         return sum(
-            payout.amount
+            payout.paid
             for payout in self.book.all_between(period("day", today).bounds())
             if payout.authorised_by == clerk and not payout.reverses and not payout.reversed_by
         )
@@ -426,6 +424,17 @@ class PayoutDesk:
         """The amount or quantity: on the keypad while it is typed, and kept apart from it after that."""
         return self.typed if self.stage == "amount" and not self.reviewing else self.amount_text
 
+    def _time_hint(self) -> str:
+        """Clarify single-digit minutes like 7:5 without blocking the user from typing a second digit."""
+        if not self.wants_time:
+            return ""
+        hours, sep, mins = self._amount_text().partition(":")
+        if not sep or not hours.isdigit() or len(mins) != 1 or not mins.isascii() or not mins.isdigit():
+            return ""
+        if "1" <= mins <= "5":
+            return f"Counts as {hours} h 0{mins} min — type two digits for minutes (like {hours}:0{mins} or {hours}:{mins}0)."
+        return f"Counts as {hours} h 0{mins} min — type two digits for minutes (like {hours}:0{mins})."
+
     def _order(self) -> tuple[Order | None, str]:
         """The payout as entered, or what is still missing."""
         if not self.payee:
@@ -484,7 +493,7 @@ class PayoutDesk:
     def amount_due(self) -> int:
         """What the payout under review comes to, or 0 when none is."""
         order = self._order()[0] if self.reviewing and not self.reversing else None
-        return order.amount if order else 0
+        return paid_out(order.amount, order.source, self.service.cash_step) if order else 0
 
     def question(self) -> str:
         """What the admin is asked to allow, or nothing when there is nothing to pay or reverse."""
@@ -872,8 +881,9 @@ class PayoutDesk:
             "byHand": self.by_hand,
             "chosen": rate is not None or self.by_hand,
             "timeKey": self.wants_time,
+            "timeHint": self._time_hint(),
             "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else f"${text}",
-            "asks": "Hours, or hours:minutes"
+            "asks": "Hours, or H:MM (for example, 7:20)"
             if rate and by_time(rate.unit)
             else f"Number of units ({rate.unit})"
             if rate

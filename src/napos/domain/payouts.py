@@ -18,6 +18,7 @@ NOTE_LENGTH = 80
 PERIODS = ("day", "week", "month")
 TIME_UNITS = ("hour", "hours", "hr", "hrs")  # a rate by one of these is entered as hours and minutes
 _CLOCK = re.compile(r"(\d{1,4})(?::([0-5]?\d)?)?")
+_MINUTES_OVER_59 = re.compile(r"\d{1,4}:[6-9]\d")
 _DECIMAL_HOURS = re.compile(r"(\d{1,4})\.(\d{0,2})")  # a physical keyboard has no other habit than this
 
 
@@ -119,7 +120,11 @@ def clock_minutes(text: str) -> int:
         return int(typed[1]) * 60 + int(typed[2] or 0)
     if typed := _DECIMAL_HOURS.fullmatch(text):
         return int(typed[1]) * 60 + (int(typed[2].ljust(2, "0")) * 60 + 50) // 100
-    raise ValueError("type hours, or hours:minutes")
+    if text.startswith(":"):
+        raise ValueError("Type hours before : (for example, 0:30).")
+    if _MINUTES_OVER_59.fullmatch(text):
+        raise ValueError("Minutes must be 00 to 59.")
+    raise ValueError("Type hours, or H:MM (for example, 7:20).")
 
 
 def hours_of(minutes: int) -> int:

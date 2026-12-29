@@ -261,7 +261,7 @@ def _handle_keypad_input(
     if key == Qt.Key.Key_Backspace:
         controller.key("back")
         return True
-    if not ctrl and len(text) == 1 and text in "0123456789.":
+    if not ctrl and len(text) == 1 and text in "0123456789.:":
         controller.key(text)
         return True
     return False
