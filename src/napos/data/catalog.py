@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from ..domain.sale import Product, StockMovement, part_of_a_piece
+from ..domain.sale import DeliveryLine, Product, StockMovement, part_of_a_piece
 from .database import Connection, transaction
 
 
@@ -383,6 +383,37 @@ class CatalogStore:
                 raise ValueError("the stock of that product is not counted")
             self._check_quantity(key, quantity)
             return self._movement(key, "received", quantity, None, note)
+
+    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "") -> list[int]:
+        """Receive multiple counted products and apply any unit-cost updates atomically.
+
+        Inserts one `received` row in `stock_movement` per line with `note` (typically the supplier name)
+        and updates `product.cost` for any line whose cost changed. Returns the inserted movement IDs.
+        If any line fails validation or database write, zero movements and zero cost changes commit.
+        """
+        batch = list(lines)
+        if not batch:
+            raise ValueError("delivery batch has no items")
+        cleaned_note = " ".join(note.split())
+        movement_ids: list[int] = []
+        with transaction(self.db):
+            for line in batch:
+                if type(line.quantity) is not int or line.quantity <= 0:
+                    raise ValueError("received quantity must be above zero")
+                row = self.db.execute(
+                    "SELECT counted, weighed, decimals, cost FROM product WHERE key = ?",
+                    (line.key,),
+                ).fetchone()
+                if not row or not row[0]:
+                    raise ValueError("the stock of that product is not counted")
+                if part_of_a_piece(line.quantity, bool(row[1]), bool(row[2])):
+                    raise ValueError("The stock quantity is too precise for this product.")
+                if line.cost is not None and (type(line.cost) is not int or line.cost < 0):
+                    raise ValueError("unit cost cannot be negative")
+                movement_ids.append(self._movement(line.key, "received", line.quantity, None, cleaned_note))
+                if line.cost is not None and line.cost != row[3]:
+                    self.db.execute("UPDATE product SET cost = ? WHERE key = ?", (line.cost, line.key))
+        return movement_ids
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
         added = self.db.execute(

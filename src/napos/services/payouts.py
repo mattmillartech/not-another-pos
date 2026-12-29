@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
@@ -264,6 +264,8 @@ class PayoutDesk:
         self.note = ""
         self.received: dict[str, int] = {}
         self.receipts: set[int] = set()
+        self._pending_receipts: set[int] = set()
+        self._pending_amount_cents: int = 0
         self.stock_mode = "now"  # "now", or "before" for lots already received
         self.counting = ""  # the product whose quantity is being typed
         self.reviewing = False
@@ -352,7 +354,53 @@ class PayoutDesk:
                 self.received, self.receipts = {}, set()
             if not self._rates():
                 self.by_hand = True
+            if self._pending_receipts and self._brings_stock():
+                self.receipts = set(self._pending_receipts)
+                self.stock_mode = "before"
+                self._pending_receipts = set()
+                if self._pending_amount_cents > 0:
+                    self.rate = None
+                    self.by_hand = True
+                    self.amount_text = f"{self._pending_amount_cents / 100:.2f}"
+                    self._pending_amount_cents = 0
+                self._go("stock")
+                return
         self._go("amount")
+
+    def prepare_delivery_payout(self, supplier: str, movement_ids: Sequence[int], total_cents: int = 0) -> None:
+        """Pre-fill a new payout from a just-received delivery batch with receipts ready to link."""
+        self.done = None
+        self.trouble = ""
+        self.tab = "pay"
+        self._blank()
+        ids = set(movement_ids)
+        wanted = supplier.strip().casefold()
+        matched: Payee | None = None
+        if wanted:
+            for payee in self.service.payees.values():
+                if not payee.active:
+                    continue
+                kind = self.service.kinds.get(payee.kind_id)
+                if kind is not None and kind.active and kind.brings_stock and payee.name.casefold() == wanted:
+                    matched = payee
+                    break
+        if matched is not None:
+            self.choose_payee(matched.id)
+            self.receipts = ids
+            self.stock_mode = "before"
+            if total_cents > 0:
+                self.rate = None
+                self.by_hand = True
+                self.amount_text = f"{total_cents / 100:.2f}"
+                self.typed = self.amount_text
+            self._go("stock")
+            return
+        stock_kind = next((k for k in self._kinds() if k.brings_stock), None)
+        if stock_kind is not None:
+            self.kind = stock_kind.id
+            self.pages["payees"] = 0
+        self._pending_receipts = ids
+        self._pending_amount_cents = max(total_cents, 0)
 
     def change_payee(self) -> None:
         if self._open():

@@ -119,6 +119,8 @@ class ControllerHost:
         _admin_category: str
         _admin_group: str
         _admin_page: int
+        _delivery_supplier: str
+        _delivery_product_page: int
         _known_categories: list[str]
         _choosing: Picking | None
         _bg_executor: DaemonPool

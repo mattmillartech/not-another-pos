@@ -43,7 +43,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
+from ..domain.sale import DeliveryLine, ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import CardSummary, StoredValueCard, StoredValueEntry
@@ -564,6 +564,25 @@ class Till:
             with writing():
                 self.store.move_stock(key, "received", quantity, note)
             self._reload((key,))
+
+    def receive_batch(self, lines: Sequence[DeliveryLine], supplier: str = "") -> list[int]:
+        """Receive multiple counted products and apply unit-cost changes in one atomic transaction."""
+        batch = list(lines)
+        if not batch:
+            raise ValueError("delivery batch has no items")
+        cost_changed = {
+            line.key
+            for line in batch
+            if line.cost is not None
+            and (product := self.products.get(line.key)) is not None
+            and product.cost != line.cost
+        }
+        with writing():
+            movement_ids = self.store.receive_batch(batch, supplier)
+        for key in cost_changed:
+            self.catalog_revisions[key] = uuid4().hex
+        self._reload(tuple(dict.fromkeys(line.key for line in batch)))
+        return movement_ids
 
     def correct_stock(self, key: str, counted: int, reason: str) -> None:
         """Set a counted product's stock to what was counted on the shelf."""

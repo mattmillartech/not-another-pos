@@ -9,14 +9,17 @@ Item {
     readonly property var pic: a.pictures || ({})
     readonly property var grp: a.groupEdit || ({})
     readonly property var pkr: a.picker || ({})
+    readonly property var deliv: a.delivery || ({})
     property bool exporting: !!a.exportFiles
     property bool exportBusy: !!(a.exportFiles && a.exportFiles.busy)
-    readonly property bool picturing: !exporting && componentRoot.a.activePanel === "pictures"
+    readonly property bool delivering: !exporting && !!deliv.open
+    readonly property bool deliveryDone: delivering && !!deliv.done
+    readonly property bool picturing: !exporting && !delivering && componentRoot.a.activePanel === "pictures"
     property bool removingPicture: false  // "Remove picture" was tapped and waits for an answer
     readonly property string shownKey: a.key || ""
     onShownKeyChanged: removingPicture = false
     // So does anything that takes the buttons away: the question must not be waiting when they come back.
-    readonly property bool away: detail.busy || picturing || exporting || !!grp.open || !!v.naming.title
+    readonly property bool away: detail.busy || picturing || exporting || delivering || !!grp.open || !!v.naming.title
     onAwayChanged: if (away) removingPicture = false
     readonly property string backTarget: topBar.backText
     Header {
@@ -24,22 +27,26 @@ Item {
         app: componentRoot.app
         admin: true
         section: true
-        title: componentRoot.picturing ? "Product picture" : "Products"
-        backText: componentRoot.grp.open && !componentRoot.exporting ? "Groups"
+        title: componentRoot.delivering ? "Receive delivery" : componentRoot.picturing ? "Product picture" : "Products"
+        backText: componentRoot.deliveryDone ? ""
+            : componentRoot.grp.open && !componentRoot.exporting ? "Groups"
+            : componentRoot.delivering && componentRoot.a.activePanel === "picker" ? "Receive delivery"
+            : componentRoot.delivering ? "Products"
             : componentRoot.exporting || componentRoot.picturing || componentRoot.a.activePanel === "picker" || componentRoot.a.activePanel === "history" ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            else if (componentRoot.a.activePanel === "picker") componentRoot.app.closePicker()
+            else if (componentRoot.delivering) componentRoot.app.closeDelivery()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
             else if (componentRoot.grp.open) componentRoot.app.closeGroup()
-            else if (componentRoot.a.activePanel === "picker") componentRoot.app.closePicker()
             else if (componentRoot.a.activePanel === "history") componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
     }
     Item {
         anchors.fill: parent
-        visible: !componentRoot.exporting && componentRoot.a.activePanel !== "picker"  // nothing shows round a list being chosen from
+        visible: !componentRoot.exporting && !componentRoot.delivering && componentRoot.a.activePanel !== "picker"  // nothing shows round a list being chosen from
         Row {
             x: 8
             y: 64
@@ -155,11 +162,12 @@ Item {
             y: 624
             spacing: 6
             visible: !detail.busy
-            Btn { width: 112; height: 64; primary: true; size: 16; text: "New product"; onTapped: componentRoot.app.newProduct() }
-            Btn { width: 91; height: 64; size: 16; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 91; height: 64; size: 16; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 91; height: 64; size: 16; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-            Btn { width: 91; height: 64; size: 16; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+            Btn { width: 86; height: 64; primary: true; size: 15; text: "New product"; onTapped: componentRoot.app.newProduct() }
+            Btn { objectName: "receiveDeliveryBtn"; width: 92; height: 64; size: 15; text: "Receive delivery"; onTapped: componentRoot.app.openDelivery() }
+            Btn { width: 74; height: 64; size: 15; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
+            Btn { width: 78; height: 64; size: 15; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
+            Btn { width: 74; height: 64; size: 15; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
+            Btn { width: 66; height: 64; size: 15; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
         }
         Pager {
             objectName: "adminPager"
@@ -587,6 +595,11 @@ Item {
             productName: componentRoot.a.name || ""
             message: componentRoot.v.message
         }
+    }
+    DeliveryReceiveView {
+        app: componentRoot.app
+        anchors.fill: parent
+        visible: componentRoot.delivering && componentRoot.a.activePanel !== "picker"
     }
     ChoicePicker { app: componentRoot.app; p: componentRoot.pkr; visible: !componentRoot.exporting && componentRoot.a.activePanel === "picker" && !componentRoot.grp.open }
     GroupEditor { app: componentRoot.app; g: componentRoot.grp; visible: !componentRoot.exporting && componentRoot.a.activePanel === "picker" && !!g.open }

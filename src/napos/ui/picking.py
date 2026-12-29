@@ -44,6 +44,7 @@ TITLES = {
     "category": "Category for {}",
     "filter_category": "Show one category",
     "supplier": "Supplier of {}",
+    "delivery_supplier": "Supplier for delivery",
     "group": "Group for {}",
     "filter_group": "Show one group",
     "groups": "Groups: tap one to change it",
@@ -53,11 +54,12 @@ BESIDE = {
     "category": ("", "New category"),
     "filter_category": ("All categories", ""),
     "supplier": ("No supplier", "New supplier"),
+    "delivery_supplier": ("All suppliers", ""),
     "group": ("No group", "New group"),
     "filter_group": ("All groups", ""),
     "groups": ("", "New group"),
 }
-NO_KEY = ("filter_category", "filter_group", "groups")  # not about one product
+NO_KEY = ("filter_category", "filter_group", "groups", "delivery_supplier")  # not about one product
 
 
 def counted(number: int) -> str:
@@ -97,7 +99,7 @@ class Choosing(ControllerHost):
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
             found = [(name, name, "") for name in alphabetical(p.category for p in self.products.values())]
-        elif picking.purpose == "supplier":
+        elif picking.purpose in ("supplier", "delivery_supplier"):
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         else:
             groups = self._groups_by_key()
@@ -115,6 +117,8 @@ class Choosing(ControllerHost):
             return self._admin_category
         if picking.purpose == "filter_group":
             return self._admin_group
+        if picking.purpose == "delivery_supplier":
+            return self._delivery_supplier
         product = self.products.get(picking.key)
         if product is None:
             return ""
@@ -135,7 +139,7 @@ class Choosing(ControllerHost):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
-        if picking.purpose in ("filter_category", "filter_group"):
+        if picking.purpose in ("filter_category", "filter_group", "delivery_supplier"):
             if self._admin_panel == AdminPanel.PICKER:
                 return
             picking.covered = self._admin_panel
@@ -176,6 +180,8 @@ class Choosing(ControllerHost):
             self._admin_category, self._admin_page = value, 0
         elif picking.purpose == "filter_group":
             self._admin_group, self._admin_page = value, 0
+        elif picking.purpose == "delivery_supplier":
+            self._delivery_supplier, self._delivery_product_page = value, 0
         elif picking.purpose == "groups":
             if value:
                 self._edit_group(picking, value)
