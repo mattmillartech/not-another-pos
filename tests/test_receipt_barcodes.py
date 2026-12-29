@@ -1,0 +1,362 @@
+"""ESC/POS Code 128 receipt barcodes, simulator recording, scan lookup, and UI previews."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtTest import QTest
+from trial import wait_for_passcode
+
+from napos import demo
+from napos.devices import BarcodeScannerSimulator, DeviceError, KeyboardScanner, ReceiptPrinterSimulator, escpos
+from napos.devices.printer import EscposPrinter
+from napos.domain.receipt import code128b_bars, parse_receipt_barcode, receipt_barcode, sample_receipt_barcode
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+
+class _Sink:
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        self.sent.append(data)
+
+
+def _wait_until(predicate: Callable[[], object], timeout_ms: int = 3000) -> None:
+    elapsed = 0
+    while not predicate() and elapsed < timeout_ms:
+        QTest.qWait(20)
+        elapsed += 20
+    assert predicate()
+
+
+def _unlock(controller: Controller) -> None:
+    for digit in demo.ADMIN_PASSCODE:
+        controller.lockKey(digit)
+    controller.lockOk()
+    wait_for_passcode(controller)
+
+
+def _make_cash_sale(controller: Controller, key: str = "bread") -> int:
+    controller.tap(key)
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    _wait_until(lambda: not controller.view["saved"].get("printing"))
+    number = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    return number
+
+
+_CLOCK = [50000]
+
+
+def _scan_burst(view: QQuickView, code: str, *, gap: int = 8) -> None:
+    _CLOCK[0] += 1000
+    for ch in code + "\r":
+        _CLOCK[0] += gap
+        key = Qt.Key.Key_Return if ch == "\r" else Qt.Key(ord(ch.upper()))
+        event = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, ch, False)
+        event.setTimestamp(_CLOCK[0])
+        QCoreApplication.sendEvent(view, event)
+
+
+# ----- Domain: receipt barcode token generation, parsing, and Code 128B bars -----
+
+
+def test_receipt_barcode_token_meets_scanner_minimum_length() -> None:
+    assert receipt_barcode(1) == "R-1"
+    assert len(receipt_barcode(1)) >= KeyboardScanner.SHORTEST
+    assert receipt_barcode(104) == "R-104"
+    assert sample_receipt_barcode() == "R-104"
+    with pytest.raises(ValueError):
+        receipt_barcode(0)
+    with pytest.raises(ValueError):
+        receipt_barcode(-5)
+
+
+def test_parse_receipt_barcode_strict_and_plain_modes() -> None:
+    assert parse_receipt_barcode("R-1") == 1
+    assert parse_receipt_barcode("R-104") == 104
+    assert parse_receipt_barcode("  r-205  ") == 205
+    assert parse_receipt_barcode("104") is None
+    assert parse_receipt_barcode("104", allow_plain_number=True) == 104
+    assert parse_receipt_barcode("0", allow_plain_number=True) is None
+    for invalid in ("", "R-", "R-0", "R-abc", "4006381333931", "GC-1234-5678", "SC-1234-5678", "R-12-34"):
+        assert parse_receipt_barcode(invalid) is None
+
+
+def test_code128b_bars_fit_58mm_and_80mm_thermal_paper() -> None:
+    for number in (1, 104, 999999, 99999999):
+        token = receipt_barcode(number)
+        bars, modules = code128b_bars(token)
+        assert bars and modules == 11 * (len(token) + 2) + 13
+        # 2 dots/module + 10-module quiet zones on each side must fit 58 mm (384 dots) and 80 mm (576 dots).
+        dots = (modules + 20) * 2
+        assert dots <= 384
+    assert code128b_bars("") == ([], 0)
+    assert code128b_bars("\x1b\x00") == ([], 0)
+
+
+# ----- ESC/POS framing and printers -----
+
+
+@pytest.mark.parametrize("columns", [32, 48])
+def test_escpos_receipt_emits_centered_code128_before_cut(columns: int) -> None:
+    sink = _Sink()
+    EscposPrinter(sink, columns).print_receipt(["Demo Shop", "Receipt #104", "Total  $9.25"], barcode="R-104")
+    (data,) = sink.sent
+    assert data.startswith(escpos.RESET + escpos.TABLE_437)
+    assert data.endswith(escpos.FEED_AND_CUT)
+    expected_barcode = (
+        b"\n"
+        + escpos.ALIGN_CENTER
+        + escpos.BARCODE_HEIGHT
+        + escpos.BARCODE_WIDTH
+        + escpos.BARCODE_HRI_BELOW
+        + escpos.GS
+        + b"k"
+        + bytes((escpos.CODE128, len(b"{BR-104")))
+        + b"{BR-104"
+        + b"\n"
+        + escpos.ALIGN_LEFT
+    )
+    assert expected_barcode in data
+    assert data.index(b"Total") < data.index(expected_barcode) < data.index(escpos.FEED_AND_CUT)
+
+
+def test_escpos_code128_sanitizes_control_bytes_and_escapes_braces() -> None:
+    assert escpos.KICK_DRAWER not in escpos.code128("R-104\x1bp\x00\x19\xfa")
+    assert escpos.code128("\x1b\x00") == b""
+    escaped = escpos.code128("R-{1}")
+    assert b"{BR-{{1}" in escaped
+
+
+def test_printer_simulator_records_barcode_for_sale_refund_and_test_receipts(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer)
+    app.start("Alex")
+
+    # 1. Sale receipt
+    sale_number = _make_cash_sale(app, "bread")
+    assert printer.printed[-1].barcode == f"R-{sale_number}"
+    assert not printer.printed[-1].reprint
+
+    # 2. Past sale reprint
+    app.go("refund")
+    _unlock(app)
+    app.refundOpen(sale_number)
+    app.refundViewReceipt()
+    app.reprintReceiptPreview()
+    _wait_until(lambda: not app.view["refund"]["printing"])
+    assert printer.printed[-1].barcode == f"R-{sale_number}"
+    assert printer.printed[-1].reprint
+    app.closeReceiptPreview()
+
+    # 3. Refund receipt encodes original sale number
+    app.refundAll(True)
+    app.refundReason("Changed their mind")
+    app.refundReview()
+    app.refundConfirm()
+    _wait_until(lambda: not app.view["refund"]["printing"])
+    assert printer.printed[-1].barcode == f"R-{sale_number}"
+    assert "REFUND RECEIPT" in printer.printed[-1].text
+
+    # 4. Refund reprint also encodes original sale number
+    app.refundReprintSlip(0)
+    _wait_until(lambda: not app.view["refund"]["printing"])
+    assert printer.printed[-1].barcode == f"R-{sale_number}"
+    assert printer.printed[-1].reprint
+
+    # 5. Shop test receipt emits sample barcode R-104
+    app.go("shop")
+    app.printTestReceipt()
+    _wait_until(lambda: not app.view["shopSettings"]["printing"])
+    assert printer.printed[-1].barcode == "R-104"
+
+
+def test_escpos_printer_used_for_sale_and_refund_receipts(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    sink = _Sink()
+    printer = EscposPrinter(sink, 32)
+    app = Controller(printer=printer)
+    app.start("Alex")
+
+    sale_number = _make_cash_sale(app, "coffee")
+    expected_payload = f"{{BR-{sale_number}".encode("ascii")
+    assert expected_payload in sink.sent[-1]
+    assert sink.sent[-1].endswith(escpos.FEED_AND_CUT)
+
+    app.go("refund")
+    _unlock(app)
+    app.refundOpen(sale_number)
+    app.refundAll(True)
+    app.refundReason("Damaged or spoiled")
+    app.refundReview()
+    app.refundConfirm()
+    _wait_until(lambda: not app.view["refund"]["printing"])
+    assert expected_payload in sink.sent[-1]
+    assert b"REFUND RECEIPT" in sink.sent[-1]
+
+
+# ----- Scanner routing: RefundScreen, refund_search modal, SellScreen -----
+
+
+def test_refund_screen_scan_opens_sale_and_handles_missing_and_invalid_codes(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    scanner = BarcodeScannerSimulator()
+    app = Controller(scanner=scanner)
+    app.start("Alex")
+    sale_number = _make_cash_sale(app, "bread")
+
+    app.go("refund")
+    _unlock(app)
+    assert app.view["refund"]["mode"] == "list"
+
+    # Non-receipt barcode stays on list with helpful feedback.
+    scanner.scan("4006381333931")
+    assert app.view["refund"]["mode"] == "list"
+    assert "R-104" in app.view["message"]
+
+    # Missing sale number shows exact missing-sale message and stays on list view.
+    scanner.scan("R-99999")
+    assert app.view["refund"]["mode"] == "list"
+    assert app.view["message"] == "There is no sale 99999."
+
+    # Valid receipt barcode opens that sale immediately.
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["refund"]["mode"] == "sale"
+    assert app.view["refund"]["sale"] == sale_number
+
+
+def test_refund_search_modal_accepts_receipt_and_numeric_scans(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    app = Controller(scanner=KeyboardScanner())
+    view = make_view(app)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.start("Alex")
+        sale_number = _make_cash_sale(app, "coffee")
+
+        app.go("refund")
+        _unlock(app)
+        app.refundSearch()
+        assert app.field_takes_scan is True
+
+        # Scanning R-<sale_number> in refund_search opens that sale directly.
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["naming"] == {}
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == sale_number
+
+        # Back to list: scanning a plain numeric code in refund_search also opens that sale directly.
+        app.refundBack()
+        assert app.view["refund"]["mode"] == "list"
+        app.refundSearch()
+        _scan_burst(view, str(sale_number).zfill(3))
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == sale_number
+
+        # Back to list: scanning R-<sale_number> via KeyboardScanner directly on list view also opens it
+        # without leaking digits into the manual keypad entry.
+        app.refundBack()
+        app.key("9")
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == sale_number
+        assert app.view["entry"] == ""
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
+def test_sell_screen_receipt_scan_requires_admin_passcode_and_preserves_product_scans(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    scanner = BarcodeScannerSimulator()
+    app = Controller(scanner=scanner)
+    app.start("Alex")
+    sale_number = _make_cash_sale(app, "bread")
+
+    # Existing product barcode scan adds the product and never triggers receipt lookup.
+    product = next(item for item in app.products.values() if item.barcode and not item.weighed)
+    scanner.scan(product.barcode)
+    assert app.view["screen"] == "sell"
+    assert not app.view["lock"]
+    assert any(line.product.key == product.key for line in app.sale.lines)
+
+    # Scanning a receipt barcode on Sell screen prompts for admin passcode (never bypasses gate).
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["screen"] == "sell"
+    assert app.view["lock"]
+    assert app._elevated is False
+
+    # Canceling passcode keeps cashier on Sell screen and un-elevated.
+    app.lockCancel()
+    assert app.view["screen"] == "sell"
+    assert not app.view["lock"]
+    assert app._elevated is False
+
+    # Scanning again and entering the admin passcode opens that sale in Sales & refunds.
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["lock"]
+    _unlock(app)
+    assert app._elevated is True
+    assert app.view["screen"] == "refund"
+    assert app.view["refund"]["mode"] == "sale"
+    assert app.view["refund"]["sale"] == sale_number
+
+
+def test_qml_shows_refund_scan_banner_and_receipt_barcode_previews(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    app = Controller()
+    view = make_view(app)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.start("Alex")
+        sale_number = _make_cash_sale(app, "bread")
+
+        # RefundScreen list view shows scanner-ready banner
+        app.go("refund")
+        _unlock(app)
+        QTest.qWait(40)
+        banner = view.rootObject().findChild(QQuickItem, "refundScanBanner")
+        assert banner is not None and banner.isVisible()
+
+        # ReceiptPreviewModal shows Code 128 barcode for the sale
+        app.refundOpen(sale_number)
+        app.refundViewReceipt()
+        QTest.qWait(40)
+        modal_barcode = view.rootObject().findChild(QQuickItem, "modalReceiptBarcode")
+        assert modal_barcode is not None and modal_barcode.isVisible()
+        assert modal_barcode.property("code") == f"R-{sale_number}"
+
+        # ShopScreen live preview shows Code 128 barcode for sample receipt R-104
+        app.closeReceiptPreview()
+        app.go("shop")
+        QTest.qWait(40)
+        shop_barcode = view.rootObject().findChild(QQuickItem, "shopReceiptBarcode")
+        assert shop_barcode is not None and shop_barcode.isVisible()
+        assert shop_barcode.property("code") == "R-104"
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
+def test_unplugged_scanner_error_still_raised() -> None:
+    scanner = BarcodeScannerSimulator(connected=False)
+    with pytest.raises(DeviceError):
+        scanner.scan("R-104")
