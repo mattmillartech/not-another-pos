@@ -320,11 +320,13 @@ Item {
             onTapped: componentRoot.app.closeSizes()
         }
         Grid {
+            id: sizeGrid
             y: 68
             columns: 2
             spacing: 8
             Repeater {
                 model: sizePicker.s.options || []
+                onModelChanged: sizeGrid.forceLayout()
                 Rectangle {
                     width: 296
                     height: 120
@@ -376,6 +378,7 @@ Item {
             }
         }
         Pager {
+            id: sizePager
             y: 584
             visible: (sizePicker.s.pages || 1) > 1
             page: sizePicker.s.page || 0
@@ -384,7 +387,8 @@ Item {
             onTurned: function(delta) { componentRoot.app.turnSizes(delta) }
         }
         Label {
-            y: 656
+            objectName: "sizeBarcodeHint"
+            y: sizePager.visible ? 656 : sizeGrid.y + sizeGrid.height + 16
             width: 600
             visible: !v.message
             font.pixelSize: Theme.fontBodySm

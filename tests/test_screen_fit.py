@@ -1801,3 +1801,104 @@ def test_a_group_that_cannot_be_saved_is_said_on_the_panel(shop: Shop, monkeypat
     shop.tap("Gifts")
     shop.read(app.view["message"])
     shop.clear()
+
+
+def _assert_btn_note_clearance(btn: QQuickItem) -> None:
+    """Assert visible clearance between a Btn's main label, secondary note, and bottom bevel edge."""
+    label = btn.findChild(QQuickItem, "btnLabel")
+    note = btn.findChild(QQuickItem, "btnNote")
+    edge = btn.findChild(QQuickItem, "btnEdge")
+    assert label is not None and note is not None and edge is not None
+    assert label.isVisible() and note.isVisible() and edge.isVisible()
+    assert not bool(label.property("truncated")), label.property("text")
+    assert not bool(note.property("truncated")), note.property("text")
+    label_rect = label.mapRectToScene(QRectF(0, 0, label.width(), label.height()))
+    note_rect = note.mapRectToScene(QRectF(0, 0, note.width(), note.height()))
+    edge_rect = edge.mapRectToScene(QRectF(0, 0, edge.width(), edge.height()))
+    assert label_rect.bottom() < note_rect.top(), (label_rect, note_rect)
+    assert note_rect.bottom() < edge_rect.top(), (note_rect, edge_rect)
+
+
+def test_button_note_spacing_and_overlay_footer_layouts(shop: Shop) -> None:
+    app = shop.app
+    long_group = "Artisanal Seasonal Holiday Bakery and Specialty Pastry Selection"
+    wrapped_name = "Deep dish apple and blackcurrant family pie, extra large"
+    app.till.put_product(replace(app.products["cheese"], tare=150))
+    app.till.put_product(replace(app.products["bread"], group_name=long_group))
+    app.till.put_product(replace(app.products["pie"], name=wrapped_name, group_name=long_group))
+
+    # 48px Cart buttons with note (weighed net/tare + sale note)
+    app.tap("cheese")
+    app.useManualWeight()
+    shop.press("0.57")
+    app.acceptEntry()
+    app.editSaleNote()
+    shop.write("call customer")
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("0.42 kg net"))
+    _assert_btn_note_clearance(shop.button("Sale note"))
+
+    # SellScreen 2-option group: barcode hint sits directly below the option cards, not at y: 656
+    app.tap(f"__group__:{long_group}")
+    shop.clear()
+    hint = shop.read("Or scan its barcode to add it directly.")
+    assert hint.at.top() < 320, hint.at
+    assert hint.at.right() <= 608, hint.at
+    app.closeSizes()
+
+    # 48px CloseScreen denomination buttons with note
+    shop.admin("close")
+    app.setCloseMode("denominations")
+    app.stepDenomination(2000, 3)
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("$20 \u00d7 3"))
+
+    # 54px AdminScreen rows with note + ChoicePicker left-aligned footer
+    app.go("admin")
+    app.pick("bread")
+    shop.clear()
+    _assert_btn_note_clearance(shop.button("Bread loaf"))
+    app.openPicker("category")
+    shop.clear()
+    new_cat = shop.button("New category")
+    new_cat_rect = new_cat.mapRectToScene(QRectF(0, 0, new_cat.width(), new_cat.height()))
+    assert new_cat_rect.left() == 8
+
+    # GroupEditor: 56px header, eliding name + non-eliding count, 64px tile note clearance,
+    # left-docked helper when Pager is hidden, and Keep it at exact Remove group coordinates
+    app.openPicker("groups")
+    app.choose(long_group)
+    shop.clear()
+    root = shop.view.rootObject()
+    assert root is not None
+    assert shop.button("Search").height() == 56
+    assert shop.button("Done").height() == 56
+    heading_name = root.findChild(QQuickItem, "groupHeadingName")
+    heading_count = root.findChild(QQuickItem, "groupHeadingCount")
+    assert heading_name is not None and heading_count is not None
+    assert bool(heading_name.property("truncated"))
+    assert not bool(heading_count.property("truncated"))
+    assert heading_count.property("text") == "2 products"
+    _assert_btn_note_clearance(shop.button(wrapped_name))
+    helper = root.findChild(QQuickItem, "groupHelperLabel")
+    assert helper is not None
+    helper_rect = helper.mapRectToScene(QRectF(0, 0, helper.width(), helper.height()))
+    assert helper_rect.left() == 8
+
+    remove_btn = shop.button("Remove group")
+    remove_rect = remove_btn.mapRectToScene(QRectF(0, 0, remove_btn.width(), remove_btn.height()))
+    shop.tap("Remove group")
+    keep_btn = shop.button("Keep it")
+    keep_rect = keep_btn.mapRectToScene(QRectF(0, 0, keep_btn.width(), keep_btn.height()))
+    assert keep_rect == remove_rect
+    shop.tap("Keep it")
+
+    # With >21 products so Pager is visible, helper shifts beside Pager at x: 620
+    for idx in range(25):
+        app.till.put_product(replace(app.products["cookie"], key=f"extra-{idx}", name=f"Extra item {idx}", barcode=""))
+    app.closeGroup()
+    app.choose(long_group)
+    QTest.qWait(50)
+    helper_paged = helper.mapRectToScene(QRectF(0, 0, helper.width(), helper.height()))
+    assert helper_paged.left() == 620
+    shop.clear()

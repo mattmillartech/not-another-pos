@@ -14,9 +14,35 @@ Rectangle {
     Timer { id: justOpened; interval: Qt.styleHints.mouseDoubleClickInterval }
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
-    Label { x: 8; width: 664; height: 64; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Group: " + (editor.g.name || "") + "  \u00b7  " + (editor.g.count || "") }
-    Btn { x: 680; width: 160; height: 64; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
-    Btn { x: 848; width: 168; height: 64; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
+    Row {
+        x: 8
+        width: 664
+        height: 56
+        spacing: 12
+        Label {
+            id: groupHeading
+            objectName: "groupHeadingName"
+            width: Math.max(0, Math.min(implicitWidth, parent.width - (groupCount.visible ? groupCount.implicitWidth + parent.spacing : 0)))
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: Theme.fontHeading
+            font.bold: true
+            text: "Group: " + (editor.g.name || "")
+        }
+        Label {
+            id: groupCount
+            objectName: "groupHeadingCount"
+            visible: !!(editor.g.count || "")
+            height: parent.height
+            verticalAlignment: Text.AlignVCenter
+            font.pixelSize: Theme.fontMd
+            color: Theme.textMuted
+            elide: Text.ElideNone
+            text: editor.g.count || ""
+        }
+    }
+    Btn { x: 680; width: 160; height: 56; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
+    Btn { x: 848; width: 168; height: 56; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
     ChoiceButtons {
         x: 8
         y: 72
@@ -34,6 +60,7 @@ Rectangle {
         text: "No matching products"
     }
     Pager {
+        id: memberPager
         x: 8
         y: 576
         visible: (editor.g.pages || 1) > 1
@@ -42,11 +69,12 @@ Rectangle {
         onTurned: function(delta) { editor.app.turnMembers(delta) }
     }
     Label {
-        x: 620
+        objectName: "groupHelperLabel"
+        x: memberPager.visible ? 620 : 8
         y: 576
-        width: 396
+        width: memberPager.visible ? 396 : 1008
         height: 56
-        verticalAlignment: Text.AlignVCenter
+        verticalAlignment: memberPager.visible ? Text.AlignVCenter : Text.AlignBottom
         wrapMode: Text.WordWrap
         font.pixelSize: Theme.fontMd
         maximumLineCount: 3
