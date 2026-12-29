@@ -87,8 +87,8 @@ def test_persisted_receipt_reprint_from_past_sale_and_invoice_after_new_sale(qt_
     app.tap("pie")
     app.go("pay")
     app.payMode("others")
-    app.payOther("local")
-    app.acceptOther()
+    app.paying.payOther("local")
+    app.paying.acceptOther()
     _wait_until(lambda: not app.view["saved"].get("printing"))
     first_sale = int(app.view["saved"]["receipt"])
     app.newSale()
@@ -217,8 +217,8 @@ def test_sales_list_filters_by_date_preset_and_search_text_and_resets(qt_app: QG
     app.tap("pie")
     app.go("pay")
     app.payMode("others")
-    app.payOther("cardx")
-    app.acceptOther()
+    app.paying.payOther("cardx")
+    app.paying.acceptOther()
     _wait_until(lambda: not app.view["saved"].get("printing"))
     s_today = int(app.view["saved"]["receipt"])
     app.newSale()
@@ -278,10 +278,10 @@ def test_checkout_invoice_customer_picker_filters_and_resets(
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
 
-    app.invoiceFilterCustomers()
+    app.paying.invoiceFilterCustomers()
     _type_name(app, "bak")
 
     customer_queries: list[tuple[str, int, int]] = []
@@ -302,11 +302,11 @@ def test_checkout_invoice_customer_picker_filters_and_resets(
     assert inv["filter"].casefold() == "bak"
     assert [c["name"] for c in inv["saved"]] == ["Oak Bakery"]
 
-    app.invoiceCustomer("Oak Bakery")
+    app.paying.invoiceCustomer("Oak Bakery")
     assert app.view["pay"]["invoice"]["customer"] == "Oak Bakery"
     assert len(customer_queries) == 1
 
-    app.invoiceClearFilter()
+    app.paying.invoiceClearFilter()
     assert app.view["pay"]["invoice"]["filter"] == ""
     assert len(app.view["pay"]["invoice"]["saved"]) == 4
     assert len(customer_queries) == 2
@@ -322,7 +322,7 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     first_view = app.view["pay"]["invoice"]
     assert [c["name"] for c in first_view["saved"]] == ["Customer 6", "Customer 5", "Customer 4", "Customer 3"]
     assert first_view["pages"] == 2
@@ -342,8 +342,8 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
 
     # Repeated view reads, term changes, and on-screen keyboard keystrokes run zero SQL queries.
     assert trace(lambda: None) == []
-    assert trace(lambda: app.invoiceTerm("net30")) == []
-    assert trace(app.invoiceFilterCustomers) == []
+    assert trace(lambda: app.paying.invoiceTerm("net30")) == []
+    assert trace(app.paying.invoiceFilterCustomers) == []
     for key in ("c", "u"):
         assert trace(lambda key=key: app.nameKey(key)) == []
     assert trace(app.nameShift) == []
@@ -352,31 +352,31 @@ def test_checkout_invoice_customer_picker_caches_page_and_avoids_duplicate_queri
     assert trace(app.nameCancel) == []
 
     # Turning a page runs at most 1 SQL query; clamping at the end runs 0.
-    turn_queries = trace(lambda: app.invoiceCustomersTurn(1))
+    turn_queries = trace(lambda: app.paying.invoiceCustomersTurn(1))
     assert len(turn_queries) == 1
     assert [c["name"] for c in app.view["pay"]["invoice"]["saved"]] == ["Customer 2", "Customer 1"]
-    assert trace(lambda: app.invoiceCustomersTurn(1)) == []
+    assert trace(lambda: app.paying.invoiceCustomersTurn(1)) == []
 
     # Picking a saved customer runs at most 1 indexed lookup (0 picker scans).
-    pick_queries = trace(lambda: app.invoiceCustomer("Customer 2"))
+    pick_queries = trace(lambda: app.paying.invoiceCustomer("Customer 2"))
     assert len(pick_queries) == 1
     assert app.view["pay"]["invoice"]["customer"] == "Customer 2"
 
     # Typing a new customer name runs 1 lookup on confirm, and completing resets the cache for the next checkout.
-    assert trace(app.invoiceTypeCustomer) == []
+    assert trace(app.paying.invoiceTypeCustomer) == []
     for ch in "NewCo":
         assert trace(lambda ch=ch: app.nameKey(ch)) == []
     confirm_queries = trace(app.nameOk)
     assert len(confirm_queries) == 1
     assert app.view["pay"]["invoice"]["customer"] == "NewCo"
 
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     assert app.view["screen"] == "saved"
     app.newSale()
     app.tap("coffee")
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     assert app.view["pay"]["invoice"]["saved"][0]["name"] == "NewCo"
 
 
@@ -534,9 +534,9 @@ def test_updated_screens_fit_1024x768_without_overlap(qt_app: QGuiApplication) -
         app.tap("tea")
         app.go("pay")
         app.payMode("others")
-        app.payInvoice()
+        app.paying.payInvoice()
         shop.clear()
-        app.invoiceFilterCustomers()
+        app.paying.invoiceFilterCustomers()
         shop.write("Map")
         shop.clear()
         app.payMode("cash")

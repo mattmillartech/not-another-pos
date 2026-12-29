@@ -183,7 +183,7 @@ def test_vouchers_go_by_the_mark_a_product_has_now(till: Controller) -> None:
     till.answerNotice(True)
     till.go("pay")
     assert not till.view["message"]
-    till.payOther("")
+    till.paying.payOther("")
     assert till.view["pay"]["other"]["eligible"] == "$5.99"
 
 
@@ -192,7 +192,7 @@ def test_a_mark_changed_with_the_basket_open_counts_before_any_payment(till: Con
     change(till, "bread", eligible=frozenset())
     till.go("pay")
     assert "Bread loaf" in till.view["message"]
-    till.payOther("")
+    till.paying.payOther("")
     panel = till.view["pay"]["other"]
     assert (panel["eligible"], panel["ready"], panel["problem"]) == (
         "$0.00",

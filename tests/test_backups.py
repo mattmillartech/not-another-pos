@@ -247,25 +247,25 @@ class Screens:
 
     def settle(self) -> None:
         # rule20-signal: ends when the result is in; fails if the worker thread has exited without delivering one
-        while self.app.backup_running:
+        while self.app.backups.running:
             jobs, alive = self.app._bg_seq, working(self.app)
             QCoreApplication.processEvents()
             # With no worker alive, its result was already queued and has just been delivered. That ends
             # the backup, or its callback started the next job, as choosing a folder does for the first copy.
-            delivered = not self.app.backup_running or self.app._bg_seq != jobs
+            delivered = not self.app.backups.running or self.app._bg_seq != jobs
             assert alive or delivered, "the backup thread ended with no result"
             time.sleep(PUMP)
 
     def tick(self, after: float = 0) -> None:
         self.clock += after
-        self.app.tickBackups()
+        self.app.backups.tick()
         self.settle()
 
     def choose(self, folder: Path) -> None:
         admin(self.app, "backups")
-        self.app.backupChoose()
-        self.app.backupBrowse(str(folder))
-        self.app.backupUseHere()
+        self.app.backups.choose()
+        self.app.backups.browse(str(folder))
+        self.app.backups.useHere()
         self.settle()
 
 
@@ -324,10 +324,10 @@ def test_the_copy_is_made_off_the_screen_thread_and_selling_goes_on(
     monkeypatch.setattr(backups, "backup", slow)
     screens.clock += backups.SNAPSHOT_EVERY
     try:
-        screens.app.tickBackups()
-        screens.app.tickBackups()  # one at a time
+        screens.app.backups.tick()
+        screens.app.backups.tick()  # one at a time
         sell(screens.app.till, 1)
-        assert screens.app.backup_running
+        assert screens.app.backups.running
     finally:
         released.set()
     screens.settle()
@@ -371,7 +371,7 @@ def test_a_tick_leaves_the_message_alone(screens: Screens, tmp_path: Path) -> No
 
 
 def test_the_backup_screen_needs_the_admin_passcode(screens: Screens) -> None:
-    screens.app.backupChoose()
+    screens.app.backups.choose()
     assert not screens.view["backups"]
     screens.app.go("backups")
     assert screens.view["lock"] and screens.view["screen"] != "backups"
@@ -516,7 +516,7 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
     screens.clock += backups.SNAPSHOT_EVERY
     later = threading.Timer(PUMP, released.set)  # rule20-signal: the event is also set in the finally block
     try:
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         sell(screens.app.till, 1)
         screens.clock += 60
         later.start()
@@ -559,10 +559,10 @@ def test_a_folder_choice_is_given_up_on_leaving_the_screen(
 
     monkeypatch.setattr(backups, "prepare", slow)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         screens.app.go("admin")
         screens.app._emit("Something else.")
     finally:
@@ -642,9 +642,9 @@ def pump(screens: Screens, hung: int) -> None:
 def choose_past_a_hung_one(screens: Screens, folder: Path) -> None:
     admin(screens.app, "admin")
     screens.app.go("backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(folder))
-    screens.app.backupUseHere()
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(folder))
+    screens.app.backups.useHere()
     pump(screens, 1)
 
 
@@ -658,7 +658,7 @@ def test_a_copy_that_hangs_does_not_stop_copies_to_another_folder(
     released, _ = held_back(monkeypatch)
     screens.clock += backups.SNAPSHOT_EVERY
     try:
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         screens.clock += 60
         choose_past_a_hung_one(screens, second)
         assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
@@ -666,7 +666,7 @@ def test_a_copy_that_hangs_does_not_stop_copies_to_another_folder(
         assert folder.parent == second and len(copies(folder)) == 1
         assert not screens.view["backups"]["busy"]
         screens.clock += backups.SNAPSHOT_EVERY
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         pump(screens, 1)
         assert len(copies(folder)) == 2
     finally:
@@ -689,10 +689,10 @@ def test_a_folder_that_never_answers_can_be_replaced_by_another(
 
     monkeypatch.setattr(backups, "prepare", slow)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(first))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(first))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         screens.app.go("admin")
         choose_past_a_hung_one(screens, second)
         kept = screens.app.till.backups
@@ -715,10 +715,10 @@ def test_a_folder_choice_is_given_up_when_the_screen_locks(
 
     monkeypatch.setattr(backups, "prepare", slow)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         screens.app.idle()
     finally:
         released.set()
@@ -743,12 +743,12 @@ def test_a_folder_that_does_not_answer_leaves_the_copies_to_the_old_one(
         return real(*arguments)
 
     monkeypatch.setattr(backups, "prepare", slow)
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(second))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(second))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         screens.clock += backups.SNAPSHOT_EVERY
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         pump(screens, 1)
         assert len(copies(folder)) == 2
     finally:
@@ -933,7 +933,7 @@ def test_redraws_do_not_look_at_the_drives_again_while_choosing(
 
     monkeypatch.setattr(importing, "_usb_roots", look)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
+    screens.app.backups.choose()
     assert screens.view["backups"]["files"]["roots"]
     before = len(looked)
     for _ in range(3):
@@ -941,7 +941,7 @@ def test_redraws_do_not_look_at_the_drives_again_while_choosing(
         screens.app._emit()
         assert screens.view["backups"]["files"]["roots"]
     assert len(looked) == before
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.browse(str(tmp_path))
     assert screens.view["backups"]["files"]["folder"] == str(tmp_path)
     assert len(looked) > before
 
@@ -952,9 +952,9 @@ def test_a_till_id_that_cannot_be_saved_is_said_on_the_chooser(screens: Screens,
         " BEGIN SELECT RAISE(ABORT, 'stopped here'); END"
     )
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
-    screens.app.backupUseHere()
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
+    screens.app.backups.useHere()
     screens.settle()
     assert screens.view["backups"]["files"]["error"].startswith("Not saved")
 
@@ -967,22 +967,22 @@ def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
 ) -> None:
     released, started = held_back(monkeypatch)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         # rule20-signal: ends when the first copy starts; fails if nothing is left running to start it
         while not started:
-            assert screens.app.backup_running, "the folder was never chosen"
+            assert screens.app.backups.running, "the folder was never chosen"
             QCoreApplication.processEvents()
             time.sleep(PUMP)
         assert screens.view["backups"]["lastGood"] == "Never"
         assert screens.view["backupWarning"] == ""
         screens.clock += backups.OVERDUE_AFTER - 1
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         assert screens.view["backupWarning"] == ""
         screens.clock += 1
-        screens.app.tickBackups()
+        screens.app.backups.tick()
         assert screens.view["backupWarning"] == "BACKUP OVERDUE"
     finally:
         released.set()
@@ -992,9 +992,9 @@ def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
 
 
 def test_stopping_the_timers_stops_the_backup_timer(screens: Screens) -> None:
-    assert screens.app._backup_timer.isActive()
+    assert screens.app.backups._backup_timer.isActive()
     screens.app.stop_timers()
-    assert not screens.app._backup_timer.isActive()
+    assert not screens.app.backups._backup_timer.isActive()
 
 
 def test_a_copy_beside_the_database_takes_room_for_only_one(
@@ -1180,17 +1180,17 @@ def test_backup_choose_opens_at_existing_backup_folder_parent(screens: Screens, 
     usb.mkdir()
     screens.app._importer.browse(other)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
+    screens.app.backups.choose()
     assert Path(screens.view["backups"]["files"]["folder"]) == screens.app._importer.default_folder
-    screens.app.backupCancelChoose()
+    screens.app.backups.cancelChoose()
 
     screens.choose(usb)
-    screens.app.backupChoose()
+    screens.app.backups.choose()
     assert Path(screens.view["backups"]["files"]["folder"]) == usb.resolve()
-    screens.app.backupCancelChoose()
+    screens.app.backups.cancelChoose()
 
     usb.rename(tmp_path / "usb-removed")
-    screens.app.backupChoose()
+    screens.app.backups.choose()
     assert Path(screens.view["backups"]["files"]["folder"]) == screens.app._importer.default_folder
 
 
@@ -1202,14 +1202,14 @@ def test_backup_refresh_chooser_rescans_usb_roots_and_entries(
     roots: list[tuple[str, Path]] = []
     monkeypatch.setattr(importing, "_usb_roots", lambda: list(roots))
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
     assert all(r["label"] != "USB: BACKUPS" for r in screens.view["backups"]["files"]["roots"])
 
     roots.append(("USB: BACKUPS", usb))
     new_dir = tmp_path / "newly-created"
     new_dir.mkdir()
-    screens.app.backupRefreshChooser()
+    screens.app.backups.refreshChooser()
     files = screens.view["backups"]["files"]
     assert screens.view["backups"]["choosing"]
     assert any(r["label"] == "USB: BACKUPS" and r["path"] == str(usb) for r in files["roots"])
@@ -1227,12 +1227,12 @@ def test_backup_cancel_choose_while_busy_ignores_stale_callback(
 
     monkeypatch.setattr(backups, "prepare", slow)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(tmp_path))
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(tmp_path))
     try:
-        screens.app.backupUseHere()
+        screens.app.backups.useHere()
         assert screens.view["backups"]["files"]["busy"]
-        screens.app.backupCancelChoose()
+        screens.app.backups.cancelChoose()
         assert screens.view["screen"] == "backups"
         assert not screens.view["backups"]["choosing"]
         assert not screens.view["backups"]["busy"]
@@ -1249,13 +1249,13 @@ def test_manual_backup_now_emits_green_confirmation_and_ticks_stay_quiet(screens
     usb.mkdir()
     screens.choose(usb)
 
-    screens.app.backupNow()
+    screens.app.backups.backupNow()
     screens.settle()
     assert screens.view["message"] == "Backup saved."
     assert screens.view["messageGood"] is True
 
     # Running a second manual backup in the same minute still emits confirmation.
-    screens.app.backupNow()
+    screens.app.backups.backupNow()
     screens.settle()
     assert screens.view["message"] == "Backup saved."
     assert screens.view["messageGood"] is True
@@ -1278,9 +1278,9 @@ def test_failed_initial_backup_clears_stale_folder_chosen_message(
 
     monkeypatch.setattr(backups, "backup", fail)
     admin(screens.app, "backups")
-    screens.app.backupChoose()
-    screens.app.backupBrowse(str(usb))
-    screens.app.backupUseHere()
+    screens.app.backups.choose()
+    screens.app.backups.browse(str(usb))
+    screens.app.backups.useHere()
     screens.settle()
     assert screens.view["backups"]["error"]
     assert screens.view["message"] == ""

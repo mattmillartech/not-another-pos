@@ -225,7 +225,7 @@ def test_day_one_onboarding_and_deactivated_clerk_loses_access(shop: StaffShop) 
     assert app.view["staff"]["one"]["name"] == "Alex"
 
     # Add two real cashiers using NameScreen.
-    app.staffAdd()
+    app.staff.add()
     assert app.view["naming"]["title"] == "Name of the new staff member"
     # Blank name shows inline error and keeps NameScreen open.
     app.nameOk()
@@ -235,15 +235,15 @@ def test_day_one_onboarding_and_deactivated_clerk_loses_access(shop: StaffShop) 
     assert app.view["staff"]["one"]["name"] == "Maya"
 
     # Duplicate (case-insensitive) shows inline error.
-    app.staffAdd()
+    app.staff.add()
     shop.write("maya")
     assert "already someone named Maya" in app.view["naming"]["message"]
     app.nameCancel()
 
     # Add Jordan and set a passcode for Maya.
-    app.staffAdd()
+    app.staff.add()
     shop.write("jordan")
-    app.staffPick("Maya")
+    app.staff.pick("Maya")
     app.choosePasscode("Maya")
     shop.enter("5678")
     shop.enter("5678")
@@ -251,8 +251,8 @@ def test_day_one_onboarding_and_deactivated_clerk_loses_access(shop: StaffShop) 
 
     # Deactivate all three demo clerks.
     for demo_clerk in ("Alex", "Sam", "Riley"):
-        app.staffPick(demo_clerk)
-        app.staffToggleActive()
+        app.staff.pick(demo_clerk)
+        app.staff.toggleActive()
     assert app.view["clerks"] == ["Maya", "Jordan"]
 
     # Go to Start screen: only Maya and Jordan appear; deactivated Alex cannot sign in.
@@ -268,10 +268,10 @@ def test_day_one_onboarding_and_deactivated_clerk_loses_access(shop: StaffShop) 
     assert app.view["screen"] == "sell" and app.view["clerk"] == "Maya"
 
     shop.admin("staff")
-    app.staffPick("Maya")
-    app.staffToggleActive()
+    app.staff.pick("Maya")
+    app.staff.toggleActive()
     assert "signed in" in app.view["message"]
-    app.staffRename()
+    app.staff.rename()
     assert "signed in" in app.view["message"]
     assert not app.view["naming"]
 
@@ -329,7 +329,7 @@ def test_staff_screen_pages_five_rows_and_fits_1024x768(shop: StaffShop) -> None
         assert rect.left() >= 0 and rect.right() <= 1024, (text, rect)
         assert rect.top() >= 0 and rect.bottom() <= 768, (text, rect)
 
-    app.staffTurn(1)
+    app.staff.turn(1)
     assert app.view["staff"]["page"] == 1
     assert len(app.view["staff"]["rows"]) == 1
     assert app.view["staff"]["rows"][0]["name"] == "Casey"

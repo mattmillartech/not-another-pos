@@ -76,7 +76,7 @@ def test_a_clerk_pays_out_from_the_sale_screen(app, qt_messages: list[str]) -> N
         for digit in typed:
             controller.key(digit)
         controller.saveClerkPayoutLimit()
-    controller.staffPick("Sam")
+    controller.staff.pick("Sam")
     controller.editClerkPayoutLimit("own_per")
     for digit in "0":
         controller.key(digit)

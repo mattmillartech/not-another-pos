@@ -219,10 +219,10 @@ def test_unknown_codes_cannot_be_tried_without_end(tmp_path: Path, qt_app: objec
         ctrl.start("Alex")
         ctrl.tap("mug")
         ctrl.go("pay")
-        ctrl.payGiftCard()
+        ctrl.paying.payGiftCard()
         for n in range(5):
-            ctrl.giftCardPayLookup(f"GC-0000-000{n}")
-        ctrl.giftCardPayLookup(CODE)
+            ctrl.paying.giftCardPayLookup(f"GC-0000-000{n}")
+        ctrl.paying.giftCardPayLookup(CODE)
         view = cast(dict[str, Any], ctrl.view)
         assert "Too many" in view["message"]
         assert view["pay"]["giftCard"]["code"] != CODE

@@ -280,7 +280,7 @@ def test_invoice_prefills_attached_customer_and_lists_directory_customers() -> N
     app.openSellCustomer()
     app.sellCustomerPick(hannah.id)
     app.go("pay")
-    app.payInvoice()
+    app.paying.payInvoice()
 
     inv = app.view["pay"]["invoice"]
     # Attached customer pre-filled automatically
@@ -292,7 +292,7 @@ def test_invoice_prefills_attached_customer_and_lists_directory_customers() -> N
     assert "Inactive Corp" not in names
 
     # Accept invoice -> linked to canonical customer
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     assert app.view["screen"] == "saved"
     receipt_num = int(app.view["saved"]["receipt"])
     history = cs.history(hannah.id, limit=10)
@@ -306,10 +306,10 @@ def test_typing_new_invoice_customer_adds_to_directory() -> None:
     app.start("Alex")
     app.tap("coffee")
     app.go("pay")
-    app.payInvoice()
-    app.invoiceTypeCustomer()
+    app.paying.payInvoice()
+    app.paying.invoiceTypeCustomer()
     _type_in_naming(app, "Cafe Local")
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     assert app.view["screen"] == "saved"
 
     found = CustomerStore(app.till.store).find_by_name("Cafe Local")
@@ -418,8 +418,8 @@ def test_customer_summary_counts_invoices_and_refunds() -> None:
     app.openSellCustomer()
     app.sellCustomerPick(hannah.id)
     app.go("pay")
-    app.payInvoice()
-    app.acceptInvoice()
+    app.paying.payInvoice()
+    app.paying.acceptInvoice()
     app.newSale()
 
     # Record a refund on sale 1 via Admin Sales & refunds
@@ -485,15 +485,15 @@ def test_accept_invoice_catches_sqlcipher_error(monkeypatch: pytest.MonkeyPatch)
     app.start("Alex")
     app.tap("coffee")
     app.go("pay")
-    app.payInvoice()
-    app.invoiceTypeCustomer()
+    app.paying.payInvoice()
+    app.paying.invoiceTypeCustomer()
     _type_in_naming(app, "Cafe Local")
 
     def boom(self: CustomerStore, name: str) -> object:
         raise sqlcipher.OperationalError("database is locked")
 
     monkeypatch.setattr(CustomerStore, "ensure", boom)
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     assert app.view["screen"] == "pay"
     assert "Invoice not recorded" in app.view["message"]
 
@@ -556,8 +556,8 @@ def test_a_part_paid_invoice_is_one_purchase_and_still_owed() -> None:
     app.openSellCustomer()
     app.sellCustomerPick(hannah.id)
     app.go("pay")
-    app.payInvoice()
-    app.acceptInvoice()
+    app.paying.payInvoice()
+    app.paying.acceptInvoice()
     number = int(app.view["saved"]["receipt"])
     book = InvoiceStore(till.store)
     for request in ("first", "second"):
