@@ -40,6 +40,15 @@ def _collect_leftovers() -> Iterator[None]:
     gc.enable()
 
 
+@pytest.fixture(autouse=True)
+def _reset_currency() -> Iterator[None]:
+    from napos.domain.money import DEFAULT_CURRENCY, set_active_currency
+
+    set_active_currency(DEFAULT_CURRENCY)
+    yield
+    set_active_currency(DEFAULT_CURRENCY)
+
+
 @pytest.fixture(scope="session")
 def qt_app() -> QGuiApplication:
     from PySide6.QtGui import QGuiApplication

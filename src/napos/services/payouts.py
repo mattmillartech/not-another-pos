@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from ..data.payouts import PayoutStore, Receipt
 from ..data.reports import local
-from ..domain.money import money, parse_decimal, quantity_text
+from ..domain.money import active_currency, format_entry, money, parse_decimal, quantity_text
 from ..domain.payouts import (
     CASH,
     MAX_RATE,
@@ -108,7 +108,7 @@ class PayoutService:
     def put_rate(self, rate: Rate) -> int:
         rate = replace(rate, unit=clean_name(rate.unit))
         if type(rate.cents) is not int or not 0 < rate.cents <= MAX_RATE:
-            raise ValueError(f"A rate is from $0.01 to {money(MAX_RATE)}.")
+            raise ValueError(f"A rate is from {money(1)} to {money(MAX_RATE)}.")
         if rate.kind_id is not None and rate.kind_id not in self.kinds:
             raise ValueError("Choose a kind first.")
         with writing():
@@ -443,7 +443,7 @@ class PayoutDesk:
             if rate and by_time(rate.unit):
                 number = hours_of(clock_minutes(text))
             else:
-                number = parse_decimal(text, 3 if rate else 2)
+                number = parse_decimal(text, 3 if rate else active_currency().decimals)
         except ValueError:
             number = 0
         if not number:
@@ -773,7 +773,7 @@ class PayoutDesk:
         if self.tab != "rates" or not self.pricing:
             return ""
         try:
-            cents = parse_decimal(self.typed, 2)
+            cents = parse_decimal(self.typed, active_currency().decimals)
         except ValueError:
             cents = 0
         try:
@@ -864,7 +864,7 @@ class PayoutDesk:
             "chosen": rate is not None or self.by_hand,
             "timeKey": self.wants_time,
             "timeHint": self._time_hint(),
-            "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else f"${text}",
+            "shown": f"{text} \u00d7 {money(rate.cents)}" if rate else format_entry(text),
             "asks": "Hours, or H:MM (for example, 7:20)"
             if rate and by_time(rate.unit)
             else f"Number of units ({rate.unit})"

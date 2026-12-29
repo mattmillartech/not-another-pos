@@ -52,11 +52,11 @@ Item {
                 spacing: 8
                 Btn { width: 108; height: 72; text: "Exact"; onTapped: componentRoot.app.quickCash(0) }
                 Repeater {
-                    model: [500, 1000, 2000, 5000, 10000]
-                    Btn { required property var modelData; width: 108; height: 72; size: 22; text: "$" + (modelData / 100); onTapped: componentRoot.app.quickCash(modelData) }
+                    model: (componentRoot.v.currency && componentRoot.v.currency.quickCash) || []
+                    Btn { required property var modelData; width: 108; height: 72; size: 22; text: modelData.label; onTapped: componentRoot.app.quickCash(modelData.amount) }
                 }
             }
-            Keypad { app: componentRoot.app; x: 240 }
+            Keypad { app: componentRoot.app; x: 240; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
             Label { y: 336; text: "Received" }
             Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: componentRoot.p.received }
             Label { x: 240; y: 336; text: componentRoot.p.part ? "Part payment" : "Change" }
@@ -131,7 +131,7 @@ Item {
                 Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: componentRoot.p.canStageCard && !componentRoot.p.hasInvoice; reason: componentRoot.p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.paying.payInvoice() }
             }
 
-            Keypad { app: componentRoot.app; x: 272 }
+            Keypad { app: componentRoot.app; x: 272; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
 
             Label {
                 y: 318

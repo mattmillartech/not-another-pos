@@ -159,8 +159,8 @@ Item {
             // A count the drawer or a later change has overtaken is not shown as the saved one.
             readonly property bool showingSaved: !!screen.c.counted && !screen.v.entry && !screen.c.stale && !screen.c.unsaved
             Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
-            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : "$" + (screen.v.entry || "0") }
-            Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
+            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : ((screen.v.currency && screen.v.currency.entry) || "") }
+            Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64; allowDecimal: !!(screen.v.currency && screen.v.currency.allowDecimal) }
         }
 
         // Bill & coin denomination counter mode
@@ -175,7 +175,7 @@ Item {
                 height: 32
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
-                text: screen.c.denominationTotal || "$0.00"
+                text: screen.c.denominationTotal || (screen.v.currency && screen.v.currency.zero) || ""
             }
             Label {
                 x: 608

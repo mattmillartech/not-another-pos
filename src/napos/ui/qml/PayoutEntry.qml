@@ -62,7 +62,7 @@ Item {
         }
         Label { x: 272; y: 128; width: 336; text: screen.p.asks || "Pick a rate, or type an amount" }
         Label { x: 272; y: 156; width: 336; visible: !!screen.p.chosen; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; text: screen.p.shown || "" }
-        Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen; bottomLeftKey: screen.p.timeKey ? ":" : "." }
+        Keypad { app: screen.app; x: 272; y: 216; visible: !!screen.p.chosen; bottomLeftKey: screen.p.timeKey ? ":" : "."; allowDecimal: screen.p.byHand ? !!(screen.v.currency && screen.v.currency.allowDecimal) : true }
         Rectangle {
             objectName: "payoutTimeFeedback"
             x: 272; y: 540; width: 336
@@ -131,7 +131,7 @@ Item {
         x: 624; y: 128; spacing: 8
         Btn { width: 392; height: 72; size: 22; text: screen.p.payee ? screen.p.payee + "  (" + screen.p.kind + ")" : "Pick who is paid"; enabled: !!screen.p.payee; onTapped: screen.app.payoutChangePayee() }
         Label { width: 392; height: 24; text: screen.p.sum || "" }
-        Label { font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: screen.p.paid || "$0.00" }
+        Label { font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: screen.p.paid || (screen.v.currency && screen.v.currency.zero) || "" }
         Label { width: 392; height: 24; color: Theme.textMuted; text: screen.p.exact || "" }
         Label { text: "Paid from" }
         Row {

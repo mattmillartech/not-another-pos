@@ -4,19 +4,20 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .money import CASH_STEPS
+from .money import DEFAULT_CURRENCY, currency_spec
 
 MAX_HEADER_LINES = 2
 
 
 @dataclass(frozen=True)
 class ShopProfile:
-    """The shop's identity, receipt header/footer text, and cash rounding rule."""
+    """The shop's identity, receipt header/footer text, cash rounding rule, and currency."""
 
     name: str = ""
     receipt_header: str = ""
     receipt_footer: str = ""
     cash_step: int = 1
+    currency_code: str = DEFAULT_CURRENCY
 
     @property
     def header_lines(self) -> tuple[str, ...]:
@@ -26,16 +27,19 @@ class ShopProfile:
     def normalized(self) -> ShopProfile:
         """Return a copy with whitespace cleaned and empty header lines omitted."""
         lines = self.header_lines
+        code = self.currency_code.strip().upper() or DEFAULT_CURRENCY
         return ShopProfile(
             name=" ".join(self.name.split()),
             receipt_header="\n".join(lines),
             receipt_footer=" ".join(self.receipt_footer.split()),
             cash_step=self.cash_step,
+            currency_code=code,
         )
 
     def check(self) -> None:
-        if isinstance(self.cash_step, bool) or self.cash_step not in CASH_STEPS:
-            raise ValueError(f"cash rounding step must be one of {CASH_STEPS}")
+        spec = currency_spec(self.currency_code)
+        if isinstance(self.cash_step, bool) or self.cash_step not in spec.cash_steps:
+            raise ValueError(f"cash rounding step must be one of {spec.cash_steps}")
         if "\n" in self.name or "\r" in self.name:
             raise ValueError("shop name must be a single line")
         if "\n" in self.receipt_footer or "\r" in self.receipt_footer:

@@ -54,7 +54,7 @@ Item {
             Label { x: 14; y: 8; font.pixelSize: 17; font.bold: true; text: "Owed in all" }
             Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 5; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.i.totalOwed || "" }
             Label { x: 14; y: 38; font.pixelSize: Theme.fontSm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: "Overdue" }
-            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 37; font.pixelSize: Theme.fontBodySm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: screen.i.totalOverdue || "$0.00" }
+            Label { anchors.right: parent.right; anchors.rightMargin: 14; y: 37; font.pixelSize: Theme.fontBodySm; font.bold: true; color: screen.i.hasOverdue ? Theme.danger : Theme.textMuted; text: screen.i.totalOverdue || (screen.v.currency && screen.v.currency.zero) || "" }
         }
         Label {
             x: 16; y: 184
@@ -228,6 +228,7 @@ Item {
         keyWidth: 120; spacing: 8
         keyHeight: Math.max(48, Math.min(62, Math.floor((616 - y - 24) / 4)))
         visible: screen.customKeys
+        allowDecimal: !!(screen.v.currency && screen.v.currency.allowDecimal)
         keyHandler: function(k) { screen.app.invoiceAmountKey(k) }
     }
 
@@ -244,7 +245,7 @@ Item {
             }
         }
         Label { font.pixelSize: Theme.fontMd; font.bold: true; text: "Payment amount" }
-        ValueBox { width: 392; height: 48; size: 26; bold: true; text: screen.i.amount || "$0.00" }
+        ValueBox { width: 392; height: 48; size: 26; bold: true; text: screen.i.amount || (screen.v.currency && screen.v.currency.zero) || "" }
         Row {
             spacing: 8
             Btn { width: 126; height: 48; size: 15; selected: screen.i.amountPreset === "full"; text: "Full " + (screen.i.fullAmount || ""); onTapped: screen.app.invoiceAmountPreset("full") }
@@ -257,7 +258,7 @@ Item {
             color: screen.i.amountProblem ? Theme.danger : Theme.textPrimary
             text: screen.i.amountProblem || screen.i.take || ""
         }
-        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Partial payments stay open until the balance reaches $0.00. Only cash goes into the drawer." }
+        Label { width: 392; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Partial payments stay open until the balance reaches " + ((screen.v.currency && screen.v.currency.zero) || "") + ". Only cash goes into the drawer." }
     }
 
     // ----- why it was not -----

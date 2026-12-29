@@ -98,7 +98,7 @@ Item {
             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
             font.pixelSize: Theme.fontBody; font.bold: true
             color: screen.r.hasTotalVariance ? Theme.danger : Theme.textPrimary
-            text: screen.r.totalDifference || "$0.00"
+            text: screen.r.totalDifference || (screen.v.currency && screen.v.currency.zero) || ""
         }
     }
     Label {

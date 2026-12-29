@@ -19,25 +19,25 @@ Item {
         onBack: screen.app.go("settings")
     }
 
-    // Left pane: shop identity, receipt text, and cash rounding.
+    // Left pane: shop identity, currency, receipt text, cash rounding, and invoice terms.
     Column {
         x: 20
-        y: 74
+        y: 66
         width: 556
-        spacing: 10
+        spacing: 6
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & currency" }
 
         Rectangle {
             width: 556
-            height: 60
+            height: 48
             radius: Theme.radiusLg
             color: shopNameArea.pressed ? Theme.surfacePressed : Theme.surface
             border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
+            Label { x: 16; width: 150; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
             Label {
-                x: 196
-                width: 342
+                x: 174
+                width: 366
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -49,15 +49,71 @@ Item {
         }
 
         Rectangle {
+            objectName: "shopCurrencyRow"
             width: 556
-            height: 60
+            height: 48
+            radius: Theme.radiusLg
+            color: currencyRowArea.pressed ? Theme.surfacePressed : Theme.surface
+            border.color: Theme.selected
+            border.width: 2
+            Label { x: 16; width: 120; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Currency" }
+            Label {
+                x: 144
+                width: 396
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
+                elide: Text.ElideRight
+                font.bold: true
+                color: Theme.textPrimary
+                text: screen.s.currencySummary || ""
+            }
+            MouseArea { id: currencyRowArea; anchors.fill: parent; onClicked: screen.app.openCurrencyPicker() }
+        }
+
+        Row {
+            spacing: 8
+            Repeater {
+                model: screen.s.currencyPresets || []
+                Btn {
+                    required property var modelData
+                    width: 105
+                    height: 48
+                    size: 16
+                    selected: !!modelData.on
+                    enabled: !!modelData.enabled
+                    text: modelData.label
+                    onTapped: screen.app.chooseCurrency(modelData.code)
+                }
+            }
+            Btn {
+                objectName: "moreCurrenciesBtn"
+                width: 104
+                height: 48
+                size: 16
+                text: "More..."
+                onTapped: screen.app.openCurrencyPicker()
+            }
+        }
+
+        Label {
+            visible: !!screen.s.currencyLockNote
+            width: 556
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontXs
+            color: Theme.textMuted
+            text: screen.s.currencyLockNote || ""
+        }
+
+        Rectangle {
+            width: 556
+            height: 48
             radius: Theme.radiusLg
             color: header1Area.pressed ? Theme.surfacePressed : Theme.surface
             border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
+            Label { x: 16; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
             Label {
-                x: 196
-                width: 342
+                x: 194
+                width: 346
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -69,14 +125,14 @@ Item {
 
         Rectangle {
             width: 556
-            height: 56
+            height: 48
             radius: Theme.radiusLg
             color: header2Area.pressed ? Theme.surfacePressed : Theme.surface
             border.color: Theme.border
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
+            Label { x: 16; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
             Label {
-                x: 236
-                width: 302
+                x: 234
+                width: 306
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -88,14 +144,14 @@ Item {
 
         Rectangle {
             width: 556
-            height: 60
+            height: 48
             radius: Theme.radiusLg
             color: footerArea.pressed ? Theme.surfacePressed : Theme.surface
             border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
+            Label { x: 16; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
             Label {
-                x: 196
-                width: 342
+                x: 194
+                width: 346
                 anchors.verticalCenter: parent.verticalCenter
                 horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
@@ -105,23 +161,31 @@ Item {
             MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
         }
 
-        Item { width: 1; height: 14 }
+        Item { width: 1; height: 4 }
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
 
         Row {
             spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+            Repeater {
+                model: screen.s.cashSteps || []
+                Btn {
+                    required property var modelData
+                    width: 178
+                    height: 50
+                    selected: screen.s.cashStep === modelData.step
+                    text: modelData.label
+                    onTapped: screen.app.setCashStep(modelData.step)
+                }
+            }
         }
 
         Label {
             width: 556
             wrapMode: Text.WordWrap
-            font.pixelSize: Theme.fontSm
+            font.pixelSize: Theme.fontXs
             color: Theme.textMuted
-            text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
+            text: "Applies to new sales, refunds, invoices, and payouts. Quick-cash bills and drawer denominations match " + (screen.s.currencyCode || "USD") + "."
         }
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Default invoice payment terms" }
@@ -130,7 +194,7 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 133; height: 50; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
@@ -138,7 +202,7 @@ Item {
     // Right pane: live plain-text receipt preview and test print action.
     Column {
         x: 604
-        y: 74
+        y: 66
         width: 400
         spacing: 12
 
@@ -175,8 +239,18 @@ Item {
         }
 
         Label {
+            width: 400
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
+            text: screen.s.printerNote || ""
+        }
+
+        Label {
             visible: !screen.s.hasPrinter
             width: 400
+            horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             font.pixelSize: Theme.fontSm
             color: Theme.textMuted
@@ -192,5 +266,11 @@ Item {
         color: screen.v.messageGood ? Theme.primary : Theme.danger
         font.bold: true
         text: screen.v.message
+    }
+
+    CurrencyPicker {
+        app: screen.app
+        visible: !!(screen.s.currencyPicker && screen.s.currencyPicker.open)
+        p: screen.s.currencyPicker || ({})
     }
 }

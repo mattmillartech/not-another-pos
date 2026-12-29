@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
-from ..domain.money import money
+from ..domain.money import CurrencySpec, currency_spec, denomination_text, money
 from ..domain.refunds import CASH
 from ..domain.stored_value import StoredValueSummary
 from .till import Till
@@ -14,17 +14,22 @@ from .till import Till
 # The demo opens in the middle of a made-up day.
 DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS = 15000, 42635, 6000
 
-# Standard cash denominations in cents, ordered from largest bill to smallest coin.
-DENOMINATIONS: tuple[int, ...] = (10000, 5000, 2000, 1000, 500, 200, 100, 50, 25, 10, 5, 1)
+# Default USD cash denominations in minor units, ordered from largest bill to smallest coin.
+DENOMINATIONS: tuple[int, ...] = currency_spec("USD").denominations
 
 
-def denomination_label(cents: int) -> str:
-    """Short touch-friendly label for a denomination in cents (e.g. '$100', '25c')."""
-    return f"${cents // 100}" if cents >= 100 and cents % 100 == 0 else f"{cents}c"
+def denominations_for(currency: CurrencySpec | str | None = None) -> tuple[int, ...]:
+    """Cash denominations in minor units for the active or specified currency."""
+    return currency_spec(currency).denominations
+
+
+def denomination_label(cents: int, currency: CurrencySpec | str | None = None) -> str:
+    """Short touch-friendly label for a denomination in minor units (e.g. '$100', '25c', '€5', '¥1,000')."""
+    return denomination_text(cents, currency)
 
 
 def denomination_total(counts: Mapping[int, int]) -> int:
-    """Validate non-negative integer denomination counts and return their total in cents."""
+    """Validate non-negative integer denomination counts and return their total in minor units."""
     total = 0
     for denom, qty in counts.items():
         if type(denom) is not int or denom <= 0:
@@ -35,12 +40,18 @@ def denomination_total(counts: Mapping[int, int]) -> int:
     return total
 
 
-def denomination_lines(counts: Mapping[int, int] | None) -> list[tuple[str, int, int]]:
-    """Non-zero denomination rows as (label, count, subtotal_cents), largest denomination first."""
+def denomination_lines(
+    counts: Mapping[int, int] | None,
+    *,
+    currency: CurrencySpec | str | None = None,
+) -> list[tuple[str, int, int]]:
+    """Non-zero denomination rows as (label, count, subtotal_minor), largest denomination first."""
     if not counts:
         return []
     return [
-        (denomination_label(denom), qty, denom * qty) for denom, qty in sorted(counts.items(), reverse=True) if qty > 0
+        (denomination_label(denom, currency), qty, denom * qty)
+        for denom, qty in sorted(counts.items(), reverse=True)
+        if qty > 0
     ]
 
 

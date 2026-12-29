@@ -6,10 +6,15 @@ from collections.abc import Sequence
 from typing import Any
 
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
-from ..domain.money import quantity_text
+from ..domain.money import money, quantity_text
 from ..domain.scale import ScaleReading
 
 TEST_SLIP = ("Not Another POS", "Test slip", "Price line  $12.50", "Accents: é è ç à")
+
+
+def test_slip() -> tuple[str, ...]:
+    """Return a test slip formatted with the active currency."""
+    return ("Not Another POS", "Test slip", f"Price line  {money(1250)}", "Accents: é è ç à")
 
 
 def after[T](current: T, choices: Sequence[T]) -> T:

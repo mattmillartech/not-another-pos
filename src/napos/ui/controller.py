@@ -27,6 +27,7 @@ from ..data.reports import ReportStore
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
+from ..devices.escpos import lay_out
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
@@ -35,7 +36,22 @@ from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
-from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
+from ..domain.money import (
+    CASH_STEPS,
+    CURRENCIES,
+    ONE,
+    QUICK_CURRENCIES,
+    active_currency,
+    cash_step_label,
+    currency_spec,
+    denomination_text,
+    format_entry,
+    line_total,
+    money,
+    pack_text,
+    parse_decimal,
+    quantity_text,
+)
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
@@ -80,7 +96,6 @@ from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
-    DENOMINATIONS,
     DayCloseService,
     DaySummary,
     corrections_listed,
@@ -88,6 +103,7 @@ from ..services.day_close import (
     denomination_label,
     denomination_lines,
     denomination_total,
+    denominations_for,
     format_z_report,
 )
 from ..services.names import unique
@@ -97,7 +113,7 @@ from .agent_review import AgentReview
 from .backing_up import BackupController
 from .correcting import Correcting
 from .customers import ManagingCustomers
-from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
+from .devices import after, devices_view, scale_line, scan_summary, test_slip
 from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
@@ -530,6 +546,9 @@ class Controller(
         self._setup_message = ""
         self._setup_shop_name = self.till.shop_profile.name
         self._setup_cash_step = self.till.shop_profile.cash_step
+        self._setup_currency_code = self.till.shop_profile.currency_code
+        self._currency_picker_open = False
+        self._currency_picker_page = 0
         self._setup_busy = False
         self._setup_token = 0
         self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
@@ -664,7 +683,7 @@ class Controller(
         saved_denoms = self._day_close.denominations
         self._close_mode = "denominations" if saved_denoms is not None else "lump_sum"
         self._close_denominations: dict[int, int] = {
-            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in DENOMINATIONS
+            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in denominations_for()
         }
         self._close_saved_counts = dict(self._close_denominations)  # as they were at the last Save count
         self._close_typing = 0  # the denomination whose count is being typed, or 0
@@ -1059,16 +1078,129 @@ class Controller(
 
     # ----- first-run setup -----
 
+    def _currency_summary(self, code: str) -> str:
+        spec = currency_spec(code)
+        decimals = "0 decimals" if spec.decimals == 0 else f"{spec.decimals} decimals"
+        return f"{spec.code} ({spec.symbol}) \u00b7 {spec.name} \u00b7 {decimals}"
+
+    def _currency_picker_view(self, selected_code: str, *, locked: bool) -> dict[str, Any]:
+        if not self._currency_picker_open:
+            return {"open": False}
+        current_spec = currency_spec(selected_code)
+        per_page = 6
+        specs = list(CURRENCIES.values())
+        pages = max((len(specs) - 1) // per_page + 1, 1)
+        page = max(0, min(self._currency_picker_page, pages - 1))
+        choices = []
+        for spec in specs[page * per_page : (page + 1) * per_page]:
+            precision_blocked = locked and spec.decimals != current_spec.decimals
+            decimals = "0 decimals" if spec.decimals == 0 else f"{spec.decimals} decimals"
+            choices.append(
+                {
+                    "code": spec.code,
+                    "label": f"{spec.code} ({spec.symbol})",
+                    "note": f"{spec.name} \u00b7 {decimals}",
+                    "on": spec.code == current_spec.code,
+                    "enabled": not precision_blocked,
+                }
+            )
+        return {
+            "open": True,
+            "choices": choices,
+            "page": page,
+            "pages": pages,
+            "locked": locked,
+            "lockNote": (
+                "Switching between 0-decimal and 2-decimal currencies is locked after sales or products exist. "
+                "You can still switch currencies with the same decimal places, or start a new till database."
+                if locked
+                else ""
+            ),
+        }
+
+    def _currency_view(self) -> dict[str, Any]:
+        spec = active_currency()
+        return {
+            "code": spec.code,
+            "name": spec.name,
+            "symbol": spec.symbol,
+            "placement": spec.placement,
+            "space": spec.space,
+            "decimals": spec.decimals,
+            "allowDecimal": spec.decimals > 0,
+            "zero": money(0, spec),
+            "entry": format_entry(self._entry, spec),
+            "quickCash": [{"amount": amount, "label": denomination_text(amount, spec)} for amount in spec.quick_cash],
+            "giftCardQuick": [
+                {"amount": amount, "label": denomination_text(amount, spec)} for amount in spec.gift_card_quick
+            ],
+        }
+
+    @Slot()
+    def openCurrencyPicker(self) -> None:
+        if not (self.till.needs_setup or (self._elevated and self._screen == "shop")):
+            return
+        selected = self._setup_currency_code if self.till.needs_setup else self.till.shop_profile.currency_code
+        codes = list(CURRENCIES)
+        idx = codes.index(selected) if selected in codes else 0
+        self._currency_picker_page = idx // 6
+        self._currency_picker_open = True
+        self._emit()
+
+    @Slot()
+    def closeCurrencyPicker(self) -> None:
+        if not self._currency_picker_open:
+            return
+        self._currency_picker_open = False
+        self._emit()
+
+    @Slot(int)
+    def turnCurrencyPicker(self, by: int) -> None:
+        if not self._currency_picker_open:
+            return
+        pages = max((len(CURRENCIES) - 1) // 6 + 1, 1)
+        self._currency_picker_page = max(0, min(self._currency_picker_page + by, pages - 1))
+        self._emit()
+
+    @Slot(str)
+    def chooseCurrency(self, code: str) -> None:
+        try:
+            spec = currency_spec(code)
+        except ValueError:
+            return
+        if self.till.needs_setup:
+            self._setup_currency_code = spec.code
+            if self._setup_cash_step not in spec.cash_steps:
+                self._setup_cash_step = spec.cash_steps[0]
+            self._currency_picker_open = False
+            self._setup_message = ""
+            self._emit()
+            return
+        if not (self._elevated and self._screen == "shop"):
+            return
+        step = self.till.shop_profile.cash_step
+        if step not in spec.cash_steps:
+            step = spec.cash_steps[0]
+        problem = self._save_shop_profile(replace(self.till.shop_profile, currency_code=spec.code, cash_step=step))
+        if not problem:
+            self._currency_picker_open = False
+        self._emit(problem)
+
     def _setup_view(self) -> dict[str, Any]:
         if not self.till.needs_setup:
             return {}
         groups = self.till.recovery_key.split()
+        spec = currency_spec(self._setup_currency_code)
         return {
             "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
             "confirmed": self._setup_confirmed,
             "confirming": bool(self._setup_first),
             "shopName": self._setup_shop_name,
+            "currencyCode": spec.code,
+            "currencySummary": self._currency_summary(spec.code),
+            "currencyPicker": self._currency_picker_view(spec.code, locked=False),
             "cashStep": self._setup_cash_step,
+            "cashSteps": [{"step": s, "label": cash_step_label(s, spec)} for s in spec.cash_steps],
             "prompt": "Type the admin passcode again"
             if self._setup_first
             else "Choose an admin passcode (4 to 8 digits)",
@@ -1165,6 +1297,7 @@ class Controller(
             self.till.shop_profile,
             name=self._setup_shop_name,
             cash_step=self._setup_cash_step,
+            currency_code=self._setup_currency_code,
         )
         self._setup_busy = True
         self._setup_token += 1
@@ -1193,6 +1326,8 @@ class Controller(
             self._setup_first = ""
             self._setup_message = ""
             self._apply_cash_step()
+            self._reset_close_denominations()
+            self._currency_picker_open = False
             self._screen = "start"
             self._emit()
 
@@ -1745,7 +1880,7 @@ class Controller(
 
     def _typed_discount(self) -> Discount | None:
         """The discount as typed so far, if it is one."""
-        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
+        typed = self._typed_cents() if self._by_amount else self._typed_percent()
         if not typed:
             return None
         try:
@@ -1767,7 +1902,7 @@ class Controller(
 
     def _typed_line_discount(self) -> tuple[str, int] | None:
         """The admin's per-line discount or price override as typed so far, if valid."""
-        typed = self._typed_cents()
+        typed = self._typed_percent() if self._discount_kind == "percent" else self._typed_cents()
         if typed is None:
             return None
         if self._discount_kind == "percent":
@@ -1794,7 +1929,7 @@ class Controller(
         if label is not None and admin_discount_label(label):
             return None, "Ask the admin to change this discount.", "Admin required"
         limit = self.till.staff_discount_limit
-        typed = self._typed_cents()
+        typed = self._typed_percent()
         if typed is None or typed <= 0:
             return None, "", ""
         if typed > limit:
@@ -2157,6 +2292,7 @@ class Controller(
             "custom": self._custom_view(),
             "taxExemptPanel": self._tax_exempt_view(),
             "giftCardSell": self._gc_sell_view(),
+            "currency": self._currency_view(),
             "notice": self._notice_view(),
             "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "entry": "" if self._discounting == "code" else self._entry,
@@ -2207,6 +2343,7 @@ class Controller(
             "giftCards": self._gift_cards_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
+            "currency": self._currency_view(),
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
             "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
@@ -2752,9 +2889,16 @@ class Controller(
             "saleTaxExempt": self.sale.tax_exempt,
         }
 
-    def _typed_cents(self) -> int | None:
+    def _typed_percent(self) -> int | None:
+        """Parse a typed percentage into basis points (always up to 2 decimal places)."""
         try:
             return parse_decimal(self._entry, 2)
+        except ValueError:
+            return None
+
+    def _typed_cents(self) -> int | None:
+        try:
+            return parse_decimal(self._entry, active_currency().decimals)
         except ValueError:
             return None
 
@@ -3089,6 +3233,7 @@ class Controller(
             "packName": self._pack_name,
             "packSize": self._entry if self._pack_field == "size" else self._pack_size,
             "packPrice": self._entry if self._pack_field == "price" else self._pack_price,
+            "packPriceDisplay": format_entry(self._entry if self._pack_field == "price" else self._pack_price),
             "packField": self._pack_field,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._admin_panel == AdminPanel.THRESHOLD,
@@ -3114,10 +3259,10 @@ class Controller(
             "cost": money(p.cost) if self._elevated and p.cost is not None else "",
             "editingCost": editing_cost,
             "canSaveCost": editing_cost and cost_typed is not None and cost_typed >= 0,
-            "costHint": "Unit cost must be $0.00 or more." if cost_invalid else "",
+            "costHint": f"Unit cost must be {money(0)} or more." if cost_invalid else "",
             "pictures": self._picture_view(),
             "canSavePrice": pricing and price_typed is not None and price_typed > 0,
-            "priceHint": "Price must be more than $0.00." if price_invalid else "",
+            "priceHint": f"Price must be more than {money(0)}." if price_invalid else "",
             "taxOn": self.tax.enabled,
             "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
@@ -3249,7 +3394,7 @@ class Controller(
         return name if choice else f"default ({name})"
 
     def _tax_view(self) -> dict[str, Any]:
-        rate_typed = self._typed_cents() if self._rate is not None else None
+        rate_typed = self._typed_percent() if self._rate is not None else None
         rate_invalid = self._rate is not None and self._entry != "" and (rate_typed is None or rate_typed > 10000)
         return {
             "enabled": self.tax.enabled,
@@ -3305,10 +3450,10 @@ class Controller(
             {
                 "cents": denom,
                 "label": denomination_label(denom),
-                "count": self._close_denominations[denom],
-                "subtotal": money(denom * self._close_denominations[denom]),
+                "count": self._close_denominations.get(denom, 0),
+                "subtotal": money(denom * self._close_denominations.get(denom, 0)),
             }
-            for denom in DENOMINATIONS
+            for denom in denominations_for()
         ]
         return {
             "since": f"Since the last close, {since:%b} {since.day}, {since:%H:%M}" if since else "Not closed before",
@@ -4249,7 +4394,22 @@ class Controller(
                 or (self._screen == "payouts" and self._payouts.wants_quantity)
                 or self._admin_panel in ADMIN_QUANTITY_PANELS
             )
-            places = self._quantity_places() if quantity else 2
+            percent = self._drawer_action is None and (
+                (self._screen == "tax" and self._rate is not None)
+                or (self._screen == "staff" and self._editing_staff_limit)
+                or (self._screen == "settings" and bool(self._new_code) and not self._by_amount)
+                or (
+                    self._screen == "sell"
+                    and self._sell_panel == SellPanel.DISCOUNT
+                    and (
+                        not self._approver
+                        or (
+                            self._discount_kind == "percent" if self._discount_line is not None else not self._by_amount
+                        )
+                    )
+                )
+            )
+            places = self._quantity_places() if quantity else (2 if percent else active_currency().decimals)
             try:
                 parse_decimal(candidate if candidate != "." else "0.", places)
             except ValueError:
@@ -4924,7 +5084,7 @@ class Controller(
     @Slot(int)
     def quickCash(self, cents: int) -> None:
         value = cents or self.sale.cash_due
-        self._entry = f"{value // 100}.{value % 100:02d}"
+        self._entry = str(value) if active_currency().decimals == 0 else f"{value // 100}.{value % 100:02d}"
         self._reversing = False
         self._emit()
 
@@ -5135,7 +5295,7 @@ class Controller(
 
         gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, test_slip()), done)
 
     # ----- shop & receipts -----
 
@@ -5144,31 +5304,66 @@ class Controller(
         clerk = self._seller or next(iter(self.till.clerks()), "Alex")
         return sample_receipt(self.till.shop_profile, when=when, clerk=clerk)
 
+    def _reset_close_denominations(self) -> None:
+        self._close_denominations = dict.fromkeys(denominations_for(), 0)
+        self._close_saved_counts = dict(self._close_denominations)
+
     def _shop_view(self) -> dict[str, Any]:
         profile = self.till.shop_profile
         headers = profile.header_lines
+        spec = currency_spec(profile.currency_code)
+        locked = self.till.currency_precision_locked
+        preview_rows = [
+            row for line in self._shop_preview_lines() for row in lay_out(line, 32, encoding=spec.escpos_codepage)
+        ]
         return {
             "name": profile.name,
             "headerLine1": headers[0] if len(headers) > 0 else "",
             "headerLine2": headers[1] if len(headers) > 1 else "",
             "footer": profile.receipt_footer,
+            "currencyCode": spec.code,
+            "currencyName": spec.name,
+            "currencySymbol": spec.symbol,
+            "currencySummary": self._currency_summary(spec.code),
+            "currencyPresets": [
+                {
+                    "code": preset.code,
+                    "label": f"{preset.code} {preset.symbol}",
+                    "on": preset.code == spec.code,
+                    "enabled": not (locked and preset.decimals != spec.decimals),
+                }
+                for code in QUICK_CURRENCIES
+                for preset in (CURRENCIES[code],)
+            ],
+            "currencyPrecisionLocked": locked,
+            "currencyLockNote": (
+                "Decimal places are locked after sales or products exist. Start a new till database to switch between 0 and 2 decimals."
+                if locked
+                else ""
+            ),
+            "currencyPicker": self._currency_picker_view(spec.code, locked=locked),
             "cashStep": profile.cash_step,
+            "cashSteps": [{"step": s, "label": cash_step_label(s, spec)} for s in spec.cash_steps],
             "terms": [
                 {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
             ],
-            "preview": "\n".join(self._shop_preview_lines()),
+            "preview": "\n".join(preview_rows),
+            "printerNote": spec.escpos_note,
             "hasPrinter": self.printer is not None,
             "printing": self._test_print is not None and self._screen == "shop",
         }
 
     def _save_shop_profile(self, profile: ShopProfile) -> str:
         before_step = self.till.shop_profile.cash_step
+        before_currency = self.till.shop_profile.currency_code
         try:
             self.till.set_shop_profile(profile)
         except (SaveFailed, ValueError) as error:
             return f"Not saved: {error}"
         if self.till.shop_profile.cash_step != before_step:
             self._apply_cash_step()
+        if self.till.shop_profile.currency_code != before_currency:
+            self._reset_close_denominations()
         return ""
 
     @Slot()
@@ -6122,7 +6317,7 @@ class Controller(
         if not self._elevated or self._admin_panel != AdminPanel.COST or self._admin not in self.products:
             return
         if typed is None or typed < 0:
-            self._emit("Unit cost must be $0.00 or more.")
+            self._emit(f"Unit cost must be {money(0)} or more.")
             return
         changed = replace(self.products[self._admin], cost=typed)
         if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
@@ -6260,7 +6455,7 @@ class Controller(
         if not self._elevated or self._admin_panel != AdminPanel.PRICING:
             return
         if typed is None or typed <= 0:
-            self._emit("Price must be more than $0.00.")
+            self._emit(f"Price must be more than {money(0)}.")
             return
         if self._new_name:
             category = self._admin_category or (
@@ -6583,7 +6778,15 @@ class Controller(
         self._set_admin_panel(AdminPanel.SELLING)
         self._pack_name = p.pack_name
         self._pack_size = str(p.pack_size) if p.pack_size else ""
-        self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        self._pack_price = (
+            (
+                str(p.pack_price)
+                if active_currency().decimals == 0
+                else f"{p.pack_price // 100}.{p.pack_price % 100:02d}"
+            )
+            if p.pack_size
+            else ""
+        )
         self._pack_field, self._entry = "size", self._pack_size
         self._emit()
 
@@ -6648,7 +6851,7 @@ class Controller(
         except ValueError:
             size = 0
         try:
-            price = parse_decimal(self._pack_price, 2)
+            price = parse_decimal(self._pack_price, active_currency().decimals)
         except ValueError:
             price = 0
         problem = pack_problem(self._pack_name, size, price)
@@ -6831,7 +7034,7 @@ class Controller(
     def saveStaffDiscountLimit(self) -> None:
         if not (self._elevated and self._screen == "staff" and self._editing_staff_limit):
             return
-        value = self._typed_cents()
+        value = self._typed_percent()
         if value is None or not 0 <= value <= PERCENT_POINTS:
             self._emit("Type a percentage from 0 to 100.")
             return
@@ -6872,7 +7075,7 @@ class Controller(
             return
         cents = self._typed_cents()
         if cents is None or not 0 <= cents <= MAX_RATE:
-            self._emit(f"A limit is from $0.00 to {money(MAX_RATE)}.")
+            self._emit(f"A limit is from {money(0)} to {money(MAX_RATE)}.")
             return
         try:
             if which == "per":
@@ -7028,7 +7231,7 @@ class Controller(
 
     @Slot()
     def saveRate(self) -> None:
-        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
+        typed = self._typed_percent()  # two decimals of a percent are hundredths of it
         if self._rate is None:
             return
         if typed is None or typed > 10000:
@@ -7686,7 +7889,7 @@ class Controller(
             self._close_confirm_clear = True
             self._emit()
             return
-        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self._close_denominations = dict.fromkeys(denominations_for(), 0)
         self._reset_close_typing()
         self._confirming_close = False
         self._emit()
@@ -7811,7 +8014,7 @@ class Controller(
             from_history=False,
             reprint=False,
         )
-        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self._close_denominations = dict.fromkeys(denominations_for(), 0)
         self._close_saved_counts = dict(self._close_denominations)
         self._close_mode = "lump_sum"
         self._reset_close_typing()

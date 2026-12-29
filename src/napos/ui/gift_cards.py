@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from PySide6.QtCore import Slot
 
-from ..domain.money import money
+from ..domain.money import active_currency, money
 from ..domain.stored_value import (
     KIND_STORE_CREDIT,
     MAX_LOAD,
@@ -149,8 +149,11 @@ class GiftCards(ControllerHost):
     def giftCardSellQuick(self, cents: int) -> None:
         if self._sell_panel != SellPanel.GIFT_CARD_SELL or cents <= 0 or cents > MAX_LOAD:
             return
-        whole, part = divmod(cents, 100)
-        self._entry = f"{whole}.{part:02d}" if part else str(whole)
+        if active_currency().decimals == 0:
+            self._entry = str(cents)
+        else:
+            whole, part = divmod(cents, 100)
+            self._entry = f"{whole}.{part:02d}" if part else str(whole)
         self._emit()
 
     @Slot()
@@ -224,7 +227,7 @@ class GiftCards(ControllerHost):
         adjust_delta = (adjust_typed or 0) * self._gc_adjust_sign
         adjust_problem = ""
         if self._gc_adjust_open and selected_card is not None and adjust_typed and selected_balance + adjust_delta < 0:
-            adjust_problem = "Balance cannot go below $0.00."
+            adjust_problem = f"Balance cannot go below {money(0)}."
         adjust_ready = (
             self._gc_adjust_open
             and selected_card is not None
@@ -284,7 +287,7 @@ class GiftCards(ControllerHost):
                 "sign": self._gc_adjust_sign,
                 "amount": money(adjust_typed or 0),
                 "reason": self._gc_adjust_reason,
-                "after": money(max(selected_balance + adjust_delta, 0)) if selected_card else "$0.00",
+                "after": money(max(selected_balance + adjust_delta, 0)) if selected_card else money(0),
                 "problem": adjust_problem,
                 "ready": adjust_ready,
             },

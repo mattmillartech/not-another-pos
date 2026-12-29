@@ -42,6 +42,7 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.money import currency_spec, set_active_currency
 from ..domain.refunds import CARDS, Method
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
@@ -138,6 +139,7 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        set_active_currency(self.shop_profile.currency_code)
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
@@ -201,6 +203,7 @@ class Till:
         self.people[admin.name] = admin
         if clean_shop is not None:
             self.shop_profile = clean_shop
+            set_active_currency(clean_shop.currency_code)
         self.recovery_key = ""
 
     # ----- ways of paying the owner sets up -----
@@ -641,12 +644,25 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    @property
+    def currency_precision_locked(self) -> bool:
+        """Whether decimal-place changes are locked because sales or products already exist."""
+        return not self.needs_setup and self.store.has_sales_or_products()
+
     def set_shop_profile(self, profile: ShopProfile) -> None:
         profile.check()
         clean = profile.normalized()
+        current_spec = currency_spec(self.shop_profile.currency_code)
+        target_spec = currency_spec(clean.currency_code)
+        if target_spec.decimals != current_spec.decimals and self.currency_precision_locked:
+            raise ValueError(
+                "Switching between 0-decimal and 2-decimal currencies is locked after sales or products exist. "
+                "Start a new till database to change decimal places."
+            )
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean
+        set_active_currency(clean.currency_code)
 
     # ----- cash drawer -----
 

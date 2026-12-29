@@ -47,7 +47,7 @@ def format_weight_breakdown(
     )
 
 
-def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
+def format_receipt_line_parts(line: ReceiptLine, *, currency: str | None = None) -> tuple[str, str]:
     """Split one sale line into its description and formatted price."""
     exempt = " · Tax-exempt" if line.tax_exempt else ""
     if line.unit:
@@ -59,15 +59,15 @@ def format_receipt_line_parts(line: ReceiptLine) -> tuple[str, str]:
             line.unit,
         )
         typed = " · Typed" if line.typed_weight else ""
-        return f"{line.name}  {weight}{typed}{exempt}", money(line.total_cents)
+        return f"{line.name}  {weight}{typed}{exempt}", money(line.total_cents, currency)
     packs = pack_text(line.quantity, line.pack_name, line.pack_size)
     packs = f" ({packs})" if packs else ""
-    return f"{line.name}  × {quantity_text(line.quantity)}{packs}{exempt}", money(line.total_cents)
+    return f"{line.name}  × {quantity_text(line.quantity)}{packs}{exempt}", money(line.total_cents, currency)
 
 
-def format_receipt_line(line: ReceiptLine) -> str:
+def format_receipt_line(line: ReceiptLine, *, currency: str | None = None) -> str:
     """Format one sale line for printed receipts and saved sale summaries."""
-    label, price = format_receipt_line_parts(line)
+    label, price = format_receipt_line_parts(line, currency=currency)
     base = f"{label}  {price}"
     return f"{base}\n  {line.detail}" if line.detail else base
 
@@ -116,10 +116,10 @@ def format_receipt(
     if sale_note:
         receipt.append(f"Note: {sale_note}")
     if discounts > 0:
-        receipt.append(f"Discounts, taken off above  {money(discounts)}")
-    receipt.append(f"Total  {money(total)}")
+        receipt.append(f"Discounts, taken off above  {money(discounts, clean.currency_code)}")
+    receipt.append(f"Total  {money(total, clean.currency_code)}")
     if tax_total:
-        receipt.append(f"Tax, included above  {money(tax_total)}")
+        receipt.append(f"Tax, included above  {money(tax_total, clean.currency_code)}")
     if tax_exempt:
         reason = " ".join(tax_exempt_reason.split())
         ref = " ".join(tax_exempt_ref.split())
@@ -145,13 +145,13 @@ def format_receipt(
             else:
                 receipt.append(prefix_label)
     if rounding:
-        receipt.append(f"Cash rounding  {money(rounding)}")
+        receipt.append(f"Cash rounding  {money(rounding, clean.currency_code)}")
     for label, amount_cents, note in payments:
-        receipt.append(f"{label}  {money(amount_cents)}")
+        receipt.append(f"{label}  {money(amount_cents, clean.currency_code)}")
         if note:
             receipt.append(note)
     if change:
-        receipt.append(f"Change  {money(change)}")
+        receipt.append(f"Change  {money(change, clean.currency_code)}")
     if clean.receipt_footer:
         receipt.append(clean.receipt_footer)
     return tuple(receipt)
@@ -187,15 +187,15 @@ def format_refund_receipt(
             *lines,
         )
     )
-    receipt.append(f"Refund total  {money(total)}")
+    receipt.append(f"Refund total  {money(total, clean.currency_code)}")
     if tax_total:
-        receipt.append(f"Tax returned, included above  {money(tax_total)}")
+        receipt.append(f"Tax returned, included above  {money(tax_total, clean.currency_code)}")
     for label, amount_cents, note in tenders:
-        receipt.append(f"{label}  {money(amount_cents)}" if amount_cents else label)
+        receipt.append(f"{label}  {money(amount_cents, clean.currency_code)}" if amount_cents else label)
         if note:
             receipt.append(note)
     if forfeited > 0:
-        receipt.append(f"Forfeited  {money(forfeited)}")
+        receipt.append(f"Forfeited  {money(forfeited, clean.currency_code)}")
     if reason:
         receipt.append(f"Reason: {reason}")
     if clean.receipt_footer:
@@ -205,21 +205,22 @@ def format_refund_receipt(
 
 def sample_receipt(shop: ShopProfile, *, when: str = "2026-12-27 14:20", clerk: str = "Alex") -> tuple[str, ...]:
     """Format a sample receipt for live preview and test printing."""
+    clean = shop.normalized()
     items = (
         ReceiptLine("Bread loaf", "", ONE, 0, 0, "", False, 650),
         ReceiptLine("Coffee", "", ONE, 0, 0, "", False, 275),
     )
     total = sum(item.total_cents for item in items)
-    rounded = round_cash(total, shop.cash_step)
+    rounded = round_cash(total, clean.cash_step)
     rounding = rounded - total
     tendered = 1000
     change = tendered - rounded
     return format_receipt(
-        shop,
+        clean,
         number=104,
         clerk=clerk,
         when=when,
-        lines=[format_receipt_line(item) for item in items],
+        lines=[format_receipt_line(item, currency=clean.currency_code) for item in items],
         total=total,
         rounding=rounding,
         payments=(("Cash", tendered, ""),),

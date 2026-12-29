@@ -169,6 +169,16 @@ Module {
             Parameter { name: "a2"; type: "object" }
             Parameter { name: "a3"; type: "object" }
         }
+        Method { name: "openCurrencyPicker" }
+        Method { name: "closeCurrencyPicker" }
+        Method {
+            name: "turnCurrencyPicker"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "chooseCurrency"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "setupEditShopName" }
         Method {
             name: "setupCashStep"

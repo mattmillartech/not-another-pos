@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from ..data.invoices import InvoiceStore
 from ..domain.invoices import NOTE_LENGTH, WAYS, Invoice, InvoicePayment, to_take
-from ..domain.money import money, parse_decimal
+from ..domain.money import active_currency, format_entry, money, parse_decimal
 from ..domain.payouts import tidy
 from ..domain.refunds import CASH
 from .access import Attempt
@@ -231,7 +231,7 @@ class InvoiceDesk:
         else:
             candidate = self.amount_entry + pressed
             try:
-                parse_decimal(candidate if candidate != "." else "0.", 2)
+                parse_decimal(candidate if candidate != "." else "0.", active_currency().decimals)
             except ValueError:
                 return
             if len(candidate) <= 8:
@@ -239,7 +239,7 @@ class InvoiceDesk:
         if self.amount_entry in ("", "."):
             self.amount_cents = 0
         else:
-            self.amount_cents = parse_decimal(self.amount_entry, 2)
+            self.amount_cents = parse_decimal(self.amount_entry, active_currency().decimals)
 
     def start_undoing(self, payment_id: int | None = None) -> None:
         if self.mode == "list" and self.one and self.one.payments and not self.one.refunded:
@@ -284,9 +284,9 @@ class InvoiceDesk:
         if self.amount_cents > self.one.owed:
             return f"Amount cannot exceed {money(self.one.owed)} owed."
         if self.amount_cents <= 0 and self.amount_preset == "custom" and self.amount_entry:
-            return "Enter an amount above $0.00."
+            return f"Enter an amount above {money(0)}."
         if self._rounds_to_nothing():
-            return f"Cash rounds {money(self.amount_cents)} to $0.00. Choose another way."
+            return f"Cash rounds {money(self.amount_cents)} to {money(0)}. Choose another way."
         return ""
 
     def _rounds_to_nothing(self) -> bool:
@@ -445,8 +445,8 @@ class InvoiceDesk:
     def _amount_display(self) -> str:
         if self.amount_preset == "custom":
             if self.amount_entry:
-                return f"${self.amount_entry}"
-            return "$0.00"
+                return format_entry(self.amount_entry)
+            return money(0)
         return money(self.amount_cents)
 
     def _row_view(self, one: Invoice, today: date) -> dict[str, Any]:

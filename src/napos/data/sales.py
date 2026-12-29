@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..domain.discount import Discount, code_in
 from ..domain.invoices import WAYS
-from ..domain.money import CASH_STEPS, line_total, money, round_cash
+from ..domain.money import CASH_STEPS, active_currency, line_total, money, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import (
     CARDS,
@@ -480,9 +480,13 @@ class SaleStore:
                     f"EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))"
                 )
                 params.extend(method_keys)
-            amount_text = cleaned.replace("$", "").replace(",", "").strip()
+            spec = active_currency()
+            amount_text = cleaned.replace(spec.symbol, "").replace("$", "").replace(",", "").strip()
             if amount_text and any(ch.isdigit() for ch in amount_text):
-                or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
+                if spec.decimals == 0:
+                    or_parts.append("CAST(s.total AS TEXT) LIKE ? ESCAPE '\\'")
+                else:
+                    or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
                 params.append(self._like(amount_text))
             clauses.append("(" + " OR ".join(or_parts) + ")")
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""

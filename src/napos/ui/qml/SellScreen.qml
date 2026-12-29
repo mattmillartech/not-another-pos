@@ -937,10 +937,10 @@ Item {
             }
             Btn { width: 168; height: 48; text: "Label"; onTapped: componentRoot.app.editCustomLabel() }
         }
-        Label { y: 108; width: 336; font.pixelSize: Theme.fontDisplayLg; text: "$" + (componentRoot.v.entry || "0") }
+        Label { y: 108; width: 336; font.pixelSize: Theme.fontDisplayLg; text: (componentRoot.v.currency && componentRoot.v.currency.entry) || "" }
         Label { x: 344; y: 120; width: 256; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontDisplaySm; visible: !!customPanel.c.showTotal; text: customPanel.c.total || "" }
         Label { x: 344; y: 112; width: 256; horizontalAlignment: Text.AlignRight; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: customPanel.c.problem || "" }
-        Keypad { app: componentRoot.app; x: 136; y: 184 }
+        Keypad { app: componentRoot.app; x: 136; y: 184; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
         Btn {
             x: 472; y: 184; width: 128; height: 72
             visible: !!customPanel.c.taxEnabled
@@ -1135,7 +1135,7 @@ Item {
                     font.pixelSize: Theme.fontMd
                     font.bold: true
                     color: taxExemptPanel.te.hasRemoved ? Theme.danger : Theme.textMuted
-                    text: taxExemptPanel.te.removed || "$0.00"
+                    text: taxExemptPanel.te.removed || (componentRoot.v.currency && componentRoot.v.currency.zero) || ""
                 }
             }
             Label {
@@ -1143,7 +1143,7 @@ Item {
                 y: 46
                 font.pixelSize: Theme.fontSm
                 color: Theme.textMuted
-                text: "Down from " + (taxExemptPanel.te.before || "$0.00")
+                text: "Down from " + (taxExemptPanel.te.before || (componentRoot.v.currency && componentRoot.v.currency.zero) || "")
             }
             Label {
                 anchors.right: parent.right
@@ -1161,7 +1161,7 @@ Item {
                 font.pixelSize: Theme.fontH2
                 font.bold: true
                 color: Theme.textPrimary
-                text: taxExemptPanel.te.after || "$0.00"
+                text: taxExemptPanel.te.after || (componentRoot.v.currency && componentRoot.v.currency.zero) || ""
             }
         }
         Label { y: 498; width: 600; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: componentRoot.v.message }
@@ -1235,7 +1235,7 @@ Item {
                 width: 264; height: 112; radius: Theme.radiusMd
                 color: Theme.surface; border.color: Theme.borderSubtle
                 Label { x: 14; y: 12; font.pixelSize: Theme.fontXs; font.bold: true; color: Theme.textMuted; text: "AMOUNT TO LOAD" }
-                Label { x: 14; y: 34; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: gcSellPanel.card.amount || "$0.00" }
+                Label { x: 14; y: 34; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: gcSellPanel.card.amount || (componentRoot.v.currency && componentRoot.v.currency.zero) || "" }
                 Label {
                     x: 14; y: 82; width: 236; elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm; color: Theme.primary
@@ -1245,12 +1245,12 @@ Item {
             Grid {
                 columns: 2; spacing: 8
                 Repeater {
-                    model: [1000, 2500, 5000, 10000]
+                    model: (componentRoot.v.currency && componentRoot.v.currency.giftCardQuick) || []
                     Btn {
                         required property var modelData
                         width: 128; height: 56; size: 20
-                        text: "$" + (modelData / 100)
-                        onTapped: componentRoot.app.giftCardSellQuick(modelData)
+                        text: modelData.label
+                        onTapped: componentRoot.app.giftCardSellQuick(modelData.amount)
                     }
                 }
             }
@@ -1261,7 +1261,7 @@ Item {
             }
         }
 
-        Keypad { app: componentRoot.app; x: 272; y: 140 }
+        Keypad { app: componentRoot.app; x: 272; y: 140; allowDecimal: !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
 
         Row {
             y: 624

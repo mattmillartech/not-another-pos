@@ -6,7 +6,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var p: screen.app.view.pay
+    property var v: screen.app.view
+    property var p: v.pay
     property var o: p.other || ({})
     property var bill: p.invoice || ({})
     property var card: p.giftCard || ({})
@@ -195,18 +196,18 @@ Item {
             Item {
                 x: 14; y: 16; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Card balance" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.balance || "$0.00" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.balance || (screen.v.currency && screen.v.currency.zero) || "" }
             }
             Item {
                 x: 14; y: 52; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Applying to sale" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.applying || "$0.00" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; text: screen.card.applying || (screen.v.currency && screen.v.currency.zero) || "" }
             }
             Rectangle { x: 14; y: 94; width: 236; height: 1; color: Theme.borderSubtle }
             Item {
                 x: 14; y: 108; width: 236; height: 28
                 Label { anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; color: Theme.textPrimary; text: "Remaining on card" }
-                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.primary; text: screen.card.remaining || "$0.00" }
+                Label { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; font.pixelSize: Theme.fontBodySm; font.bold: true; color: Theme.primary; text: screen.card.remaining || (screen.v.currency && screen.v.currency.zero) || "" }
             }
         }
 
@@ -220,7 +221,7 @@ Item {
             text: screen.card.problem || "Type a smaller amount to split, or redeem the full balance due."
         }
 
-        Keypad { app: screen.app; x: 272; y: 76 }
+        Keypad { app: screen.app; x: 272; y: 76; allowDecimal: !!(screen.v.currency && screen.v.currency.allowDecimal) }
 
         Btn {
             y: 444

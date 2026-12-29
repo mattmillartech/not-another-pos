@@ -12,7 +12,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS
+from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.refunds import Plan
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
@@ -425,6 +425,7 @@ class Store:
                 ("shop.name", clean.name),
                 ("shop.receipt_header", clean.receipt_header),
                 ("shop.receipt_footer", clean.receipt_footer),
+                ("shop.currency", clean.currency_code),
                 ("cash.step", str(clean.cash_step)),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
@@ -436,7 +437,15 @@ class Store:
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
+            currency_code=values.get("shop.currency", "") or DEFAULT_CURRENCY,
         ).normalized()
+
+    def has_sales_or_products(self) -> bool:
+        """Whether any sale or product row exists, locking decimal precision changes."""
+        row = self.db.execute(
+            "SELECT EXISTS(SELECT 1 FROM sale LIMIT 1) OR EXISTS(SELECT 1 FROM product LIMIT 1)"
+        ).fetchone()
+        return bool(row and row[0])
 
     # ----- weighing settings -----
 

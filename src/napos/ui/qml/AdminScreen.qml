@@ -350,10 +350,10 @@ Item {
                             : componentRoot.a.activePanel === "receiving"
                                 ? "Receive " + (componentRoot.v.entry || "0") + (componentRoot.a.unit ? " " + componentRoot.a.unit : "")
                                 : componentRoot.a.activePanel === "cost"
-                                    ? "Unit cost $" + (componentRoot.v.entry || "0")
-                                    : "Price $" + (componentRoot.v.entry || "0")
+                                    ? "Unit cost " + ((componentRoot.v.currency && componentRoot.v.currency.entry) || "")
+                                    : "Price " + ((componentRoot.v.currency && componentRoot.v.currency.entry) || "")
                 }
-                Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
+                Keypad { app: componentRoot.app; y: 52; keyHeight: 64; allowDecimal: (componentRoot.a.activePanel === "pricing" || componentRoot.a.activePanel === "cost") ? !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) : true }
                 Btn {
                     visible: componentRoot.a.activePanel !== "threshold"
                     x: 0; y: 348; width: componentRoot.a.activePanel === "cost" ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(componentRoot.a.key)
@@ -370,7 +370,7 @@ Item {
                     x: componentRoot.a.activePanel === "cost" ? 260 : 136; y: 348; width: componentRoot.a.activePanel === "cost" ? 204 : 328; height: 64; primary: true
                     text: componentRoot.a.activePanel === "tare" ? "Save tare" : componentRoot.a.activePanel === "receiving" ? "Receive stock" : componentRoot.a.activePanel === "cost" ? "Save cost" : "Save price"
                     enabled: componentRoot.a.activePanel === "tare" ? componentRoot.v.entry !== "" : componentRoot.a.activePanel === "receiving" ? componentRoot.v.entry !== "" : componentRoot.a.activePanel === "cost" ? !!componentRoot.a.canSaveCost : !!componentRoot.a.canSavePrice
-                    reason: componentRoot.a.activePanel === "tare" ? "Enter a tare" : componentRoot.a.activePanel === "receiving" ? "Enter a quantity" : componentRoot.a.activePanel === "cost" ? "Enter a cost" : (componentRoot.a.priceHint ? "Price must be over $0" : "Enter a price")
+                    reason: componentRoot.a.activePanel === "tare" ? "Enter a tare" : componentRoot.a.activePanel === "receiving" ? "Enter a quantity" : componentRoot.a.activePanel === "cost" ? "Enter a cost" : (componentRoot.a.priceHint ? "Price must be over " + ((componentRoot.v.currency && componentRoot.v.currency.zero) || "") : "Enter a price")
                     onTapped: componentRoot.a.activePanel === "tare" ? componentRoot.app.saveTare() : componentRoot.a.activePanel === "receiving" ? componentRoot.app.saveReceive() : componentRoot.a.activePanel === "cost" ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
                 }
                 Btn {
@@ -417,9 +417,9 @@ Item {
                     enabled: !componentRoot.a.decimals
                     Btn { width: 156; height: 56; size: 16; text: "Name: " + (componentRoot.a.packName || "none"); onTapped: componentRoot.app.editPackName() }
                     Btn { width: 156; height: 56; size: 16; selected: componentRoot.a.packField === "size"; text: "Pieces: " + (componentRoot.a.packSize || "none"); onTapped: componentRoot.app.pickPackField("size") }
-                    Btn { width: 152; height: 56; size: 16; selected: componentRoot.a.packField === "price"; text: "Price: $" + (componentRoot.a.packPrice || "0"); onTapped: componentRoot.app.pickPackField("price") }
+                    Btn { width: 152; height: 56; size: 16; selected: componentRoot.a.packField === "price"; text: "Price: " + (componentRoot.a.packPriceDisplay || (componentRoot.v.currency && componentRoot.v.currency.zero) || ""); onTapped: componentRoot.app.pickPackField("price") }
                 }
-                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; allowDecimal: componentRoot.a.packField === "price" }
+                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; allowDecimal: componentRoot.a.packField === "price" && !!(componentRoot.v.currency && componentRoot.v.currency.allowDecimal) }
                 Column {
                     x: 344
                     y: 188

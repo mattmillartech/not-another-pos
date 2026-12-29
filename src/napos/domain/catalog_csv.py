@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
-from .money import money, parse_decimal, quantity_text
+from .money import active_currency, money, parse_decimal, quantity_text
 from .sale import Product, pack_problem, part_of_a_piece, supplier_problem
 from .tax import NO_TAX
 
@@ -502,16 +502,25 @@ def _parse_bool(raw: str, *, field_name: str, header: str) -> bool:
     raise ValueError(f"Unrecognized yes/no value '{raw.strip()}'")
 
 
+def _strip_currency_symbol(text: str) -> str:
+    spec = active_currency()
+    for sym in (spec.symbol, "$"):
+        if sym and text.startswith(sym):
+            return text[len(sym) :].strip()
+        if sym and spec.placement == "suffix" and text.endswith(sym):
+            return text[: -len(sym)].strip()
+    return text
+
+
 def _parse_price(raw: str) -> int:
     text = raw.strip()
     if not text:
         raise ValueError("Missing price")
-    if text.startswith("$"):
-        text = text[1:].strip()
+    text = _strip_currency_symbol(text)
     if text.startswith("-"):
         raise ValueError(f"Negative price '{raw.strip()}'")
     try:
-        cents = parse_decimal(text, 2)
+        cents = parse_decimal(text, active_currency().decimals)
     except ValueError as error:
         if "too many decimal places" in str(error):
             raise ValueError(f"Too many decimal places in price '{raw.strip()}'") from error
@@ -522,17 +531,17 @@ def _parse_price(raw: str) -> int:
 
 
 def _parse_cost(raw: str, *, rounded: bool = False) -> int | None:
-    """Unit cost in cents, or None for blank. `rounded` takes more decimal places, to the nearest cent."""
+    """Unit cost in minor units, or None for blank. `rounded` takes more decimal places, to the nearest minor unit."""
     text = raw.strip()
     if not text:
         return None
-    if text.startswith("$"):
-        text = text[1:].strip()
+    text = _strip_currency_symbol(text)
     if text.startswith("-"):
         raise ValueError(f"Negative unit cost '{raw.strip()}'")
-    places = max(len(text.partition(".")[2]), 2) if rounded else 2
+    decimals = active_currency().decimals
+    places = max(len(text.partition(".")[2]), decimals) if rounded else decimals
     try:
-        step = int(10 ** (places - 2))
+        step = int(10 ** (places - decimals))
         cents = (parse_decimal(text, places) + step // 2) // step  # halves up
     except ValueError as error:
         if "too many decimal places" in str(error):

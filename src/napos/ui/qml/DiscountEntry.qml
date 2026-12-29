@@ -36,10 +36,10 @@ Item {
         text: !root.enteringValue
             ? (root.entry || "-")
             : root.kind === "override"
-                ? "$" + (root.entry || "0") + root.unit
+                ? ((root.app.view.currency && root.app.view.currency.entry) || "") + root.unit
                 : root.byAmount
-                    ? "$" + (root.entry || "0")
+                    ? ((root.app.view.currency && root.app.view.currency.entry) || "")
                     : (root.entry || "0") + "%"
     }
-    Keypad { app: root.app; x: Math.round((root.width - 328) / 2); y: root.keypadY; allowDecimal: root.enteringValue }
+    Keypad { app: root.app; x: Math.round((root.width - 328) / 2); y: root.keypadY; allowDecimal: root.enteringValue && (root.byAmount || root.kind === "override" ? !!(root.app.view.currency && root.app.view.currency.allowDecimal) : true) }
 }
