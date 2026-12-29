@@ -5316,9 +5316,11 @@ def test_receipt_font_fits_both_paper_previews(screen) -> None:
         paper = view.rootObject().findChild(QQuickItem, name)
         assert paper is not None and paper.isVisible()
         font = paper.property("font")
-        assert QFontDatabase.isFixedPitch(font.family())
+        # The Windows font database may not mark Consolas as fixed pitch.
+        # Exercise the actual resolved glyphs, including any Qt substitution.
         metrics = QFontMetrics(font)
-        assert metrics.horizontalAdvance("i" * 48) == metrics.horizontalAdvance("W" * 48) <= paper.width()
+        widths = {metrics.horizontalAdvance(char * 48) for char in "iW1.0 $"}
+        assert len(widths) == 1 and 0 < max(widths) <= paper.width()
 
     controller.start("Alex")
     controller.tap("bread")
