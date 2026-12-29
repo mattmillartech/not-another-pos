@@ -50,6 +50,7 @@ Rectangle {
                 Text {
                     id: receiptText
                     width: parent.width
+                    objectName: "modalReceiptPaper"
                     font.family: Theme.monoFont
                     font.pixelSize: Theme.fontBodySm
                     lineHeight: 1.4
