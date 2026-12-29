@@ -182,7 +182,7 @@ Item {
             Timer {
                 id: dismissGuard
                 objectName: "dismissGuard"
-                interval: Qt.styleHints.mouseDoubleClickInterval
+                interval: Qt.styleHints.mouseDoubleClickInterval // qmllint disable missing-property
                 repeat: false
             }
             // Swallow rapid follow-up taps after Dismiss so a double-tap cannot hit a product tile.

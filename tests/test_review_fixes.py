@@ -125,7 +125,7 @@ def test_an_upgrade_from_main_keeps_its_audit_trail(tmp_path: Path) -> None:
 def test_a_refund_rounds_as_its_sale_did(app: QGuiApplication, sold_at: int, now: int) -> None:
     controller = Controller()
     controller.till.put_product(Product("thing", "Thing", 102, "Food"))
-    controller.till.set_cash_step(sold_at)
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, cash_step=sold_at))
     controller._apply_cash_step()
     controller.start("Alex")
     controller.tap("thing")
@@ -133,7 +133,7 @@ def test_a_refund_rounds_as_its_sale_did(app: QGuiApplication, sold_at: int, now
     controller.go("pay")
     controller.quickCash(0)
     controller.acceptCash()
-    controller.till.set_cash_step(now)
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, cash_step=now))
     controller._apply_cash_step()
     desk = controller._desk
     desk.open(1)
@@ -169,8 +169,8 @@ def test_the_basket_left_on_screen_follows_a_rename(tmp_path: Path, app: QGuiApp
     controller.tap("coffee")
     controller.go("start")
     admin(controller, "staff")
-    controller.staffPick("Robin")
-    controller.staffRename()
+    controller.staff.pick("Robin")
+    controller.staff.rename()
     controller.nameClear()
     for char in "Jo":
         controller.nameKey(char)
@@ -187,7 +187,7 @@ def test_new_rounding_applies_to_an_unpaid_basket(app: QGuiApplication) -> None:
     controller = Controller()
     controller.start("Alex")
     controller.tap("coffee")
-    controller.till.set_cash_step(10)
+    controller.till.set_shop_profile(replace(controller.till.shop_profile, cash_step=10))
     controller._apply_cash_step()
     assert controller.sale.cash_step == 10 and len(controller.sale.lines) == 1
 
@@ -291,12 +291,12 @@ def test_owed_in_all_ignores_the_search(app: QGuiApplication) -> None:
     controller.tap("coffee")
     controller.go("pay")
     controller.payMode("others")
-    controller.payInvoice()
-    controller.invoiceTypeCustomer()
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
     for char in "Abc":
         controller.nameKey(char)
     controller.nameOk()
-    controller.acceptInvoice()
+    controller.paying.acceptInvoice()
     controller.newSale()
     admin(controller, "invoices")
     total = controller.view["invoices"]["totalOwed"]

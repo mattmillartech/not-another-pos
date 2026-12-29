@@ -39,14 +39,14 @@ Rectangle {
 
     // Where an admin screen stands: the screen, and where its Back leads.
     readonly property var nav: componentRoot.app.navigation
-    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
+    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "") // qmllint disable missing-property
     property bool wasAdmin: false
     onPlaceChanged: {
         const admin = !!nav.adminScreen
         if (admin || wasAdmin) shieldTimer.restart()
         wasAdmin = admin
     }
-    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
+    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval } // qmllint disable missing-property
     // The passcode asked from the unknown-code card opens, and cancels back, under the same finger.
     readonly property bool askedFromCard: !!nav.lock.title && !!nav.unknownCode
     onAskedFromCardChanged: shieldTimer.restart()

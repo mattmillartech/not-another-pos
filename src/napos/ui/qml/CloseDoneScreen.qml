@@ -1,7 +1,8 @@
+pragma ComponentBehavior: Bound
 import QtQuick
 
 Item {
-    required property var app
+    required property Controller app
     id: screen
     property var v: screen.app.view
     property var d: v.closeDone || ({})
@@ -18,7 +19,7 @@ Item {
         onBack: screen.listing ? screen.listing = false : screen.app.closeDone()
     }
     property bool listing: false
-    CorrectionsList { visible: screen.listing; ways: d.correctionWays || []; entries: d.correctionEntries || []; note: d.correctionNote || ""; onDone: screen.listing = false }
+    CorrectionsList { visible: screen.listing; ways: screen.d.correctionWays || []; entries: screen.d.correctionEntries || []; note: screen.d.correctionNote || ""; onDone: screen.listing = false }
 
     // Centered headline block
     Column {
@@ -32,24 +33,24 @@ Item {
             width: 896
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontBodySm
-            font.bold: !!(d.printerAlert || d.printStatus)
-            color: d.printerAlert ? Theme.danger : d.printStatus ? Theme.primary : Theme.textMuted
-            visible: !!(d.printerAlert || d.printStatus || d.simulated)
-            text: d.printerAlert || d.printStatus || d.simulated || ""
+            font.bold: !!(screen.d.printerAlert || screen.d.printStatus)
+            color: screen.d.printerAlert ? Theme.danger : screen.d.printStatus ? Theme.primary : Theme.textMuted
+            visible: !!(screen.d.printerAlert || screen.d.printStatus || screen.d.simulated)
+            text: screen.d.printerAlert || screen.d.printStatus || screen.d.simulated || ""
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontH1
             font.bold: true
-            text: d.fromHistory ? "Day close summary" : "Day closed"
+            text: screen.d.fromHistory ? "Day close summary" : "Day closed"
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontBody
             color: Theme.textMuted
-            text: (d.when || "") + "  \u00b7  Closed by " + (d.closedBy || "")
+            text: (screen.d.when || "") + "  \u00b7  Closed by " + (screen.d.closedBy || "")
         }
         Item { width: 1; height: 6 }
         Label {
@@ -57,15 +58,15 @@ Item {
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontHeading
             font.bold: true
-            text: "Counted " + (d.counted || "")
+            text: "Counted " + (screen.d.counted || "")
         }
         Label {
             width: 896
             horizontalAlignment: Text.AlignHCenter
             font.pixelSize: Theme.fontBody
             font.bold: true
-            color: d.hasVariance ? Theme.danger : Theme.primary
-            text: (d.differenceText || "") + "  \u00b7  Next opening float " + (d.nextFloat || "")
+            color: screen.d.hasVariance ? Theme.danger : Theme.primary
+            text: (screen.d.differenceText || "") + "  \u00b7  Next opening float " + (screen.d.nextFloat || "")
         }
     }
 
@@ -108,18 +109,20 @@ Item {
                 width: 400
                 spacing: 0
                 Repeater {
-                    model: d.pagedMethods || []
+                    model: screen.d.pagedMethods || []
                     Item {
+                        id: delegateItem
+                        required property var modelData
                         width: 400
                         height: 36
-                        Label { width: 196; height: 36; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: modelData.method }
-                        Label { x: 200; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.sales }
-                        Label { x: 304; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: modelData.refunds }
+                        Label { width: 196; height: 36; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.method }
+                        Label { x: 200; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.sales }
+                        Label { x: 304; width: 96; height: 36; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.refunds }
                         Rectangle { y: 35; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
                 Label {
-                    visible: (d.pagedMethods || []).length === 0
+                    visible: (screen.d.pagedMethods || []).length === 0
                     width: 400
                     height: 36
                     verticalAlignment: Text.AlignVCenter
@@ -132,19 +135,19 @@ Item {
                     width: 400
                     height: 40
                     Label { width: 196; height: 40; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Total" }
-                    Label { x: 200; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.totalSales || "" }
-                    Label { x: 304; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.totalRefunds || "" }
+                    Label { x: 200; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: screen.d.totalSales || "" }
+                    Label { x: 304; width: 96; height: 40; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: screen.d.totalRefunds || "" }
                 }
             }
 
             Pager {
                 y: 294
-                visible: (d.methodPages || 1) > 1
+                visible: (screen.d.methodPages || 1) > 1
                 barHeight: 48
                 buttonWidth: 120
                 labelWidth: 144
-                page: d.methodPage || 0
-                pages: d.methodPages || 1
+                page: screen.d.methodPage || 0
+                pages: screen.d.methodPages || 1
                 onTurned: function(delta) { screen.app.closeDoneTurnMethods(delta) }
             }
 
@@ -153,28 +156,28 @@ Item {
                 width: 400
                 spacing: 2
                 Label {
-                    visible: !!d.storedValue
+                    visible: !!screen.d.storedValue
                     width: 400
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.primary
-                    text: d.storedValue || ""
+                    text: screen.d.storedValue || ""
                 }
                 Label {
-                    visible: !!d.invoicesPaid
+                    visible: !!screen.d.invoicesPaid
                     width: 400
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textMuted
-                    text: "Invoices paid: " + (d.invoicesPaid || "")
+                    text: "Invoices paid: " + (screen.d.invoicesPaid || "")
                 }
                 Label {
-                    visible: !d.fromHistory
+                    visible: !screen.d.fromHistory
                     width: 400
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textMuted
-                    text: d.parkedCount > 0
-                        ? (d.parkedCount === 1 ? "1 parked basket remains held." : d.parkedCount + " parked baskets remain held.")
+                    text: screen.d.parkedCount > 0
+                        ? (screen.d.parkedCount === 1 ? "1 parked basket remains held." : screen.d.parkedCount + " parked baskets remain held.")
                         : "No parked baskets held."
                 }
             }
@@ -190,27 +193,30 @@ Item {
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Cash drawer" }
 
             // Closer together when there are rows that most days lack, so that all stay in the card.
-            readonly property int extraRows: (d.invoiceCash ? 1 : 0) + (d.cashCorrections ? 1 : 0)
-            readonly property bool hasBreakdown: !!(d.denominationSummary)
+            readonly property int extraRows: (screen.d.invoiceCash ? 1 : 0) + (screen.d.cashCorrections ? 1 : 0)
+            readonly property bool hasBreakdown: !!(screen.d.denominationSummary)
             property int rowHeight: hasBreakdown ? (extraRows > 0 ? 30 : 35) : (extraRows > 0 ? 36 : 44)
             readonly property int expectedHeight: hasBreakdown ? 38 : 46
 
             id: drawer
             Column {
+                id: drawerRows
                 y: 38
                 width: 400
                 spacing: 0
                 Repeater {
-                    model: [["Opening float", d.float], ["Cash sales", d.sales]].concat(
-                        d.invoiceCash ? [["Invoices paid in cash", d.invoiceCash]] : [],
-                        d.cashCorrections ? [["Cash corrections", d.cashCorrections]] : [],
-                        [["Float top-ups", d.topUps], ["Cash refunds", d.refunds], ["Cash payouts", d.payouts], ["Cash drops", d.drops]]
+                    model: [["Opening float", screen.d.float], ["Cash sales", screen.d.sales]].concat(
+                        screen.d.invoiceCash ? [["Invoices paid in cash", screen.d.invoiceCash]] : [],
+                        screen.d.cashCorrections ? [["Cash corrections", screen.d.cashCorrections]] : [],
+                        [["Float top-ups", screen.d.topUps], ["Cash refunds", screen.d.refunds], ["Cash payouts", screen.d.payouts], ["Cash drops", screen.d.drops]]
                     )
                     Item {
+                        id: delegateItem2
+                        required property var modelData
                         width: 400
                         height: drawer.rowHeight
-                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[0] }
-                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: modelData[1] || "" }
+                        Label { width: 250; height: drawer.rowHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: delegateItem2.modelData[0] }
+                        Label { x: 250; width: 150; height: drawer.rowHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: drawer.hasBreakdown && drawer.extraRows > 0 ? Theme.fontMd : Theme.fontBody; text: delegateItem2.modelData[1] || "" }
                         Rectangle { y: drawer.rowHeight - 1; width: 400; height: 1; color: Theme.surfaceRowAlt }
                     }
                 }
@@ -219,35 +225,70 @@ Item {
                     width: 400
                     height: drawer.expectedHeight
                     Label { width: 250; height: drawer.expectedHeight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: "Expected in drawer" }
-                    Label { x: 250; width: 150; height: drawer.expectedHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: d.expected || "" }
+                    Label { x: 250; width: 150; height: drawer.expectedHeight; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: screen.d.expected || "" }
                 }
                 Rectangle { visible: drawer.hasBreakdown; width: 400; height: 1; color: Theme.surfaceRowAlt }
-                Column {
-                    visible: drawer.hasBreakdown
-                    width: 400
-                    topPadding: 6
-                    spacing: 2
+            }
+            Item {
+                visible: drawer.hasBreakdown
+                anchors.top: drawerRows.bottom
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                anchors.topMargin: 6
+
+                Label {
+                    id: breakdownHeading
+                    width: parent.width
+                    font.pixelSize: Theme.fontSm
+                    font.bold: true
+                    color: Theme.textMuted
+                    text: "Cash breakdown"
+                }
+                Flickable {
+                    id: breakdownScroll
+                    objectName: "closeDoneDenominationScroll"
+                    anchors.top: breakdownHeading.bottom
+                    anchors.topMargin: 2
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.bottom: parent.bottom
+                    contentWidth: width
+                    contentHeight: breakdownText.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+
                     Label {
-                        width: 400
-                        font.pixelSize: Theme.fontSm
-                        font.bold: true
-                        color: Theme.textMuted
-                        text: "Cash breakdown"
-                    }
-                    Label {
-                        width: 400
+                        id: breakdownText
+                        objectName: "closeDoneDenominationSummary"
+                        width: breakdownScroll.width - 8
                         wrapMode: Text.WordWrap
-                        maximumLineCount: 3
-                        elide: Text.ElideRight
                         font.pixelSize: Theme.fontSm
                         color: Theme.textPrimary
-                        text: d.denominationSummary || ""
+                        text: screen.d.denominationSummary || ""
                     }
+                }
+                Rectangle {
+                    visible: breakdownScroll.contentHeight > breakdownScroll.height && breakdownScroll.height > 0
+                    anchors.right: parent.right
+                    y: breakdownScroll.y + breakdownScroll.visibleArea.yPosition * breakdownScroll.height
+                    width: 4
+                    height: Math.max(16, breakdownScroll.visibleArea.heightRatio * breakdownScroll.height)
+                    radius: 2
+                    color: Theme.borderSubtle
                 }
             }
         }
     }
 
+    ScrollButtons {
+        x: 12
+        y: 688
+        height: 64
+        width: parent.width - 24
+        subject: "Cash"
+        viewport: breakdownScroll
+    }
     // Bottom primary actions
     Row {
         visible: !screen.listing
@@ -255,26 +296,26 @@ Item {
         y: 688
         spacing: 16
         Btn {
-            visible: !!d.canPrint
+            visible: !!screen.d.canPrint
             width: 240
             height: 64
-            text: d.printing ? "Printing" : d.reprint ? "Reprint Z-report" : "Print Z-report"
-            enabled: !d.printing
+            text: screen.d.printing ? "Printing" : screen.d.reprint ? "Reprint Z-report" : "Print Z-report"
+            enabled: !screen.d.printing
             onTapped: screen.app.printZReport()
         }
         Btn {
             width: 240
             height: 64
             size: Theme.fontMd
-            visible: !!d.corrections || (d.correctionEntries || []).length > 0
-            text: d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"
+            visible: !!screen.d.corrections || (screen.d.correctionEntries || []).length > 0
+            text: screen.d.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"
             onTapped: screen.listing = true
         }
         Btn {
             width: 240
             height: 64
             primary: true
-            visible: !d.fromHistory
+            visible: !screen.d.fromHistory
             text: "Done"
             onTapped: screen.app.closeDone()
         }
