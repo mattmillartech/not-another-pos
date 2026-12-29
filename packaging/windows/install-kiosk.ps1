@@ -27,6 +27,38 @@ if ($LASTEXITCODE -ne 0) {
     throw "Python 3.12 or newer is required."
 }
 
+# Verify uv is available
+$uv = Get-Command uv -ErrorAction SilentlyContinue
+if (-not $uv) {
+    throw "uv is required to export locked dependencies and install Not Another POS."
+}
+
+# Validate PackageSource before creating the virtual environment
+if ([string]::IsNullOrWhiteSpace($PackageSource)) {
+    throw "PackageSource must be a Not Another POS checkout directory or .whl file."
+}
+$wheelPath = $null
+if (Test-Path -LiteralPath $PackageSource -PathType Container) {
+    $projectDir = (Resolve-Path -LiteralPath $PackageSource).ProviderPath
+    if (-not (Test-Path -LiteralPath (Join-Path $projectDir "pyproject.toml") -PathType Leaf) -or
+        -not (Test-Path -LiteralPath (Join-Path $projectDir "uv.lock") -PathType Leaf)) {
+        throw "PackageSource directory must contain pyproject.toml and uv.lock: $PackageSource"
+    }
+    $isWheelSource = $false
+} elseif ((Test-Path -LiteralPath $PackageSource -PathType Leaf) -and ($PackageSource -like "*.whl")) {
+    $wheelPath = (Resolve-Path -LiteralPath $PackageSource).ProviderPath
+    if ([IO.Path]::GetFileName($wheelPath) -notlike "not_another_pos-*.whl") {
+        throw "Expected a Not Another POS wheel."
+    }
+    $projectDir = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot "..\..")).ProviderPath
+    if (-not (Test-Path -LiteralPath (Join-Path $projectDir "uv.lock") -PathType Leaf)) {
+        throw "Could not find uv.lock in repository root: $projectDir"
+    }
+    $isWheelSource = $true
+} else {
+    throw "PackageSource must be a Not Another POS checkout directory or .whl file: $PackageSource"
+}
+
 # Create virtual environment and install not-another-pos
 & $python.Source -I -m venv $InstallDir
 if ($LASTEXITCODE -ne 0) { throw "Creating the kiosk environment failed." }
@@ -37,18 +69,27 @@ $build = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
 New-Item -ItemType Directory -Path $build | Out-Null
 try {
     $requirements = Join-Path $build "requirements.txt"
-    uv export --project $PackageSource --locked --no-dev --no-emit-project --quiet -o $requirements
+    & $uv.Source export --project $projectDir --locked --no-dev --no-emit-project --quiet -o $requirements
     if ($LASTEXITCODE -ne 0) { throw "Exporting locked dependencies failed." }
-    & $venvPython -I -m pip --isolated install --force-reinstall --only-binary=:all: --require-hashes -r $requirements
+    & $venvPython -I -m pip --isolated install --disable-pip-version-check --force-reinstall --only-binary=:all: --require-hashes -r $requirements
     if ($LASTEXITCODE -ne 0) { throw "Installing locked dependencies failed." }
-    uv build --wheel --out-dir $build $PackageSource
-    if ($LASTEXITCODE -ne 0) { throw "Building Not Another POS failed." }
-    $wheel = Get-ChildItem -LiteralPath $build -Filter "not_another_pos-*.whl" -File
-    if (@($wheel).Count -ne 1) { throw "Expected one local application wheel." }
-    & $venvPython -I -m pip --isolated install --no-index --no-deps --force-reinstall $wheel.FullName
+    if (-not $isWheelSource) {
+        & $uv.Source build --wheel --out-dir $build $projectDir
+        if ($LASTEXITCODE -ne 0) { throw "Building Not Another POS failed." }
+        $wheel = Get-ChildItem -LiteralPath $build -Filter "not_another_pos-*.whl" -File
+        if (@($wheel).Count -ne 1) { throw "Expected one local application wheel." }
+        $wheelPath = $wheel.FullName
+    }
+    & $venvPython -I -m pip --isolated install --disable-pip-version-check --no-index --no-deps --force-reinstall $wheelPath
     if ($LASTEXITCODE -ne 0) { throw "Installing Not Another POS failed." }
+    & $venvPython -I -m pip --isolated check
+    if ($LASTEXITCODE -ne 0) { throw "Application dependencies do not match the installed environment." }
+    & $venvPython -I -c "from importlib.metadata import version; version('not-another-pos'); import napos.__main__"
+    if ($LASTEXITCODE -ne 0) { throw "The installed application cannot start." }
 } finally {
-    Remove-Item -LiteralPath $build -Recurse -Force
+    if (Test-Path -LiteralPath $build) {
+        Remove-Item -LiteralPath $build -Recurse -Force
+    }
 }
 
 if (-not (Test-Path $naposExe)) {
