@@ -262,6 +262,36 @@ def test_refund_screen_scan_opens_sale_and_handles_missing_and_invalid_codes(qt_
     assert app.view["refund"]["sale"] == sale_number
 
 
+def test_open_refund_scan_gives_feedback_without_reauth_or_mutation(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    scanner = BarcodeScannerSimulator()
+    app = Controller(scanner=scanner)
+    app.start("Alex")
+    sale_number = _make_cash_sale(app, "bread")
+    app.go("refund")
+    _unlock(app)
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["refund"]["mode"] == "sale"
+    assert app._elevated and not app.view["lock"]
+    app.refundAll(True)
+    before = app.view["refund"]
+    app._idle.start(1000)
+    scanner.scan("0001001")
+    assert app.view["message"] == "Scan products on the selling screen."
+    assert app.view["refund"]["mode"] == "sale"
+    assert app.view["refund"]["sale"] == sale_number
+    assert app.view["refund"]["rows"] == before["rows"]
+    assert app._elevated and not app.view["lock"]
+    assert app._idle.remainingTime() > 1000
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["message"] == "Go back to Sales list to scan another receipt."
+    assert app.view["refund"]["rows"] == before["rows"]
+    assert app._elevated and not app.view["lock"]
+    app.idle()
+    assert app.view["screen"] == "locked" and app.view["lock"]
+    assert not app._elevated
+
+
 def test_refund_search_modal_accepts_receipt_and_numeric_scans(qt_app: QGuiApplication) -> None:
     assert qt_app
     app = Controller(scanner=KeyboardScanner())
