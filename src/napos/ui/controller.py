@@ -99,7 +99,7 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
-from .paying import PayingController
+from .paying import PayingController, split_error
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
 from .pictures import (
@@ -2829,6 +2829,10 @@ class Controller(
         cash_view = self._pay == "cash"
         found = self._paying_ctrl.in_use()
         items = self._item_count()
+        part_remaining = max(sale.due - received, 0)
+        zero_cash_due = not sale.mismatch and sale.due > 0 and sale.cash_due == 0 and (typed is None or received == 0)
+        split = self._split()
+        split_err = split_error(split, sale.due)
         return {
             "unsaved": self._unsaved is not None,
             "mode": self._pay,
@@ -2844,22 +2848,27 @@ class Controller(
             "rounded": f"{money(sale.due)} before rounding" if rounded and cash_view else "",
             "received": money(received),
             "change": money(change),
+            "partRemaining": money(part_remaining),
             "hint": f"Cash must be a multiple of {money(sale.cash_step)}" if received % sale.cash_step else "",
             "nothingDue": bool(sale.lines) and sale.total == 0 and not sale.mismatch,
+            "zeroCashDue": zero_cash_due,
             "canAccept": (bool(sale.lines) and sale.total == 0 and not sale.mismatch)
+            or zero_cash_due
             or (
                 typed is not None
                 and not sale.mismatch
                 and sale.due > 0
                 and received % sale.cash_step == 0
-                and (received > 0 or sale.cash_due == 0)
+                and received > 0
             ),
             "part": 0 < received < sale.cash_due,
             "payments": [{"method": self._method_name(p.method), "amount": money(p.applied)} for p in sale.payments],
             "earlier": max(len(sale.payments) - RECORDED_ROWS, 0),
             "earlierTotal": money(sum(p.applied for p in sale.payments[:-RECORDED_ROWS])),
             "cards": list(CARDS),
-            "splitAmount": money(self._split()),
+            "splitAmount": money(split),
+            "splitValid": not split_err,
+            "splitError": split_err,
             "stagedCard": self._staged_card,
             "canStageCard": self._paying_ctrl.can_stage,
             "locked": sale.frozen,
@@ -4803,7 +4812,7 @@ class Controller(
 
     def _split(self) -> int:
         typed = self._typed_cents()
-        return min(typed, self.sale.due) if typed else self.sale.due
+        return typed if typed else self.sale.due
 
     def _keep(self) -> str:
         """Save the payments of the sale on screen for a restart. Returns what went wrong."""

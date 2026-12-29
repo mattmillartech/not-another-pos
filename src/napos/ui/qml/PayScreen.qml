@@ -37,7 +37,7 @@ Item {
             elide: Text.ElideRight
             color: Theme.danger
             font.bold: true
-            text: v.message || (p.mode === "cash" ? p.hint : "")
+            text: v.message || (p.mode === "cash" ? p.hint : p.mode === "others" ? p.splitError : "")
         }
 
         Item {
@@ -58,10 +58,10 @@ Item {
             Keypad { app: componentRoot.app; x: 240 }
             Label { y: 336; text: "Received" }
             Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: p.received }
-            Label { x: 240; y: 336; text: p.part ? "Part payment" : "Change" }
-            Label { x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: p.part ? p.received : p.change }
+            Label { objectName: "payCashRightTitle"; x: 240; y: 336; text: p.part ? "Remaining due" : "Change" }
+            Label { objectName: "payCashRightValue"; x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: p.part ? p.partRemaining : p.change }
             Btn { objectName: "payOtherMethodsBtn"; y: 444; width: 224; height: 64; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
-            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
+            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: p.nothingDue ? "Finish: nothing to pay" : p.zeroCashDue ? "Finish: $0.00 cash due" : "Accept cash"; enabled: p.canAccept; reason: p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -72,25 +72,31 @@ Item {
             visible: !p.unsaved && p.mode === "others"
 
             Rectangle {
+                objectName: "paySplitBox"
                 width: 264
                 height: 80
                 radius: Theme.radiusMd
-                color: Theme.surface
-                border.color: Theme.borderSubtle
+                color: p.splitValid ? Theme.surface : Theme.dangerSurface
+                border.color: p.splitValid ? Theme.borderSubtle : Theme.danger
+                border.width: p.splitValid ? 1 : 2
                 Label {
                     x: 12
                     y: 10
                     font.pixelSize: Theme.fontXs
                     font.bold: true
-                    color: Theme.textMuted
+                    color: p.splitValid ? Theme.textMuted : Theme.danger
                     text: "SPLIT AMOUNT"
                 }
                 Label {
+                    objectName: "paySplitAmountLabel"
                     x: 12
                     y: 32
                     width: 240
                     font.pixelSize: Theme.fontH2
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontBody
                     font.bold: true
+                    color: p.splitValid ? Theme.textPrimary : Theme.danger
                     text: p.splitAmount
                 }
             }
@@ -100,12 +106,13 @@ Item {
                 columns: 2
                 spacing: 8
                 Btn {
+                    objectName: "payDebitBtn"
                     width: 128
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard
-                    reason: "Nothing due"
+                    enabled: p.canStageCard && p.splitValid
+                    reason: !p.canStageCard ? "Nothing due" : "Check split amount"
                     text: p.cards[0]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
@@ -118,30 +125,43 @@ Item {
                     onTapped: componentRoot.app.paying.payOther("")
                 }
                 Btn {
+                    objectName: "payCreditBtn"
                     width: 128
                     height: 108
                     size: 20
                     selected: p.stagedCard === text
-                    enabled: p.canStageCard
-                    reason: "Nothing due"
+                    enabled: p.canStageCard && p.splitValid
+                    reason: !p.canStageCard ? "Nothing due" : "Check split amount"
                     text: p.cards[1]
                     onTapped: componentRoot.app.paying.stageCard(text)
                 }
-                Btn { width: 128; height: 108; size: 20; text: "Invoice"; enabled: p.canStageCard && !p.hasInvoice; reason: p.hasInvoice ? "Already invoiced" : "Nothing due"; onTapped: componentRoot.app.paying.payInvoice() }
+                Btn {
+                    objectName: "payInvoiceBtn"
+                    width: 128
+                    height: 108
+                    size: 20
+                    text: "Invoice"
+                    enabled: p.canStageCard && !p.hasInvoice && p.splitValid
+                    reason: p.hasInvoice ? "Already invoiced" : !p.canStageCard ? "Nothing due" : "Check split amount"
+                    onTapped: componentRoot.app.paying.payInvoice()
+                }
             }
 
             Keypad { app: componentRoot.app; x: 272 }
 
             Label {
+                objectName: "paySplitGuidance"
                 y: 318
                 width: 600
                 wrapMode: Text.WordWrap
                 maximumLineCount: 2
                 font.pixelSize: Theme.fontMd
-                color: p.stagedCard ? Theme.textPrimary : Theme.textMuted
-                text: p.stagedCard
-                    ? "Tap Start " + p.stagedCard + " when you are ready to key " + p.splitAmount + " into the terminal."
-                    : "Type a smaller amount to split, or leave blank for the full balance."
+                color: !p.splitValid ? Theme.danger : p.stagedCard ? Theme.textPrimary : Theme.textMuted
+                text: !p.splitValid
+                    ? "Use backspace to enter " + p.remainingDue + " or less."
+                    : p.stagedCard
+                        ? "Tap Start " + p.stagedCard + " when you are ready to key " + p.splitAmount + " into the terminal."
+                        : "Type a smaller amount to split, or leave blank for the full balance."
             }
 
             Btn {
@@ -175,7 +195,8 @@ Item {
                     height: 64
                     primary: true
                     size: 22
-                    enabled: p.canStageCard
+                    enabled: p.canStageCard && p.splitValid
+                    reason: !p.canStageCard ? "Nothing due" : "Check split amount"
                     text: "Start " + p.stagedCard + " " + p.splitAmount
                     onTapped: componentRoot.app.paying.startCard()
                 }

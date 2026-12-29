@@ -25,6 +25,13 @@ MOST_VOUCHERS = 40  # in one payment
 CUSTOMERS = 4  # saved customers on one page
 
 
+def split_error(amount: int, due: int) -> str:
+    """Plain-language validation message when a typed split exceeds the remaining balance."""
+    if due > 0 and amount > due:
+        return f"Split amount cannot exceed {money(due)}."
+    return ""
+
+
 @dataclass
 class Billing:
     """An invoice being made out for the sale on screen, or for part of it."""
@@ -140,6 +147,9 @@ class PayingController(QObject):
         if self._session.pay_mode != "others":
             self._session.pay_mode = "others"
             self._session.entry = ""
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._session.emit(problem)
+            return
         self._session.staged_card = method
         self._session.reversing = False
         self._session.emit()
@@ -157,6 +167,9 @@ class PayingController(QObject):
         """Start the card payment, once a card that is an exception has been agreed to."""
         if self._settle_first() or not self._can_stage:
             return
+        if problem := split_error(self._session.split_amount(), self._session.sale.due):
+            self._session.emit(problem)
+            return
         method = self._session.staged_card or CARDS[0]
         if method in EXCEPTIONS:
             self._session.pay_mode = "exception"
@@ -171,6 +184,9 @@ class PayingController(QObject):
 
     def _start_card(self, method: str) -> None:
         amount = self._session.split_amount()
+        if problem := split_error(amount, self._session.sale.due):
+            self._session.emit(problem)
+            return
         problem = self._session.pay_step(lambda: self._session.sale.start_card(method, amount))
         if problem:  # nothing may go into the terminal that a restart would not know of
             self._session.emit(f"Card payment not started, because it could not be saved: {problem}")
@@ -426,6 +442,9 @@ class PayingController(QObject):
             self._session.emit("This sale has an invoice already. Reverse the payments to change it.")
             return
         amount = self._session.split_amount() if self._session.pay_mode == "others" else self._session.sale.due
+        if problem := split_error(amount, self._session.sale.due):
+            self._session.emit(problem)
+            return
         self.reset()
         self._session.pay_mode = "invoice"
         self._billing = Billing(
