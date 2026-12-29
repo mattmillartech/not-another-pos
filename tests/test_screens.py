@@ -469,6 +469,9 @@ def test_an_unattended_admin_screen_locks(screen) -> None:
     controller.editPrice()
     controller.idle()
     assert controller.view["lock"]["title"] == "Admin passcode" and controller.view["admin"] == {}
+    assert controller.admin == {}
+    controller.start("Sam")
+    assert controller.view["screen"] == "locked"
     enter(controller)
     assert (
         controller.view["screen"] == "admin" and not controller.view["lock"] and not controller.view["admin"]["pricing"]

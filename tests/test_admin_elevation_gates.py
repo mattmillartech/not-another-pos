@@ -60,7 +60,7 @@ def test_start_ignored_from_elevated_admin_screen_or_while_locked() -> None:
         lock_before = controller._lock
         assert lock_before is not None
         controller.start("Sam")
-        assert controller._screen == "admin"
+        assert controller._screen == "locked"
         assert controller._clerk == "Alex"
         assert controller._lock is lock_before
 
@@ -80,10 +80,17 @@ def test_start_ignored_from_elevated_admin_screen_or_while_locked() -> None:
 def test_clerk_sign_in_from_start_always_clears_elevation_and_admin_actor() -> None:
     controller = _controller()
     try:
-        # Simulate stale elevation state on the start screen.
+        # Calling start() while elevated on the start screen is rejected.
         controller._elevated = True
         controller._admin_actor = "Owner"
 
+        controller.start("Alex")
+        assert controller._screen == "start"
+        assert controller._clerk == ""
+        assert controller._elevated is True
+
+        # Normal clerk sign-in from start clears any stale admin actor and stays un-elevated.
+        controller._elevated = False
         controller.start("Alex")
         assert controller._screen == "sell"
         assert controller._clerk == "Alex"
@@ -133,7 +140,7 @@ def test_idle_locked_close_done_rejects_print_pagination_and_navigation() -> Non
         assert controller._close_done_method_page == page_before
 
         controller.closeDone()
-        assert controller._screen == "close_done"
+        assert controller._screen == "locked"
         assert controller._lock is not None
     finally:
         _close_controller(controller)

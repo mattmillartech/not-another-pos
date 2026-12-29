@@ -18,7 +18,6 @@ TERMS: tuple[tuple[str, str, int], ...] = (
     ("net_30", "Net 30", 30),
 )
 TERM_DAYS: dict[str, int] = {key: days for key, _, days in TERMS}
-TERM_LABELS: dict[str, str] = {key: label for key, label, _ in TERMS}
 DEFAULT_TERM = "net_30"
 
 

@@ -988,6 +988,9 @@ class Till:
     def sale_refund_ids(self, number: int) -> tuple[int, ...]:
         return self.store.sale_refund_ids(number)
 
+    def sale_refund_summaries(self, number: int) -> tuple[tuple[int, str, int], ...]:
+        return self.store.sale_refund_summaries(number)
+
     def refund_receipt(self, refund_id: int) -> SavedRefundReceipt:
         return self.store.refund_receipt(refund_id)
 

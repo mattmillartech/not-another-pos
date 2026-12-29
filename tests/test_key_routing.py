@@ -219,6 +219,97 @@ def test_barcode_naming_accepts_fast_scan_and_manual_typing(mounted: tuple[Contr
     assert controller.products["coffee"].barcode == "5901239"
 
 
+def _open_naming_modal(controller: Controller, mode: str) -> None:
+    controller.start("Alex")
+    if mode == "barcode":
+        controller.go("admin")
+        _unlock(controller)
+        controller.pick("coffee")
+        controller.editBarcode()
+    else:
+        controller.tap("bread")
+        controller.go("pay")
+        controller.payMode("others")
+        controller.payInvoice()
+        controller.invoiceTypeNote()
+    assert controller.input_mode == mode
+
+
+@pytest.mark.parametrize("mode", ["name", "barcode"])
+def test_naming_modal_cursor_navigation_and_auto_repeat(
+    mounted: tuple[Controller, QQuickView],
+    mode: str,
+) -> None:
+    controller, view = mounted
+    _open_naming_modal(controller, mode)
+
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "1234", gap=120)
+    assert controller.view["naming"]["text"] == "1234"
+
+    # Left/Right move the insertion point one character at a time
+    _send_key(view, Qt.Key.Key_Left)
+    _send_key(view, Qt.Key.Key_Left)
+    _type_text(view, "X", gap=120)
+    assert controller.view["naming"]["text"] == "12X34"
+
+    _send_key(view, Qt.Key.Key_Right)
+    _type_text(view, "Y", gap=120)
+    assert controller.view["naming"]["text"] == "12X3Y4"
+
+    # Home/End jump to the start and end of the field
+    _send_key(view, Qt.Key.Key_Home)
+    _type_text(view, "A", gap=120)
+    assert controller.view["naming"]["text"] == "A12X3Y4"
+
+    _send_key(view, Qt.Key.Key_End)
+    _type_text(view, "Z", gap=120)
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    # Auto-repeated Escape and Return are ignored (modal stays open)
+    _send_key(view, Qt.Key.Key_Escape, repeated=True)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    _send_key(view, Qt.Key.Key_Return, "\r", repeated=True)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "A12X3Y4Z"
+
+    # Non-repeated Return confirms the edit
+    _send_key(view, Qt.Key.Key_Return, "\r", repeated=False)
+    assert not controller.view["naming"]
+
+
+@pytest.mark.parametrize("mode", ["name", "barcode"])
+def test_naming_modal_tab_handling_differs_between_barcode_and_name(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    controller, view = mounted
+    _open_naming_modal(controller, mode)
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_text(view, "1234", gap=120)
+
+    super_calls: list[tuple[Qt.Key, str]] = []
+    original_key_press = QQuickView.keyPressEvent
+
+    def _spy_super(self: QQuickView, event: QKeyEvent) -> None:
+        super_calls.append((Qt.Key(event.key()), event.text()))
+        original_key_press(self, event)
+
+    monkeypatch.setattr(QQuickView, "keyPressEvent", _spy_super)
+
+    _send_key(view, Qt.Key.Key_Tab, "\t", gap=120)
+
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "1234"
+    if mode == "barcode":
+        assert super_calls == []
+    else:
+        assert super_calls == [(Qt.Key.Key_Tab, "\t")]
+
+
 # ----- LockScreen and SetupScreen physical keyboard routing -----
 
 
@@ -355,6 +446,51 @@ def test_keypad_physical_keyboard_across_screens(mounted: tuple[Controller, QQui
     controller.drawerCancel()
 
 
+def test_physical_keyboard_colon_routing_for_hourly_payouts_and_other_keypads(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+
+    # Non-time integer keypad (piece quantity) rejects ':' without changing entry or raising an error message
+    controller.tap("bread")
+    controller.typeQuantity(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "7:2", gap=120)
+    assert controller.view["entry"] == "72"
+    assert controller.view["message"] == ""
+    controller.cancelEntry()
+
+    # Non-time decimal keypad (cash payment) rejects ':' without changing entry
+    controller.go("pay")
+    assert controller.input_mode == "keypad"
+    _type_text(view, "12:50", gap=120)
+    assert controller.view["entry"] == "1250"
+    assert controller.view["message"] == ""
+
+    # Hourly payout keypad forwards ':' so physical keyboard typing matches the on-screen ':' key
+    controller.go("payouts")
+    _unlock(controller)
+    sam_id = next(p.id for p in controller._payout_service.payees.values() if p.name == "Sam")
+    hour_rate_id = next(r.id for r in controller._payout_service.rates.values() if r.unit == "hour")
+    controller.payoutPayee(sam_id)
+    controller.payoutRate(hour_rate_id)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "7:20", gap=120)
+    assert controller.view["entry"] == "7:20"
+    payout = controller.view["payouts"]
+    assert payout["shown"].startswith("7:20 ")
+    assert payout["sum"].startswith("7 h 20 min ")
+    assert controller.view["message"] == ""
+
+    # Non-time payout keypad ("Type an amount") still rejects ':'
+    controller.payoutRate(0)
+    assert controller.input_mode == "keypad"
+    _type_text(view, "15:25", gap=120)
+    assert controller.view["entry"] == "1525"
+    assert controller.view["message"] == ""
+
+
 def test_fast_typing_on_non_selling_screens_types_nothing_and_says_so_where_it_should(
     mounted: tuple[Controller, QQuickView],
 ) -> None:
@@ -489,3 +625,21 @@ def test_what_was_typed_just_before_a_scan_is_kept(mounted: tuple[Controller, QQ
 
     assert controller.view["naming"]["text"].casefold() == "br"
     assert controller.view["naming"]["message"] == "Not read. Scan again."
+
+
+def test_colon_preserves_prefilled_low_stock_alert(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    _unlock(controller)
+    controller.pick("bread")
+    controller.editThreshold()
+    controller.key("1")
+    controller.key("0")
+    controller.saveThreshold()
+    controller.editThreshold()
+    assert controller._threshold_prefilled
+    _type_text(view, ":")
+    assert controller._threshold_prefilled
+    controller.saveThreshold()
+    assert controller.view["admin"]["threshold"] == "10"
