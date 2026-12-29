@@ -412,11 +412,11 @@ def test_invoice_ledger_filters_unpaid_and_paid_and_keeps_total_owed_accurate(qt
     assert [r["id"] for r in app.view["invoices"]["rows"]] == [n1]
 
     # Switch to Paid tab while filtered
-    app.invoicesShow(False)
+    app.invoicesTab("paid")
     assert [r["id"] for r in app.view["invoices"]["rows"]] == [n3]
 
     # Filter by note "Deliver" on Unpaid
-    app.invoicesShow(True)
+    app.invoicesTab("unpaid")
     app.invoicesResetFilters()
     app.invoicesSearch()
     _type_name(app, "Deliver")
