@@ -378,6 +378,188 @@ def test_refund_to_store_credit_no_cash_drawer_and_restricted_voucher_guard(tmp_
     assert all(part.method != GIFT_CARD for quote in v_quotes for part in quote.handover.other)
 
 
+def test_split_debit_and_cash_full_refund_to_store_credit(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    reports = ReportStore(store)
+
+    sale = Sale()
+    sale.add(Product("hat", "Hat", 2000, "Goods"))
+    sale.pay_exact("Debit", 1200)
+    sale.pay_cash(800)
+    sale_id = store.save_sale("sale-split-full", "Owner", sale)
+
+    sc_code = store.stored_value.generate_unique_code("SC")
+    quotes = store.quotes(sale_id, [ONE], to_store_credit=True, store_credit_code=sc_code)
+    assert len(quotes) == 1
+    hand = store.save_refund(
+        "refund-split-full",
+        sale_id,
+        "Owner",
+        "Customer returned hat",
+        quotes[0],
+        to_store_credit=True,
+        store_credit_code=sc_code,
+    )
+    assert hand.cash == 0
+    assert len(hand.other) == 1
+    assert hand.other[0].method == GIFT_CARD
+    assert hand.other[0].gift_card_code == sc_code
+    assert hand.other[0].amount == 2000
+
+    rows = store.db.execute("SELECT method, given_by, payment, amount FROM refund_method ORDER BY rowid").fetchall()
+    assert rows == [("Debit", GIFT_CARD, 0, 1200), (CASH, GIFT_CARD, 0, 800)]
+    assert sum(amount for _, _, _, amount in rows) == 2000
+    assert store.stored_value.balance(sc_code) == 2000
+
+    totals = store.day_totals()
+    assert dict(totals.refunds_by_method).get(GIFT_CARD, 0) == 2000
+    assert dict(totals.refunds_by_method).get(CASH, 0) == 0
+
+    reach = reports.between_closes(0)
+    entries = reports.entries(reach)
+    payments = reports.payments(reach)
+    check = reconcile(entries, payments)
+    gc_way = next(way for way in payments.ways if way.method == GIFT_CARD)
+    assert gc_way.back == 2000
+    assert payments.back == 2000
+    assert check.rounding == 0
+    assert check.missing == 0
+
+
+def test_split_debit_and_cash_partial_refunds_to_store_credit(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+    reports = ReportStore(store)
+
+    sale = Sale()
+    sale.add(Product("item-a", "Item A", 1400, "Goods"))
+    sale.add(Product("item-b", "Item B", 600, "Goods"))
+    sale.pay_exact("Debit", 1200)
+    sale.pay_cash(800)
+    sale_id = store.save_sale("sale-split-partial", "Owner", sale)
+
+    sc_code_1 = store.stored_value.generate_unique_code("SC")
+    quotes_1 = store.quotes(sale_id, [ONE, 0], to_store_credit=True, store_credit_code=sc_code_1)
+    assert len(quotes_1) == 1
+    hand_1 = store.save_refund(
+        "refund-split-partial-1",
+        sale_id,
+        "Owner",
+        "Returned item A",
+        quotes_1[0],
+        to_store_credit=True,
+        store_credit_code=sc_code_1,
+    )
+    assert hand_1.cash == 0
+    assert hand_1.other[0].method == GIFT_CARD
+    assert hand_1.other[0].amount == 1400
+
+    sc_code_2 = store.stored_value.generate_unique_code("SC")
+    quotes_2 = store.quotes(sale_id, [0, ONE], to_store_credit=True, store_credit_code=sc_code_2)
+    assert len(quotes_2) == 1
+    hand_2 = store.save_refund(
+        "refund-split-partial-2",
+        sale_id,
+        "Owner",
+        "Returned item B",
+        quotes_2[0],
+        to_store_credit=True,
+        store_credit_code=sc_code_2,
+    )
+    assert hand_2.cash == 0
+    assert hand_2.other[0].method == GIFT_CARD
+    assert hand_2.other[0].amount == 600
+
+    rows = store.db.execute(
+        "SELECT refund_id, method, given_by, payment, amount FROM refund_method ORDER BY rowid"
+    ).fetchall()
+    assert [(m, g, p, a) for _, m, g, p, a in rows] == [
+        ("Debit", GIFT_CARD, 0, 1200),
+        (CASH, GIFT_CARD, 0, 200),
+        (CASH, GIFT_CARD, 0, 600),
+    ]
+    assert store.stored_value.balance(sc_code_1) == 1400
+    assert store.stored_value.balance(sc_code_2) == 600
+    assert dict(store.day_totals().refunds_by_method).get(GIFT_CARD, 0) == 2000
+
+    reach = reports.between_closes(0)
+    check = reconcile(reports.entries(reach), reports.payments(reach))
+    assert check.rounding == 0
+    assert check.missing == 0
+
+
+def test_split_debit_and_gift_card_to_store_credit_and_standard_split_refund(tmp_path: Path) -> None:
+    store = _open_store(tmp_path)
+
+    # Issue a gift card for $10.00
+    gc_issue = Sale()
+    gc_issue.add_gift_card(1000, "GC-2222-3333")
+    gc_issue.pay_cash(1000)
+    store.save_sale("sale-issue-gc", "Owner", gc_issue)
+
+    # 1. Split sale: Debit at position 0 + Gift card at position 1 -> refunded to store credit
+    sale_1 = Sale()
+    sale_1.add(Product("scarf", "Scarf", 2000, "Goods"))
+    sale_1.pay_exact("Debit", 1200)
+    sale_1.pay_gift_card("GC-2222-3333", 800, 1000)
+    sale_1_id = store.save_sale("sale-debit-gc", "Owner", sale_1)
+
+    sc_code = store.stored_value.generate_unique_code("SC")
+    quotes_1 = store.quotes(sale_1_id, [ONE], to_store_credit=True, store_credit_code=sc_code)
+    assert len(quotes_1) == 1
+    hand_1 = store.save_refund(
+        "refund-debit-gc-to-sc",
+        sale_1_id,
+        "Owner",
+        "Returned scarf",
+        quotes_1[0],
+        to_store_credit=True,
+        store_credit_code=sc_code,
+    )
+    assert hand_1.cash == 0
+    assert len(hand_1.other) == 1
+    assert hand_1.other[0].method == GIFT_CARD
+    assert hand_1.other[0].amount == 2000
+    assert store.stored_value.balance(sc_code) == 2000
+
+    rows_1 = store.db.execute(
+        "SELECT method, given_by, payment, amount FROM refund_method"
+        " WHERE refund_id = (SELECT id FROM refund WHERE request = ?)"
+        " ORDER BY rowid",
+        ("refund-debit-gc-to-sc",),
+    ).fetchall()
+    assert rows_1 == [("Debit", GIFT_CARD, 0, 1200), (GIFT_CARD, GIFT_CARD, 0, 800)]
+
+    # 2. Non-store-credit split refund: Debit at position 0 + Cash at position 1
+    sale_2 = Sale()
+    sale_2.add(Product("belt", "Belt", 2000, "Goods"))
+    sale_2.pay_exact("Debit", 1200)
+    sale_2.pay_cash(800)
+    sale_2_id = store.save_sale("sale-debit-cash-std", "Owner", sale_2)
+
+    quotes_2 = store.quotes(sale_2_id, [ONE])
+    assert len(quotes_2) == 1
+    hand_2 = store.save_refund(
+        "refund-debit-cash-std",
+        sale_2_id,
+        "Owner",
+        "Returned belt",
+        quotes_2[0],
+    )
+    assert hand_2.cash == 800
+    assert len(hand_2.other) == 1
+    assert hand_2.other[0].method == "Debit"
+    assert hand_2.other[0].amount == 1200
+    assert hand_2.other[0].payment == 0
+
+    rows_2 = store.db.execute(
+        "SELECT method, given_by, payment, amount FROM refund_method"
+        " WHERE refund_id = (SELECT id FROM refund WHERE request = ?)"
+        " ORDER BY rowid",
+        ("refund-debit-cash-std",),
+    ).fetchall()
+    assert rows_2 == [("Debit", "Debit", 0, 1200), (CASH, CASH, 0, 800)]
+
+
 def test_reports_and_day_close_separate_gift_cards_from_merchandise_with_zero_drift(tmp_path: Path) -> None:
     till = _open_till(tmp_path)
     try:
