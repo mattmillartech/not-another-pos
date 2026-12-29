@@ -7,7 +7,7 @@ from time import monotonic
 from typing import Literal
 
 from PySide6.QtCore import Qt, QUrl
-from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent
+from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent, QScreen
 from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
@@ -17,6 +17,7 @@ from .pictures import PICTURE_PROVIDER, PictureProvider
 RunMode = Literal["demo", "trial"]
 
 QML = Path(__file__).parent / "qml" / "Main.qml"
+CUSTOMER_QML = QML.with_name("CustomerScreen.qml")
 FONTS = Path(__file__).parent / "fonts"
 
 
@@ -242,3 +243,40 @@ def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView
         raise RuntimeError("; ".join(error.toString() for error in view.errors()))
     view.resize(1024, 768)
     return view
+
+
+def other_screen(screens: list[QScreen], mine: QScreen) -> QScreen | None:
+    """A screen showing something other than the clerk's, or None: a duplicated display is not one."""
+    for screen in screens:
+        if screen is not mine and not screen.geometry().intersects(mine.geometry()):
+            return screen
+    return None
+
+
+class CustomerView(QQuickView):
+    """The second window. It takes no typing and no taps, and never the focus from the till."""
+
+    def __init__(self, controller: Controller, screen: QScreen) -> None:
+        super().__init__()
+        self.controller = controller  # must outlive the screens
+        self.setTitle("Not Another POS (customer)")
+        self.setFlags(
+            Qt.WindowType.Window
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput
+        )
+        self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        self.setInitialProperties({"app": controller})
+        self.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
+        if self.status() != QQuickView.Status.Ready:
+            raise RuntimeError("; ".join(error.toString() for error in self.errors()))
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+
+
+def make_customer_view(controller: Controller, till_view: QQuickView) -> CustomerView | None:
+    """The customer's window on the other screen, when this computer has one."""
+    screens = QGuiApplication.screens()
+    screen = other_screen(screens, till_view.screen()) if len(screens) > 1 else None
+    return None if screen is None else CustomerView(controller, screen)

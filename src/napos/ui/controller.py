@@ -118,6 +118,7 @@ from .workers import DaemonPool
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
+CUSTOMER_ROWS = 7  # the newest lines; 7 rows of 52 px end above the weighing box at y 536
 SIZE_ROWS = 8  # choices on one page of an open group
 GROUP_PREFIX = "__group__:"
 ROWS = 4  # cart rows on one page
@@ -1939,6 +1940,37 @@ class Controller(
         if changed is not None:
             view["preview"] = f"{money(sale.total)} becomes {money(changed.total)}"
         return view
+
+    @Property(dict, notify=changed)
+    def customer(self) -> dict[str, Any]:
+        """What the screen facing the customer may show: their own sale and nothing else.
+
+        It is built from nothing the clerk or an administrator is typing, so no
+        passcode, cost, report or other customer can reach it.
+        """
+        sale = self.sale
+        view: dict[str, Any] = {"shop": self.till.shop_profile.name or "Not Another POS", "mode": "idle"}
+        if self._screen == "saved" and self._saved:
+            return view | {
+                "mode": "done",
+                "total": self._saved["total"],
+                "change": self._saved["change"],
+                "hasChange": self._saved["hasChange"],
+            }
+        if not sale.lines:
+            return view
+        rows = [self._row(i) for i in range(max(len(sale.lines) - CUSTOMER_ROWS, 0), len(sale.lines))]
+        return view | {
+            "mode": "sale",
+            "lines": [{"name": r["name"], "quantity": r["quantity"], "total": r["total"]} for r in rows],
+            "earlier": len(sale.lines) - len(rows),
+            "subtotal": money(self._shown_subtotal()),
+            "discount": self._discount_text(),
+            "tax": self._tax_text(),
+            "total": money(sale.total),
+            "paid": money(sale.paid) if sale.paid else "",
+            "due": money(sale.due) if sale.paid else "",
+        }
 
     @Property(dict, notify=weighingChanged)
     def weighing(self) -> dict[str, Any]:

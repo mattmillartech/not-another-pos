@@ -37,7 +37,7 @@ from .services.restore import Finished, RestoreError, Unfinished, restore
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_view, use_bundled_font
+from .ui.window import make_customer_view, make_view, use_bundled_font
 
 RunMode = Literal["demo", "trial"]
 
@@ -226,6 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         diagnostics.install_qt_handler()
         controller: Controller | None = None
         view: QQuickView | None = None
+        customer: QQuickView | None = None
         try:
             app = QGuiApplication(sys.argv[:1])
             controller = controller_for(till)
@@ -235,11 +236,22 @@ def main(argv: list[str] | None = None) -> int:
                 view.showFullScreen()
             else:
                 view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+            try:  # the till sells with or without it
+                customer = make_customer_view(controller, view)
+            except RuntimeError:
+                log.exception("the customer screen could not be opened")
+            if customer is not None:
+                customer.showFullScreen()
+                view.requestActivate()
+                view.visibleChanged.connect(lambda shown: None if shown else app.quit())  # it must not outlive the till
             return app.exec()
         except Exception:
             log.exception("till failed during startup or execution")
             raise
         finally:
+            if customer is not None:
+                customer.close()
+                customer.setSource(QUrl())
             if view is not None:
                 view.setSource(QUrl())  # take the screens down while what they read still exists
             if controller is not None:
