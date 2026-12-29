@@ -30,10 +30,11 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Printer
 from ..devices.base import readiness_from_error
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
+from ..devices.serial_scale import SerialScale
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.corrections import blocked as correction_blocked
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import TERM_DAYS, TERMS, WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
@@ -483,6 +484,10 @@ class Controller(
         self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
         self._retired_backup_executors: list[DaemonPool] = []
         self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
+        self._scale_executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
+        self._scale_lock = threading.Lock()
+        self._scale_generation = 0
+        self._opened_scale: SerialScale | None = None
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -633,6 +638,9 @@ class Controller(
         self.changed.connect(self._staff_ctrl.changed)
         self.changed.connect(self._backups.changed)
         self._emitting = False
+        self._sell_rev = 0
+        self._sell_cache_rev = -1
+        self._sell_cache: dict[str, Any] | None = None
         self._last_screen = self._screen
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
@@ -882,6 +890,10 @@ class Controller(
             self.till.saves,
         )
 
+    def _invalidate_sell_cache(self) -> None:
+        self._sell_rev += 1
+        self._sell_cache = None
+
     def _sync_scoped_signals(self, *, cart_only: bool = False) -> None:
         prev_screen = self._last_screen
         self._last_screen = self._screen
@@ -896,6 +908,8 @@ class Controller(
             self._last_status = status_now
             self.statusChanged.emit()
 
+        if not cart_only:
+            self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
@@ -905,6 +919,7 @@ class Controller(
 
     def _on_external_changed(self) -> None:
         if not self._emitting:
+            self._invalidate_sell_cache()
             self._sync_scoped_signals()
 
     def _emit(self, message: str = "", *, cart_only: bool = False) -> None:
@@ -923,7 +938,13 @@ class Controller(
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._methods_ctrl.sync_methods()
             message = f"{message} {names} is now switched off: no product is marked for it.".strip()
+        prev_status = (str(self._message), isinstance(self._message, Good))
         self._message = message
+        next_status = (str(self._message), isinstance(self._message, Good))
+        if message or next_status != prev_status:
+            cart_only = False
+        if not cart_only:
+            self._invalidate_sell_cache()
         if self._admin not in self.products:  # a till that started with no products has some after an import
             self._admin = next(iter(self.products), "")
         if message:
@@ -938,12 +959,7 @@ class Controller(
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
-            product = self._weighing_product()
-            weighing = product is not None and product.weighed
-            if self.scale is None or not (weighing or self._screen == "devices"):
-                self._poll.stop()
-            elif not self._poll.isActive():
-                self._poll.start()
+            self._sync_scale_poll()
         self._live = self._sample()
         self._emitting = True
         try:
@@ -2143,8 +2159,12 @@ class Controller(
         }
 
     def _sell_view(self) -> dict[str, Any]:
-        visible_groups = self._visible_groups()
-        shown = self._shown(visible_groups)
+        categories, visible_groups = self._sell_catalog_index()
+        tab = self._tab_for(categories)
+        tab_pages = self._tab_pages(categories)
+        tab_page_now = self._tab_page_now(categories)
+        tabs_shown = self._tabs_shown(categories)
+        shown = self._shown(visible_groups, categories)
         pages = self._pages(shown)
         page = min(self._page, pages - 1)  # products can be hidden or moved away
         parked_open = self._sell_panel == SellPanel.PARKED
@@ -2163,9 +2183,9 @@ class Controller(
             "search": self._query,
             "frozen": not self._can_edit(),
             "customerName": self.sale.customer_name,
-            "categories": self._tabs_shown(),
-            "moreCategories": f"More ({self._tab_page_now() + 1}/{self._tab_pages()})" if self._tab_pages() > 1 else "",
-            "category": self._tab,
+            "categories": tabs_shown,
+            "moreCategories": f"More ({tab_page_now + 1}/{tab_pages})" if tab_pages > 1 else "",
+            "category": tab,
             "unknownCode": self._unknown_code,
             "page": page,
             "pages": pages,
@@ -2197,7 +2217,14 @@ class Controller(
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
-        return self._sell_view()
+        if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
+            self._sell_cache = self._sell_view()
+            self._sell_cache_rev = self._sell_rev
+        else:
+            problem = self._scanner_problem()
+            if self._sell_cache["scannerProblem"] != problem:
+                self._sell_cache = {**self._sell_cache, "scannerProblem": problem}
+        return self._sell_cache
 
     @Property(dict, notify=adminChanged)
     def admin(self) -> dict[str, Any]:
@@ -2304,30 +2331,48 @@ class Controller(
             "todo": f"Settle it before selling again: {who}.",
         }
 
+    def _sell_catalog_index(self) -> tuple[list[str], dict[str, list[Product]]]:
+        """Scan visible products once to collect category tabs and folded product groups."""
+        found_categories: dict[str, None] = {}
+        groups: dict[str, list[Product]] = {}
+        for product in self.products.values():
+            if product.hidden:
+                continue
+            if product.category and product.category != FAVOURITES:
+                found_categories[product.category] = None
+            if product.group_name:
+                groups.setdefault(product.group_name.casefold(), []).append(product)
+        return list(found_categories), groups
+
     def _categories(self) -> list[str]:
         """The categories of the products on sale, each a tab on the sale screen beside Favourites."""
         found = dict.fromkeys(p.category for p in self.products.values() if not p.hidden)
         return [category for category in found if category and category != FAVOURITES]
 
-    def _tab_pages(self) -> int:
-        count = len(self._categories())
+    def _tab_pages(self, categories: list[str] | None = None) -> int:
+        count = len(self._categories() if categories is None else categories)
         return 1 if count < TABS else (count - 1) // (TABS - 2) + 1
 
-    def _tab_page_now(self) -> int:
-        return min(self._tab_page, self._tab_pages() - 1)  # a category goes with its last product
+    def _tab_page_now(self, categories: list[str] | None = None) -> int:
+        return min(self._tab_page, self._tab_pages(categories) - 1)  # a category goes with its last product
 
-    def _tabs_shown(self) -> list[str]:
+    def _tabs_shown(self, categories: list[str] | None = None) -> list[str]:
         """Favourites and the categories beside it: all of them, or one page when More is needed."""
-        categories = self._categories()
-        if self._tab_pages() > 1:
-            first = self._tab_page_now() * (TABS - 2)
-            categories = categories[first : first + TABS - 2]
-        return [FAVOURITES, *categories]
+        resolved = self._categories() if categories is None else categories
+        if self._tab_pages(resolved) > 1:
+            first = self._tab_page_now(resolved) * (TABS - 2)
+            resolved = resolved[first : first + TABS - 2]
+        return [FAVOURITES, *resolved]
+
+    def _tab_for(self, categories: list[str] | None = None) -> str:
+        """The chosen tab, or Favourites once the category has no products on sale."""
+        resolved = self._categories() if categories is None else categories
+        return self._category if self._category in resolved else FAVOURITES
 
     @property
     def _tab(self) -> str:
         """The chosen tab, or Favourites once the category has no products on sale."""
-        return self._category if self._category in self._categories() else FAVOURITES
+        return self._tab_for()
 
     def _visible_groups(self) -> dict[str, list[Product]]:
         """Non-hidden products with a group name, indexed by folded group name."""
@@ -2341,13 +2386,17 @@ class Controller(
         """The products on sale in this group, whatever their categories."""
         return [p for p in self._members(group) if not p.hidden]
 
-    def _shown(self, visible_groups: dict[str, list[Product]] | None = None) -> list[list[Product]]:
+    def _shown(
+        self,
+        visible_groups: dict[str, list[Product]] | None = None,
+        categories: list[str] | None = None,
+    ) -> list[list[Product]]:
         """The sell-grid tiles on the chosen tab or search query, one for each group.
 
         A category's tile for a group holds the whole group. A search or a pinned favourite holds the members
         found, so that one alone is added with one tap.
         """
-        tab = self._tab
+        tab = self._tab_for(categories)
         filtered = filter_products(
             self.products.values(),
             self._query,
@@ -4152,6 +4201,18 @@ class Controller(
             name = product.display_name if product else "This product"
             self._emit(f"{name} is not on sale. Nothing was added.")
             return
+        cart_only = (
+            product.stock is None
+            and not close_sizes
+            and self._size_group is None
+            and self._sell_panel == SellPanel.GRID
+            and self._query == ""
+            and self._unknown_code == ""
+            and self._page == 0
+            and self._sell_cache is not None
+            and self._sell_cache["scannerProblem"] == self._scanner_problem()
+            and self._message == ""
+        )
         if self._sell_panel == SellPanel.CUSTOM:
             self._set_sell_panel(SellPanel.GRID)
         if not close_sizes:
@@ -4172,7 +4233,7 @@ class Controller(
             self._search_for("")
             return self._clear_admin_discount()
 
-        self._within_stock(key, self.sale.in_basket(key, product) + ONE, add)
+        self._within_stock(key, self.sale.in_basket(key, product) + ONE, add, cart_only=cart_only)
 
     @Slot(str)
     def tap(self, key: str) -> None:
@@ -4183,7 +4244,7 @@ class Controller(
             return
         self._add_product(key)
 
-    def _within_stock(self, key: str, wanted: int, change: Callable[[], str]) -> None:
+    def _within_stock(self, key: str, wanted: int, change: Callable[[], str], *, cart_only: bool = False) -> None:
         """Make the change, asking first if it takes a counted item past its count."""
         product = self.products.get(key)
         stock = product.stock if product is not None else None
@@ -4191,7 +4252,7 @@ class Controller(
             self._ask = (key, change)
             self._emit()
         else:
-            self._emit(change())
+            self._emit(change(), cart_only=cart_only)
 
     @Slot(bool)
     def answer(self, sell: bool) -> None:
@@ -4351,6 +4412,15 @@ class Controller(
         self._weigh_by("scale")
         self._emit()
 
+    def _sync_scale_poll(self) -> None:
+        if QCoreApplication.instance() is not None:
+            product = self._weighing_product()
+            weighing = product is not None and product.weighed
+            if self.scale is None or not (weighing or self._screen == "devices"):
+                self._poll.stop()
+            elif not self._poll.isActive():
+                self._poll.start()
+
     @Slot()
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
@@ -4358,6 +4428,7 @@ class Controller(
         line = self._scale_line() if self._screen == "devices" else self._scale_warning(live[0])
         if live != self._live or line != self._line_shown:
             self._live, self._line_shown = live, line
+            self._invalidate_sell_cache()
             self.weighingChanged.emit()
 
     @Slot()
@@ -4994,8 +5065,71 @@ class Controller(
         assert self.hardware is not None
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
+        with self._scale_lock:
+            self._opened_scale = self._devices.scale
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
+
+    def _reopen_printer(self, settings: DeviceSettings) -> None:
+        """Rebuild only the printer and drawer, keeping the active scale untouched."""
+        assert self.hardware is not None
+        printer, drawer = self.hardware.open_printer(settings)
+        current_scale = self._devices.scale if self._devices is not None else None
+        self._devices = Devices(printer, drawer, current_scale)
+        self.printer = printer
+        self.till.use_drawer(drawer)
+
+    def _reopen_scale(self, settings: DeviceSettings) -> None:
+        """Close the previous scale and open the new one on a serialized background worker."""
+        hardware = self.hardware
+        assert hardware is not None
+        with self._scale_lock:
+            self._scale_generation += 1
+            generation = self._scale_generation
+        if self._devices is not None:
+            self._devices = Devices(self._devices.printer, self._devices.drawer, None)
+        self.scale = None
+        self._line_shown = ""
+
+        def swap() -> SerialScale | None:
+            with self._scale_lock:
+                previous = self._opened_scale
+                self._opened_scale = None
+            if previous is not None:
+                previous.close()
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    return None
+            opened = hardware.open_scale(settings)
+            if opened is None:
+                return None
+            with self._scale_lock:
+                if self._closed or self._scale_generation != generation:
+                    keep = False
+                else:
+                    self._opened_scale = opened
+                    keep = True
+            if not keep:
+                opened.close()
+                return None
+            return opened
+
+        def done(opened: Any, error: Exception | None) -> None:
+            with self._scale_lock:
+                stale = self._closed or self._scale_generation != generation
+            if stale:
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not open the scale: %s", error)
+                self.scale = None
+            else:
+                self.scale = opened
+                if self._devices is not None:
+                    self._devices = Devices(self._devices.printer, self._devices.drawer, opened)
+            self._sync_scale_poll()
+            self.refreshScale()
+
+        self._run_off_thread(swap, done, executor=self._scale_executor)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
@@ -5009,6 +5143,8 @@ class Controller(
         if self._closed:
             return
         self._closed = True
+        with self._scale_lock:
+            self._scale_generation += 1
         self.stop_timers()
         self._cancel_pending_bg_jobs()
         self._backups.take_last_copy()
@@ -5025,9 +5161,10 @@ class Controller(
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        self._scale_executor.shutdown(wait=False, cancel_futures=True)
         # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
         deadline = monotonic() + BG_CLOSE_WAIT
-        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
+        pools = [self._drawer_executor, self._scale_executor, self._passcode_executor, self._bg_executor]
         if not self._backups.timed_out:
             pools.append(self._backup_executor)
         for pool in pools:
@@ -5039,12 +5176,17 @@ class Controller(
         self._close_devices()
 
     def _close_devices(self) -> None:
-        if self._devices is not None:
-            with suppress(RuntimeError):  # shut down already, which waited for them
-                # One worker, so the pulses submitted before this are done once it is.
-                self._drawer_executor.submit(lambda: None).result()
-            self._devices.close()
-            self._devices = None
+        with self._scale_lock:
+            self._scale_generation += 1
+            opened_scale = self._opened_scale
+            self._opened_scale = None
+        devices = self._devices
+        self._devices = None
+        self.scale = None
+        if opened_scale is not None:
+            opened_scale.close()
+        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
+            devices.close()
 
     def _scale_line(self) -> str:
         if self.scale is None:
@@ -5066,12 +5208,17 @@ class Controller(
         settings = replace(before, **changes)
         printer_selected_changed = settings.printer != before.printer
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+        printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
+        scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
         if self._save(lambda: self.till.set_devices(settings)):
             if printer_changed:
                 self._test_print = None
             if printer_selected_changed:
                 self._printer_probe = None
-            self._open_devices()
+            if printer_or_drawer_changed:
+                self._reopen_printer(settings)
+            if scale_changed:
+                self._reopen_scale(settings)
             self._emit()
             if printer_selected_changed and isinstance(self.printer, EscposPrinter):
                 self._probe_printer()
