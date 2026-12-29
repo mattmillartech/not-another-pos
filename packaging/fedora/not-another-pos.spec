@@ -35,6 +35,7 @@ Requires:       libglvnd-glx
 Requires:       libxkbcommon
 Requires:       libxkbcommon-x11
 Requires:       fontconfig
+Requires:       dejavu-sans-mono-fonts
 Requires:       freetype
 Requires:       dbus-libs
 Requires:       glib2
