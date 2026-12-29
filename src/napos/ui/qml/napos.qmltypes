@@ -510,6 +510,39 @@ Module {
         }
         Method { name: "startReceive" }
         Method { name: "saveReceive" }
+        Method { name: "openDelivery" }
+        Method { name: "closeDelivery" }
+        Method { name: "openDeliverySearch" }
+        Method { name: "toggleDeliveryLowStock" }
+        Method { name: "clearDeliveryFilters" }
+        Method {
+            name: "turnDeliveryProducts"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "turnDeliveryBatch"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "editDeliveryQty"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "editDeliveryCost"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "cancelDeliveryEntry" }
+        Method { name: "saveDeliveryEntry" }
+        Method {
+            name: "removeDeliveryLine"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "clearDeliveryBatch" }
+        Method {
+            name: "receiveDeliveryBatch"
+            Parameter { name: "a1"; type: "bool" }
+        }
+        Method { name: "deliveryRecordPayout" }
         Method { name: "startCorrection" }
         Method {
             name: "setCorrectionReason"

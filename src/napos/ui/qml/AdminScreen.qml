@@ -36,10 +36,10 @@ Item {
         navEnabled: !componentRoot.exportBusy
         onBack: {
             if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            else if (componentRoot.grp.open) componentRoot.app.closeGroup()
             else if (componentRoot.a.activePanel === "picker") componentRoot.app.closePicker()
             else if (componentRoot.delivering) componentRoot.app.closeDelivery()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
-            else if (componentRoot.grp.open) componentRoot.app.closeGroup()
             else if (componentRoot.a.activePanel === "history") componentRoot.app.closeStockHistory()
             else componentRoot.app.go("admin_home")
         }
