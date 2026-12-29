@@ -199,6 +199,10 @@ class TillView(QQuickView):
             return
 
         if mode == "setup":
+            focused = self.activeFocusItem()
+            if is_enter and focused is not None and focused.property("actionName") is not None:
+                super().keyPressEvent(event)
+                return
             if is_enter:
                 if not repeated:
                     controller.setupOk()

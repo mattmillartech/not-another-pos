@@ -5088,12 +5088,18 @@ class Controller(
         self._emit(carried)
         self._run_off_thread(scan, done)
 
-    @Slot()
-    def testPrinter(self) -> None:
+    def _run_test_print(
+        self,
+        *,
+        screen: str,
+        lines_factory: Callable[[], tuple[str, ...]],
+        ok_message: str,
+        fail_message: str,
+    ) -> None:
         printer = self.printer
-        if not (self._elevated and self._screen == "devices") or printer is None or self._test_print is not None:
+        if not (self._elevated and self._screen == screen) or printer is None or self._test_print is not None:
             return
-
+        lines = lines_factory()
         request = self._test_print = object()
 
         def done(_result: Any, error: Exception | None) -> None:
@@ -5101,13 +5107,22 @@ class Controller(
                 return
             self._test_print = None
             if error is None:
-                self._emit(Good("Sent to the printer. Check the paper."))
+                self._emit(Good(ok_message))
             else:
-                self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
+                self._emit(str(error) if isinstance(error, DeviceError) else fail_message)
 
         gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+
+    @Slot()
+    def testPrinter(self) -> None:
+        self._run_test_print(
+            screen="devices",
+            lines_factory=lambda: TEST_SLIP,
+            ok_message="Sent to the printer. Check the paper.",
+            fail_message="The test slip did not print.",
+        )
 
     # ----- shop & receipts -----
 
@@ -5222,24 +5237,12 @@ class Controller(
 
     @Slot()
     def printTestReceipt(self) -> None:
-        printer = self.printer
-        if not (self._elevated and self._screen == "shop") or printer is None or self._test_print is not None:
-            return
-        lines = self._shop_preview_lines()
-        request = self._test_print = object()
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._test_print is not request:
-                return
-            self._test_print = None
-            if error is None:
-                self._emit(Good("Test receipt sent to printer."))
-            else:
-                self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
-
-        gate = self._printer_gate()
-        self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._run_test_print(
+            screen="shop",
+            lines_factory=self._shop_preview_lines,
+            ok_message="Test receipt sent to printer.",
+            fail_message="The test receipt did not print.",
+        )
 
     # ----- scanner, receipt printer -----
 

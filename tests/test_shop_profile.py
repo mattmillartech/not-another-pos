@@ -10,6 +10,7 @@ from trial import wait_for_passcode
 
 from napos import demo
 from napos.__main__ import till_for
+from napos.devices import DeviceError
 from napos.devices.base import DeviceStatus
 from napos.domain.payouts import CASH as PAYOUT_CASH
 from napos.domain.payouts import Order, Payee, PayeeKind
@@ -361,3 +362,211 @@ def test_changing_cash_step_mid_day_preserves_active_checkout_and_updates_servic
     controller._apply_cash_step()
     assert controller.sale.cash_step == 1
     till.close()
+
+
+# ----- ShopScreen test receipt printing -----
+
+
+def _open_shop_controller(tmp_path: Path, *, printer: FakePrinter | None = None) -> tuple[Till, Controller]:
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    till.complete_setup(
+        "1234",
+        shop=ShopProfile(
+            name="Maple Street Bakery",
+            receipt_header="142 Maple St",
+            receipt_footer="Thank you!",
+            cash_step=1,
+        ),
+    )
+    controller = Controller(till, printer=printer)
+    controller.now = lambda: datetime(2026, 12, 27, 14, 20).timestamp()
+    controller.start("Alex")
+    return till, controller
+
+
+def test_print_test_receipt_success_errors_and_duplicate_tap_suppression(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    printer = FakePrinter()
+    till, controller = _open_shop_controller(tmp_path, printer=printer)
+    try:
+        controller.go("shop")
+        _type_lock(controller, "1234")
+        assert controller.view["screen"] == "shop"
+        assert controller.view["shopSettings"]["printing"] is False
+
+        dispatched = []
+        preview_calls = 0
+        original_preview = controller._shop_preview_lines
+
+        def spy_preview() -> tuple[str, ...]:
+            nonlocal preview_calls
+            preview_calls += 1
+            return original_preview()
+
+        monkeypatch.setattr(controller, "_shop_preview_lines", spy_preview)
+        monkeypatch.setattr(controller, "_run_off_thread", lambda work, done: dispatched.append((work, done)))
+
+        # First tap dispatches work, sets printing=True, and suppresses duplicate taps.
+        expected_lines = original_preview()
+        preview_calls = 0
+        controller.printTestReceipt()
+        assert controller.view["shopSettings"]["printing"] is True
+        assert len(dispatched) == 1
+        calls_after_first_tap = preview_calls
+        assert calls_after_first_tap >= 1
+
+        # Repeated tap while printing is ignored without regenerating preview lines.
+        controller.printTestReceipt()
+        assert len(dispatched) == 1
+        assert preview_calls == calls_after_first_tap
+
+        # Running the dispatched work sends the preview lines to the printer.
+        work, done = dispatched[0]
+        work()
+        assert printer.printed == [expected_lines]
+
+        # Completing without error clears printing state and emits Good status.
+        done(None, None)
+        assert controller.view["shopSettings"]["printing"] is False
+        assert controller.view["message"] == "Test receipt sent to printer."
+        assert controller.view["messageGood"] is True
+
+        # DeviceError surfaces the device error message directly.
+        controller.printTestReceipt()
+        assert len(dispatched) == 2
+        dispatched[1][1](None, DeviceError("Out of paper."))
+        assert controller.view["shopSettings"]["printing"] is False
+        assert controller.view["message"] == "Out of paper."
+        assert controller.view["messageGood"] is False
+
+        # Generic exceptions fall back to the test receipt failure message.
+        controller.printTestReceipt()
+        assert len(dispatched) == 3
+        dispatched[2][1](None, RuntimeError("unexpected"))
+        assert controller.view["shopSettings"]["printing"] is False
+        assert controller.view["message"] == "The test receipt did not print."
+        assert controller.view["messageGood"] is False
+    finally:
+        till.close()
+        controller.close()
+
+
+@pytest.mark.parametrize("return_to_shop", [False, True])
+def test_print_test_receipt_ignores_stale_callback_after_navigation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, return_to_shop: bool
+) -> None:
+    printer = FakePrinter()
+    till, controller = _open_shop_controller(tmp_path, printer=printer)
+    try:
+        controller.go("shop")
+        _type_lock(controller, "1234")
+
+        callbacks = []
+        with monkeypatch.context() as patch:
+            patch.setattr(controller, "_run_off_thread", lambda work, done: callbacks.append(done))
+            controller.printTestReceipt()
+        assert controller.view["shopSettings"]["printing"] is True
+        assert len(callbacks) == 1
+
+        controller.go("sell")
+        if return_to_shop:
+            controller.go("shop")
+            _type_lock(controller, "1234")
+            assert controller.view["shopSettings"]["printing"] is False
+
+        controller._emit("A newer message")
+        callbacks[0](None, None)
+        assert controller.view["message"] == "A newer message"
+    finally:
+        till.close()
+        controller.close()
+
+
+def test_print_test_receipt_guards_reject_without_generating_preview_lines(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Rejected when on another screen (unauthenticated) or elevated on another screen.
+    printer = FakePrinter()
+    till, controller = _open_shop_controller(tmp_path, printer=printer)
+    try:
+        dispatched = []
+        preview_calls = 0
+        original_preview = controller._shop_preview_lines
+
+        def spy_preview() -> tuple[str, ...]:
+            nonlocal preview_calls
+            preview_calls += 1
+            return original_preview()
+
+        monkeypatch.setattr(controller, "_shop_preview_lines", spy_preview)
+
+        def call_print_captured() -> None:
+            with monkeypatch.context() as patch:
+                patch.setattr(controller, "_run_off_thread", lambda work, done: dispatched.append((work, done)))
+                controller.printTestReceipt()
+
+        # Unauthenticated on sell screen.
+        assert controller.view["screen"] == "sell"
+        call_print_captured()
+        assert dispatched == []
+        assert preview_calls == 0
+
+        # Unauthenticated while lock prompt for shop is shown.
+        controller.go("shop")
+        assert controller.view["lock"]["title"] == "Admin passcode"
+        call_print_captured()
+        assert dispatched == []
+        assert preview_calls == 0
+
+        # Elevated on another admin screen ("refund").
+        _type_lock(controller, "1234")
+        controller.go("refund")
+        assert controller.view["screen"] == "refund"
+        preview_calls = 0
+        call_print_captured()
+        assert dispatched == []
+        assert preview_calls == 0
+
+        # On shop screen but de-elevated.
+        controller.go("shop")
+        controller._elevated = False
+        preview_calls = 0
+        call_print_captured()
+        assert dispatched == []
+        assert preview_calls == 0
+    finally:
+        till.close()
+        controller.close()
+
+    # 2. Rejected on shop screen when no printer is configured.
+    till_no_printer, controller_no_printer = _open_shop_controller(tmp_path / "no_printer", printer=None)
+    try:
+        controller_no_printer.go("shop")
+        _type_lock(controller_no_printer, "1234")
+        assert controller_no_printer.view["screen"] == "shop"
+        assert controller_no_printer.view["shopSettings"]["hasPrinter"] is False
+
+        dispatched_no_printer = []
+        preview_calls_no_printer = 0
+        original_preview_np = controller_no_printer._shop_preview_lines
+
+        def spy_preview_np() -> tuple[str, ...]:
+            nonlocal preview_calls_no_printer
+            preview_calls_no_printer += 1
+            return original_preview_np()
+
+        monkeypatch.setattr(controller_no_printer, "_shop_preview_lines", spy_preview_np)
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                controller_no_printer,
+                "_run_off_thread",
+                lambda work, done: dispatched_no_printer.append((work, done)),
+            )
+            controller_no_printer.printTestReceipt()
+        assert dispatched_no_printer == []
+        assert preview_calls_no_printer == 0
+    finally:
+        till_no_printer.close()
+        controller_no_printer.close()

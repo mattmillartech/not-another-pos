@@ -39,14 +39,16 @@ Rectangle {
 
     // Where an admin screen stands: the screen, and where its Back leads.
     readonly property var nav: componentRoot.app.navigation
-    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "")
+    // Only screens with a Back control expose backTarget.
+    readonly property string place: nav.screen + "|" + (screenLoader.item && screenLoader.item.backTarget !== undefined ? screenLoader.item.backTarget : "") // qmllint disable missing-property
     property bool wasAdmin: false
     onPlaceChanged: {
         const admin = !!nav.adminScreen
         if (admin || wasAdmin) shieldTimer.restart()
         wasAdmin = admin
     }
-    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval }
+    // QStyleHints is exposed as QObject in the Qt type descriptions.
+    Timer { id: shieldTimer; interval: Qt.styleHints.mouseDoubleClickInterval } // qmllint disable missing-property
     // The passcode asked from the unknown-code card opens, and cancels back, under the same finger.
     readonly property bool askedFromCard: !!nav.lock.title && !!nav.unknownCode
     onAskedFromCardChanged: shieldTimer.restart()
@@ -61,6 +63,7 @@ Rectangle {
 
         Loader {
             id: screenLoader
+            enabled: !drawerLoader.activeOverlay && !previewLoader.activeOverlay && !promptLoader.activeOverlay
             anchors.fill: parent
             sourceComponent: {
                 switch (componentRoot.nav.screen) {
@@ -94,14 +97,22 @@ Rectangle {
         }
         Loader {
             anchors.fill: parent
+            id: drawerLoader
+            readonly property bool activeOverlay: sourceComponent !== null
+            enabled: !previewLoader.activeOverlay && !promptLoader.activeOverlay
             sourceComponent: componentRoot.nav.drawer.kind ? drawerScreenComponent : null
         }
         Loader {
             anchors.fill: parent
+            id: previewLoader
+            readonly property bool activeOverlay: sourceComponent !== null
+            enabled: !promptLoader.activeOverlay
             sourceComponent: (componentRoot.nav.receiptPreview && componentRoot.nav.receiptPreview.open) ? receiptPreviewModalComponent : null
         }
         Loader {
             anchors.fill: parent
+            id: promptLoader
+            readonly property bool activeOverlay: sourceComponent !== null
             sourceComponent: componentRoot.nav.lock.title ? lockScreenComponent : componentRoot.nav.naming.title ? nameScreenComponent : null
         }
         // The second tap of a double tap must not reach what has just taken this one's place.
