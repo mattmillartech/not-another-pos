@@ -9,6 +9,7 @@ from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from time import monotonic, time
 from typing import TYPE_CHECKING, Any
@@ -30,7 +31,15 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.catalog_csv import MAX_COUNT, MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import (
+    MAX_COUNT,
+    MAX_CSV_BYTES,
+    MAX_PRICE,
+    ImportMode,
+    PresetName,
+    parse_csv_bytes,
+    validate_import,
+)
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -104,7 +113,7 @@ from .invoicing import Invoicing
 from .methods import SettingUpMethods
 from .paying import PayingController
 from .paying_out import PayingOut, demo_payees
-from .picking import UNGROUPED, Choosing, Picking
+from .picking import UNGROUPED, Choosing, Picking, counted
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
@@ -588,6 +597,16 @@ class Controller(
         self._admin_low_stock = False
         self._admin_group = ""  # a group to show, or UNGROUPED
         self._choosing: Picking | None = None
+        self._bulk_mode = False
+        self._bulk_keys: set[str] = set()
+        self._bulk_category: str | None = None
+        self._bulk_tax: str | None = None
+        self._bulk_supplier: str | None = None
+        self._bulk_hidden: bool | None = None
+        self._bulk_price_mode = "none"  # "none", "percent", or "fixed"
+        self._bulk_price_percent = 0
+        self._bulk_price_delta_cents = 0
+        self._bulk_confirming = False
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
@@ -1569,6 +1588,7 @@ class Controller(
         self._editing_payout_limit = ""
         self._drop_new_rate()
         self._set_admin_panel(AdminPanel.DETAIL)
+        self._clear_bulk_mode()
         self._entry = ""
         self._new_code = None
         self._naming, self._new_name, self._new_barcode = None, "", ""
@@ -3038,6 +3058,7 @@ class Controller(
         price_invalid = pricing and self._entry != "" and (price_typed is None or price_typed <= 0)
         cost_typed = self._typed_cents() if editing_cost else None
         cost_invalid = editing_cost and self._entry != "" and (cost_typed is None or cost_typed < 0)
+        bulk = self._bulk_view()
         return {
             "activePanel": active_panel,
             "list": [
@@ -3047,12 +3068,14 @@ class Controller(
                     "price": money(q.price),
                     "note": f"Group: {q.group_name}" if q.group_name else "",
                     "on": q.key == p.key and (self._attach_picked or self._admin_panel != AdminPanel.ATTACHING),
+                    "bulkOn": q.key in self._bulk_keys,
                     "lowStock": q.is_low_stock,
                     "outOfStock": q.stock is not None and q.stock <= 0,
                     "badge": self._low_stock_badge(q),
                 }
                 for q in shown
             ],
+            **bulk,
             "search": self._admin_query,
             "categoryFilter": self._admin_category,
             "groupFilter": "Not grouped" if self._admin_group == UNGROUPED else self._admin_group,
@@ -3529,6 +3552,7 @@ class Controller(
         self._entry = ""  # a number half typed on one screen is not carried to the next
         self._close_sell_panels()
         self._set_admin_panel(AdminPanel.DETAIL)
+        self._clear_bulk_mode()
         self._drop_new_rate()
         self._ask = None
         self._new_code = None
@@ -5396,6 +5420,7 @@ class Controller(
         return (
             self._screen == "admin"
             and self._elevated
+            and not self._bulk_mode
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
@@ -6100,6 +6125,300 @@ class Controller(
             self._admin_low_stock = not self._admin_low_stock
             self._admin_page = 0
             self._emit()
+
+    # ----- bulk edit in Admin Products -----
+
+    def _clear_bulk_fields(self) -> None:
+        self._bulk_category = None
+        self._bulk_tax = None
+        self._bulk_supplier = None
+        self._bulk_hidden = None
+        self._bulk_price_mode = "none"
+        self._bulk_price_percent = 0
+        self._bulk_price_delta_cents = 0
+        self._bulk_confirming = False
+
+    def _clear_bulk_mode(self) -> None:
+        self._bulk_mode = False
+        self._bulk_keys.clear()
+        self._clear_bulk_fields()
+
+    def _bulk_selected_keys(self) -> list[str]:
+        return [key for key in self.products if key in self._bulk_keys]
+
+    def _bulk_price_args(self) -> tuple[int | None, int | None]:
+        if self._bulk_price_mode == "percent" and self._bulk_price_percent != 0:
+            return self._bulk_price_percent, None
+        if self._bulk_price_mode == "fixed" and self._bulk_price_delta_cents != 0:
+            return None, self._bulk_price_delta_cents
+        return None, None
+
+    def _bulk_price_problem(self, keys: Sequence[str]) -> str:
+        price_percent, price_delta_cents = self._bulk_price_args()
+        if price_percent is None and price_delta_cents is None:
+            return ""
+        percent_factor = (Decimal(100) + Decimal(price_percent)) / Decimal(100) if price_percent is not None else None
+        for key in keys:
+            product = self.products.get(key)
+            if product is None:
+                continue
+            if percent_factor is not None:
+                new_price = int((Decimal(product.price) * percent_factor).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            else:
+                assert price_delta_cents is not None
+                new_price = product.price + price_delta_cents
+            if new_price > MAX_PRICE:
+                return f"{product.display_name} would exceed {money(MAX_PRICE)}."
+            if new_price <= 0:
+                return f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+        return ""
+
+    def _bulk_change_parts(self) -> list[str]:
+        parts: list[str] = []
+        if self._bulk_category is not None:
+            parts.append(f"Category \u2192 {self._bulk_category}")
+        if self._bulk_tax is not None:
+            parts.append(f"Tax \u2192 {self._choice_name(self._bulk_tax)}")
+        if self._bulk_supplier is not None:
+            supplier_name = self._bulk_supplier or "No supplier"
+            parts.append(f"Supplier \u2192 {supplier_name}")
+        if self._bulk_hidden is not None:
+            parts.append("Visibility \u2192 Hidden" if self._bulk_hidden else "Visibility \u2192 Shown")
+        price_percent, price_delta_cents = self._bulk_price_args()
+        if price_percent is not None:
+            sign = "+" if price_percent > 0 else ""
+            parts.append(f"Price {sign}{price_percent}%")
+        elif price_delta_cents is not None:
+            sign = "+" if price_delta_cents > 0 else ""
+            parts.append(f"Price {sign}{money(price_delta_cents)}")
+        return parts
+
+    def _bulk_view(self) -> dict[str, Any]:
+        selected_keys = self._bulk_selected_keys()
+        count = len(selected_keys)
+        parts = self._bulk_change_parts()
+        has_changes = bool(parts)
+        if self._bulk_price_mode == "percent":
+            sign = "+" if self._bulk_price_percent > 0 else ""
+            price_text = f"{sign}{self._bulk_price_percent}%"
+        elif self._bulk_price_mode == "fixed":
+            sign = "+" if self._bulk_price_delta_cents > 0 else ""
+            price_text = f"{sign}{money(self._bulk_price_delta_cents)}"
+        else:
+            price_text = "No change"
+
+        if count == 0 and not has_changes:
+            summary = "Select products on the left and choose fields to change."
+        elif count == 0:
+            summary = f"{len(parts)} change{'s' if len(parts) != 1 else ''} staged: {', '.join(parts)}. Select products on the left."
+        elif not has_changes:
+            summary = f"{counted(count)} selected. Choose at least one field to change."
+        else:
+            summary = (
+                f"{len(parts)} change{'s' if len(parts) != 1 else ''} staged for {counted(count)}: {', '.join(parts)}."
+            )
+
+        can_review = count > 0 and has_changes
+        disabled_reason = (
+            "Select at least one product" if count == 0 else "Choose a field to change" if not has_changes else ""
+        )
+        visibility = "unchanged" if self._bulk_hidden is None else "hide" if self._bulk_hidden else "show"
+        return {
+            "bulkMode": self._bulk_mode,
+            "bulkCount": count,
+            "bulkCountText": f"{counted(count)} selected",
+            "bulkHasChanges": has_changes,
+            "bulkCategoryLabel": self._bulk_category if self._bulk_category is not None else "No change",
+            "bulkCategoryStaged": self._bulk_category is not None,
+            "bulkTaxLabel": self._choice_name(self._bulk_tax) if self._bulk_tax is not None else "No change",
+            "bulkTaxStaged": self._bulk_tax is not None,
+            "bulkSupplierLabel": (self._bulk_supplier or "No supplier")
+            if self._bulk_supplier is not None
+            else "No change",
+            "bulkSupplierStaged": self._bulk_supplier is not None,
+            "bulkVisibility": visibility,
+            "bulkPriceMode": self._bulk_price_mode,
+            "bulkPriceText": price_text,
+            "bulkSummary": summary,
+            "bulkDetails": "\n".join(parts),
+            "bulkConfirming": self._bulk_confirming,
+            "canReviewBulk": can_review,
+            "bulkDisabledReason": disabled_reason,
+            "bulkReviewText": f"Review & apply to {counted(count)}" if count > 0 else "Review & apply",
+            "bulkApplyText": f"Apply to {counted(count)}",
+        }
+
+    @Slot()
+    def toggleBulkMode(self) -> None:
+        if not self._elevated or self._screen != "admin":
+            return
+        if self._bulk_mode:
+            self._clear_bulk_mode()
+        else:
+            self._set_admin_panel(AdminPanel.DETAIL)
+            self._bulk_mode = True
+            self._bulk_keys.clear()
+            self._clear_bulk_fields()
+            self._admin_notice = ""
+        self._emit()
+
+    @Slot(str)
+    def toggleBulkProduct(self, key: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode and key in self.products):
+            return
+        if key in self._bulk_keys:
+            self._bulk_keys.remove(key)
+        else:
+            self._bulk_keys.add(key)
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot()
+    def selectVisibleBulk(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        every = self._admin_products()
+        page = min(self._admin_page, self._admin_pages(len(every)) - 1)
+        for product in every[page * ADMIN_ROWS : (page + 1) * ADMIN_ROWS]:
+            self._bulk_keys.add(product.key)
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot()
+    def clearBulkSelection(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        self._bulk_keys.clear()
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot()
+    def resetBulkFields(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        self._clear_bulk_fields()
+        self._emit()
+
+    @Slot()
+    def cycleBulkTax(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode and self.tax.enabled):
+            return
+        choices: list[str | None] = [None, "", NO_TAX, *(rate.key for rate in self.tax.rates)]
+        current = choices.index(self._bulk_tax) if self._bulk_tax in choices else 0
+        self._bulk_tax = choices[(current + 1) % len(choices)]
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot(str)
+    def setBulkVisibility(self, mode: str) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        if mode == "show":
+            self._bulk_hidden = False
+        elif mode == "hide":
+            self._bulk_hidden = True
+        elif mode in ("unchanged", ""):
+            self._bulk_hidden = None
+        else:
+            return
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot(str, int)
+    def editBulkPrice(self, mode: str, delta: int) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        if mode == "none":
+            self._bulk_price_mode = "none"
+            self._bulk_price_percent = 0
+            self._bulk_price_delta_cents = 0
+        elif mode == "percent":
+            if self._bulk_price_mode != "percent":
+                self._bulk_price_mode = "percent"
+                self._bulk_price_delta_cents = 0
+            self._bulk_price_percent += delta
+        elif mode == "fixed":
+            if self._bulk_price_mode != "fixed":
+                self._bulk_price_mode = "fixed"
+                self._bulk_price_percent = 0
+            self._bulk_price_delta_cents += delta
+        elif mode == "set_percent":
+            self._bulk_price_mode = "percent"
+            self._bulk_price_percent = delta
+            self._bulk_price_delta_cents = 0
+        elif mode == "set_fixed":
+            self._bulk_price_mode = "fixed"
+            self._bulk_price_delta_cents = delta
+            self._bulk_price_percent = 0
+        else:
+            return
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot()
+    def reviewBulkEdit(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        selected = self._bulk_selected_keys()
+        if not selected:
+            self._emit("Select at least one product first.")
+            return
+        if not self._bulk_change_parts():
+            self._emit("Choose at least one field to change.")
+            return
+        if problem := self._bulk_price_problem(selected):
+            self._bulk_confirming = False
+            self._emit(problem)
+            return
+        self._bulk_confirming = True
+        self._emit()
+
+    @Slot()
+    def cancelBulkEdit(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode):
+            return
+        self._bulk_confirming = False
+        self._emit()
+
+    @Slot()
+    def applyBulkEdit(self) -> None:
+        if not (self._elevated and self._screen == "admin" and self._bulk_mode and self._bulk_confirming):
+            return
+        selected = self._bulk_selected_keys()
+        if not selected:
+            self._bulk_confirming = False
+            self._emit("Select at least one product first.")
+            return
+        if not self._bulk_change_parts():
+            self._bulk_confirming = False
+            self._emit("Choose at least one field to change.")
+            return
+        price_percent, price_delta_cents = self._bulk_price_args()
+        updated = 0
+        try:
+            updated = self.till.bulk_update_products(
+                selected,
+                category=self._bulk_category,
+                tax=self._bulk_tax,
+                supplier=self._bulk_supplier,
+                hidden=self._bulk_hidden,
+                price_percent=price_percent,
+                price_delta_cents=price_delta_cents,
+                actor=self._admin_actor,
+            )
+        except ValueError as error:
+            self._bulk_confirming = False
+            self._emit(str(error))
+            return
+        except SaveFailed as error:
+            self._bulk_confirming = False
+            self._emit(f"Not saved: {error}")
+            return
+        if self._bulk_category:
+            self._known_categories = list(dict.fromkeys([*self._known_categories, self._bulk_category]))
+        self._clear_bulk_mode()
+        self._admin_notice = f"Updated {counted(updated)}." if updated else "No products needed changes."
+        self._emit()
 
     @Slot()
     def editPrice(self) -> None:
