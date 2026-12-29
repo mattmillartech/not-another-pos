@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import threading
+from collections.abc import Callable, Sequence
 from typing import Any
 
+from ..devices.hardware import Devices, Hardware
+from ..devices.serial_scale import SerialScale
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
 from ..domain.money import quantity_text
 from ..domain.scale import ScaleReading
+from .workers import DaemonPool
 
 TEST_SLIP = ("Not Another POS", "Test slip", "Price line  $12.50", "Accents: é è ç à")
 
@@ -51,3 +55,77 @@ def scale_line(reading: ScaleReading) -> str:
         return "Too heavy for the scale."
     steady = "steady" if reading.stable else "moving"
     return f"Scale reads {quantity_text(reading.weight)} {reading.unit}, {steady}."
+
+
+class ScaleLifecycle:
+    """Serialize background scale open/close swaps and guard against stale completions."""
+
+    def __init__(self) -> None:
+        self.executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._opened: SerialScale | None = None
+        self._closed = False
+
+    def set_opened(self, scale: SerialScale | None) -> None:
+        with self._lock:
+            self._opened = scale
+
+    def mark_closed(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._generation += 1
+
+    def close_all(self, devices: Devices | None) -> None:
+        with self._lock:
+            self._generation += 1
+            opened_scale = self._opened
+            self._opened = None
+        if opened_scale is not None:
+            opened_scale.close()
+        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
+            devices.close()
+
+    def reopen(
+        self,
+        hardware: Hardware,
+        settings: DeviceSettings,
+        *,
+        run_off_thread: Callable[..., Any],
+        on_done: Callable[[SerialScale | None, Exception | None], None],
+    ) -> None:
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+
+        def swap() -> SerialScale | None:
+            with self._lock:
+                previous = self._opened
+                self._opened = None
+            if previous is not None:
+                previous.close()
+            with self._lock:
+                if self._closed or self._generation != generation:
+                    return None
+            opened = hardware.open_scale(settings)
+            if opened is None:
+                return None
+            with self._lock:
+                if self._closed or self._generation != generation:
+                    keep = False
+                else:
+                    self._opened = opened
+                    keep = True
+            if not keep:
+                opened.close()
+                return None
+            return opened
+
+        def done(opened: Any, error: Exception | None) -> None:
+            with self._lock:
+                stale = self._closed or self._generation != generation
+            if stale:
+                return
+            on_done(opened, error)
+
+        run_off_thread(swap, done, executor=self.executor)

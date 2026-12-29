@@ -191,6 +191,7 @@ class InvoiceStore:
         where, params = self._customer_where(cleaned)
         # A window count forces SQLite to materialise and sort every matching row.
         # Keep the total in the same snapshot, independent of the indexed page walk.
+        page_sql = f"SELECT c.name FROM customer c {where} ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
         sql = (
             f"SELECT c.name, (SELECT count(*) FROM customer c {where}) FROM customer c {where} "
             f"ORDER BY {_CUSTOMER_ORDER} LIMIT ? OFFSET ?"
@@ -204,8 +205,8 @@ class InvoiceStore:
         if total == 0:
             return [], 0
         last_offset = ((total - 1) // limit) * limit
-        rows = self.db.execute(sql, (*params, *params, limit, last_offset)).fetchall()
-        return [str(name) for name, _ in rows], total
+        rows = self.db.execute(page_sql, (*params, limit, last_offset)).fetchall()
+        return [str(name) for (name,) in rows], total
 
     def canonical_customer(self, name: str) -> str | None:
         """Return the canonical active directory name matching `name` case-insensitively, or None."""

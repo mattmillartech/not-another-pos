@@ -777,12 +777,14 @@ def test_extracted_subcontrollers_work_standalone_with_fake_shell_host(tmp_path:
 
         # 4. DevicesController standalone
         dev_host = FakeShellHost(till, screen="devices")
-        reopened: list[int] = []
+        reopened_printers: list[int] = []
+        reopened_scales: list[int] = []
         dev_ctrl = DevicesController(
             dev_host,
             hardware=lambda: None,
             printer=lambda: None,
-            open_devices=lambda: reopened.append(1),
+            reopen_printer=lambda _s: reopened_printers.append(1),
+            reopen_scale=lambda _s: reopened_scales.append(1),
             save=_save,
             get_message=lambda: "",
             get_test_print=lambda: None,
@@ -793,7 +795,8 @@ def test_extracted_subcontrollers_work_standalone_with_fake_shell_host(tmp_path:
         was_drawer = till.devices.drawer
         dev_ctrl.toggleDrawerPluggedIn()
         assert till.devices.drawer is (not was_drawer)
-        assert reopened == [1]
+        assert reopened_printers == [1]
+        assert reopened_scales == []
         was_unit = till.weigh.unit
         dev_ctrl.toggleWeightUnit()
         assert dev_ctrl.view["unit"] != was_unit

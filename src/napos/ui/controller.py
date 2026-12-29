@@ -7,7 +7,7 @@ import math
 import threading
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from time import monotonic, time
@@ -28,6 +28,7 @@ from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import MAX_COUNT
+from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
 from ..domain.invoices import WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
@@ -83,7 +84,7 @@ from .backing_up import BackupController
 from .closing import CloseController, DrawerAction
 from .correcting import CorrectionController
 from .customers import CustomerController
-from .devices import scale_line
+from .devices import ScaleLifecycle, scale_line
 from .devices_ctrl import DevicesController
 from .gift_cards import GiftCardController
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_template_file
@@ -106,7 +107,7 @@ from .reporting import ReportController
 from .setup_ctrl import SetupController
 from .shop_ctrl import ShopController
 from .staff import StaffController
-from .state import AdminPanel, Good, InputMode, Naming, SellPanel
+from .state import AdminPanel, Good, InputMode, Lock, Naming, SellPanel
 from .tax_ctrl import TaxController
 from .workers import DaemonPool
 
@@ -201,26 +202,6 @@ class _BgBridge(QObject):
 def _percent(points: int) -> str:
     whole, part = divmod(points, 100)
     return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
-
-
-@dataclass
-class Lock:
-    """A passcode being asked for or set."""
-
-    kind: str  # "clerk", "admin", "payout" or "set"
-    name: str = ""
-    then: str = ""  # the screen to open once it is right
-    entry: str = ""
-    first: str = ""  # when setting: the first typing, to compare the second with
-    message: str = ""
-    act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
-    instead: Callable[[], None] | None = None  # done when it is cancelled
-    cancel: str = ""  # what the Cancel button says when it does that
-    record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = (
-        None  # the till checks the passcode as it does this
-    )
-    busy: bool = False  # Argon2id hashing or verification is running off the UI thread
-    token: int = 0  # identifies the active background job so stale callbacks are ignored
 
 
 NAME_LENGTH = 40
@@ -436,6 +417,7 @@ class Controller(QObject):
         self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
         self._retired_backup_executors: list[DaemonPool] = []
         self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
+        self._scale_lifecycle = ScaleLifecycle()
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
@@ -681,7 +663,8 @@ class Controller(QObject):
             self._shell,
             hardware=lambda: self.hardware,
             printer=lambda: self.printer,
-            open_devices=self._open_devices,
+            reopen_printer=self._reopen_printer,
+            reopen_scale=self._reopen_scale,
             save=self._save,
             get_message=lambda: self._message,
             get_test_print=lambda: self._test_print,
@@ -714,8 +697,8 @@ class Controller(QObject):
         )
         self._closing_ctrl = CloseController(
             self._shell,
-            day=self._day,
-            unfinished=self._unfinished,
+            day=lambda: self._day(),
+            unfinished=lambda: self._unfinished(),
             method_name=self._method_name,
             reports=lambda: self._reports,
             get_entry=lambda: self._entry,
@@ -1644,12 +1627,7 @@ class Controller(QObject):
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
-            product = self._weighing_product()
-            weighing = product is not None and product.weighed
-            if self.scale is None or not (weighing or self._screen == "devices"):
-                self._poll.stop()
-            elif not self._poll.isActive():
-                self._poll.start()
+            self._sync_scale_poll()
         self._live = self._sample()
         self._emitting = True
         try:
@@ -4780,6 +4758,15 @@ class Controller(QObject):
         self._weigh_by("scale")
         self._emit()
 
+    def _sync_scale_poll(self) -> None:
+        if QCoreApplication.instance() is not None:
+            product = self._weighing_product()
+            weighing = product is not None and product.weighed
+            if self.scale is None or not (weighing or self._screen == "devices"):
+                self._poll.stop()
+            elif not self._poll.isActive():
+                self._poll.start()
+
     @Slot()
     def refreshScale(self) -> None:
         """Show what the scale reads now. A timer calls this while something is weighed."""
@@ -5424,8 +5411,39 @@ class Controller(QObject):
         assert self.hardware is not None
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
+        self._scale_lifecycle.set_opened(self._devices.scale)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
+
+    def _reopen_printer(self, settings: DeviceSettings) -> None:
+        """Rebuild only the printer and drawer, keeping the active scale untouched."""
+        assert self.hardware is not None
+        printer, drawer = self.hardware.open_printer(settings)
+        current_scale = self._devices.scale if self._devices is not None else None
+        self._devices = Devices(printer, drawer, current_scale)
+        self.printer = printer
+        self.till.use_drawer(drawer)
+
+    def _reopen_scale(self, settings: DeviceSettings) -> None:
+        """Close the previous scale and open the new one on a serialized background worker."""
+        assert self.hardware is not None
+        if self._devices is not None:
+            self._devices = Devices(self._devices.printer, self._devices.drawer, None)
+        self.scale = None
+        self._line_shown = ""
+
+        def on_done(opened: Any, error: Exception | None) -> None:
+            if error is not None:
+                logging.getLogger(__name__).warning("Could not open the scale: %s", error)
+                self.scale = None
+            else:
+                self.scale = opened
+                if self._devices is not None:
+                    self._devices = Devices(self._devices.printer, self._devices.drawer, opened)
+            self._sync_scale_poll()
+            self.refreshScale()
+
+        self._scale_lifecycle.reopen(self.hardware, settings, run_off_thread=self._run_off_thread, on_done=on_done)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
@@ -5439,6 +5457,7 @@ class Controller(QObject):
         if self._closed:
             return
         self._closed = True
+        self._scale_lifecycle.mark_closed()
         self.stop_timers()
         self._cancel_pending_bg_jobs()
         self._backups.take_last_copy()
@@ -5455,9 +5474,10 @@ class Controller(QObject):
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
+        self._scale_lifecycle.executor.shutdown(wait=False, cancel_futures=True)
         # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
         deadline = monotonic() + BG_CLOSE_WAIT
-        pools = [self._drawer_executor, self._passcode_executor, self._bg_executor]
+        pools = [self._drawer_executor, self._scale_lifecycle.executor, self._passcode_executor, self._bg_executor]
         if not self._backups.timed_out:
             pools.append(self._backup_executor)
         for pool in pools:
@@ -5469,12 +5489,10 @@ class Controller(QObject):
         self._close_devices()
 
     def _close_devices(self) -> None:
-        if self._devices is not None:
-            with suppress(RuntimeError):  # shut down already, which waited for them
-                # One worker, so the pulses submitted before this are done once it is.
-                self._drawer_executor.submit(lambda: None).result()
-            self._devices.close()
-            self._devices = None
+        devices = self._devices
+        self._devices = None
+        self.scale = None
+        self._scale_lifecycle.close_all(devices)
 
     def _scale_line(self) -> str:
         if self.scale is None:

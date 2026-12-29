@@ -11,7 +11,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Hardware
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS
+from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from .devices import TEST_SLIP, after, devices_view, scan_summary
 from .state import Good, ShellHost
 
@@ -32,7 +32,8 @@ class DevicesController(QObject):
         *,
         hardware: Callable[[], Hardware | None],
         printer: Callable[[], ReceiptPrinter | None],
-        open_devices: Callable[[], None],
+        reopen_printer: Callable[[DeviceSettings], None],
+        reopen_scale: Callable[[DeviceSettings], None],
         save: Callable[[Callable[[], Any]], bool],
         get_message: Callable[[], str],
         get_test_print: Callable[[], object | None],
@@ -45,7 +46,8 @@ class DevicesController(QObject):
         self._host = host
         self._hardware = hardware
         self._printer = printer
-        self._open_devices = open_devices
+        self._reopen_printer = reopen_printer
+        self._reopen_scale = reopen_scale
         self._save = save
         self._get_message = get_message
         self._get_test_print = get_test_print
@@ -78,10 +80,15 @@ class DevicesController(QObject):
         before = self._host.till.devices
         settings = replace(before, **changes)
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
+        printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
+        scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
         if self._save(lambda: self._host.till.set_devices(settings)):
             if printer_changed:
                 self._set_test_print(None)
-            self._open_devices()
+            if printer_or_drawer_changed:
+                self._reopen_printer(settings)
+            if scale_changed:
+                self._reopen_scale(settings)
             self._host.emit()
 
     @Slot()

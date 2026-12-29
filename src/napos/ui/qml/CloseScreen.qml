@@ -20,7 +20,30 @@ Item {
         backText: screen.listing ? "Close day" : "Reports"
         onBack: screen.listing ? screen.listing = false : screen.app.go("reports")
     }
-    Btn { x: 620; y: 696; width: 328; height: 64; size: Theme.fontMd; visible: (!!screen.c.corrections || (screen.c.correctionEntries || []).length > 0) && !screen.listing; text: screen.c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"; onTapped: screen.listing = true }
+    Row {
+        x: 608
+        y: 696
+        spacing: 8
+        visible: !screen.listing
+        Btn {
+            objectName: "printXReportBtn"
+            width: 200
+            height: 64
+            size: Theme.fontMd
+            visible: !!screen.c.canPrint
+            text: screen.c.printingXReport ? "Printing" : "Print X-report"
+            enabled: !screen.c.printingXReport
+            onTapped: screen.app.closing.printXReport()
+        }
+        Btn {
+            width: 200
+            height: 64
+            size: Theme.fontMd
+            visible: !!screen.c.corrections || (screen.c.correctionEntries || []).length > 0
+            text: screen.c.correctionNote ? "Payments corrected\nincl. closed days" : "Payments corrected"
+            onTapped: screen.listing = true
+        }
+    }
     CorrectionsList { visible: screen.listing; ways: screen.c.correctionWays || []; entries: screen.c.correctionEntries || []; note: screen.c.correctionNote || ""; onDone: screen.listing = false }
 
     Column {
@@ -122,7 +145,7 @@ Item {
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.closing.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
     }
 
     // Entry column (default when not confirming)

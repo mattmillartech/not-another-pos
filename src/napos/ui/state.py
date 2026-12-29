@@ -66,6 +66,26 @@ class Good(str):
 
 
 @dataclass
+class Lock:
+    """A passcode being asked for or set."""
+
+    kind: str  # "clerk", "admin", "payout" or "set"
+    name: str = ""
+    then: str = ""  # the screen to open once it is right
+    entry: str = ""
+    first: str = ""  # when setting: the first typing, to compare the second with
+    message: str = ""
+    act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
+    instead: Callable[[], None] | None = None  # done when it is cancelled
+    cancel: str = ""  # what the Cancel button says when it does that
+    record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = (
+        None  # the till checks the passcode as it does this
+    )
+    busy: bool = False  # Argon2id hashing or verification is running off the UI thread
+    token: int = 0  # identifies the active background job so stale callbacks are ignored
+
+
+@dataclass
 class Naming:
     """A name being typed on the screen keyboard."""
 

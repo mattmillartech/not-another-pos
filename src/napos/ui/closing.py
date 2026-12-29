@@ -29,6 +29,7 @@ from ..services.day_close import (
     denomination_label,
     denomination_lines,
     denomination_total,
+    format_x_report,
     format_z_report,
 )
 from ..services.till import SaveFailed
@@ -152,6 +153,7 @@ class CloseController(QObject):
         self.close_confirm_clear = False
         self.close_method_page = 0
         self.confirming_close = False
+        self.x_report_printing = False
         self.close_done: dict[str, Any] = {}
         self.last_z_report: tuple[str, ...] = ()
         self.close_done_method_page = 0
@@ -297,6 +299,8 @@ class CloseController(QObject):
             "canFinish": not blocked,
             "finishReason": blocked,
             "confirming": self.confirming_close and not blocked,
+            "canPrint": self._printer() is not None,
+            "printingXReport": self.x_report_printing,
             "parkedCount": len(self._host.till.parked),
             "storedValue": (
                 f"Gift cards & store credit  \u00b7  Liability {money(day.totals.stored_value.outstanding)}"
@@ -834,6 +838,72 @@ class CloseController(QObject):
             "printStatus": "",
             "simulated": "Demo: the printer is simulated, so nothing prints." if self._is_simulated() else "",
         }
+
+    @Slot()
+    def printXReport(self) -> None:
+        """Print a non-closing mid-day X-report snapshot via ReceiptPrinter.print_receipt()."""
+        printer = self._printer()
+        if not self._host.elevated() or self._host.screen() != "close" or printer is None or self.x_report_printing:
+            return
+        if self._unfinished():
+            self._host.emit("Settle the unfinished checkout first.")
+            return
+        if not self._host.till.day_totals_current():
+            self._host.emit("Could not read current totals. Try again before printing.")
+            return
+        day = self._day()
+        moment = datetime.fromtimestamp(self._host.now()).astimezone()
+        when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
+        sales_map = dict(day.sales_by_method)
+        refunds_map = dict(day.totals.refunds_by_method)
+        methods = dict.fromkeys([*sales_map, *refunds_map])
+        by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
+        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
+        lines = format_x_report(
+            shop=self._host.till.shop_profile.name or demo.SHOP,
+            when=when,
+            by_method=by_method,
+            total_sales=day.total_sales,
+            total_refunds=day.total_refunds,
+            tax_net=day.totals.tax_net,
+            opening_float=day.opening_float,
+            cash_sales=day.cash_sales,
+            invoice_cash=day.totals.invoice_cash,
+            top_ups=day.totals.top_ups,
+            cash_refunds=day.totals.cash_refunds,
+            payouts=day.payouts,
+            drops=day.totals.drops,
+            expected=day.expected,
+            invoices_paid=invoices_paid,
+            cash_corrections=day.totals.drawer_corrections,
+            corrections=corrections_text(day.totals.corrections, day.totals.drawer_corrections, self._method_name),
+            stored_value=day.totals.stored_value,
+            parked_count=len(self._host.till.parked),
+            trial=self._has_hardware(),
+        )
+        self.x_report_printing = True
+        self._host.emit()
+
+        def done(_: Any, error: Exception | None) -> None:
+            self.x_report_printing = False
+            problem = ""
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("the X-report did not print: %s", code)
+                problem = f"{error}" if isinstance(error, DeviceError) else "The X-report did not print."
+            if self._host.screen() != "close" or self._get_message():
+                self._host.emit(self._get_message())
+                return
+            if problem:
+                self._host.emit(problem)
+            else:
+                status = (
+                    "Simulated X-report sent to printer (demo mode)." if self._is_simulated() else "X-report printed."
+                )
+                self._host.emit(Good(status))
+
+        gate = self._printer_gate()
+        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
 
     @Slot()
     def printZReport(self) -> None:
