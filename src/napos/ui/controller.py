@@ -310,7 +310,12 @@ class _ShellBridge:
         executor: DaemonPool | None = None,
         cancel: threading.Event | None = None,
     ) -> threading.Event | None:
-        return self._controller._run_off_thread(work, on_done, executor=executor, cancel=cancel)
+        kwargs: dict[str, Any] = {}
+        if executor is not None:
+            kwargs["executor"] = executor
+        if cancel is not None:
+            kwargs["cancel"] = cancel
+        return self._controller._run_off_thread(work, on_done, **kwargs)
 
 
 class _PayingBridge:
@@ -711,6 +716,7 @@ class Controller(QObject):
             clear_locked_monotonic=self._locked_monotonic.clear,
             apply_cash_step=self._apply_cash_step,
             set_screen=self._set_screen,
+            hash_passcode_fn=lambda code: hash_passcode(code),
             parent=self,
         )
         self._emitting = False

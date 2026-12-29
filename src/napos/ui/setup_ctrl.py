@@ -29,6 +29,7 @@ class SetupController(QObject):
         clear_locked_monotonic: Callable[[], None],
         apply_cash_step: Callable[[], None],
         set_screen: Callable[[str], None],
+        hash_passcode_fn: Callable[[str], str] = hash_passcode,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -37,6 +38,7 @@ class SetupController(QObject):
         self._clear_locked_monotonic = clear_locked_monotonic
         self._apply_cash_step = apply_cash_step
         self._set_screen = set_screen
+        self._hash_passcode = hash_passcode_fn
         self.confirmed = False
         self.first = ""
         self.entry = ""
@@ -184,4 +186,4 @@ class SetupController(QObject):
             self._set_screen("start")
             self._host.emit()
 
-        self._host.run_off_thread(lambda: hash_passcode(code), done, executor=self._passcode_executor())
+        self._host.run_off_thread(lambda: self._hash_passcode(code), done, executor=self._passcode_executor())
