@@ -5783,6 +5783,14 @@ class Controller(
             and self._admin_panel == AdminPanel.DETAIL
         )
 
+    def _admin_home_scan_active(self) -> bool:
+        """An unlocked Admin home accepts receipt scans without another passcode."""
+        return (
+            self._screen == "admin_home"
+            and self._elevated
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        )
+
     def _refund_scan_active(self) -> bool:
         """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
         return (
@@ -5795,7 +5803,7 @@ class Controller(
             and not self._receipt_preview
         )
 
-    def _open_scanned_receipt_from_sell(self, number: int) -> None:
+    def _open_scanned_receipt(self, number: int) -> None:
         """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
         if self._unsaved is not None:
             self._emit("Save this sale first.")
@@ -5825,7 +5833,7 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._refund_scan_active() or (
+        elif self._admin_home_scan_active() or self._refund_scan_active() or (
             self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
         ):
             self._emit(message)
@@ -5850,6 +5858,16 @@ class Controller(
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
+            return
+        if self._admin_home_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            number = parse_receipt_barcode(code)
+            if number is None:
+                self._emit("Open Products to look up a product, or scan a receipt here.")
+                return
+            self._open_scanned_receipt(number)
             return
         if self._admin_scan_active():
             product = scanned(self.products.values(), code)
@@ -5908,7 +5926,7 @@ class Controller(
                 return
             receipt_number = parse_receipt_barcode(code)
             if receipt_number is not None:
-                self._open_scanned_receipt_from_sell(receipt_number)
+                self._open_scanned_receipt(receipt_number)
                 return
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
