@@ -13,13 +13,13 @@ from test_trial import admin, sell
 from trial import open_past_setup
 
 from napos.__main__ import controller_for
-from napos.devices import escpos
+from napos.devices import DeviceError, escpos
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
 from napos.domain.sale import Payment
-from napos.domain.scale import ScaleReading
+from napos.domain.scale import ScaleReading, scale_time
 from napos.services.till import SaveFailed
 from napos.ui.controller import Controller
 from napos.ui.devices import devices_view, scan_summary
@@ -43,7 +43,7 @@ class Scale:
         return True
 
     def read(self) -> ScaleReading:
-        return ScaleReading(self.weight, "lb", True, time.time())
+        return ScaleReading(self.weight, "lb", True, scale_time())
 
     def close(self) -> None:
         self.closed = True
@@ -445,10 +445,41 @@ def test_rescan_error_reports_plain_language_message(tmp_path: Path, app: QCoreA
     try:
         admin(controller, "devices")
         until(lambda: not controller.view["devices"]["scanning"])
+        controller._found_ports = []
         hardware.fail = True
         controller.rescanDevices()
         until(lambda: not controller.view["devices"]["scanning"])
         assert controller.view["message"] == "Could not scan for devices."
+        assert controller.view["messageGood"] is False
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_rescan_device_error_reports_specific_message(tmp_path: Path, app: QCoreApplication) -> None:
+    spooler_message = "The Windows Print Spooler is not available. Check that the Print Spooler service is running."
+
+    class FailingHardware(MadeUp):
+        def __init__(self) -> None:
+            super().__init__()
+            self.fail = False
+
+        def printers(self) -> list[str]:
+            if self.fail:
+                raise DeviceError(spooler_message, code="printer_spooler_unavailable")
+            return super().printers()
+
+    hardware = FailingHardware()
+    controller = open_app(tmp_path, hardware)
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+        controller._found_ports = []
+        hardware.fail = True
+        controller.rescanDevices()
+        until(lambda: not controller.view["devices"]["scanning"])
+        assert controller._found_ports == ["COM7"]
+        assert controller.view["message"] == spooler_message
         assert controller.view["messageGood"] is False
     finally:
         controller.till.close()

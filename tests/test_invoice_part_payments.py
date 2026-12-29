@@ -22,7 +22,8 @@ from napos.data.store import Store
 from napos.devices.drawer import CashDrawerSimulator
 from napos.domain.access import Person
 from napos.domain.invoices import WAYS, due_date_for
-from napos.domain.refunds import CASH, INVOICE
+from napos.domain.refunds import CASH, GIFT_CARD, INVOICE
+from napos.domain.reports import reconcile
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxSettings
 from napos.services.access import hash_passcode
@@ -332,16 +333,16 @@ def test_checkout_terms_and_invoice_screen_part_payment_ui_flow() -> None:
     app.tap("pie")  # $33.00
     app.go("pay")
     app.payMode("others")
-    app.payInvoice()
+    app.paying.payInvoice()
     inv_panel: dict[str, Any] = app.view["pay"]["invoice"]
     assert inv_panel["term"] == "net_7"
-    app.invoiceTerm("net_15")
+    app.paying.invoiceTerm("net_15")
     assert app.view["pay"]["invoice"]["term"] == "net_15"
-    app.invoiceTypeCustomer()
+    app.paying.invoiceTypeCustomer()
     for ch in "harbour cafe":
         app.nameKey(ch)
     app.nameOk()
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     QTest.qWait(20)
     app.newSale()
 
@@ -594,6 +595,136 @@ def test_a_full_refund_returns_exactly_what_was_taken(tmp_path: Path, parts: lis
     assert (cash, card) == (took[CASH], took.get("Debit", 0))
 
 
+def test_full_store_credit_refund_of_cash_rounded_invoice_emits_no_cash(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("honey", "Jar of honey", 1003, "Pantry"))
+    number = _invoiced_sale(till, "honey")
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 1003))  # rounds to $10.05 cash taken
+
+    code = "SC-1003-0001"
+    quote = till.quotes(number, [1000], False, to_store_credit=True, store_credit_code=code)[0]
+    done = till.refund(
+        "sc-full",
+        number,
+        "Alex",
+        "Returned",
+        quote,
+        frozenset(),
+        False,
+        to_store_credit=True,
+        store_credit_code=code,
+    )
+
+    assert done.cash == 0
+    assert done.cash % 5 == 0
+    assert {back.method: back.amount for back in done.other} == {GIFT_CARD: 1005}
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+    # Invoice settlement is reported separately from the original sale.
+    assert check.rounding == -2
+    assert all(way.back == 0 for way in paid.ways if way.method == CASH)
+
+
+def test_cash_instead_of_card_full_refund_of_mixed_invoice_stays_on_cash_step(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("coffee", "Coffee bag", 1006, "Coffee"))
+    number = _invoiced_sale(till, "coffee")
+    service = InvoiceService(till, cash_step=5)
+    # $6.03 cash rounds to $6.05 + $4.03 debit = $10.08 taken in all.
+    _pay_parts(till, service, number, (CASH, 603), ("Debit", 403))
+
+    quote = till.quotes(number, [1000], True)[0]
+    done = till.refund("mixed-cash", number, "Alex", "Returned", quote, frozenset(), True)
+
+    assert done.cash == 1005
+    assert done.cash % 5 == 0
+    assert done.other == ()
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+
+
+def test_multiturn_invoice_refund_after_store_credit_emits_no_phantom_cash(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("a", "Item A", 609, "Pantry"))
+    till.put_product(Product("b", "Item B", 400, "Pantry"))
+    # Sale split between Debit ($4.00) and Invoice ($6.09), with the invoice paid by 3 rounded cash parts ($6.15).
+    sale = Sale(cash_step=5)
+    sale.add(till.products["a"])
+    sale.add(till.products["b"])
+    sale.pay_exact("Debit", 400)
+    sale.pay_invoice(609, "Harbour Cafe")
+    number = till.complete("split-inv-sc", "Alex", sale)
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 203), (CASH, 203), (CASH, 203))
+
+    # Turn 1: refund the invoice-funded portion to store credit (cash_before stays 0).
+    code = "SC-6090-0001"
+    quote1 = next(
+        q
+        for q in till.quotes(number, [1000, 0], False, to_store_credit=True, store_credit_code=code)
+        if any(part.key == INVOICE for part in q.choice.money_parts)
+    )
+    done1 = till.refund(
+        "turn1-sc",
+        number,
+        "Alex",
+        "Returned",
+        quote1,
+        frozenset(),
+        False,
+        to_store_credit=True,
+        store_credit_code=code,
+    )
+    assert done1.cash == 0
+    assert {back.method: back.amount for back in done1.other} == {GIFT_CARD: 609}
+
+    # Turn 2: refund the remaining Debit item normally (to_store_credit=False, cash_now=0, cash_before=0).
+    # Even though invoice cash rounding left $0.06 in `_taken - on_cards`, no phantom cash may be emitted.
+    quote2 = till.quotes(number, [0, 1000], False)[0]
+    done2 = till.refund("turn2-debit", number, "Alex", "Returned", quote2, frozenset(), False)
+    assert done2.cash == 0
+    assert {back.method: back.amount for back in done2.other} == {"Debit": 400}
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+    assert all(way.back == 0 for way in paid.ways if way.method == CASH)
+
+
+def test_multiturn_invoice_refund_reconciles_rounding_on_final_debit_turn(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("a", "Item A", 609, "Pantry"))
+    till.put_product(Product("b", "Item B", 400, "Pantry"))
+    sale = Sale(cash_step=5)
+    sale.add(till.products["a"])
+    sale.add(till.products["b"])
+    sale.pay_exact("Debit", 400)
+    sale.pay_invoice(609, "Harbour Cafe")
+    number = till.complete("split-inv-cash", "Alex", sale)
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 203), (CASH, 203), (CASH, 203))  # $6.15 cash taken
+
+    # Turn 1: refund the invoice-funded portion in cash ($6.10 handed over, $0.05 rounding still held).
+    quote1 = next(
+        q for q in till.quotes(number, [1000, 0], False) if any(part.key == INVOICE for part in q.choice.money_parts)
+    )
+    done1 = till.refund("turn1-cash", number, "Alex", "Returned", quote1, frozenset(), False)
+    assert done1.cash == 610
+
+    # Turn 2: final turn returns only Debit (cash_now == 0, cash_before > 0); remaining $0.05 cash rounding reconciles.
+    quote2 = till.quotes(number, [0, 1000], False)[0]
+    done2 = till.refund("turn2-debit", number, "Alex", "Returned", quote2, frozenset(), False)
+    assert done2.cash == 5
+    assert done2.cash % 5 == 0
+    assert {back.method: back.amount for back in done2.other} == {"Debit": 400}
+    assert done1.cash + done2.cash == 615
+
+
 @pytest.mark.parametrize("step, amount", [(5, 1), (5, 2), (10, 4)])
 def test_cash_that_rounds_to_nothing_clears_no_debt(tmp_path: Path, step: int, amount: int) -> None:
     till, drawer = _make_till(tmp_path, cash_step=step)
@@ -627,7 +758,7 @@ def test_the_default_terms_are_set_under_shop_and_receipts() -> None:
         shop.app.tap("pie")
         shop.app.go("pay")
         shop.app.payMode("others")
-        shop.app.payInvoice()
+        shop.app.paying.payInvoice()
         assert shop.app.view["pay"]["invoice"]["term"] == "net_7"
     finally:
         shop.close()
@@ -698,3 +829,223 @@ def test_returned_goods_of_a_part_paid_invoice_split_the_money_and_take_their_co
     assert [e.cogs for e in ReportStore(till.store).entries(Reach())] == [4500, -3000]
     invoice = InvoiceStore(till.store).invoice(number)
     assert (invoice.returned, invoice.owed) == (4000, 0)  # only what came off the debt
+
+
+def test_invoice_desk_finish_syncs_tab_and_page_across_pay_and_undo(tmp_path: Path) -> None:
+    """InvoiceDesk.finish syncs tab to paid/unpaid and selects the page showing the updated invoice."""
+    till, _ = _make_till(tmp_path, cash_step=1)
+    today = date(2026, 12, 28)
+    service = InvoiceService(till, cash_step=1)
+
+    # Create 7 invoices: #1 is overdue, #2-#7 are paid so Paid has 2 pages when #1 is paid.
+    n_overdue = _invoiced_sale(till, "beans", customer="Overdue Cafe", due_at="2026-12-10", checkout="c-od")
+    for idx in range(6):
+        num = _invoiced_sale(till, "bun", customer=f"Settled {idx}", checkout=f"c-set-{idx}")
+        assert service.mark_paid(f"p-set-{idx}", service.book.invoice(num), "Debit", "", "Alex", "1234", 0.0)[0]
+
+    desk = InvoiceDesk(service, today=lambda: today)
+    desk.show("overdue")
+    desk.look_at(n_overdue)
+
+    # Partial payment from Overdue keeps Overdue tab active.
+    desk.start_paying()
+    desk.choose_way("Debit")
+    desk.choose_amount_preset("half")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "overdue"
+    assert desk.one is not None and desk.one.number == n_overdue and desk.one.owed == 2000
+    assert any(row["id"] == n_overdue for row in desk.view()["rows"])
+
+    # Paying the remaining balance switches to Paid tab and lands on page 1 where #1 sits.
+    desk.start_paying()
+    desk.choose_way("Debit")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "paid"
+    assert desk.page == 1
+    assert any(row["id"] == n_overdue and row["on"] for row in desk.view()["rows"])
+
+    # Undoing one payment on the paid invoice switches back to Unpaid tab with #1 listed.
+    assert desk.one is not None and len(desk.one.payments) == 2
+    desk.start_undoing(desk.one.payments[0].id)
+    desk.set_reason("Wrong invoice")
+    desk.confirm("Alex", "1234", 0.0)
+    desk.finish()
+    assert desk.tab == "unpaid"
+    assert desk.page == 0
+    assert any(row["id"] == n_overdue and row["on"] for row in desk.view()["rows"])
+
+
+def test_done_screen_receipt_actions_and_paid_invoice_per_row_undo_only(tmp_path: Path) -> None:
+    """Done mode offers View/Reprint receipt; Paid multi-payment detail shows 14px per-row Undo without bottom Undo."""
+    from napos.devices.printer import ReceiptPrinterSimulator
+
+    assert QGuiApplication.instance() or QGuiApplication([])
+    till, _ = _make_till(tmp_path, cash_step=1)
+    printer = ReceiptPrinterSimulator()
+    number = _invoiced_sale(till, "beans", "tea", customer="Harbour Cafe")
+    service = InvoiceService(till, cash_step=1)
+    assert service.mark_paid("p1", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=3000)[0]
+
+    controller = Controller(till, printer=printer)
+    shop = ScreenHarness(controller=controller, start_clerk="Alex")
+    try:
+        shop.admin("invoices")
+        shop.app.invoiceLook(number)
+        shop.app.invoicePay()
+        shop.app.invoiceWay("Debit")
+        shop.app.invoiceConfirm()
+        for digit in "1234":
+            shop.app.lockKey(digit)
+        shop.app.lockOk()
+        deadline = datetime.now().timestamp() + 2.0
+        while shop.app.view["invoices"]["mode"] != "done" and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert shop.app.view["invoices"]["mode"] == "done"
+
+        # Done screen renders View receipt, Reprint receipt, and Done buttons.
+        done_buttons = dict(_drawn_buttons(shop))
+        assert {"View receipt", "Reprint receipt", "Done"} <= set(done_buttons)
+        assert all(done_buttons[name].height() >= 48 for name in ("View receipt", "Reprint receipt", "Done"))
+        shop.clear()
+
+        # View receipt opens the receipt preview modal in done mode.
+        shop.tap("View receipt")
+        assert shop.app.view["receiptPreview"]["open"] is True
+        shop.app.closeReceiptPreview()
+        assert shop.app.view["receiptPreview"]["open"] is False
+
+        # Reprint receipt prints and displays status message in done mode.
+        printed_before = len(printer.printed)
+        shop.tap("Reprint receipt")
+        deadline = datetime.now().timestamp() + 2.0
+        while len(printer.printed) == printed_before and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert len(printer.printed) == printed_before + 1
+        deadline = datetime.now().timestamp() + 2.0
+        while shop.app.view["invoices"]["printing"] and datetime.now().timestamp() < deadline:
+            QTest.qWait(10)
+        assert shop.app.view["invoices"]["reprintStatus"] == "Receipt reprinted."
+        shop.read("Receipt reprinted.")
+        shop.clear()
+
+        # Tapping Done syncs to Paid tab, keeps invoice selected, and hides any bottom Undo payment button.
+        shop.tap("Done")
+        assert shop.app.view["invoices"]["mode"] == "list"
+        assert shop.app.view["invoices"]["tab"] == "paid"
+        assert any(row["id"] == number and row["on"] for row in shop.app.view["invoices"]["rows"])
+        list_buttons = _drawn_buttons(shop)
+        assert not any(text == "Undo payment" for text, _ in list_buttons), list_buttons
+        undo_buttons = [rect for text, rect in list_buttons if text == "Undo"]
+        assert len(undo_buttons) == 2
+        assert all(rect.height() >= 48 for rect in undo_buttons)
+
+        # Payment history rows render at 14px (Theme.fontSm) without clipping.
+        payment_words = [w for w in shop.words() if "Allowed by Admin" in w.text]
+        assert len(payment_words) == 2
+        assert all(w.size == 14 and not w.cut for w in payment_words), payment_words
+        shop.clear()
+    finally:
+        shop.close()
+
+
+def test_detail_heavy_custom_amount_scrolls_and_clears_message(tmp_path: Path) -> None:
+    """On a detail-heavy invoice in custom-amount pay mode, detail scrolls in a clipped Flickable above the keypad."""
+    assert QGuiApplication.instance() or QGuiApplication([])
+    till, _ = _make_till(tmp_path, cash_step=1)
+    number = _invoiced_sale(till, "beans", "tea", customer=LONG_CUSTOMER, note=LONG_NOTE, due_at="2026-01-05")
+    till.refund("r1", number, "Alex", "Damaged", till.quotes(number, [0, 1000], False)[0], frozenset(), False)
+    service = InvoiceService(till, cash_step=1)
+    assert service.mark_paid("p1", service.book.invoice(number), CASH, "", "Alex", "1234", 0.0, amount=500)[0]
+
+    shop = ScreenHarness(till=till, start_clerk="Alex")
+    try:
+        shop.admin("invoices")
+        shop.app.invoiceLook(number)
+        shop.app.invoicePay()
+        shop.app.invoiceAmountPreset("custom")
+        shop.app._emit("Could not save payment right now.")
+        QTest.qWait(50)
+
+        # Locate the clipped Flickable detail container.
+        flickables: list[QQuickItem] = []
+
+        def walk(item: QQuickItem) -> None:
+            if item.objectName() == "invoiceDetailFlickable":
+                flickables.append(item)
+            for child in item.childItems():
+                walk(child)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        walk(root)
+        assert len(flickables) == 1
+        flickable = flickables[0]
+        assert flickable.clip() is True
+
+        # Keypad keys are >= 48px tall and stay strictly above v.message at y: 624.
+        digits = [*"0123456789.", "\u232b"]
+        keys = [at for text, at in _drawn_buttons(shop) if text in digits]
+        assert len(keys) == 12
+        msg = shop.read("Could not save payment right now.")
+        assert msg.at.top() >= 624
+        flick_rect = flickable.mapRectToScene(QRectF(0, 0, flickable.width(), flickable.height()))
+        for key in keys:
+            assert key.height() >= 48, key
+            assert key.top() >= flick_rect.bottom(), (key, flick_rect)
+            assert key.bottom() < msg.at.top(), (key, msg)
+    finally:
+        shop.close()
+
+
+def test_full_credit_includes_invoice_cash_rounding_without_opening_drawer(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    code = till.store.stored_value.generate_unique_code("SC")
+    before = dict(till.day_totals().refunds_by_method).get(CASH, 0)
+    quote = till.store.quotes(number, [2000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 405
+    assert dict(till.day_totals().refunds_by_method).get(CASH, 0) == before
+
+
+def test_mixed_invoice_cash_refund_never_requires_unavailable_coins(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 203), ("Debit", 201))
+    assert _given_back(till, number, [2000], cash=True) == (405, {})
+
+
+def test_final_credit_reconciles_previous_rounded_cash_refund(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    assert _given_back(till, number, [1000]) == (200, {})
+    code = till.store.stored_value.generate_unique_code("SC")
+    quote = till.store.quotes(number, [1000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 205
+
+
+def test_converting_debit_preserves_cash_collected_after_coin_change(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, (CASH, 204), ("Debit", 200))
+    assert _given_back(till, number, [2000], cash=True) == (404, {})
+
+
+@pytest.mark.parametrize("initial_cash", [100, 300])
+def test_split_cash_conversions_include_previous_rounding(tmp_path: Path, initial_cash: int) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, *["jam"] * 5)
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, initial_cash), ("Debit", 1010 - initial_cash))
+    assert _given_back(till, number, [1000], cash=True) == (200, {})
+    assert _given_back(till, number, [4000], cash=True) == (810, {})

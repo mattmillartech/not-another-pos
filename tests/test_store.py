@@ -22,6 +22,7 @@ from napos.data import database, keys, lock, permissions
 from napos.data.database import (
     BUSY_TIMEOUT_MS,
     JOURNAL_SIZE_LIMIT,
+    MAX_PRE_MIGRATION_BACKUPS,
     MIGRATIONS,
     DamagedDatabase,
     DamagedLog,
@@ -2277,6 +2278,7 @@ def test_all_sqlcipher_connections_route_through_open_encrypted() -> None:
 def test_connect_sets_expected_pragmas_on_new_database(tmp_path: Path, key: bytes) -> None:
     db = connect(tmp_path / "till.db", key)
     try:
+        assert db.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert db.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
         assert db.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_MS == 5000
         assert db.execute("PRAGMA journal_size_limit").fetchone()[0] == JOURNAL_SIZE_LIMIT == 67108864
@@ -2467,3 +2469,223 @@ def test_check_copy_reads_readonly_backup_and_fails_cleanly_when_missing(
     with pytest.raises(sqlcipher.OperationalError):
         check_copy(missing, key)
     assert not missing.exists()
+
+
+def test_migration_foreign_key_violation_raises_damaged_database_and_preserves_backups(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    older_1 = tmp_path / "till.db.before-2-from-1"
+    older_2 = tmp_path / "till.db.before-4-from-2"
+    older_1.write_bytes(b"old-1")
+    older_2.write_bytes(b"old-2")
+
+    broken_migration = """
+        PRAGMA defer_foreign_keys = ON;
+        INSERT INTO sale_line
+            (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,
+             voucher_ok, tax_points, tax, tax_included)
+        VALUES
+            (999, 0, 'ghost', 'Ghost', 100, '', 1000, 100, 0, 0, 0, 0, 0),
+            (999, 1, 'ghost', 'Ghost', 100, '', 1000, 100, 0, 0, 0, 0, 0);
+        INSERT INTO payment
+            (sale_id, position, method, applied, received, vouchers, denomination, restricted, same_form)
+        VALUES (999, 0, 'Cash', 100, 100, 0, 0, 0, 0);
+    """
+    monkeypatch.setattr(database, "MIGRATIONS", (*MIGRATIONS[:4], broken_migration))
+
+    with pytest.raises(
+        DamagedDatabase, match=r"failed foreign key check after upgrade: payment \(1\), sale_line \(2\)"
+    ):
+        connect(path, key)
+
+    # Failed upgrade must leave user_version unchanged and preserve all recovery snapshots.
+    check = open_encrypted(path, key)
+    try:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+    finally:
+        check.close()
+    assert older_1.exists()
+    assert older_2.exists()
+    assert (tmp_path / "till.db.before-5-from-4").exists()
+
+
+def test_upgrade_prunes_old_pre_migration_backups_and_ignores_non_regular_entries(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    oldest = tmp_path / "till.db.before-5-from-1"
+    middle = tmp_path / "till.db.before-9-from-4"
+    recent = tmp_path / "till.db.before-12-from-9"
+    for timestamp, item in enumerate((oldest, middle, recent), start=100):
+        item.write_bytes(b"snapshot")
+        os.utime(item, (timestamp, timestamp))
+
+    unrelated = tmp_path / "other.db.before-1-from-0"
+    unrelated.write_bytes(b"other")
+    matching_dir = tmp_path / "till.db.before-3-from-1"
+    matching_dir.mkdir()
+
+    symlink_target = tmp_path / "external-target.db"
+    symlink_target.write_bytes(b"keep-me")
+    matching_symlink = tmp_path / "till.db.before-2-from-1"
+    has_symlink = False
+    try:
+        matching_symlink.symlink_to(symlink_target)
+        has_symlink = True
+    except OSError:
+        has_symlink = False
+
+    connect(path, key).close()
+
+    newest = tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4"
+    assert MAX_PRE_MIGRATION_BACKUPS == 2
+    assert newest.exists()
+    assert recent.exists()
+    assert not middle.exists()
+    assert not oldest.exists()
+    assert unrelated.exists()
+    assert matching_dir.is_dir()
+    if has_symlink:
+        assert matching_symlink.is_symlink()
+        assert symlink_target.exists()
+
+
+def test_upgrade_preserves_pre_migration_backups_when_migration_sql_fails(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    older_1 = tmp_path / "till.db.before-2-from-1"
+    older_2 = tmp_path / "till.db.before-4-from-2"
+    older_1.write_bytes(b"old-1")
+    older_2.write_bytes(b"old-2")
+
+    monkeypatch.setattr(database, "MIGRATIONS", (*MIGRATIONS[:4], "THIS IS NOT VALID SQL"))
+    with pytest.raises(sqlcipher.OperationalError):
+        connect(path, key)
+
+    assert older_1.exists()
+    assert older_2.exists()
+    assert (tmp_path / "till.db.before-5-from-4").exists()
+
+
+def test_prune_pre_migration_backups_logs_warning_and_continues_on_unlink_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "till.db"
+    kept_1 = tmp_path / "till.db.before-20-from-15"
+    kept_2 = tmp_path / "till.db.before-15-from-10"
+    locked = tmp_path / "till.db.before-10-from-5"
+    removable = tmp_path / "till.db.before-5-from-1"
+    for timestamp, item in enumerate((kept_1, removable, locked, kept_2), start=100):
+        item.write_bytes(b"snapshot")
+        os.utime(item, (timestamp, timestamp))
+
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == locked:
+            raise PermissionError("file is in use")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        database._prune_pre_migration_backups(path, kept_1)
+
+    assert kept_1.exists()
+    assert kept_2.exists()
+    assert locked.exists()
+    assert not removable.exists()
+    assert any("old pre-migration backup could not be removed" in record.message for record in caplog.records)
+
+
+def test_stock_mutations_enforce_whole_piece_decimal_and_weighed_steps(store: Store) -> None:
+    twine = Product("twine", "Twine", 400, "Hardware", decimals=True, stock=0)
+    cheese = Product("cheese", "Cheese", 1899, "Food", weighed=True, unit="kg", stock=0)
+    store.put_product(twine)
+    store.put_product(cheese)
+    till = Till(store)
+
+    # Whole-piece counted product rejects fractional mutations in Store (ValueError) and Till (SaveFailed).
+    for kind, quantity in (("received", 500), ("thrown out", -250), ("corrected", 250)):
+        with pytest.raises(ValueError, match="quantity"):
+            store.move_stock("bread", kind, quantity, "fractional")
+    with pytest.raises(ValueError, match="quantity"):
+        store.receive("bread", 250, "delivery")
+    with pytest.raises(ValueError, match="quantity"):
+        store.correct_stock("bread", 5500, "recount")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.receive_stock("bread", 500, "delivery")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("bread", 5500, "recount")
+    assert store.stock("bread") == 8000
+
+    # Whole-piece quantities succeed.
+    till.receive_stock("bread", 2000, "delivery")
+    assert store.stock("bread") == 10000
+    till.correct_stock("bread", 9000, "recount")
+    assert store.stock("bread") == 9000
+
+    # Two-decimal product rejects thousandths (step = 10) and allows hundredths.
+    with pytest.raises(ValueError, match="quantity"):
+        store.move_stock("twine", "received", 5, "too fine")
+    with pytest.raises(ValueError, match="quantity"):
+        store.receive("twine", 5, "too fine")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("twine", 15, "too fine")
+    till.receive_stock("twine", 1500, "delivery")
+    till.correct_stock("twine", 1250, "recount")
+    assert store.stock("twine") == 1250
+
+    # Weighed product allows thousandths (step = 1).
+    till.receive_stock("cheese", 375, "delivery")
+    till.correct_stock("cheese", 1255, "recount")
+    assert store.stock("cheese") == 1255
+
+
+def test_correct_stock_allows_bringing_legacy_fractional_stock_to_whole_number(store: Store) -> None:
+    twine = Product("twine", "Twine", 400, "Hardware", decimals=True, stock=1500)
+    store.put_product(twine)
+    # Switch product to whole-piece while legacy 1.5 stock remains in stock_movement.
+    store.put_product(replace(twine, decimals=False))
+    assert store.stock("twine") == 1500
+
+    till = Till(store)
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("twine", 1500, "recount")
+    with pytest.raises(ValueError, match="quantity"):
+        store.correct_stock("twine", 2500, "recount")
+
+    # Correcting to a whole number writes the fractional delta (+500) via _movement.
+    till.correct_stock("twine", 2000, "round up to whole")
+    assert store.stock("twine") == 2000
+    movements, _ = store.stock_history("twine")
+    assert movements[0].kind == "corrected"
+    assert movements[0].quantity == 500
+
+
+def test_uncounted_and_missing_products_are_no_ops_for_stock_correction_and_till_receive(store: Store) -> None:
+    till = Till(store)
+
+    # SOAP is an uncounted whole-piece product (stock=None).
+    store.correct_stock("soap", 500, "recount")
+    till.correct_stock("soap", 500, "recount")
+    till.receive_stock("soap", 500, "delivery")
+    assert store.stock("soap") == 0
+    assert store.stock_history("soap")[1] == 0
+
+    # Missing product key is handled safely as a no-op in correct_stock.
+    store.correct_stock("no-such-product", 500, "recount")
+    assert store.stock_history("no-such-product")[1] == 0

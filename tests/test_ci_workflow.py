@@ -5,15 +5,24 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import textwrap
+import tomllib
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
 CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
+PYPROJECT = ROOT / "pyproject.toml"
+PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
+AGENTS_MD = ROOT / "AGENTS.md"
+README_MD = ROOT / "README.md"
+DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
+ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
+FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -22,6 +31,36 @@ JOB_KEY_RE = re.compile(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?:#.*)?$")
 
 def _strip_yaml_comment(value: str) -> str:
     return value.split("#", 1)[0].strip()
+
+
+def _parse_workflow_concurrency(text: str) -> dict[str, str]:
+    """Return key -> value pairs from a workflow's top-level `concurrency` block."""
+    concurrency: dict[str, str] = {}
+    in_concurrency = False
+    concurrency_indent = 0
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_concurrency:
+            if indent == 0 and re.match(r"^concurrency:\s*(?:#.*)?$", raw_line):
+                in_concurrency = True
+                concurrency_indent = indent
+            continue
+
+        if indent <= concurrency_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under concurrency:, got: {raw_line!r}"
+        value = _strip_yaml_comment(match.group("value")).strip("\"'")
+        concurrency[match.group("key")] = value
+
+    return concurrency
 
 
 def _parse_workflow_jobs(text: str) -> dict[str, list[str]]:
@@ -388,3 +427,248 @@ def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
     assert not missing_zero_compression, (
         f"actions/upload-artifact steps missing `with: compression-level: 0` at lines: {missing_zero_compression}"
     )
+
+
+def test_ci_workflow_concurrency_retains_distinct_main_pushes() -> None:
+    concurrency = _parse_workflow_concurrency(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert "group" in concurrency, "Expected top-level `concurrency.group` in .github/workflows/ci.yml"
+    assert "cancel-in-progress" in concurrency, (
+        "Expected top-level `concurrency.cancel-in-progress` in .github/workflows/ci.yml"
+    )
+
+    group = concurrency["group"]
+    assert "github.ref" in group, f"Expected `concurrency.group` to key on `github.ref`, got: {group!r}"
+    assert group == "${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+
+
+def _extract_mypy_targets(command: str) -> list[str]:
+    """Return positional target paths passed to `mypy` in a shell command."""
+    tokens = shlex.split(command)
+    mypy_index = tokens.index("mypy")
+    return [token for token in tokens[mypy_index + 1 :] if not token.startswith("-")]
+
+
+def _ci_mypy_targets() -> list[str]:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    test_lines = jobs["test"]
+    commands = [
+        match.group("cmd")
+        for line in test_lines
+        if (match := re.match(r"^\s*(?:-\s+)?run:\s*(?P<cmd>.*\bmypy\b.+?)\s*$", line))
+    ]
+    assert len(commands) == 1, f"Expected exactly one mypy command in CI test job, found: {commands}"
+    return _extract_mypy_targets(commands[0])
+
+
+def _pre_commit_mypy_targets() -> list[str]:
+    lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    entries = [
+        match.group("cmd") for line in lines if (match := re.match(r"^\s*entry:\s*(?P<cmd>.*\bmypy\b.+?)\s*$", line))
+    ]
+    assert len(entries) == 1, f"Expected exactly one mypy entry in .pre-commit-config.yaml, found: {entries}"
+    return _extract_mypy_targets(entries[0])
+
+
+def _agents_md_mypy_target_lists() -> list[list[str]]:
+    text = AGENTS_MD.read_text(encoding="utf-8")
+    commands = [match.group(0) for match in re.finditer(r"uv run --locked --extra agent mypy\s+[^`\n]+", text)]
+    assert len(commands) >= 2, f"Expected at least two mypy commands in AGENTS.md, found: {commands}"
+    return [_extract_mypy_targets(command) for command in commands]
+
+
+def test_ruff_config_includes_pyw_files() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    ruff_config = pyproject.get("tool", {}).get("ruff", {})
+    included_patterns = [
+        *ruff_config.get("include", []),
+        *ruff_config.get("extend-include", []),
+    ]
+    assert "*.pyw" in included_patterns, (
+        f"Expected [tool.ruff] in pyproject.toml to include '*.pyw', got: {included_patterns}"
+    )
+
+
+def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
+    ci_targets = _ci_mypy_targets()
+    pre_commit_targets = _pre_commit_mypy_targets()
+    agents_target_lists = _agents_md_mypy_target_lists()
+
+    assert pre_commit_targets == ci_targets, (
+        f"Mypy targets in .pre-commit-config.yaml ({pre_commit_targets}) "
+        f"do not match .github/workflows/ci.yml ({ci_targets})"
+    )
+    for targets in agents_target_lists:
+        assert targets == ci_targets, (
+            f"Mypy targets in AGENTS.md ({targets}) do not match .github/workflows/ci.yml ({ci_targets})"
+        )
+
+    packaging_python_files = sorted(
+        path.relative_to(ROOT).as_posix()
+        for path in (ROOT / "packaging").rglob("*")
+        if path.is_file() and path.suffix in {".py", ".pyw"}
+    )
+    assert packaging_python_files, "Expected at least one .py or .pyw file under packaging/"
+
+    uncovered = [
+        rel_path
+        for rel_path in packaging_python_files
+        if rel_path not in ci_targets
+        and (
+            rel_path.endswith(".pyw") or not any(rel_path.startswith(f"{target.rstrip('/')}/") for target in ci_targets)
+        )
+    ]
+    assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+def _extract_install_packages(command: str, *, manager: str) -> list[str]:
+    """Return package names installed by an apt-get, pacman, or dnf shell command."""
+    for part in command.split("&&"):
+        tokens = shlex.split(part, comments=True)
+        if manager not in tokens:
+            continue
+        start = tokens.index(manager) + 1
+        rest = tokens[start:]
+        if manager in {"apt-get", "dnf"}:
+            if "install" not in rest:
+                continue
+            rest = rest[rest.index("install") + 1 :]
+        elif manager == "pacman":
+            if not any(token.startswith("-S") for token in rest):
+                continue
+        else:
+            raise AssertionError(f"Unsupported package manager: {manager}")
+        return [token for token in rest if not token.startswith("-")]
+    raise AssertionError(f"Expected a `{manager}` install command in: {command!r}")
+
+
+def _readme_linux_setup_packages() -> dict[str, list[str]]:
+    """Parse the Ubuntu, Arch, and Fedora library install commands from README.md."""
+    lines = README_MD.read_text(encoding="utf-8").splitlines()
+    specs = (
+        ("ubuntu", "apt-get"),
+        ("arch", "pacman"),
+        ("fedora", "dnf"),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, manager in specs:
+        matches = [line for line in lines if manager in line and "libxkbcommon" in line]
+        assert len(matches) == 1, f"Expected one {distro} ({manager}) setup command in README.md, found: {matches}"
+        packages[distro] = _extract_install_packages(matches[0], manager=manager)
+    return packages
+
+
+def _ci_display_library_packages() -> dict[str, list[str]]:
+    """Parse the `Display libraries` steps from .github/workflows/ci.yml."""
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    specs = (
+        ("ubuntu", "test", "apt-get", set()),
+        ("arch", "arch", "pacman", {"git"}),
+        ("fedora", "fedora", "dnf", {"git"}),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, job_name, manager, ci_only in specs:
+        assert job_name in jobs, f"Expected `{job_name}` job in .github/workflows/ci.yml"
+        run_commands: list[str] = []
+        for step in _iter_step_blocks(jobs[job_name]):
+            if not any(re.match(r"^\s*-\s+name:\s*Display libraries\s*(?:#.*)?$", line) for _, line in step):
+                continue
+            for _, line in step:
+                match = re.match(r"^\s*run:\s*(?P<cmd>.+?)\s*$", line)
+                if match:
+                    run_commands.append(match.group("cmd"))
+                    break
+        assert len(run_commands) == 1, (
+            f"Expected one `Display libraries` run command in CI job `{job_name}`, found: {run_commands}"
+        )
+        extracted = _extract_install_packages(run_commands[0], manager=manager)
+        packages[distro] = [pkg for pkg in extracted if pkg not in ci_only]
+    return packages
+
+
+def _debian_control_depends() -> set[str]:
+    """Parse binary package runtime dependencies from packaging/debian/control."""
+    lines = DEBIAN_CONTROL.read_text(encoding="utf-8").splitlines()
+    raw_items: list[str] = []
+    in_depends = False
+    for line in lines:
+        if not in_depends:
+            if line.startswith("Depends:"):
+                in_depends = True
+                raw_items.append(line.split(":", 1)[1])
+            continue
+        if not line.startswith((" ", "\t")):
+            break
+        raw_items.append(line)
+    assert raw_items, "Expected a Depends: field in packaging/debian/control"
+    packages: set[str] = set()
+    for entry in ",".join(raw_items).split(","):
+        token = entry.strip()
+        if not token or token.startswith("${"):
+            continue
+        packages.add(token.split()[0])
+    return packages
+
+
+def _arch_pkgbuild_depends() -> set[str]:
+    """Parse top-level depends=(...) entries from packaging/arch/PKGBUILD."""
+    text = ARCH_PKGBUILD.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^depends=\((?P<body>.*?)\)", text)
+    assert match, "Expected a top-level depends=(...) array in packaging/arch/PKGBUILD"
+    packages: set[str] = set()
+    for token in shlex.split(match.group("body"), comments=True):
+        name = re.split(r"[<>=]", token, maxsplit=1)[0].strip()
+        if name:
+            packages.add(name)
+    return packages
+
+
+def _fedora_spec_requires() -> set[str]:
+    """Parse Requires: entries from packaging/fedora/not-another-pos.spec."""
+    packages: set[str] = set()
+    for line in FEDORA_SPEC.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^Requires:\s*(?P<value>.+?)\s*$", line)
+        if not match:
+            continue
+        packages.add(match.group("value").split()[0])
+    assert packages, "Expected Requires: entries in packaging/fedora/not-another-pos.spec"
+    return packages
+
+
+def test_linux_setup_ci_and_manifests_stay_aligned() -> None:
+    readme_packages = _readme_linux_setup_packages()
+    ci_packages = _ci_display_library_packages()
+    manifest_packages = {
+        "ubuntu": _debian_control_depends(),
+        "arch": _arch_pkgbuild_depends(),
+        "fedora": _fedora_spec_requires(),
+    }
+    required_qt_runtime = {
+        "ubuntu": {"libglib2.0-0t64", "libgssapi-krb5-2"},
+        "arch": {"glib2", "krb5"},
+        "fedora": {"glib2", "krb5-libs"},
+    }
+
+    for distro, required in required_qt_runtime.items():
+        readme_list = readme_packages[distro]
+        ci_list = ci_packages[distro]
+        readme_set = set(readme_list)
+        ci_set = set(ci_list)
+        manifest_set = manifest_packages[distro]
+
+        assert len(readme_list) == len(readme_set), f"Duplicate {distro} packages in README.md: {readme_list}"
+        assert len(ci_list) == len(ci_set), f"Duplicate {distro} packages in .github/workflows/ci.yml: {ci_list}"
+        assert readme_set == ci_set, (
+            f"{distro} packages in README.md ({sorted(readme_set)}) "
+            f"do not match .github/workflows/ci.yml ({sorted(ci_set)})"
+        )
+        assert required <= readme_set, (
+            f"{distro} README.md missing required Qt6 runtime packages: {required - readme_set}"
+        )
+        assert required <= ci_set, f"{distro} CI step missing required Qt6 runtime packages: {required - ci_set}"
+        assert required <= manifest_set, (
+            f"{distro} packaging manifest missing required Qt6 runtime packages: {required - manifest_set}"
+        )
+        assert readme_set <= manifest_set, (
+            f"{distro} setup packages missing from packaging manifest: {sorted(readme_set - manifest_set)}"
+        )

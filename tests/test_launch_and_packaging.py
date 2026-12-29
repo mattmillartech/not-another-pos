@@ -7,6 +7,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import site
 import stat
@@ -252,15 +253,37 @@ def test_starter_packaging_templates_exist_and_match_pyproject() -> None:
     assert f"License:        {license_id}" in spec
     assert "napos-kiosk.service" in spec
 
+    # Verify exact == pins for all runtime dependencies in pyproject.toml
+    runtime_deps = project["dependencies"]
+    assert runtime_deps, "Expected runtime dependencies in pyproject.toml"
+    for dep in runtime_deps:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+==[A-Za-z0-9._+-]+", dep), (
+            f"Runtime dependency must use an exact == pin: {dep}"
+        )
+    assert "argon2-cffi==25.1.0" in runtime_deps
+
     # Verify Windows 10/11 installer and Startup template
     ps1 = (ROOT / "packaging" / "windows" / "install-kiosk.ps1").read_text(encoding="utf-8")
     assert "--trial" in ps1 and "--fullscreen" in ps1
     assert "LOCALAPPDATA" in ps1
     assert "Startup" in ps1
+    assert "--upgrade pip" not in ps1
+    assert "Get-Command uv" in ps1
+    assert "--locked" in ps1 and "--require-hashes" in ps1 and "--only-binary=:all:" in ps1
+    assert "--disable-pip-version-check --force-reinstall --only-binary=:all: --require-hashes" in ps1
+    assert "-I -m pip" in ps1 and "--no-deps" in ps1
+    assert "*.whl" in ps1
+    assert 'notlike "not_another_pos-*.whl"' in ps1
+    assert "pip --isolated check" in ps1 and "import napos.__main__" in ps1
 
     cmd = (ROOT / "packaging" / "windows" / "napos-kiosk-startup.cmd").read_text(encoding="utf-8")
     assert "--trial" in cmd and "--fullscreen" in cmd
     assert "LOCALAPPDATA" in cmd
+    assert "NAPOS_PYTHONW" in cmd and "NAPOS_EXE" not in cmd
+    assert ">&2" in cmd
+    for script in (cmd, ps1):
+        assert "pythonw.exe" in script and "-I -m napos --trial" in script
+    assert "napos-gui" not in cmd and "exit /b 1" in cmd
 
 
 def _load_windows_supervisor() -> ModuleType:
@@ -511,6 +534,157 @@ def test_windows_kiosk_supervisor_handles_missing_captured_stdout(
     assert permissions._run("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
 
 
+def test_windows_kiosk_supervisor_restrict_path_skips_acl_fallback_on_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor = _load_windows_supervisor()
+    tool_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def fail_if_called(tool: str, *arguments: str) -> str:
+        tool_calls.append((tool, arguments))
+        return ""
+
+    monkeypatch.setattr(supervisor, "_run_windows_tool", fail_if_called)
+    monkeypatch.setattr(supervisor.os, "name", "nt")
+
+    target_file = tmp_path / "target.txt"
+    target_file.write_text("secret", encoding="utf-8")
+    link_file = tmp_path / "link.txt"
+    try:
+        link_file.symlink_to(target_file)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    target_dir = tmp_path / "target-dir"
+    target_dir.mkdir()
+    link_dir = tmp_path / "link-dir"
+    try:
+        link_dir.symlink_to(target_dir, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    supervisor._restrict_path(link_file, is_dir=False)
+    supervisor._restrict_path(link_dir, is_dir=True)
+    supervisor._fallback_windows_acl(link_file, "(F)")
+    supervisor._fallback_windows_acl(link_dir, "(OI)(CI)(F)")
+
+    assert tool_calls == []
+
+
+def test_windows_kiosk_supervisor_rejects_symlinked_log_paths_and_backups(tmp_path: Path) -> None:
+    supervisor = _load_windows_supervisor()
+
+    # Symlinked supervisor.log must not be written to.
+    log_dir = tmp_path / "trial" / "logs"
+    log_dir.mkdir(parents=True)
+    victim = tmp_path / "victim.log"
+    victim.write_text("original\n", encoding="utf-8")
+    try:
+        (log_dir / "supervisor.log").symlink_to(victim)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    assert (
+        supervisor.record_crash_exit(log_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart") is None
+    )
+    assert victim.read_text(encoding="utf-8") == "original\n"
+
+    # Symlinked log_dir must not be used.
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    linked_log_dir = tmp_path / "linked-logs"
+    try:
+        linked_log_dir.symlink_to(outside_dir, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    assert (
+        supervisor.record_crash_exit(linked_log_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart")
+        is None
+    )
+    assert list(outside_dir.iterdir()) == []
+
+    # Symlinked log_dir.parent must not be used.
+    outside_parent = tmp_path / "outside-parent"
+    outside_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    try:
+        linked_parent.symlink_to(outside_parent, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    assert (
+        supervisor.record_crash_exit(
+            linked_parent / "logs", exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart"
+        )
+        is None
+    )
+    assert not (outside_parent / "logs").exists()
+
+    # Symlinked rotation backup must abort rotation without touching victim.
+    rot_dir = tmp_path / "rot-trial" / "logs"
+    rot_dir.mkdir(parents=True)
+    (rot_dir / "supervisor.log").write_text("x" * 200, encoding="utf-8")
+    try:
+        (rot_dir / "supervisor.log.1").symlink_to(victim)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    oldest = rot_dir / "supervisor.log.2"
+    oldest.write_bytes(b"history")
+    assert (
+        supervisor.record_crash_exit(
+            rot_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart", max_bytes=50, backup_count=2
+        )
+        is None
+    )
+    assert oldest.read_bytes() == b"history"
+    assert victim.read_text(encoding="utf-8") == "original\n"
+
+
+def test_windows_verify_script_filters_child_processes_by_till_command() -> None:
+    verify_windows = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
+    match = re.search(
+        r"function Wait-ChildTillWindow\s*\{(?P<body>.*?)\n\}\r?\n",
+        verify_windows,
+        re.DOTALL,
+    )
+    assert match is not None
+    body = match.group("body")
+    assert "Win32_Process" in body
+    assert '$_.Name -ieq "pythonw.exe"' in body
+    assert "-not [string]::IsNullOrWhiteSpace($_.CommandLine)" in body
+
+    pattern_match = re.search(r"\$_\.CommandLine\s+-match\s+'(?P<pattern>[^']+)'", body)
+    assert pattern_match is not None
+    cmd_re = re.compile(pattern_match.group("pattern"), re.IGNORECASE)
+
+    assert cmd_re.search(
+        r'"C:\Users\runner\AppData\Local\Programs\Not Another POS\napos-runtime\pythonw.exe" -I -m napos'
+    )
+    assert cmd_re.search(r'"C:\Program Files\Not Another POS\napos-runtime\pythonw.exe" -I -m napos --fullscreen')
+    assert cmd_re.search(r'"C:\app\pythonw.exe" -I -m napos --trial C:\temp\trial')
+    assert not cmd_re.search(r'"C:\Windows\System32\whoami.exe" /user /fo csv /nh')
+    assert not cmd_re.search(r'"C:\Windows\System32\icacls.exe" C:\logs /inheritance:r')
+    assert not cmd_re.search(r'"C:\app\pythonw.exe" -I "C:\app\napos-kiosk-watch.pyw"')
+    assert not cmd_re.search(r'"C:\app\pythonw.exe" -I -m napos_other')
+
+    # Keep the finally cleanup loop unfiltered so all stray children of the supervisor are terminated.
+    assert (
+        'foreach ($stray in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($supervisor.Id)"))'
+        in verify_windows
+    )
+
+
 def test_linux_install_runtime_and_verify_scripts_use_python_isolated_mode() -> None:
     install_runtime = (ROOT / "packaging" / "linux" / "install-runtime.sh").read_text(encoding="utf-8")
     assert "exec /usr/bin/python3 -I -c" in install_runtime
@@ -630,3 +804,77 @@ def test_linux_install_runtime_generated_launchers_isolate_env_and_forward_args(
         assert str(poison_pythonpath) not in payload["path"]
         assert str(user_site) not in payload["path"]
         assert site.getusersitepackages() not in payload["path"]
+
+
+def test_locked_runtime_dependencies_use_pyside6_essentials_only() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared_deps = pyproject["project"]["dependencies"]
+    declared_names = {
+        re.sub(r"[-_.]+", "-", re.split(r"[<>=!~;\s\[]", dep, maxsplit=1)[0]).lower() for dep in declared_deps
+    }
+    assert "pyside6-essentials" in declared_names
+    assert "pyside6" not in declared_names
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages_by_name = {re.sub(r"[-_.]+", "-", pkg["name"]).lower(): pkg for pkg in lock["package"]}
+
+    forbidden = {"pyside6", "pyside6-webengine", "pyside6-addons", "pyside6-pdf"}
+    assert declared_names.isdisjoint(forbidden)
+    pending = ["not-another-pos"]
+    reachable: set[str] = set()
+    while pending:
+        name = pending.pop()
+        if name not in reachable:
+            reachable.add(name)
+            pending.extend(dep["name"] for dep in packages_by_name[name].get("dependencies", []))
+    assert {"pyside6-essentials", "shiboken6"} <= reachable
+    unexpected = sorted(forbidden & packages_by_name.keys())
+    assert not unexpected, f"Unexpected PySide6 packages in uv.lock: {unexpected}"
+
+    for required in ("pyside6-essentials", "shiboken6"):
+        assert required in packages_by_name, f"Missing {required} in uv.lock"
+        wheels = packages_by_name[required].get("wheels", [])
+        assert wheels, f"Expected wheel entries for {required} in uv.lock"
+        assert all(wheel.get("hash") for wheel in wheels), f"Missing wheel hashes for {required} in uv.lock"
+
+
+def test_locked_build_dependencies_and_packaging_build_hash_enforcement() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["dependency-groups"]["build"] == ["hatchling"]
+    assert pyproject["build-system"]["requires"] == ["hatchling"]
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages_by_name = {re.sub(r"[-_.]+", "-", pkg["name"]).lower(): pkg for pkg in lock["package"]}
+    assert "hatchling" in packages_by_name, "Missing hatchling in uv.lock"
+    hatchling_wheels = packages_by_name["hatchling"].get("wheels", [])
+    assert hatchling_wheels, "Expected wheel entries for hatchling in uv.lock"
+    assert all(wheel.get("hash") for wheel in hatchling_wheels), "Missing wheel hashes for hatchling in uv.lock"
+
+    root_pkg = packages_by_name["not-another-pos"]
+    runtime_dep_names = {dep["name"] for dep in root_pkg.get("dependencies", [])}
+    assert "hatchling" not in runtime_dep_names
+    build_group_deps = {dep["name"] for dep in root_pkg.get("dev-dependencies", {}).get("build", [])}
+    assert "hatchling" in build_group_deps
+
+    for rel_path in (
+        "packaging/ci/build-deb.sh",
+        "packaging/ci/build-windows.ps1",
+        "packaging/windows/install-kiosk.ps1",
+    ):
+        script = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "--only-group build" in script, f"Missing --only-group build in {rel_path}"
+        assert "--build-constraints" in script, f"Missing --build-constraints in {rel_path}"
+        assert "--require-build-hashes" in script, f"Missing --require-build-hashes in {rel_path}"
+
+
+def test_source_install_and_ci_include_qt_runtime_dependencies() -> None:
+    root = Path(__file__).resolve().parents[1]
+    for source in ("README.md", ".github/workflows/ci.yml"):
+        lines = (root / source).read_text(encoding="utf-8").splitlines()
+        for tool, packages in (
+            ("apt-get", {"libglib2.0-0t64", "libgssapi-krb5-2"}),
+            ("pacman", {"glib2", "krb5"}),
+            ("dnf", {"glib2", "krb5-libs"}),
+        ):
+            command = next(line for line in lines if tool in line and "libxkbcommon" in line)
+            assert packages <= set(command.split())

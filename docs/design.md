@@ -104,9 +104,15 @@ Each device sits behind its own interface, with a simulator for testing:
 - Scale over a serial port. A reading that is stale, unsteady or in the wrong unit is refused.
 - Receipt printer and cash drawer (ESC/POS).
 - Barcode scanner as keyboard input.
+- Optional customer-facing second display on an extended monitor, showing the shop name, active sale lines, live weight, and totals and change without accepting input.
 
 Selling by weight may require an approved and inspected scale where you trade.
 
 ## Not decided
 
 - How it is updated and releases are signed. The package formats are in [packaging](../packaging/README.md).
+
+## Customer display
+
+At startup the till opens a customer window on a separate, extended desktop.
+Mirrored screens share a desktop, so the till skips the customer window.
