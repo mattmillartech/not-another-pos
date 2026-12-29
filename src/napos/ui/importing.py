@@ -5,10 +5,12 @@ from __future__ import annotations
 import os
 import sys
 from collections.abc import Iterable
+from contextlib import suppress
 from pathlib import Path, PureWindowsPath
 from typing import Any
 from uuid import uuid4
 
+from ..data.keys import sync_folder
 from ..domain.catalog_csv import (
     CANONICAL_HEADERS,
     FIELD_LABELS,
@@ -410,11 +412,14 @@ def write_catalog_file(folder: Path, products: list[Product], methods: dict[str,
                 file.flush()
                 os.fsync(file.fileno())
             files[product.key] = dest.relative_to(folder).as_posix()
+        sync_folder(sidecars)
         return write_report_file(folder, "napos-catalogue-export.csv", export_catalog_csv(products, methods, files))
     except BaseException:
         for dest in written:
-            dest.unlink(missing_ok=True)
-        sidecars.rmdir()
+            with suppress(OSError):
+                dest.unlink(missing_ok=True)
+        with suppress(OSError):
+            sidecars.rmdir()
         raise
 
 
@@ -442,6 +447,8 @@ def write_report_file(folder: Path, name: str, text: str) -> Path:
                 file.flush()
                 os.fsync(file.fileno())  # it may be on a stick about to be pulled out
         except BaseException:
-            dest.unlink(missing_ok=True)  # half a report must not pass for a whole one
+            with suppress(OSError):
+                dest.unlink(missing_ok=True)  # half a report must not pass for a whole one
             raise
+        sync_folder(folder)
         return dest

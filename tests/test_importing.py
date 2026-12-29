@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import struct
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from napos.domain.catalog_csv import DryRunResult, RowError, export_errors_csv, parse_csv_bytes, starter_template_csv
+from napos.domain.sale import Product
 from napos.ui import drives, importing
 
 
@@ -429,3 +431,97 @@ def test_the_saved_template_reads_back_with_its_byte_order_mark(tmp_path: Path) 
     written = importing.write_template_file(tmp_path).read_bytes()
     assert written.startswith(b"\xef\xbb\xbf")
     assert parse_csv_bytes(written) == parse_csv_bytes(starter_template_csv().encode())
+
+
+def test_write_report_file_syncs_destination_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+
+    dest = importing.write_report_file(tmp_path, "report.csv", "a,b\n1,2\n")
+
+    assert dest == tmp_path / "report.csv"
+    assert synced == [tmp_path]
+
+
+def test_write_report_file_preserves_original_error_when_unlink_raises_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+
+    def fail_fsync(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def fail_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(importing.os, "fsync", fail_fsync)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+
+    with pytest.raises(OSError) as exc_info:
+        importing.write_report_file(tmp_path, "report.csv", "a,b\n1,2\n")
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert synced == []
+
+
+def test_write_catalog_file_syncs_picture_and_export_folders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+    products = [
+        Product(key="apple", name="Apple", price=150, category="Fruit", picture=b"\xff\xd8\xff\xd9"),
+    ]
+
+    dest = importing.write_catalog_file(tmp_path, products, {})
+
+    assert dest == tmp_path / "napos-catalogue-export.csv"
+    assert len(synced) == 2
+    sidecars = synced[0]
+    assert sidecars.parent == tmp_path
+    assert sidecars.name.startswith("napos-pictures-")
+    assert (sidecars / "1.jpg").read_bytes() == b"\xff\xd8\xff\xd9"
+    assert synced[1] == tmp_path
+
+
+def test_write_catalog_file_preserves_original_error_when_cleanup_raises_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    products = [
+        Product(key="apple", name="Apple", price=150, category="Fruit", picture=b"\xff\xd8\xff\x01"),
+        Product(key="pear", name="Pear", price=200, category="Fruit", picture=b"\xff\xd8\xff\x02"),
+    ]
+
+    def fail_report(_folder: Path, _name: str, _text: str) -> Path:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    unlinked: list[str] = []
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        unlinked.append(self.name)
+        if self.name == "1.jpg":
+            raise OSError(errno.EIO, "Input/output error")
+        real_unlink(self, missing_ok=missing_ok)
+
+    rmdir_called = False
+
+    def fail_rmdir(self: Path) -> None:
+        nonlocal rmdir_called
+        rmdir_called = True
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(importing, "write_report_file", fail_report)
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(Path, "rmdir", fail_rmdir)
+
+    with pytest.raises(OSError) as exc_info:
+        importing.write_catalog_file(tmp_path, products, {})
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert unlinked == ["1.jpg", "2.jpg"]
+    assert rmdir_called
