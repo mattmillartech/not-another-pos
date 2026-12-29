@@ -534,6 +534,123 @@ def test_windows_kiosk_supervisor_handles_missing_captured_stdout(
     assert permissions._run("whoami.exe", "/user", "/fo", "csv", "/nh") == ""
 
 
+def test_windows_kiosk_supervisor_restrict_path_skips_acl_fallback_on_symlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    supervisor = _load_windows_supervisor()
+    tool_calls: list[tuple[str, tuple[str, ...]]] = []
+
+    def fail_if_called(tool: str, *arguments: str) -> str:
+        tool_calls.append((tool, arguments))
+        return ""
+
+    monkeypatch.setattr(supervisor, "_run_windows_tool", fail_if_called)
+    monkeypatch.setattr(supervisor.os, "name", "nt")
+
+    target_file = tmp_path / "target.txt"
+    target_file.write_text("secret", encoding="utf-8")
+    link_file = tmp_path / "link.txt"
+    try:
+        link_file.symlink_to(target_file)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    target_dir = tmp_path / "target-dir"
+    target_dir.mkdir()
+    link_dir = tmp_path / "link-dir"
+    try:
+        link_dir.symlink_to(target_dir, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    supervisor._restrict_path(link_file, is_dir=False)
+    supervisor._restrict_path(link_dir, is_dir=True)
+    supervisor._fallback_windows_acl(link_file, "(F)")
+    supervisor._fallback_windows_acl(link_dir, "(OI)(CI)(F)")
+
+    assert tool_calls == []
+
+
+def test_windows_kiosk_supervisor_rejects_symlinked_log_paths_and_backups(tmp_path: Path) -> None:
+    supervisor = _load_windows_supervisor()
+
+    # Symlinked supervisor.log must not be written to.
+    log_dir = tmp_path / "trial" / "logs"
+    log_dir.mkdir(parents=True)
+    victim = tmp_path / "victim.log"
+    victim.write_text("original\n", encoding="utf-8")
+    try:
+        (log_dir / "supervisor.log").symlink_to(victim)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+
+    assert (
+        supervisor.record_crash_exit(log_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart") is None
+    )
+    assert victim.read_text(encoding="utf-8") == "original\n"
+
+    # Symlinked log_dir must not be used.
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    linked_log_dir = tmp_path / "linked-logs"
+    try:
+        linked_log_dir.symlink_to(outside_dir, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    assert (
+        supervisor.record_crash_exit(linked_log_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart")
+        is None
+    )
+    assert list(outside_dir.iterdir()) == []
+
+    # Symlinked log_dir.parent must not be used.
+    outside_parent = tmp_path / "outside-parent"
+    outside_parent.mkdir()
+    linked_parent = tmp_path / "linked-parent"
+    try:
+        linked_parent.symlink_to(outside_parent, target_is_directory=True)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    assert (
+        supervisor.record_crash_exit(
+            linked_parent / "logs", exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart"
+        )
+        is None
+    )
+    assert not (outside_parent / "logs").exists()
+
+    # Symlinked rotation backup must abort rotation without touching victim.
+    rot_dir = tmp_path / "rot-trial" / "logs"
+    rot_dir.mkdir(parents=True)
+    (rot_dir / "supervisor.log").write_text("x" * 200, encoding="utf-8")
+    try:
+        (rot_dir / "supervisor.log.1").symlink_to(victim)
+    except OSError as error:
+        if getattr(error, "winerror", None) == 1314:
+            pytest.skip("Windows account lacks symbolic link privilege")
+        raise
+    oldest = rot_dir / "supervisor.log.2"
+    oldest.write_bytes(b"history")
+    assert (
+        supervisor.record_crash_exit(
+            rot_dir, exit_code=1, run_seconds=1.0, quick_restarts=1, action="restart", max_bytes=50, backup_count=2
+        )
+        is None
+    )
+    assert oldest.read_bytes() == b"history"
+    assert victim.read_text(encoding="utf-8") == "original\n"
+
+
 def test_windows_verify_script_filters_child_processes_by_till_command() -> None:
     verify_windows = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
     match = re.search(
