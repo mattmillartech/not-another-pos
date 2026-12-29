@@ -42,8 +42,10 @@ class Picking:
 
 TITLES = {
     "category": "Category for {}",
+    "bulk_category": "Category for bulk edit",
     "filter_category": "Show one category",
     "supplier": "Supplier of {}",
+    "bulk_supplier": "Supplier for bulk edit",
     "group": "Group for {}",
     "filter_group": "Show one group",
     "groups": "Groups: tap one to change it",
@@ -53,8 +55,10 @@ TITLES = {
 # What a picker of each sort offers beside the names: to choose none, and to type a new one.
 BESIDE = {
     "category": ("", "New category"),
+    "bulk_category": ("No change", "New category"),
     "filter_category": ("All categories", ""),
     "supplier": ("No supplier", "New supplier"),
+    "bulk_supplier": ("No supplier", "New supplier"),
     "group": ("No group", "New group"),
     "filter_group": ("All groups", ""),
     "groups": ("", "New group"),
@@ -65,6 +69,8 @@ NO_KEY = (
     "filter_category",
     "filter_group",
     "groups",
+    "bulk_category",
+    "bulk_supplier",
     "stocktake_category",
     "stocktake_supplier",
 )  # not about one product
@@ -109,11 +115,11 @@ class Choosing(ControllerHost):
 
     def _choices(self, picking: Picking) -> list[tuple[str, str, str]]:
         """What can be chosen, as value, words and a note under them."""
-        if picking.purpose == "category":
+        if picking.purpose in ("category", "bulk_category"):
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
             found = [(name, name, "") for name in alphabetical(p.category for p in self.products.values())]
-        elif picking.purpose == "supplier":
+        elif picking.purpose in ("supplier", "bulk_supplier"):
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         elif picking.purpose == "stocktake_category":
             counted_products = [p for p in self.products.values() if p.stock is not None]
@@ -149,6 +155,10 @@ class Choosing(ControllerHost):
             return self._st_scope_value if self._st_scope_kind == "category" else ""
         if picking.purpose == "stocktake_supplier":
             return self._st_scope_value if self._st_scope_kind == "supplier" else ""
+        if picking.purpose == "bulk_category":
+            return self._bulk_category or ""
+        if picking.purpose == "bulk_supplier":
+            return self._bulk_supplier or ""
         product = self.products.get(picking.key)
         if product is None:
             return ""
@@ -226,6 +236,23 @@ class Choosing(ControllerHost):
             self._admin_category, self._admin_page = value, 0
         elif picking.purpose == "filter_group":
             self._admin_group, self._admin_page = value, 0
+        elif picking.purpose == "bulk_category":
+            if not value:
+                self._bulk_category = None
+            else:
+                names = self._category_names()
+                self._bulk_category = as_known(value, names)
+                self._known_categories = names
+            self._bulk_confirming = False
+        elif picking.purpose == "bulk_supplier":
+            if value:
+                if problem := supplier_problem(value):
+                    self._emit(problem)
+                    return
+                self._bulk_supplier = as_known(value, self._supplier_names())
+            else:
+                self._bulk_supplier = ""
+            self._bulk_confirming = False
         elif picking.purpose == "groups":
             if value:
                 self._edit_group(picking, value)
@@ -255,8 +282,22 @@ class Choosing(ControllerHost):
             return
         if picking.purpose == "category":
             self.newCategory()
+        elif picking.purpose == "bulk_category":
+            self._open_naming(
+                "bulk_category",
+                title="New category for bulk edit",
+                hint="Type a category name for the selected products.",
+                done=self._new_bulk_category,
+            )
         elif picking.purpose == "supplier":
             self.editSupplier(new=True)
+        elif picking.purpose == "bulk_supplier":
+            self._open_naming(
+                "bulk_supplier",
+                title="New supplier for bulk edit",
+                hint="Where the selected products come from.",
+                done=self._new_bulk_supplier,
+            )
         elif picking.purpose in ("group", "groups"):
             self._open_naming(
                 "group_new",
@@ -264,6 +305,29 @@ class Choosing(ControllerHost):
                 hint="The products in a group share one tile on Sell.",
                 done=lambda name: self._new_group(picking, name),
             )
+
+    def _new_bulk_category(self, name: str) -> str:
+        if not name:
+            return "Type a category name."
+        if name.casefold() == "favourites":
+            return "Favourites is the till's own tab. Choose another name."
+        names = self._category_names()
+        self._known_categories = names
+        category = as_known(name, names)
+        self._bulk_category = category
+        self._bulk_confirming = False
+        self._set_admin_panel(AdminPanel.DETAIL)
+        return ""
+
+    def _new_bulk_supplier(self, name: str) -> str:
+        if not name:
+            return "Type a supplier name."
+        if problem := supplier_problem(name):
+            return problem
+        self._bulk_supplier = as_known(name, self._supplier_names())
+        self._bulk_confirming = False
+        self._set_admin_panel(AdminPanel.DETAIL)
+        return ""
 
     def _new_group(self, picking: Picking, name: str) -> str:
         """What is wrong with the name typed, if anything. A name in use is that group."""
@@ -451,7 +515,11 @@ class Choosing(ControllerHost):
             "query": picking.query,
             "empty": "No matches" if picking.query else "There are none yet.",
             "noneLabel": none_label,
-            "noneOn": not chosen,
+            "noneOn": self._bulk_supplier == ""
+            if picking.purpose == "bulk_supplier"
+            else self._bulk_category is None
+            if picking.purpose == "bulk_category"
+            else not chosen,
             "newLabel": new_label,
             "canManage": picking.purpose == "group",
         }

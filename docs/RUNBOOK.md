@@ -241,3 +241,17 @@ code `3` as final and stop automatic restarts so the error dialog does not loop:
   `supervisor.log` (256 KiB per file, 2 backups), and shows an error dialog naming the
   logs folder when it gives up. Check the displayed error, `napos.log`, `crash.log`,
   `supervisor.log` and disk space, then fix the cause before restarting.
+
+## Offline maintenance
+
+### Verify a finished backup
+
+Run `napos --verify-backup FILE` and enter the recovery key at the prompt. Keep the key out of command arguments and logs. The check reads a temporary copy, verifies database integrity and references, and prints the sale count. Compare it with the count expected at backup time. Verification does not restore or upgrade the till. A failed check can also mean a wrong key, an incomplete copy, or unavailable storage.
+
+### Rotate a closed till's key
+
+Use a private graphical desktop with no screen sharing or recording. Close the till cleanly, keep a verified backup and its old recovery key, and run `napos --rotate-key DIR`. Store the key shown in the confirmation window securely and retype it to confirm. The operation checks a private re-encrypted copy before switching files. After an interruption, keep the till closed and check whether `DIR/till.restoring` exists. Use `napos --resume DIR` to finish a pending switch. This command rechecks the marker under lock and cannot start a new restore. If it is absent, do not run restore. A fresh restore could replace newer sales. Run the closed-till health check to confirm the installed key works. Keep both recorded recovery keys. Rotation clears the automatic backup destination and starts a separate backup collection. Before resuming sales, open the till, verify totals, and create a fresh backup in a separate folder. Run `napos --verify-backup FILE` on that new backup with the new recovery key. If it fails, repeat with the previous recovery key. The key that verifies that backup is the active one. If neither verifies it, stop and investigate without replacing files. Secure the previous files in the reported replaced folder, which contains the old key and database. Existing backups remain encrypted under their original key. Make and verify a new backup.
+
+### Check a closed till
+
+Run `napos --health DIR` after closing the till. The command checks an isolated copy without upgrading the database or repairing key permissions. It returns zero for a successful check. Redirect its JSON output to a new support file outside the till folder if needed. Only the status and counts of warnings, errors and critical records in the current application log are exported. Counts do not cover rotated logs, the supervisor or native crash dumps. Never send the till directory.

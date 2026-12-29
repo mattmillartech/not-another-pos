@@ -13,6 +13,7 @@ Rectangle {
     readonly property bool showReason: !enabled && reason !== ""
     property bool primary: false
     property bool selected: false
+    property bool checkable: false
     property bool danger: false
     property bool warning: false
     property int size: Theme.fontBody
@@ -51,6 +52,29 @@ Rectangle {
         bottomRightRadius: btn.radius
         color: btn.edge
     }
+    Rectangle {
+        id: checkBox
+        objectName: "btnCheckBox"
+        visible: btn.checkable
+        anchors.left: parent.left
+        anchors.leftMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        width: 22
+        height: 22
+        radius: 4
+        color: btn.selected ? "#26ffffff" : "transparent"
+        border.width: btn.selected ? 0 : 1
+        border.color: Theme.border
+        Text {
+            anchors.centerIn: parent
+            visible: btn.selected
+            textFormat: Text.PlainText
+            text: "\u2713"
+            font.pixelSize: 15
+            font.bold: true
+            color: Theme.textOnDark
+        }
+    }
     Text {
         id: label
         objectName: "btnLabel"
@@ -59,7 +83,7 @@ Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: btn.badgeText !== "" ? badgePill.left : btn.rightText ? rightLabel.left : parent.right
-        anchors.leftMargin: btn.rightText ? 12 : 4
+        anchors.leftMargin: btn.checkable ? 44 : btn.rightText ? 12 : 4
         anchors.rightMargin: (btn.rightText || btn.badgeText !== "") ? 8 : 4
         anchors.topMargin: (btn.compactNote ? 3 : 4) + (btn.down ? 2 : 0)
         anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note !== "" ? btn.noteBottomMargin + noteLabel.height + (btn.compactNote ? 1 : 2) : 4) - (btn.down ? 2 : 0)
