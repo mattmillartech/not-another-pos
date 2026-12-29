@@ -838,6 +838,35 @@ def test_locked_runtime_dependencies_use_pyside6_essentials_only() -> None:
         assert all(wheel.get("hash") for wheel in wheels), f"Missing wheel hashes for {required} in uv.lock"
 
 
+def test_locked_build_dependencies_and_packaging_build_hash_enforcement() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pyproject["dependency-groups"]["build"] == ["hatchling"]
+    assert pyproject["build-system"]["requires"] == ["hatchling"]
+
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    packages_by_name = {re.sub(r"[-_.]+", "-", pkg["name"]).lower(): pkg for pkg in lock["package"]}
+    assert "hatchling" in packages_by_name, "Missing hatchling in uv.lock"
+    hatchling_wheels = packages_by_name["hatchling"].get("wheels", [])
+    assert hatchling_wheels, "Expected wheel entries for hatchling in uv.lock"
+    assert all(wheel.get("hash") for wheel in hatchling_wheels), "Missing wheel hashes for hatchling in uv.lock"
+
+    root_pkg = packages_by_name["not-another-pos"]
+    runtime_dep_names = {dep["name"] for dep in root_pkg.get("dependencies", [])}
+    assert "hatchling" not in runtime_dep_names
+    build_group_deps = {dep["name"] for dep in root_pkg.get("dev-dependencies", {}).get("build", [])}
+    assert "hatchling" in build_group_deps
+
+    for rel_path in (
+        "packaging/ci/build-deb.sh",
+        "packaging/ci/build-windows.ps1",
+        "packaging/windows/install-kiosk.ps1",
+    ):
+        script = (ROOT / rel_path).read_text(encoding="utf-8")
+        assert "--only-group build" in script, f"Missing --only-group build in {rel_path}"
+        assert "--build-constraints" in script, f"Missing --build-constraints in {rel_path}"
+        assert "--require-build-hashes" in script, f"Missing --require-build-hashes in {rel_path}"
+
+
 def test_source_install_and_ci_include_qt_runtime_dependencies() -> None:
     root = Path(__file__).resolve().parents[1]
     for source in ("README.md", ".github/workflows/ci.yml"):

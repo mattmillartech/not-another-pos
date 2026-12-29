@@ -32,6 +32,7 @@ class PayoutStore:
     def __init__(self, store: Store) -> None:
         self.store = store
         self.db = store.db
+        self._unpaid: tuple[tuple[int, int, int], tuple[Receipt, ...]] | None = None
 
     # ----- who is paid, and at what rate -----
 
@@ -280,11 +281,25 @@ class PayoutStore:
 
     def unpaid_receipts(self, limit: int = 100) -> list[Receipt]:
         """The latest stock received that no standing payout has paid for, newest first."""
-        return self._receipts(
-            "NOT EXISTS (SELECT 1 FROM payout_receipt l WHERE l.movement_id = m.id"
-            " AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)) ORDER BY m.id DESC LIMIT ?",
+        # Never cache an uncommitted snapshot. A rollback need not advance total_changes.
+        db = self.store.db
+        stamp = None
+        if not db.in_transaction and limit == 100:
+            stamp = (db.total_changes, int(db.execute("PRAGMA data_version").fetchone()[0]), limit)
+            if self._unpaid is not None and self._unpaid[0] == stamp:
+                return list(self._unpaid[1])
+        rows = self.db.execute(
+            "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
+            " FROM unpaid_stock_receipt u"
+            " JOIN stock_movement m ON m.id = u.movement_id"
+            " JOIN product ON product.key = m.product_key"
+            " ORDER BY u.movement_id DESC LIMIT ?",
             (limit,),
-        )
+        ).fetchall()
+        rows = [Receipt(*row) for row in rows]
+        if stamp is not None:
+            self._unpaid = stamp, tuple(rows)
+        return rows
 
     def receipts_for(self, number: int) -> list[Receipt]:
         return self._receipts(
