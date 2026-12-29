@@ -24,6 +24,7 @@ napos-mcp = "napos.agent.server:main"
 napos-gui = "napos.__main__:main"
 
 [dependency-groups]
+build = ["hatchling"]
 dev = [
     "actionlint-py",
     "hypothesis",
