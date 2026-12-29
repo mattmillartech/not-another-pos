@@ -150,7 +150,7 @@ class RefundController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        if self._host.screen() != "refund":
+        if self._host.screen() != "refund" or not self._host.elevated():
             return {}
         data = self.build_view()
         data["entry"] = self._get_entry()
@@ -350,7 +350,7 @@ class RefundController(QObject):
 
     @Slot()
     def refundStoreCreditEnterCode(self) -> None:
-        if self._host.screen() != "refund":
+        if not self._host.elevated() or self._host.screen() != "refund":
             return
 
         def take(text: str) -> str:

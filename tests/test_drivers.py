@@ -511,6 +511,20 @@ def test_device_file_open_errors_are_classified(
     assert expected_text in str(failure.value).lower()
 
 
+def test_open_port_requests_exclusive_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, int, dict[str, object]]] = []
+    fake_port = Port(b"")
+
+    def fake_serial(port: str, baud: int, **kwargs: object) -> Port:
+        calls.append((port, baud, kwargs))
+        return fake_port
+
+    monkeypatch.setattr(serial_scale.serial, "Serial", fake_serial)
+    opened = serial_scale.open_port("/dev/ttyUSB0", 9600)
+    assert opened is fake_port
+    assert calls == [("/dev/ttyUSB0", 9600, {"timeout": serial_scale.READ_WAIT, "exclusive": True})]
+
+
 @pytest.mark.parametrize(
     ("make_error", "expected_terms"),
     [
@@ -520,6 +534,20 @@ def test_device_file_open_errors_are_classified(
         (lambda: OSError(errno.ENODEV, "No such device"), ("not found", "unplugged")),
         (lambda: OSError(errno.EIO, "Input/output error"), ("not found", "unplugged")),
         (lambda: OSError(errno.EBUSY, "Resource busy"), ("Another program",)),
+        (
+            lambda: serial.SerialException(
+                errno.EAGAIN,
+                "Could not exclusively lock port /dev/ttyUSB99: [Errno 11] Resource temporarily unavailable",
+            ),
+            ("Another program",),
+        ),
+        (
+            lambda: serial.SerialException(
+                errno.EWOULDBLOCK,
+                "Could not exclusively lock port /dev/ttyUSB99: [Errno 11] Resource temporarily unavailable",
+            ),
+            ("Another program",),
+        ),
         (
             lambda: serial.SerialException("could not open port 'COM3': FileNotFoundError(2, 'Missing', None, 2)"),
             ("not found", "unplugged"),

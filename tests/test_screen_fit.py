@@ -62,23 +62,23 @@ def pay_every_way(shop: ScreenHarness) -> list[str]:
     app.go("pay")
     app.payMode("others")
     for number in range(8):
-        app.payOther(f"m{number}")
+        app.paying.payOther(f"m{number}")
         shop.press("1.25")
-        app.acceptOther()
+        app.paying.acceptOther()
         app.payMode("others")
     for card in ("Debit", "Credit"):
         app.payMode("others")
         shop.press("1")
-        app.stageCard(card)
-        app.startCard()
-        app.takeException()
+        app.paying.stageCard(card)
+        app.paying.startCard()
+        app.paying.takeException()
         app.cardResult("approved")
     app.payMode("others")
     shop.press("2")
-    app.payInvoice()
-    app.invoiceTypeCustomer()
+    app.paying.payInvoice()
+    app.paying.invoiceTypeCustomer()
     shop.write("ash")
-    app.acceptInvoice()
+    app.paying.acceptInvoice()
     app.quickCash(0)
     app.acceptCash()
     assert app.view["screen"] == "saved"
@@ -322,6 +322,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         app.newSale()
     shop.admin("invoices")
     for number, customer in ((1, LONG_CUSTOMER), (2, "W" * 12 + " " + "M" * 12 + " Ash")):
+        app.invoicesTab("unpaid")
         app.invoiceLook(number)
         shop.clear()
         named = [words for words in shop.words() if words.text == customer]
@@ -337,6 +338,7 @@ def test_a_long_customer_is_whole_on_every_invoice_screen(shop: Shop) -> None:
         shop.read(customer)
         shop.clear()
         app.invoiceDone()
+        assert app.view["invoices"]["tab"] == "paid"
 
 
 def test_pictured_tile_keeps_long_price_and_stock_inside_it(shop: Shop, tmp_path: Path) -> None:
@@ -382,7 +384,7 @@ def test_a_rate_asks_for_the_number_of_units(shop: Shop) -> None:
     shop.admin("payouts")
     app.payoutPayee(1)
     app.payoutRate(1)  # by the hour
-    shop.read("Hours, or hours:minutes")
+    shop.read("Hours, or H:MM (for example, 7:20)")
     shop.read("Type the hours, then : and the minutes.")
     app.payoutRate(2)
     unit = app._payout_service.rates[2].unit
@@ -395,13 +397,13 @@ def test_vouchers_stop_at_what_they_can_pay_for(shop: Shop) -> None:
     app.tap("juice")
     app.go("pay")
     app.payMode("others")
-    app.payOther("")
+    app.paying.payOther("")
     assert app.view["pay"]["other"]["canMore"] is False
     for _ in range(2):
         shop.tap_at(250, 328)  # +
     other = app.view["pay"]["other"]
     assert (other["count"], other["applied"], other["ready"]) == (1, "$4.50", True)
-    app.acceptOther()
+    app.paying.acceptOther()
     assert app.view["screen"] == "saved"
     assert app.till.store.db.execute("SELECT vouchers, received FROM payment").fetchall() == [(1, 500)]
 
@@ -412,14 +414,14 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.sale.methods = app.till.methods
     app.tap("coffee")  # $2.75
     app.go("pay")
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("150")
     shop.read("Change above $100.00 needs the admin passcode.")
-    app.acceptOther()
+    app.paying.acceptOther()
     assert app.view["lock"]["message"] == "Give $147.25 in change for Gift certificate" and not app.sale.payments
     app.lockCancel()
     assert not app.sale.payments and app.view["pay"]["other"]["typed"] == "$150.00"
-    app.acceptOther()
+    app.paying.acceptOther()
     app.lockKey("9")
     app.lockOk()
     wait_for_passcode(app)
@@ -432,11 +434,11 @@ def test_much_change_for_a_certificate_waits_for_the_admin(shop: Shop) -> None:
     app.newSale()
     app.tap("coffee")
     app.go("pay")
-    app.payOther("gift")
+    app.paying.payOther("gift")
     shop.press("99999")
     other = app.view["pay"]["other"]
     assert not other["ready"] and other["problem"] == "It gives $10,000.00 in change at most."
-    app.acceptOther()
+    app.paying.acceptOther()
     assert not app.view["lock"] and not app.sale.payments
 
 
@@ -1064,7 +1066,7 @@ def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
         shop.read("Use this folder")
         shop.clear()
         shop.tap("Cancel")
-        app._backup_timer.stop()
+        app.backups._backup_timer.stop()
         till.backups.folder = Path("/media") / ("a long name " * 12) / "napos-backups-3f9a2c"
         till.backups.error = "The backup drive is not connected: " + str(till.backups.folder) + " is not there."
         app.changed.emit()
@@ -1241,6 +1243,10 @@ def test_saved_screen_pins_actions_and_scrolls_overflowing_receipt(shop: Shop) -
     assert thumb.isVisible()
     assert divider.isVisible()
     thumb_y_top = thumb.y()
+    shop.tap("Sale down")
+    assert float(flickable.property("contentY")) > 0
+    shop.tap("Sale up")
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
 
     # Scrolling to the bottom reveals the sale note, moves the thumb, hides the bottom divider, and keeps footer pinned.
     max_scroll = content_height - viewport_height
@@ -1654,7 +1660,7 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         open_from_the_warning()
 
         # 5. Positive v.message is hidden when screen.b.error is non-empty.
-        app._backup_timer.stop()
+        app.backups._backup_timer.stop()
         till.backups.error = "The backup drive is not connected."
         app._emit(Good("Backup folder chosen."))
         shop.read("Last error: The backup drive is not connected.")
@@ -1679,8 +1685,8 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
         app.tap("coffee")
         app.go("pay")
         app.payMode("others")
-        app.stageCard("Debit")
-        app.startCard()
+        app.paying.stageCard("Debit")
+        app.paying.startCard()
         assert app.sale.pending
         shop.clear()
         shop.tap("NO BACKUP SET UP")

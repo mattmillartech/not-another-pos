@@ -60,8 +60,10 @@ Item {
         FolderList {
             x: 8
             f: imp
+            showRefresh: true
             empty: "No CSV files or folders here. Tap Export starter template to create a sample file, or choose another folder."
             onUp: componentRoot.app.importing.importUp()
+            onRefresh: componentRoot.app.importing.importRefresh()
             onPicked: function(path) { componentRoot.app.importing.importSelectFile(path) }
             onRoot: function(path) { componentRoot.app.importing.importBrowse(path) }
             onTurned: function(delta) { componentRoot.app.importing.importTurn(delta) }
@@ -138,7 +140,7 @@ Item {
 
         Label { x: 8; y: 64; width: 252; font.bold: true; color: Theme.textSecondary; text: "Product field" }
         Label { x: 268; y: 64; width: 400; font.bold: true; color: Theme.textSecondary; text: "CSV column (< and > to change)" }
-        Label { x: 680; y: 64; width: 336; font.bold: true; color: Theme.textSecondary; text: "First row sample" }
+        Label { x: 680; y: 64; width: 336; font.bold: true; color: Theme.textSecondary; text: "Sample value" }
 
         Column {
             x: 8; y: 96; spacing: 8
@@ -175,7 +177,7 @@ Item {
             x: 8; y: 540; width: 1008
             color: Theme.danger
             font.bold: true
-            text: imp.error || ""
+            text: imp.error || imp.missingRequiredText || imp.notice || ""
         }
 
         Row {
@@ -190,7 +192,7 @@ Item {
                 controlsEnabled: !imp.busy
                 onTurned: function(delta) { componentRoot.app.importing.importTurn(delta) }
             }
-            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !imp.busy; onTapped: componentRoot.app.importing.importRunPreview() }
+            Btn { width: 396; height: 64; primary: true; text: "Preview import"; enabled: !!imp.canPreview; onTapped: componentRoot.app.importing.importRunPreview() }
         }
     }
 
@@ -266,12 +268,26 @@ Item {
         }
 
         Label {
+            visible: !!imp.hasPreview && (imp.previewRows || []).length === 0
+            x: 8; y: 120; width: 1008
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontBody
+            color: Theme.textMuted
+            text: imp.filterMode === "errors"
+                ? "No errors found in this CSV."
+                : imp.filterMode === "changes"
+                    ? "No additions or updates in this view."
+                    : "No rows to preview."
+        }
+
+        Label {
             x: 8; y: 544; width: 1008; height: 26
             verticalAlignment: Text.AlignVCenter
             font.pixelSize: Theme.fontMd
             font.bold: true
             color: (imp.error || ((imp.errorCount || 0) > 0 && !imp.notice)) ? Theme.danger : Theme.primary
-            text: imp.error || imp.notice || (
+            text: imp.error || imp.notice || (!imp.hasPreview ? "Reload the file to review changes." :
                 (imp.errorCount || 0) > 0
                     ? ("Commit blocked: fix " + imp.errorCount + " error(s) in the CSV, or export the error report.")
                     : (!imp.canCommit ? "Nothing to import: all rows match the current catalogue." : "Ready to import."
@@ -282,26 +298,32 @@ Item {
 
         Row {
             x: 8; y: 576; spacing: 8
-            Btn { width: 120; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importing.importBack() }
+            Btn { width: 116; height: 64; text: "Previous step"; enabled: !imp.busy; onTapped: componentRoot.app.importing.importBack() }
             Pager {
                 page: imp.previewPage || 0
                 pages: imp.previewPages || 1
-                buttonWidth: 120
-                labelWidth: 116
+                buttonWidth: 96
+                labelWidth: 104
                 barHeight: 64
                 controlsEnabled: !imp.busy
                 pageText: ((imp.previewPage || 0) + 1) + " / " + (imp.previewPages || 1)
                 onTurned: function(delta) { componentRoot.app.importing.importTurn(delta) }
             }
             Btn {
-                width: 196; height: 64
+                width: 132; height: 64
+                enabled: !imp.busy
+                text: "Reload CSV"
+                onTapped: componentRoot.app.importing.importReloadFile()
+            }
+            Btn {
+                width: 164; height: 64
                 danger: (imp.errorCount || 0) > 0
                 enabled: (imp.errorCount || 0) > 0 && !imp.busy
                 text: "Export errors"
                 onTapped: componentRoot.app.importing.importExportErrors()
             }
             Btn {
-                width: 296; height: 64
+                width: 252; height: 64
                 primary: true
                 enabled: !!imp.canCommit
                 text: "Commit import"

@@ -97,12 +97,22 @@ class InvoiceController(QObject):
 
     @Slot()
     def invoiceViewReceipt(self) -> None:
-        if self._host.elevated() and self._host.screen() == "invoices" and self.desk.mode == "list" and self.desk.one:
+        if (
+            self._host.elevated()
+            and self._host.screen() == "invoices"
+            and self.desk.mode in ("list", "done")
+            and self.desk.one
+        ):
             self._open_receipt_preview(self.desk.one.number, "invoices")
 
     @Slot()
     def invoiceReprint(self) -> None:
-        if self._host.elevated() and self._host.screen() == "invoices" and self.desk.mode == "list" and self.desk.one:
+        if (
+            self._host.elevated()
+            and self._host.screen() == "invoices"
+            and self.desk.mode in ("list", "done")
+            and self.desk.one
+        ):
             self._reprint_past(self.desk.one.number, "invoices")
 
     @Slot()
@@ -187,14 +197,16 @@ class InvoiceController(QObject):
 
     @Slot()
     def invoiceDone(self) -> None:
+        self._clear_past_reprint()
+        self._clear_receipt_preview()
         self._invoice_does(self.desk.finish)
 
     def build_view(self) -> dict[str, Any]:
         view = self.desk.view()
-        number = self.desk.one.number if self.desk.one and self.desk.mode == "list" else None
+        number = self.desk.one.number if self.desk.one and self.desk.mode in ("list", "done") else None
         view.update(self._past_reprint_view("invoices", number))
         return view
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "invoices" else {}
+        return self.build_view() if self._host.screen() == "invoices" and self._host.elevated() else {}

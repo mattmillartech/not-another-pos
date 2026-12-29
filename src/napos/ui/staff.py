@@ -9,7 +9,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from ..services.staff import StaffDesk
 from ..services.till import SaveFailed
-from .state import ShellHost
+from .state import Good, ShellHost
 
 
 class StaffController(QObject):
@@ -39,7 +39,7 @@ class StaffController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "staff" else {}
+        return self.build_view() if self._host.screen() == "staff" and self._host.elevated() else {}
 
     def _change_staff(self, act: Callable[[], None]) -> str:
         """Run one change, and say what is wrong with it, if anything."""
@@ -97,6 +97,17 @@ class StaffController(QObject):
 
     @Slot()
     def toggleActive(self) -> None:
-        self._staff_does(
+        if not (self._host.elevated() and self._host.screen() == "staff"):
+            return
+        one = self._desk.one
+        if one is None:
+            self._host.emit("")
+            return
+        name, was_active = one.name, one.active
+        problem = self._change_staff(
             lambda: self._desk.toggle_active(signed_in=self._host.clerk(), pending_owner=self._pending_owner())
         )
+        if problem:
+            self._host.emit(problem)
+        else:
+            self._host.emit(Good(f"{name} deactivated." if was_active else f"{name} reactivated."))

@@ -212,6 +212,14 @@ Item {
                 && savedFlickable.contentY + savedFlickable.height < savedFlickable.contentHeight - 1
         }
 
+        ScrollButtons {
+            x: 12
+            y: 12
+            height: 80
+            width: parent.width - 24
+            subject: "Sale"
+            viewport: savedFlickable
+        }
         Row {
             id: actionRow
             objectName: "savedActionRow"

@@ -8,7 +8,7 @@ from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from ..domain.catalog_csv import ImportMode, PresetName, parse_csv_bytes, validate_import
+from ..domain.catalog_csv import MAX_CSV_BYTES, ImportMode, PresetName, parse_csv_bytes, validate_import
 from ..domain.sale import Product
 from ..domain.tax import TaxSettings
 from ..services.till import SaveFailed
@@ -65,7 +65,7 @@ class ImportController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "import" else {}
+        return self.build_view() if self._host.screen() == "import" and self._host.elevated() else {}
 
     def set_import_folder(self, folder: Path) -> None:
         """Set the starting folder for CSV import/export (used by tests and configuration)."""
@@ -214,12 +214,36 @@ class ImportController(QObject):
             self.desk.go_up()
             self._host.emit()
 
+    @Slot()
+    def importRefresh(self) -> None:
+        if self._host.elevated() and self._host.screen() == "import" and not self.desk.busy:
+            self.desk.error = ""
+            self.desk.notice = ""
+            if not self.desk.folder.is_dir() and self.desk.default_folder.is_dir():
+                self.desk.folder = self.desk.default_folder.resolve()
+                self.desk.file_page = 0
+            self.desk.refresh_entries()
+            self._host.emit()
+
+    @staticmethod
+    def _friendly_import_file_error(path: Path, error: OSError) -> str:
+        if isinstance(error, FileNotFoundError):
+            return f"Could not find {path.name}. Check that the file or USB drive is still connected, then tap Refresh."
+        if isinstance(error, PermissionError):
+            return (
+                f"Could not open {path.name} because permission was denied. Check the file permissions and try again."
+            )
+        if isinstance(error, IsADirectoryError):
+            return f"{path.name} is a folder, not a CSV file."
+        return f"Could not read {path.name}. Check that the file or USB drive is still connected and try again."
+
     @Slot(str)
     def importSelectFile(self, file_path: str) -> None:
         if not self._host.elevated() or self._host.screen() != "import" or self.desk.busy:
             return
         path = Path(file_path)
-        if path.is_dir():
+        was_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self.desk._entries_cache)
+        if path.is_dir() or was_dir:
             self.desk.browse(path)
             self._host.emit()
             return
@@ -230,12 +254,17 @@ class ImportController(QObject):
         self._host.emit()
 
         def work() -> Any:
-            return parse_csv_bytes(path.read_bytes())
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
 
         def done(result: Any, error: Exception | None) -> None:
             self.desk.busy = False
             if error is not None:
-                self.desk.error = str(error)
+                if isinstance(error, OSError):
+                    self.desk.refresh_entries()
+                    self.desk.error = self._friendly_import_file_error(path, error)
+                else:
+                    self.desk.error = str(error)
             else:
                 self.desk.set_parsed(path, result)
             self._host.emit()
@@ -284,11 +313,10 @@ class ImportController(QObject):
             self.desk.cycle_column(field_name, -1)
             self._host.emit()
 
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._host.elevated() or self._host.screen() != "import" or self.desk.busy or self.desk.parsed is None:
-            return
+    def _start_import_preview(self) -> None:
         parsed = self.desk.parsed
+        if parsed is None:
+            return
         path = self.desk.file_path
         mapping = dict(self.desk.mapping)
         existing = dict(self._products())
@@ -344,6 +372,64 @@ class ImportController(QObject):
 
         self._host.run_off_thread(work, done)
 
+    @Slot()
+    def importRunPreview(self) -> None:
+        if not self._host.elevated() or self._host.screen() != "import" or self.desk.busy or self.desk.parsed is None:
+            return
+        missing = self.desk.missing_required_fields()
+        if missing:
+            self.desk.error = f"Map required fields before previewing: {', '.join(missing)}."
+            self._host.emit()
+            return
+        self._start_import_preview()
+
+    @Slot()
+    def importReloadFile(self) -> None:
+        if (
+            not self._host.elevated()
+            or self._host.screen() != "import"
+            or self.desk.busy
+            or self.desk.file_path is None
+        ):
+            return
+        path = self.desk.file_path
+        self.desk.dry_run = None
+        self.desk.parsed = None
+        self.desk.busy = True
+        self.desk.busy_text = f"Reloading {path.name}..."
+        self.desk.error = ""
+        self.desk.notice = ""
+        self._host.emit()
+
+        def work() -> Any:
+            with path.open("rb") as stream:
+                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
+
+        def done(result: Any, error: Exception | None) -> None:
+            if error is not None:
+                self.desk.busy = False
+                if isinstance(error, OSError):
+                    self.desk.error = self._friendly_import_file_error(path, error)
+                else:
+                    self.desk.error = str(error)
+                self._host.emit()
+                return
+            prior = self.desk.mapping.copy()
+            old_headers = self.desk.headers
+            self.desk.set_parsed(path, result, preserve_mapping=True)
+            if prior != self.desk.mapping or old_headers != self.desk.headers:
+                self.desk.busy = False
+                self.desk.notice = "Columns changed. Check the mapping before previewing."
+                self._host.emit()
+                return
+            if self.desk.missing_required_fields():
+                self.desk.busy = False
+                self._host.emit()
+                return
+            self._start_import_preview()
+
+        self._host.run_off_thread(work, done)
+
     @Slot(str)
     def importSetFilter(self, mode: str) -> None:
         if self._host.elevated() and self._host.screen() == "import" and not self.desk.busy:
@@ -358,6 +444,7 @@ class ImportController(QObject):
         if dry is None or not dry.errors:
             return
         folder = self.desk.folder
+        folder_label = self.desk._folder_label()
         self.desk.busy = True
         self.desk.busy_text = "Saving error report..."
         self.desk.error = ""
@@ -369,7 +456,7 @@ class ImportController(QObject):
                 self.desk.error = f"Could not save error report: {error}"
             else:
                 dest: Path = result
-                self.desk.notice = f"Saved error report: {dest.name}"
+                self.desk.notice = f"Saved error report: {dest.name} in {folder_label}"
             self._host.emit()
 
         self._host.run_off_thread(lambda: write_errors_file(folder, dry), done)

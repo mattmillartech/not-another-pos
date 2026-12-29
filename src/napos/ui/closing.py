@@ -313,7 +313,7 @@ class CloseController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        if self._host.screen() != "close":
+        if self._host.screen() != "close" or not self._host.elevated():
             return {}
         data = self.build_close_view()
         data["entry"] = self._get_entry()
@@ -321,7 +321,7 @@ class CloseController(QObject):
 
     @Property(dict, notify=changed)
     def doneView(self) -> dict[str, Any]:
-        return self.build_close_done_view() if self._host.screen() == "close_done" else {}
+        return self.build_close_done_view() if self._host.screen() == "close_done" and self._host.elevated() else {}
 
     @Property(dict, notify=changed)
     def drawerView(self) -> dict[str, Any]:
@@ -832,7 +832,12 @@ class CloseController(QObject):
     def printZReport(self) -> None:
         """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
         printer = self._printer()
-        if self._host.screen() != "close_done" or printer is None or self.close_done.get("printing"):
+        if (
+            not self._host.elevated()
+            or self._host.screen() != "close_done"
+            or printer is None
+            or self.close_done.get("printing")
+        ):
             return
         lines = self.last_z_report
         reprint = bool(self.close_done.get("reprint"))
@@ -874,7 +879,7 @@ class CloseController(QObject):
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
-        if self._host.screen() != "close_done" or not self.close_done:
+        if not self._host.elevated() or self._host.screen() != "close_done" or not self.close_done:
             return
         count = len(self.close_done.get("byMethod", []))
         pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
@@ -884,7 +889,7 @@ class CloseController(QObject):
     @Slot()
     def closeDone(self) -> None:
         """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
-        if self._host.screen() != "close_done":
+        if not self._host.elevated() or self._host.screen() != "close_done":
             return
         if self.close_done_from_history:
             self.close_done, self.last_z_report, self.close_done_method_page = {}, (), 0

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import struct
 from collections.abc import Callable
@@ -14,6 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from napos.domain.catalog_csv import DryRunResult, RowError, export_errors_csv, parse_csv_bytes, starter_template_csv
+from napos.domain.sale import Product
 from napos.ui import drives, importing
 
 
@@ -429,3 +431,358 @@ def test_the_saved_template_reads_back_with_its_byte_order_mark(tmp_path: Path) 
     written = importing.write_template_file(tmp_path).read_bytes()
     assert written.startswith(b"\xef\xbb\xbf")
     assert parse_csv_bytes(written) == parse_csv_bytes(starter_template_csv().encode())
+
+
+def _pictured_products(count: int) -> list[Product]:
+    return [
+        Product(
+            key=f"item-{index}",
+            name=f"Item {index}",
+            price=100 + index,
+            category="Coffee",
+            picture=b"\xff\xd8\xff\xe0" + f"img-{index}".encode() + b"\xff\xd9",
+        )
+        for index in range(1, count + 1)
+    ]
+
+
+@pytest.mark.parametrize("picture_count", [5, 20])
+def test_write_catalog_file_syncs_picture_data_and_directory_entries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    picture_count: int,
+) -> None:
+    real_fsync = os.fsync
+    fsync_calls = 0
+
+    def counting_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+
+    exported = importing.write_catalog_file(tmp_path, _pictured_products(picture_count), {})
+
+    assert exported == tmp_path / "napos-catalogue-export.csv"
+    assert fsync_calls == picture_count + (1 if os.name == "nt" else 3)
+
+
+def test_write_catalog_file_writes_sidecars_and_csv_picture_paths(tmp_path: Path) -> None:
+    pic_a = b"\xff\xd8\xff\xe0picture-a\xff\xd9"
+    pic_b = b"\xff\xd8\xff\xe0picture-b\xff\xd9"
+    products = [
+        Product(key="espresso", name="Espresso", price=350, category="Coffee", picture=pic_a),
+        Product(key="water", name="Still Water", price=200, category="Drinks"),
+        Product(key="latte", name="Latte", price=450, category="Coffee", picture=pic_b),
+    ]
+
+    exported = importing.write_catalog_file(tmp_path, products, {})
+
+    raw = exported.read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    parsed = parse_csv_bytes(raw)
+    rows_by_key = {row["key"]: row for row in parsed.rows}
+
+    assert rows_by_key["water"]["picture"] == ""
+    for key, expected_bytes in (("espresso", pic_a), ("latte", pic_b)):
+        rel = rows_by_key[key]["picture"]
+        assert rel.startswith("napos-pictures-")
+        assert rel.endswith(".jpg")
+        assert not Path(rel).is_absolute()
+        sidecar = tmp_path / rel
+        assert sidecar.is_file()
+        assert sidecar.read_bytes() == expected_bytes
+
+
+def test_write_catalog_file_rolls_back_sidecars_on_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing_report(*_args: object, **_kwargs: object) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(importing, "_write_report_file", failing_report)
+
+    with pytest.raises(OSError, match="disk full"):
+        importing.write_catalog_file(tmp_path, _pictured_products(3), {})
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_write_catalog_file_keeps_export_if_post_commit_folder_sync_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sync_folder = importing.sync_folder
+    synced: list[Path] = []
+
+    def fail_on_export_folder(folder: Path) -> None:
+        synced.append(folder)
+        if folder == tmp_path:
+            raise OSError("post-commit sync failed")
+        real_sync_folder(folder)
+
+    monkeypatch.setattr(importing, "sync_folder", fail_on_export_folder)
+
+    with pytest.raises(OSError, match="post-commit sync failed"):
+        importing.write_catalog_file(tmp_path, _pictured_products(2), {})
+
+    assert len(synced) == 2
+    assert synced[0].parent == tmp_path
+    assert synced[1] == tmp_path
+    assert (tmp_path / "napos-catalogue-export.csv").is_file()
+    assert sorted(p.name for p in synced[0].iterdir()) == ["1.jpg", "2.jpg"]
+
+
+def test_write_catalog_file_zero_picture_fast_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_fsync = os.fsync
+    fsync_calls = 0
+
+    def counting_fsync(fd: int) -> None:
+        nonlocal fsync_calls
+        fsync_calls += 1
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", counting_fsync)
+    products = [
+        Product(key="tea", name="Tea", price=250, category="Drinks"),
+        Product(key="cake", name="Cake", price=400, category="Bakery"),
+    ]
+
+    exported = importing.write_catalog_file(tmp_path, products, {})
+
+    assert exported == tmp_path / "napos-catalogue-export.csv"
+    assert fsync_calls == (1 if os.name == "nt" else 2)
+    assert [p.name for p in tmp_path.iterdir()] == ["napos-catalogue-export.csv"]
+    parsed = parse_csv_bytes(exported.read_bytes())
+    assert [row["key"] for row in parsed.rows] == ["tea", "cake"]
+    assert all(row["picture"] == "" for row in parsed.rows)
+
+
+def test_write_report_file_syncs_destination_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+
+    dest = importing.write_report_file(tmp_path, "report.csv", "a,b\n1,2\n")
+
+    assert dest == tmp_path / "report.csv"
+    assert synced == [tmp_path]
+
+
+def test_write_report_file_preserves_original_error_when_unlink_raises_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+
+    def fail_fsync(_fd: int) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def fail_unlink(self: Path, missing_ok: bool = False) -> None:
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(importing.os, "fsync", fail_fsync)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+
+    with pytest.raises(OSError) as exc_info:
+        importing.write_report_file(tmp_path, "report.csv", "a,b\n1,2\n")
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert synced == []
+
+
+def test_write_catalog_file_syncs_picture_and_export_folders(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    synced: list[Path] = []
+    monkeypatch.setattr(importing, "sync_folder", synced.append)
+    products = [
+        Product(key="apple", name="Apple", price=150, category="Fruit", picture=b"\xff\xd8\xff\xd9"),
+    ]
+
+    dest = importing.write_catalog_file(tmp_path, products, {})
+
+    assert dest == tmp_path / "napos-catalogue-export.csv"
+    assert len(synced) == 2
+    sidecars = synced[0]
+    assert sidecars.parent == tmp_path
+    assert sidecars.name.startswith("napos-pictures-")
+    assert (sidecars / "1.jpg").read_bytes() == b"\xff\xd8\xff\xd9"
+    assert synced[1] == tmp_path
+
+
+def test_write_catalog_file_preserves_original_error_when_cleanup_raises_oserror(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    products = [
+        Product(key="apple", name="Apple", price=150, category="Fruit", picture=b"\xff\xd8\xff\x01"),
+        Product(key="pear", name="Pear", price=200, category="Fruit", picture=b"\xff\xd8\xff\x02"),
+    ]
+
+    def fail_report(_folder: Path, _name: str, _text: str) -> Path:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    unlinked: list[str] = []
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        unlinked.append(self.name)
+        if self.name == "1.jpg":
+            raise OSError(errno.EIO, "Input/output error")
+        real_unlink(self, missing_ok=missing_ok)
+
+    rmdir_called = False
+
+    def fail_rmdir(self: Path) -> None:
+        nonlocal rmdir_called
+        rmdir_called = True
+        raise OSError(errno.EIO, "Input/output error")
+
+    monkeypatch.setattr(importing, "_write_report_file", fail_report)
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    monkeypatch.setattr(Path, "rmdir", fail_rmdir)
+
+    with pytest.raises(OSError) as exc_info:
+        importing.write_catalog_file(tmp_path, products, {})
+
+    assert exc_info.value.errno == errno.ENOSPC
+    assert unlinked == ["1.jpg", "2.jpg"]
+    assert rmdir_called
+
+
+def test_folder_picker_browse_missing_path_clears_cache_sets_error_and_keeps_valid_view(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    home = tmp_path / "home"
+    usb = tmp_path / "usb"
+    home.mkdir()
+    usb.mkdir()
+    (home / "catalog.csv").write_text("name,price\nTea,3.00\n", encoding="utf-8")
+
+    mounted: list[tuple[str, Path]] = [("USB: STICK", usb)]
+    monkeypatch.setattr(importing, "_usb_roots", lambda: list(mounted))
+
+    picker = importing.FolderPicker(home, files=True)
+    initial_roots = [r["label"] for r in picker.folder_view()["roots"]]
+    assert initial_roots == ["Home", "USB: STICK"]
+
+    # Simulate unplugging the USB stick, then tapping its stale button.
+    usb.rmdir()
+    mounted.clear()
+    picker.browse(usb)
+    view = picker.folder_view()
+    assert [r["label"] for r in view["roots"]] == ["Home"]
+    assert view["folder"] == str(home.resolve())
+    assert [e["name"] for e in view["entries"]] == ["catalog.csv"]
+    assert "Refresh" in view["error"]
+
+    # Also verify fallback to default_folder if current folder disappears.
+    sub = home / "sub"
+    sub.mkdir()
+    picker.browse(sub)
+    assert picker.folder == sub.resolve()
+    sub.rmdir()
+    picker.browse(sub / "gone")
+    view = picker.folder_view()
+    assert view["folder"] == str(home.resolve())
+    assert "Refresh" in view["error"]
+
+
+def test_catalog_import_desk_samples_first_non_empty_value_across_rows(tmp_path: Path) -> None:
+    csv_path = tmp_path / "samples.csv"
+    parsed = parse_csv_bytes(
+        b"key,name,price,category,weighed,unit\n"
+        b"coffee,Coffee,3.50,,,\n"
+        b"tea,Tea,2.50,Drinks,no,\n"
+        b"apples,Apples,4.00,Fruit,yes,kg\n"
+    )
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, parsed)
+    rows = {row["field"]: row for row in desk.view()["mapRows"]}
+    assert rows["key"]["sample"] == "coffee"
+    assert rows["name"]["sample"] == "Coffee"
+    assert rows["category"]["sample"] == "Drinks"
+    assert rows["weighed"]["sample"] == "no"
+    desk.turn(1)
+    page2 = {row["field"]: row for row in desk.view()["mapRows"]}
+    assert page2["unit"]["sample"] == "kg"
+
+
+def test_catalog_import_desk_gates_preview_until_required_fields_mapped(tmp_path: Path) -> None:
+    csv_path = tmp_path / "custom.csv"
+    parsed = parse_csv_bytes(b"item_name,item_amount\nCoffee,3.50\n")
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, parsed)
+
+    # Clear auto-mapping for price and name to test both missing and single missing.
+    desk.mapping["name"] = ""
+    desk.mapping["price"] = ""
+    view = desk.view()
+    assert not view["canPreview"]
+    assert view["missingRequired"] == ["Name (required)", "Price (required)"]
+    assert "Name (required)" in view["missingRequiredText"]
+    assert "Price (required)" in view["missingRequiredText"]
+
+    desk.mapping["name"] = "item_name"
+    view = desk.view()
+    assert not view["canPreview"]
+    assert view["missingRequired"] == ["Price (required)"]
+    assert view["missingRequiredText"] == "Map required fields before previewing: Price (required)."
+
+    desk.mapping["price"] = "item_amount"
+    view = desk.view()
+    assert view["canPreview"] is True
+    assert view["missingRequired"] == []
+    assert view["missingRequiredText"] == ""
+
+
+def test_catalog_import_desk_set_parsed_preserve_mapping_keeps_custom_columns(tmp_path: Path) -> None:
+    csv_path = tmp_path / "supplier.csv"
+    first = parse_csv_bytes(b"title_col,amount_col,group_col\nCoffee,-1.00,Drinks\n")
+    desk = importing.CatalogImportDesk(tmp_path)
+    desk.set_parsed(csv_path, first)
+    desk.mapping["name"] = "title_col"
+    desk.mapping["price"] = "amount_col"
+    desk.mapping["category"] = ""
+    desk.preset = "custom"
+
+    reloaded = parse_csv_bytes(b"title_col,amount_col,group_col\nCoffee,3.50,Drinks\n")
+    desk.set_parsed(csv_path, reloaded, preserve_mapping=True)
+    assert desk.mapping["name"] == "title_col"
+    assert desk.mapping["price"] == "amount_col"
+    assert desk.mapping["category"] == ""
+    assert desk.preset == "custom"
+
+    renamed = parse_csv_bytes(b"title_col,new_price_col\nCoffee,3.50\n")
+    desk.set_parsed(csv_path, renamed, preserve_mapping=True)
+    assert desk.mapping["name"] == "title_col"
+    assert desk.mapping.get("price", "") == ""
+
+
+def test_reload_redetects_the_source_when_headers_change(tmp_path: Path) -> None:
+    desk = importing.CatalogImportDesk(tmp_path)
+    path = tmp_path / "products.csv"
+    desk.set_parsed(path, parse_csv_bytes(b"Handle,Title,Price\nloaf,Bread,1.00\n"))
+    assert desk.source == "shopify"
+    desk.set_parsed(path, parse_csv_bytes(b"Handle,Name,Price\nloaf,Bread,1.00\n"), preserve_mapping=True)
+    assert desk.source == "native"
+    desk.step = "preview"
+    desk.parsed = None
+    assert desk.back_step() and desk.step == "files"
+
+
+def test_reload_preserves_an_explicit_source_for_identical_headers(tmp_path: Path) -> None:
+    desk = importing.CatalogImportDesk(tmp_path)
+    path = tmp_path / "supplier.csv"
+    parsed = parse_csv_bytes(b"Handle,Name,Price\nloaf,Bread,1.00\n")
+    desk.set_parsed(path, parsed)
+    desk.set_preset("shopify")
+    desk.set_parsed(path, parsed, preserve_mapping=True)
+    assert desk.preset == desk.source == "shopify"

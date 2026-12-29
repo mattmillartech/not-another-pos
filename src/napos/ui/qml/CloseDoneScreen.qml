@@ -275,6 +275,14 @@ Item {
         }
     }
 
+    ScrollButtons {
+        x: 12
+        y: 688
+        height: 64
+        width: parent.width - 24
+        subject: "Cash"
+        viewport: breakdownScroll
+    }
     // Bottom primary actions
     Row {
         visible: !screen.listing

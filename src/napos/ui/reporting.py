@@ -62,7 +62,7 @@ class ReportController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "reports" else {}
+        return self.build_view() if self._host.screen() == "reports" and self._host.elevated() else {}
 
     def _report_does(self, act: Callable[[], str | None], saving: bool = False) -> None:
         """Run one action on the Reports screen, which needs the admin passcode.

@@ -133,7 +133,7 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     short_cents = round(float(expected.strip("$").replace(",", "")) * 100) - 100
     _type_and_save_count(app, f"{short_cents / 100:.2f}")
 
-    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits Keep editing
+    # Double-tap Finish day coordinates: first tap opens confirmation, second tap hits empty space
     finish_btn = qshop.read("Finish day")
     center = finish_btn.at.center().toPoint()
     qshop.tap_at(center.x(), center.y())
@@ -141,13 +141,20 @@ def test_inline_confirmation_and_double_tap_safety_on_variance_and_parked(qshop:
     assert app.view["close"]["confirming"] is True
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
     qshop.clear()
-    # Keep editing sits in the exact position of Finish day
+    # Keep editing sits left of Confirm close, and both sit clear of Finish day
     keep_btn = qshop.read("Keep editing")
-    assert abs(keep_btn.at.center().x() - center.x()) < 5
-    assert abs(keep_btn.at.center().y() - center.y()) < 5
+    confirm_btn = qshop.read("Confirm close")
+    assert keep_btn.at.center().x() < confirm_btn.at.center().x()
+    assert abs(confirm_btn.at.center().y() - center.y()) > 40
 
-    # Second tap at the exact same location cancels and returns to keypad without closing
+    # Second tap at Finish day's exact location confirms nothing and keeps the dialog open
     qshop.tap_at(center.x(), center.y())
+    assert app.view["screen"] == "close"
+    assert app.view["close"]["confirming"] is True
+    assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
+
+    # Tapping Keep editing cancels and returns to keypad without closing
+    qshop.tap("Keep editing")
     assert app.view["screen"] == "close"
     assert app.view["close"]["confirming"] is False
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
@@ -247,8 +254,8 @@ def test_day_closes_history_tab_csv_export_and_past_z_report_reprint(qt_app: QGu
         app.tap("bread")
         app.go("pay")
         app.payMode("others")
-        app.stageCard("Debit")
-        app.startCard()
+        app.paying.stageCard("Debit")
+        app.paying.startCard()
         app.cardResult("approved")
         app.newSale()
         _admin(app, "close")
@@ -741,6 +748,14 @@ def test_close_done_renders_all_twelve_denominations_without_truncation(qshop: S
     assert summary is not None
     assert scroll is not None
     assert summary.property("truncated") is False
+    original = summary.property("text")
+    summary.setProperty("text", "Cash breakdown " * 100)
+    QTest.qWait(50)
+    qshop.tap("Cash down")
+    assert scroll.property("contentY") > 0
+    qshop.tap("Cash up")
+    assert scroll.property("contentY") == pytest.approx(0.0)
+    summary.setProperty("text", original)
     text = summary.property("text")
     for label in ("$100", "$50", "$20", "$10", "$5", "$2", "$1", "50c", "25c", "10c", "5c", "1c"):
         assert f"{label} \u00d7 " in text

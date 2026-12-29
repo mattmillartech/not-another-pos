@@ -52,7 +52,7 @@ class DevicesController(QObject):
         self.scan_token: object | None = None
 
     def build_view(self) -> dict[str, Any]:
-        if self._host.screen() != "devices":
+        if self._host.screen() != "devices" or not self._host.elevated():
             return {}
         return devices_view(
             self._host.till.devices,

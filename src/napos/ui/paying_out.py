@@ -134,6 +134,8 @@ class PayoutController(QObject):
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
         """Payouts screen view model for PayoutScreen.qml and its sub-views."""
+        if self._host.screen() != "payouts" or not (self._host.elevated() or self._get_clerk_payouts()):
+            return {}
         data = self.payouts_view()
         data["entry"] = self._get_entry()
         data["clerkPayouts"] = self._get_clerk_payouts()

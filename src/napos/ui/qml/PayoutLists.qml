@@ -49,8 +49,8 @@ Item {
         Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.p.newUnit || screen.one.unit || "") + " pays" }
         Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.p.entry || "0") }
         Keypad { app: screen.app; y: 100; keyHeight: 64 }
-        Btn { y: 396; width: 328; height: 64; primary: true; text: "Save rate"; enabled: (screen.p.entry || "") !== ""; onTapped: screen.app.payouts.payoutSavePrice() }
-        Btn { x: 336; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.payouts.payoutPick(0) }
+        Btn { x: 0; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.payouts.payoutPick(0) }
+        Btn { x: 136; y: 396; width: 328; height: 64; primary: true; text: "Save rate"; enabled: (screen.p.entry || "") !== ""; onTapped: screen.app.payouts.payoutSavePrice() }
     }
     Label { x: 532; y: 620; width: 480; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
     Btn { x: 532; y: 696; width: 480; height: 64; primary: true; visible: !screen.p.pricing; enabled: !!screen.p.canAdd; text: "New " + screen.thing; onTapped: screen.app.payouts.payoutAdd() }

@@ -45,7 +45,7 @@ class MethodsController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        if self._host.screen() != "methods":
+        if self._host.screen() != "methods" or not self._host.elevated():
             return {}
         return {**self.build_view(), "entry": self._get_entry()}
 

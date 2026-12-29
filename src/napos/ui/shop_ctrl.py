@@ -71,7 +71,7 @@ class ShopController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "shop" else {}
+        return self.build_view() if self._host.screen() == "shop" and self._host.elevated() else {}
 
     def _save_shop_profile(self, profile: ShopProfile) -> str:
         before_step = self._host.till.shop_profile.cash_step

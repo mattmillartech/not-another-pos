@@ -126,7 +126,7 @@ class BackupController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self._backups_view() if self._host.screen() == "backups" else {}
+        return self._backups_view() if self._host.screen() == "backups" and self._host.elevated() else {}
 
     def _tell_backups(self) -> None:
         if self._backup_state() != self._told:
