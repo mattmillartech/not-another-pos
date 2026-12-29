@@ -102,6 +102,7 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import SettingUpMethods
+from .models import CartListModel, CategoryListModel, TileListModel
 from .paying import PayingController
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking
@@ -698,6 +699,11 @@ class Controller(
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
+        self._tile_model = TileListModel(self)
+        self._cart_model = CartListModel(self)
+        self._category_model = CategoryListModel(self)
+        self._sync_cart_model()
+        self._sync_sell_models()
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
@@ -712,6 +718,15 @@ class Controller(
 
         @property
         def paying(self) -> PayingController: ...
+
+        @property
+        def tileModel(self) -> TileListModel: ...
+
+        @property
+        def cartModel(self) -> CartListModel: ...
+
+        @property
+        def categoryModel(self) -> CategoryListModel: ...
     else:
 
         @Property(BackupController, constant=True)
@@ -725,6 +740,18 @@ class Controller(
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
+
+        @Property(TileListModel, constant=True)
+        def tileModel(self) -> TileListModel:
+            return self._tile_model
+
+        @Property(CartListModel, constant=True)
+        def cartModel(self) -> CartListModel:
+            return self._cart_model
+
+        @Property(CategoryListModel, constant=True)
+        def categoryModel(self) -> CategoryListModel:
+            return self._category_model
 
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
@@ -878,8 +905,10 @@ class Controller(
             self.statusChanged.emit()
 
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self._sync_cart_model()
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self._sync_sell_models()
             self.sellChanged.emit()
         if self._screen == "admin":
             self.adminChanged.emit()
@@ -2094,6 +2123,26 @@ class Controller(
             "message": str(self._message),
             "messageGood": isinstance(self._message, Good),
         }
+
+    def _visible_cart_rows(self) -> list[dict[str, Any]]:
+        count = len(self.sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return [self._row(i) for i in range(first, end)]
+
+    def _visible_tiles(self) -> list[dict[str, Any]]:
+        visible_groups = self._visible_groups()
+        shown = self._shown(visible_groups)
+        pages = self._pages(shown)
+        page = min(self._page, pages - 1)  # products can be hidden or moved away
+        return [self._tile(entry, visible_groups) for entry in shown[page * PAGE : (page + 1) * PAGE]]
+
+    def _sync_cart_model(self) -> None:
+        self._cart_model.sync(self._visible_cart_rows())
+
+    def _sync_sell_models(self) -> None:
+        self._category_model.sync(self._tabs_shown())
+        self._tile_model.sync(self._visible_tiles())
 
     def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
