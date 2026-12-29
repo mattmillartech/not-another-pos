@@ -327,7 +327,7 @@ def test_a_trial_is_set_up_from_nothing_and_keeps_its_payouts(app, qt_messages: 
     controller.payoutSavePrice()
     assert "from $0.01" in controller.view["message"]
     press(controller, "20.50")
-    tap(696, 556)  # Save rate
+    tap(832, 556)  # Save rate
     controller.payoutNextKind()
     controller.payoutNextKind()
     assert payouts(controller)["picked"] == {
