@@ -1864,15 +1864,15 @@ def test_button_note_spacing_and_overlay_footer_layouts(shop: Shop) -> None:
     new_cat_rect = new_cat.mapRectToScene(QRectF(0, 0, new_cat.width(), new_cat.height()))
     assert new_cat_rect.left() == 8
 
-    # GroupEditor: 56px header, eliding name + non-eliding count, 64px tile note clearance,
-    # left-docked helper when Pager is hidden, and Keep it at exact Remove group coordinates
+    # GroupEditor: 64px header (primary Done >= 64px), eliding name + non-eliding count,
+    # 64px tile note clearance, left-docked helper when Pager is hidden, and Keep it at exact Remove group coordinates
     app.openPicker("groups")
     app.choose(long_group)
     shop.clear()
     root = shop.view.rootObject()
     assert root is not None
-    assert shop.button("Search").height() == 56
-    assert shop.button("Done").height() == 56
+    assert shop.button("Search").height() == 64
+    assert shop.button("Done").height() == 64
     heading_name = root.findChild(QQuickItem, "groupHeadingName")
     heading_count = root.findChild(QQuickItem, "groupHeadingCount")
     assert heading_name is not None and heading_count is not None

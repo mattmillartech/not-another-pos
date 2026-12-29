@@ -17,7 +17,7 @@ Rectangle {
     Row {
         x: 8
         width: 664
-        height: 56
+        height: 64
         spacing: 12
         Label {
             id: groupHeading
@@ -41,8 +41,8 @@ Rectangle {
             text: editor.g.count || ""
         }
     }
-    Btn { x: 680; width: 160; height: 56; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
-    Btn { x: 848; width: 168; height: 56; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
+    Btn { x: 680; width: 160; height: 64; selected: !!editor.g.query; text: editor.g.query ? "Show all" : "Search"; onTapped: editor.app.searchMembers() }
+    Btn { x: 848; width: 168; height: 64; primary: true; text: "Done"; onTapped: editor.app.closeGroup() }
     ChoiceButtons {
         x: 8
         y: 72
