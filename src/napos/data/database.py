@@ -999,6 +999,39 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM catalog_audit WHERE id = NEW.id OR proposal_id = NEW.proposal_id)
     BEGIN SELECT RAISE(ABORT, 'catalog audit records are never replaced'); END;
     """,
+    # 44: ordering index for stored-value card listing and trigger-maintained liability/balance summaries.
+    """
+    CREATE INDEX stored_value_card_by_created ON stored_value_card(created_at DESC, code ASC);
+
+    CREATE TABLE stored_value_totals (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        total_liability INTEGER NOT NULL DEFAULT 0,
+        last_entry_id INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO stored_value_totals (id, total_liability, last_entry_id)
+    SELECT 1, coalesce(sum(amount), 0), coalesce(max(id), 0)
+    FROM stored_value_entry;
+
+    CREATE TABLE stored_value_balance (
+        code TEXT PRIMARY KEY REFERENCES stored_value_card(code),
+        balance INTEGER NOT NULL DEFAULT 0
+    ) WITHOUT ROWID;
+    INSERT INTO stored_value_balance (code, balance)
+    SELECT code, coalesce(sum(amount), 0)
+    FROM stored_value_entry
+    GROUP BY code;
+
+    CREATE TRIGGER stored_value_entry_after_insert AFTER INSERT ON stored_value_entry
+    BEGIN
+        UPDATE stored_value_totals
+        SET total_liability = total_liability + NEW.amount,
+            last_entry_id = max(last_entry_id, NEW.id)
+        WHERE id = 1;
+        INSERT INTO stored_value_balance (code, balance)
+        VALUES (NEW.code, NEW.amount)
+        ON CONFLICT(code) DO UPDATE SET balance = balance + excluded.balance;
+    END;
+    """,
 )
 
 

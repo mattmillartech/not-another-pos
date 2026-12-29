@@ -90,6 +90,23 @@ class StoredValueStore:
         ).fetchone()
         return int(row[0])
 
+    @staticmethod
+    def _entry(row: tuple[object, ...]) -> StoredValueEntry:
+        return StoredValueEntry(
+            int(row[0]),  # type: ignore[call-overload]
+            str(row[1]),
+            str(row[2]),
+            str(row[3]),
+            str(row[4]),
+            int(row[5]),  # type: ignore[call-overload]
+            int(row[6]) if row[6] is not None else None,  # type: ignore[call-overload]
+            int(row[7]) if row[7] is not None else None,  # type: ignore[call-overload]
+            str(row[8]),
+            str(row[9]),
+            str(row[10]),
+            str(row[11]),
+        )
+
     def entries(self, code: str) -> list[StoredValueEntry]:
         normalized = validate_code(code)
         rows = self.db.execute(
@@ -97,23 +114,25 @@ class StoredValueStore:
             " FROM stored_value_entry WHERE code = ? ORDER BY id ASC",
             (normalized,),
         ).fetchall()
-        return [
-            StoredValueEntry(
-                int(row[0]),
-                str(row[1]),
-                str(row[2]),
-                str(row[3]),
-                str(row[4]),
-                int(row[5]),
-                int(row[6]) if row[6] is not None else None,
-                int(row[7]) if row[7] is not None else None,
-                str(row[8]),
-                str(row[9]),
-                str(row[10]),
-                str(row[11]),
-            )
-            for row in rows
-        ]
+        return [self._entry(row) for row in rows]
+
+    def entries_page(self, code: str, limit: int = 50, offset: int = 0) -> tuple[list[StoredValueEntry], int]:
+        """Return one newest-first page of entries for `code` together with the total entry count."""
+        normalized = validate_code(code)
+        total = int(
+            self.db.execute(
+                "SELECT count(*) FROM stored_value_entry WHERE code = ?",
+                (normalized,),
+            ).fetchone()[0]
+        )
+        if limit <= 0 or total == 0:
+            return [], total
+        rows = self.db.execute(
+            "SELECT id, request, code, at, kind, amount, sale_id, refund_id, checkout, clerk, authorised_by, note"
+            " FROM stored_value_entry WHERE code = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+            (normalized, limit, offset),
+        ).fetchall()
+        return [self._entry(row) for row in rows], total
 
     def summary(self, code: str) -> CardSummary | None:
         card = self.card(code)
@@ -149,8 +168,8 @@ class StoredValueStore:
             params.extend([pattern, pattern])
         rows = self.db.execute(
             "SELECT c.code, c.created_at, c.kind, c.initial_amount, c.clerk, c.sale_id, c.refund_id,"
-            " coalesce((SELECT sum(e.amount) FROM stored_value_entry e WHERE e.code = c.code), 0)"
-            f" FROM stored_value_card c{where}"
+            " coalesce(b.balance, 0)"
+            f" FROM stored_value_card c LEFT JOIN stored_value_balance b ON b.code = c.code{where}"
             " ORDER BY c.created_at DESC, c.code ASC LIMIT ? OFFSET ?",
             (*params, limit, offset),
         ).fetchall()
@@ -172,8 +191,41 @@ class StoredValueStore:
 
     def total_liability(self) -> int:
         """Total unredeemed stored-value balance across all cards."""
-        row = self.db.execute("SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE id > 0").fetchone()
+        row = self.db.execute("SELECT total_liability FROM stored_value_totals WHERE id = 1").fetchone()
         return int(row[0]) if row else 0
+
+    def _outstanding_as_of(self, as_of: tuple[str, tuple[int, ...]]) -> int:
+        predicate, params = as_of
+        if predicate == "1" and not params:
+            return self.total_liability()
+        if predicate.strip() == "e.id <= ?" and len(params) == 1:
+            upto_id = params[0]
+            row = self.db.execute(
+                "SELECT total_liability, last_entry_id FROM stored_value_totals WHERE id = 1"
+            ).fetchone()
+            total_liability = int(row[0]) if row else 0
+            last_entry_id = int(row[1]) if row else 0
+            if upto_id >= last_entry_id:
+                return total_liability
+            if upto_id > last_entry_id // 2:
+                after = int(
+                    self.db.execute(
+                        "SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE id > ?",
+                        (upto_id,),
+                    ).fetchone()[0]
+                )
+                return total_liability - after
+            return int(
+                self.db.execute(
+                    "SELECT coalesce(sum(amount), 0) FROM stored_value_entry WHERE id <= ?",
+                    (upto_id,),
+                ).fetchone()[0]
+            )
+        return int(
+            self.db.execute(
+                f"SELECT coalesce(sum(e.amount), 0) FROM stored_value_entry e WHERE {predicate}", params
+            ).fetchone()[0]
+        )
 
     def period_summary(
         self, where: str, values: tuple[int, ...], as_of: tuple[str, tuple[int, ...]] = ("1", ())
@@ -192,11 +244,7 @@ class StoredValueStore:
             redeemed=-totals.get(ENTRY_REDEEM, 0),
             reversed_amount=totals.get(ENTRY_REVERSAL, 0),
             adjusted=totals.get(ENTRY_ADJUSTMENT, 0),
-            outstanding=int(
-                self.db.execute(
-                    f"SELECT coalesce(sum(e.amount), 0) FROM stored_value_entry e WHERE {as_of[0]}", as_of[1]
-                ).fetchone()[0]
-            ),
+            outstanding=self._outstanding_as_of(as_of),
             refunded=-totals.get(ENTRY_REFUND_DEBIT, 0),
         )
 
