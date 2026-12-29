@@ -22,6 +22,7 @@ from napos.data import database, keys, lock, permissions
 from napos.data.database import (
     BUSY_TIMEOUT_MS,
     JOURNAL_SIZE_LIMIT,
+    MAX_PRE_MIGRATION_BACKUPS,
     MIGRATIONS,
     DamagedDatabase,
     DamagedLog,
@@ -2277,6 +2278,7 @@ def test_all_sqlcipher_connections_route_through_open_encrypted() -> None:
 def test_connect_sets_expected_pragmas_on_new_database(tmp_path: Path, key: bytes) -> None:
     db = connect(tmp_path / "till.db", key)
     try:
+        assert db.execute("PRAGMA trusted_schema").fetchone()[0] == 0
         assert db.execute("PRAGMA temp_store").fetchone()[0] == 2  # MEMORY
         assert db.execute("PRAGMA busy_timeout").fetchone()[0] == BUSY_TIMEOUT_MS == 5000
         assert db.execute("PRAGMA journal_size_limit").fetchone()[0] == JOURNAL_SIZE_LIMIT == 67108864
@@ -2467,3 +2469,141 @@ def test_check_copy_reads_readonly_backup_and_fails_cleanly_when_missing(
     with pytest.raises(sqlcipher.OperationalError):
         check_copy(missing, key)
     assert not missing.exists()
+
+
+def test_migration_foreign_key_violation_raises_damaged_database_and_preserves_backups(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    older_1 = tmp_path / "till.db.before-2-from-1"
+    older_2 = tmp_path / "till.db.before-4-from-2"
+    older_1.write_bytes(b"old-1")
+    older_2.write_bytes(b"old-2")
+
+    broken_migration = """
+        PRAGMA defer_foreign_keys = ON;
+        INSERT INTO sale_line
+            (sale_id, position, product_key, name, price, unit, quantity, net, typed_weight,
+             voucher_ok, tax_points, tax, tax_included)
+        VALUES
+            (999, 0, 'ghost', 'Ghost', 100, '', 1000, 100, 0, 0, 0, 0, 0),
+            (999, 1, 'ghost', 'Ghost', 100, '', 1000, 100, 0, 0, 0, 0, 0);
+        INSERT INTO payment
+            (sale_id, position, method, applied, received, vouchers, denomination, restricted, same_form)
+        VALUES (999, 0, 'Cash', 100, 100, 0, 0, 0, 0);
+    """
+    monkeypatch.setattr(database, "MIGRATIONS", (*MIGRATIONS[:4], broken_migration))
+
+    with pytest.raises(
+        DamagedDatabase, match=r"failed foreign key check after upgrade: payment \(1\), sale_line \(2\)"
+    ):
+        connect(path, key)
+
+    # Failed upgrade must leave user_version unchanged and preserve all recovery snapshots.
+    check = open_encrypted(path, key)
+    try:
+        assert check.execute("PRAGMA user_version").fetchone()[0] == 4
+    finally:
+        check.close()
+    assert older_1.exists()
+    assert older_2.exists()
+    assert (tmp_path / "till.db.before-5-from-4").exists()
+
+
+def test_upgrade_prunes_old_pre_migration_backups_and_ignores_non_regular_entries(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    oldest = tmp_path / "till.db.before-5-from-1"
+    middle = tmp_path / "till.db.before-9-from-4"
+    recent = tmp_path / "till.db.before-12-from-9"
+    for item in (oldest, middle, recent):
+        item.write_bytes(b"snapshot")
+
+    unrelated = tmp_path / "other.db.before-1-from-0"
+    unrelated.write_bytes(b"other")
+    matching_dir = tmp_path / "till.db.before-3-from-1"
+    matching_dir.mkdir()
+
+    symlink_target = tmp_path / "external-target.db"
+    symlink_target.write_bytes(b"keep-me")
+    matching_symlink = tmp_path / "till.db.before-2-from-1"
+    has_symlink = False
+    try:
+        matching_symlink.symlink_to(symlink_target)
+        has_symlink = True
+    except OSError:
+        has_symlink = False
+
+    connect(path, key).close()
+
+    newest = tmp_path / f"till.db.before-{len(MIGRATIONS)}-from-4"
+    assert MAX_PRE_MIGRATION_BACKUPS == 2
+    assert newest.exists()
+    assert recent.exists()
+    assert not middle.exists()
+    assert not oldest.exists()
+    assert unrelated.exists()
+    assert matching_dir.is_dir()
+    if has_symlink:
+        assert matching_symlink.is_symlink()
+        assert symlink_target.exists()
+
+
+def test_upgrade_preserves_pre_migration_backups_when_migration_sql_fails(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "till.db"
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:4])
+        connect(path, key).close()
+
+    older_1 = tmp_path / "till.db.before-2-from-1"
+    older_2 = tmp_path / "till.db.before-4-from-2"
+    older_1.write_bytes(b"old-1")
+    older_2.write_bytes(b"old-2")
+
+    monkeypatch.setattr(database, "MIGRATIONS", (*MIGRATIONS[:4], "THIS IS NOT VALID SQL"))
+    with pytest.raises(sqlcipher.OperationalError):
+        connect(path, key)
+
+    assert older_1.exists()
+    assert older_2.exists()
+    assert (tmp_path / "till.db.before-5-from-4").exists()
+
+
+def test_prune_pre_migration_backups_logs_warning_and_continues_on_unlink_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "till.db"
+    kept_1 = tmp_path / "till.db.before-20-from-15"
+    kept_2 = tmp_path / "till.db.before-15-from-10"
+    locked = tmp_path / "till.db.before-10-from-5"
+    removable = tmp_path / "till.db.before-5-from-1"
+    for item in (kept_1, kept_2, locked, removable):
+        item.write_bytes(b"snapshot")
+
+    real_unlink = Path.unlink
+
+    def flaky_unlink(self: Path, missing_ok: bool = False) -> None:
+        if self == locked:
+            raise PermissionError("file is in use")
+        real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", flaky_unlink)
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        database._prune_pre_migration_backups(path)
+
+    assert kept_1.exists()
+    assert kept_2.exists()
+    assert locked.exists()
+    assert not removable.exists()
+    assert any("old pre-migration backup could not be removed" in record.message for record in caplog.records)

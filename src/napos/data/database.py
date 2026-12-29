@@ -10,6 +10,7 @@ import secrets
 import shutil
 import sqlite3
 import tempfile
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from pathlib import Path
@@ -1057,10 +1058,11 @@ class DamagedDatabase(RuntimeError):
 
 BUSY_TIMEOUT_MS = 5000
 JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
+MAX_PRE_MIGRATION_BACKUPS = 2
 
 
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
-    """Open a SQLCipher connection with key, in-memory temp storage, and busy timeout."""
+    """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
     if mode is not None:
         connection = sqlcipher.connect(f"file:{quote(str(target))}?mode={mode}", isolation_level=None, uri=True)
     else:
@@ -1297,11 +1299,42 @@ def connect(path: Path, key: bytes) -> Connection:
     return connection
 
 
+def _prune_pre_migration_backups(path: Path, keep: int = MAX_PRE_MIGRATION_BACKUPS) -> None:
+    """Keep only the newest `keep` completed `.before-<to>-from-<from>` backups beside `path`."""
+    pattern = re.compile(rf"{re.escape(path.name)}\.before-(\d+)-from-(\d+)")
+    log = logging.getLogger(__name__)
+    try:
+        entries = list(path.parent.iterdir())
+    except OSError as error:
+        log.warning("old pre-migration backups could not be listed: %s", error)
+        return
+    backups: list[tuple[int, int, int, Path]] = []
+    for entry in entries:
+        match = pattern.fullmatch(entry.name)
+        if match is None:
+            continue
+        try:
+            if entry.is_symlink() or not entry.is_file():
+                continue
+            mtime_ns = entry.stat().st_mtime_ns
+        except OSError as error:
+            log.warning("an old pre-migration backup could not be inspected: %s: %s", entry, error)
+            continue
+        backups.append((int(match.group(1)), int(match.group(2)), mtime_ns, entry))
+    backups.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    for _, _, _, old_backup in backups[max(keep, 0) :]:
+        try:
+            old_backup.unlink()
+        except OSError as error:
+            log.warning("an old pre-migration backup could not be removed: %s: %s", old_backup, error)
+
+
 def _migrate(connection: Connection, path: Path, key: bytes) -> None:
     version = connection.execute("PRAGMA user_version").fetchone()[0]
     if version > len(MIGRATIONS):
         raise RuntimeError("this database was made by a newer version")
-    if 0 < version < len(MIGRATIONS):
+    is_file_upgrade = str(path) != ":memory:" and 0 < version < len(MIGRATIONS)
+    if is_file_upgrade:
         clear_partials(path.parent, rf"{re.escape(path.name)}\.before-\d+-from-\d+")
         # One copy per step, refreshed on each try, so a failing upgrade cannot fill the disk.
         backup(connection, path.with_name(f"{path.name}.before-{len(MIGRATIONS)}-from-{version}"), key, replace=True)
@@ -1309,9 +1342,15 @@ def _migrate(connection: Connection, path: Path, key: bytes) -> None:
         with transaction(connection):
             for statement in _statements(MIGRATIONS[number]):
                 connection.execute(statement)
-            if number + 1 == len(MIGRATIONS) and connection.execute("PRAGMA foreign_key_check").fetchone():
-                raise RuntimeError("database upgrade left broken references")
+            if number + 1 == len(MIGRATIONS):
+                violations = connection.execute("PRAGMA foreign_key_check").fetchall()
+                if violations:
+                    counts = Counter(str(row[0]) for row in violations)
+                    summary = ", ".join(f"{table} ({count})" for table, count in sorted(counts.items()))
+                    raise DamagedDatabase(f"{path} failed foreign key check after upgrade: {summary}")
             connection.execute(f"PRAGMA user_version = {number + 1}")
+    if is_file_upgrade:
+        _prune_pre_migration_backups(path)
 
 
 def _statements(script: str) -> Iterator[str]:

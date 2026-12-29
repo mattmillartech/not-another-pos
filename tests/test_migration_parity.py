@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from napos.data import database
-from napos.data.database import MIGRATIONS, Connection, connect
+from napos.data.database import MIGRATIONS, Connection, DamagedDatabase, connect, open_encrypted
 from napos.data.store import Store
 
 
@@ -230,3 +230,33 @@ def test_non_empty_milestone_upgrade_preserves_data_and_integrity(
             )
     finally:
         upgraded.close()
+
+
+def test_migration_with_broken_foreign_keys_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    start_version = len(MIGRATIONS)
+    path, key = _create_at_version(tmp_path, start_version)
+    older_1 = tmp_path / f"{path.name}.before-2-from-1"
+    older_2 = tmp_path / f"{path.name}.before-3-from-2"
+    older_1.write_bytes(b"old-1")
+    older_2.write_bytes(b"old-2")
+
+    broken_step = """
+        PRAGMA defer_foreign_keys = ON;
+        INSERT INTO stored_value_balance (code, balance) VALUES ('missing-card', 500);
+    """
+    monkeypatch.setattr(database, "MIGRATIONS", (*MIGRATIONS, broken_step))
+
+    with pytest.raises(
+        DamagedDatabase,
+        match=r"failed foreign key check after upgrade: stored_value_balance \(1\)",
+    ):
+        connect(path, key)
+
+    db = open_encrypted(path, key)
+    try:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == start_version
+    finally:
+        db.close()
+    assert older_1.exists()
+    assert older_2.exists()
+    assert (tmp_path / f"{path.name}.before-{start_version + 1}-from-{start_version}").exists()
