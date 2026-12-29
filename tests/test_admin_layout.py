@@ -111,24 +111,27 @@ def test_the_close_totals_stand_under_their_figures_and_a_saved_count_stays_up(s
     shop.clear()
 
 
-@pytest.mark.parametrize("overtaken", ["sale", "bills"])
-def test_an_overtaken_count_is_not_shown_as_the_saved_one(shop: ScreenHarness, overtaken: str) -> None:
+def test_an_overtaken_count_is_not_shown_as_the_saved_one(shop: ScreenHarness) -> None:
     app = shop.app
     shop.admin("close")
     shop.press("12")
     app.saveCount()
-    if overtaken == "sale":
-        app.go("sell")
-        app.tap("coffee")
-        app.go("pay")
-        app.quickCash(0)
-        app.acceptCash()
-        app.newSale()
-        shop.admin("close")
-    else:
-        app.setCloseMode("denominations")
-        app.stepDenomination(500, 1)
-        app.setCloseMode("lump_sum")
+    # Unsaved edits in the inactive Count bills & coins tab do not hide the saved lump-sum count.
+    app.setCloseMode("denominations")
+    app.stepDenomination(500, 1)
+    app.setCloseMode("lump_sum")
+    assert item(shop, "closeKeypadReadout").property("text") == "$12.00"
+    shop.read("Saved count. Type to count again.")
+    assert app.view["close"]["canFinish"] is True
+
+    # A drawer change (sale) still overtakes the saved count and resets the readout to $0.
+    app.go("sell")
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    shop.admin("close")
     assert item(shop, "closeKeypadReadout").property("text") == "$0"
     shop.read("Type the counted cash")
 

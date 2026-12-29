@@ -166,7 +166,7 @@ Item {
             Label {
                 x: 608
                 y: 112
-                width: 320
+                width: 272
                 height: 32
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
@@ -175,7 +175,7 @@ Item {
             Label {
                 x: 608
                 y: 144
-                width: 320
+                width: 272
                 height: 20
                 font.pixelSize: Theme.fontSm
                 font.bold: c.denominationDiff < 0
@@ -183,12 +183,16 @@ Item {
                 text: c.denominationStatus || ""
             }
             Btn {
-                x: 936
-                y: 116
-                width: 80
+                objectName: "clearDenominationsBtn"
+                x: 888
+                y: 114
+                width: 128
                 height: 48
                 size: Theme.fontBodySm
-                text: "Clear"
+                danger: !!c.confirmClear
+                selected: !!c.confirmClear
+                enabled: !c.typing && !!c.hasDenominations
+                text: c.confirmClear ? "Confirm clear" : "Clear"
                 onTapped: screen.app.clearDenominations()
             }
 
@@ -238,16 +242,29 @@ Item {
                 visible: !!c.typing
                 Label {
                     x: 608
-                    y: 176
-                    width: 408
+                    y: 168
+                    width: 300
+                    height: 48
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.fontHeading
                     font.bold: true
                     text: "How many " + (c.typingLabel || "") + "?   " + (c.typingCount || 0)
                 }
+                Btn {
+                    objectName: "cancelDenominationBtn"
+                    x: 916
+                    y: 168
+                    width: 100
+                    height: 48
+                    size: Theme.fontBodySm
+                    text: "Cancel"
+                    onTapped: screen.app.cancelDenomination()
+                }
                 Keypad {
                     app: screen.app
                     x: 608
-                    y: 216
+                    y: 222
                     keyWidth: 130
                     keyHeight: 64
                     allowDecimal: false

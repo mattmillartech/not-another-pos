@@ -401,8 +401,11 @@ def test_denomination_counter_ui_mode_switching_zero_drawer_and_layout(qshop: Sc
     assert app.view["close"]["denominationDiff"] == 0
     qshop.clear()
 
-    # Clear resets all counts to zero without erasing the saved count
+    # Clear requires a second tap to reset all counts to zero without erasing the saved count
     qshop.tap("Clear")
+    assert app.view["close"]["confirmClear"] is True
+    assert app.view["close"]["denominationTotal"] == "$516.35"
+    qshop.tap("Confirm clear")
     assert app.view["close"]["denominationTotal"] == "$0.00"
     assert app.view["close"]["counted"] == "$0.00"
 
@@ -586,11 +589,10 @@ def test_close_count_buttons_are_big_enough_to_touch(qshop: ScreenHarness, mode:
     "change",
     [
         [("stepDenomination", 100, 1)],
-        [("clearDenominations",)],
-        [("stepDenomination", 100, 1), ("setCloseMode", "lump_sum")],
+        [("clearDenominations",), ("clearDenominations",)],
         [("setCloseMode", "lump_sum"), ("key", "7")],
     ],
-    ids=["stepped", "cleared", "stepped-then-lump-sum", "amount-typed"],
+    ids=["stepped", "cleared", "amount-typed"],
 )
 def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, change: list[tuple]) -> None:
     app = _counting(qshop)
@@ -600,6 +602,7 @@ def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, cha
         getattr(app, name)(*arguments)
     close = app.view["close"]
     assert close["canFinish"] is False
+    assert close["canSave"] is True
     assert close["finishReason"] == "The count changed after Save count. Save it again."
     app.finishDay()
     app.confirmClose()
@@ -610,6 +613,136 @@ def test_a_count_changed_after_saving_stops_the_finish(qshop: ScreenHarness, cha
     app.setCloseMode("denominations")
     app.saveCount()  # saved again, it is what the day closes with
     assert app.view["close"]["canFinish"] is True
+
+
+def test_switching_modes_scopes_unsaved_state_to_active_tab(qshop: ScreenHarness) -> None:
+    qshop.admin("close")
+    app = qshop.app
+    # Save a count in Lump sum
+    for digit in "150":
+        app.key(digit)
+    app.saveCount()
+    assert app.view["close"]["counted"] == "$150.00"
+    assert app.view["close"]["canFinish"] is True
+
+    # Switch to Count bills & coins and edit a denomination without saving
+    qshop.tap("Count bills & coins")
+    app.stepDenomination(2000, 2)
+    assert app.view["close"]["unsaved"] is True
+    assert app.view["close"]["canSave"] is True
+    assert app.view["close"]["canFinish"] is False
+    assert app.view["close"]["finishReason"] == "The count changed after Save count. Save it again."
+
+    # Return to Lump sum: saved count is shown and Finish day stays enabled
+    qshop.tap("Lump sum")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["mode"] == "lump_sum"
+    assert close["unsaved"] is False
+    assert close["canFinish"] is True
+    root = qshop.view.rootObject()
+    assert root is not None
+    readout = root.findChild(QQuickItem, "closeKeypadReadout")
+    assert readout is not None
+    assert readout.property("text") == "$150.00"
+
+    # Switching back to Count bills & coins still flags the unsaved denomination edits
+    qshop.tap("Count bills & coins")
+    assert app.view["close"]["unsaved"] is True
+    assert app.view["close"]["canFinish"] is False
+    assert app.view["close"]["canSave"] is True
+    qshop.clear()
+
+
+def test_denomination_row_cancel_restores_prior_count_and_disables_clear(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(2000, 3)  # $60.00
+    app.saveCount()
+    assert app.view["close"]["canFinish"] is True
+
+    qshop.tap("$20 \u00d7 3")
+    QTest.qWait(50)
+    assert app.view["close"]["typing"] == 2000
+
+    root = qshop.view.rootObject()
+    assert root is not None
+    clear_btn = root.findChild(QQuickItem, "clearDenominationsBtn")
+    assert clear_btn is not None
+    assert clear_btn.property("enabled") is False
+
+    # Programmatic clear while typing is also ignored
+    app.clearDenominations()
+    assert app.view["close"]["confirmClear"] is False
+
+    qshop.tap("9")
+    qshop.tap("9")
+    assert app.view["close"]["typingCount"] == 99
+    assert app.view["close"]["unsaved"] is True
+
+    qshop.tap("Cancel")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["typing"] == 0
+    assert close["denominationTotal"] == "$60.00"
+    assert close["unsaved"] is False
+    assert close["canFinish"] is True
+    assert clear_btn.property("enabled") is True
+    qshop.clear()
+
+
+def test_clear_denominations_requires_confirm_tap_and_resets_on_other_actions(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    app.stepDenomination(10000, 1)
+    app.stepDenomination(2000, 2)
+    assert app.view["close"]["denominationTotal"] == "$140.00"
+
+    # First tap arms confirmation without clearing
+    qshop.tap("Clear")
+    QTest.qWait(50)
+    assert app.view["close"]["confirmClear"] is True
+    assert app.view["close"]["denominationTotal"] == "$140.00"
+
+    # Any other denomination action resets pending confirmation
+    app.stepDenomination(500, 1)
+    assert app.view["close"]["confirmClear"] is False
+    assert app.view["close"]["denominationTotal"] == "$145.00"
+
+    # First tap arms again, second tap clears all 12 rows
+    qshop.tap("Clear")
+    QTest.qWait(50)
+    assert app.view["close"]["confirmClear"] is True
+    qshop.tap("Confirm clear")
+    QTest.qWait(50)
+    close = app.view["close"]
+    assert close["confirmClear"] is False
+    assert close["denominationTotal"] == "$0.00"
+    assert close["hasDenominations"] is False
+    assert all(row["count"] == 0 for row in close["denominations"])
+    qshop.clear()
+
+
+def test_close_done_renders_all_twelve_denominations_without_truncation(qshop: ScreenHarness) -> None:
+    app = _counting(qshop)
+    for idx, row in enumerate(app.view["close"]["denominations"], start=1):
+        app.stepDenomination(row["cents"], idx)
+    app.saveCount()
+    app.finishDay()
+    if app.view["close"]["confirming"]:
+        app.confirmClose()
+    assert app.view["screen"] == "close_done"
+    QTest.qWait(50)
+
+    root = qshop.view.rootObject()
+    assert root is not None
+    summary = root.findChild(QQuickItem, "closeDoneDenominationSummary")
+    scroll = root.findChild(QQuickItem, "closeDoneDenominationScroll")
+    assert summary is not None
+    assert scroll is not None
+    assert summary.property("truncated") is False
+    text = summary.property("text")
+    for label in ("$100", "$50", "$20", "$10", "$5", "$2", "$1", "50c", "25c", "10c", "5c", "1c"):
+        assert f"{label} \u00d7 " in text
+    qshop.clear()
 
 
 def test_a_count_changed_while_confirming_is_not_closed_over(qshop: ScreenHarness) -> None:
