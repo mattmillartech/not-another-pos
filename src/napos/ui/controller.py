@@ -1026,12 +1026,7 @@ class Controller(
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
-            if (
-                self._elevated
-                or (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
-                or self._sell_panel == SellPanel.TAX_EXEMPT
-                or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-            ):
+            if self._elevated or self._admin_sell_panel_open():
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -1674,16 +1669,23 @@ class Controller(
         if screen == "devices":
             self._scan_devices(keep_message=True)
 
-    @Slot()
-    def idle(self) -> None:
-        """Lock an admin screen or panel nobody has touched for a while."""
-        if (
+    def _admin_sell_panel_open(self) -> bool:
+        """Whether the active Sell panel requires admin idle-timeout locking."""
+        return (
             (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
             or self._sell_panel == SellPanel.TAX_EXEMPT
             or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-        ):
+            or (self._sell_panel == SellPanel.WEIGH and (self._weight_admin_ok or self._tare_admin_ok))
+        )
+
+    @Slot()
+    def idle(self) -> None:
+        """Lock an admin screen or panel nobody has touched for a while."""
+        if self._admin_sell_panel_open():
             self._set_sell_panel(SellPanel.GRID)
             self._emit()
+        self._weight_admin_ok = False
+        self._tare_admin_ok = False
         if not self._elevated:
             return
         self._elevated = False

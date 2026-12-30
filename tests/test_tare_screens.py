@@ -253,6 +253,83 @@ def test_admin_passcode_settings_for_manual_weight_and_manual_tare(scale_screen)
     assert controller.view["weigh"]["tareSource"] == "None"
 
 
+def test_admin_weigh_overrides_arm_idle_and_reset_on_idle_lock(scale_screen) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    open_admin(controller, "settings")
+    controller.toggleManualWeightAdmin()
+    controller.toggleManualTareAdmin()
+    controller.go("sell")
+
+    # Admin manual tare approval arms the idle timer and resets on idle().
+    controller.tap("nuts")
+    assert not controller._idle.isActive()
+    controller.startTypeTare()
+    enter_passcode(controller, "1234")
+    assert controller._tare_admin_ok
+    assert controller._idle.isActive()
+
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller._idle.isActive()
+    assert not controller._tare_admin_ok
+    assert not controller._weight_admin_ok
+
+    # Subsequent startTypeTare() requires admin passcode again.
+    controller.tap("nuts")
+    controller.startTypeTare()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+
+    # Admin manual weight approval arms the idle timer and resets on idle().
+    controller.useManualWeight()
+    enter_passcode(controller, "1234")
+    assert controller._weight_admin_ok
+    assert controller._idle.isActive()
+
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller._idle.isActive()
+    assert not controller._weight_admin_ok
+    assert not controller._tare_admin_ok
+
+    # Subsequent useManualWeight() requires admin passcode again.
+    controller.tap("nuts")
+    controller.useManualWeight()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    controller.cancelEntry()
+
+    # Defensive reset clears override flags even when another sell panel is active.
+    controller._weight_admin_ok = True
+    controller._tare_admin_ok = True
+    controller.idle()
+    assert not controller._weight_admin_ok
+    assert not controller._tare_admin_ok
+
+
+def test_non_admin_weighing_stays_open_across_idle(scale_screen) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    controller.tap("nuts")
+    assert controller.view["weigh"]
+    assert not controller._idle.isActive()
+
+    controller.idle()
+    assert controller.view["weigh"]
+    assert controller.view["weigh"]["mode"] == "scale"
+
+    controller.useManualWeight()
+    assert controller.view["weigh"]["mode"] == "manual"
+    assert not controller._idle.isActive()
+
+    controller.idle()
+    assert controller.view["weigh"]
+    assert controller.view["weigh"]["mode"] == "manual"
+
+
 def preset(controller: Controller, key: str, tare: str) -> None:
     open_admin(controller, "admin")
     controller.pick(key)
