@@ -58,6 +58,7 @@ class SetupController(QObject):
         if not self._host.till.needs_setup:
             return {}
         groups = self._host.till.recovery_key.split()
+        digit_count = len(self.entry)
         return {
             "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
             "confirmed": self.confirmed,
@@ -65,8 +66,10 @@ class SetupController(QObject):
             "shopName": self.shop_name,
             "cashStep": self.cash_step,
             "prompt": "Type the admin passcode again" if self.first else "Choose an admin passcode (4 to 8 digits)",
-            "dots": "\u25cf " * len(self.entry),
-            "canSubmit": len(self.entry) > 0,
+            "dots": "\u25cf " * digit_count,
+            "digitCount": digit_count,
+            "busy": self.busy,
+            "canSubmit": digit_count > 0 and not self.busy,
             "message": self.message,
         }
 
@@ -76,7 +79,7 @@ class SetupController(QObject):
 
     @Slot()
     def setupEditShopName(self) -> None:
-        if not self._host.till.needs_setup:
+        if not self._host.till.needs_setup or self.busy:
             return
 
         def done(text: str) -> str:
@@ -94,9 +97,20 @@ class SetupController(QObject):
 
     @Slot(int)
     def setupCashStep(self, step: int) -> None:
-        if not self._host.till.needs_setup or step not in CASH_STEPS:
+        if not self._host.till.needs_setup or self.busy or step not in CASH_STEPS:
             return
         self.cash_step = step
+        self.message = ""
+        self._host.emit()
+
+    @Slot()
+    def setupRestart(self) -> None:
+        if not self._host.till.needs_setup or self.busy:
+            return
+        if not self.first and not self.entry:
+            return
+        self.first = ""
+        self.entry = ""
         self.message = ""
         self._host.emit()
 

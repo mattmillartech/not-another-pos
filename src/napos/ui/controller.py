@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
@@ -73,7 +74,7 @@ from ..domain.scale import (
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import mask_code
 from ..domain.tax import NO_TAX, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode, in_use, length
+from ..services.access import Attempt, check, hash_passcode, in_use, length, lockout_remaining
 from ..services.catalog import filter_products
 from ..services.day_close import (
     DayCloseService,
@@ -422,6 +423,9 @@ class Controller(QObject):
         self._poll = QTimer(self)
         self._poll.setInterval(SCALE_POLL)
         self._poll.timeout.connect(self.refreshScale)
+        self._lockout_timer = QTimer(self)
+        self._lockout_timer.setSingleShot(True)
+        self._lockout_timer.timeout.connect(self._refresh_lockout)
         self._live: tuple[bool, int | None, str] = (False, None, "")  # the scale as the screen shows it
         self._line_shown = ""  # and as Admin > Devices shows it
         self.sale = self._new_sale()
@@ -1065,14 +1069,6 @@ class Controller(QObject):
         self._devices_ctrl.found_ports = value
 
     @property
-    def _devices_scanned(self) -> bool:
-        return self._devices_ctrl.scanned
-
-    @_devices_scanned.setter
-    def _devices_scanned(self, value: bool) -> None:
-        self._devices_ctrl.scanned = value
-
-    @property
     def _device_scan(self) -> object | None:
         return self._devices_ctrl.scan_token
 
@@ -1123,60 +1119,12 @@ class Controller(QObject):
         return self._closing_ctrl.day_close
 
     @property
-    def _close_mode(self) -> str:
-        return self._closing_ctrl.close_mode
-
-    @_close_mode.setter
-    def _close_mode(self, value: str) -> None:
-        self._closing_ctrl.close_mode = value
-
-    @property
-    def _close_denominations(self) -> dict[int, int]:
-        return self._closing_ctrl.close_denominations
-
-    @_close_denominations.setter
-    def _close_denominations(self, value: dict[int, int]) -> None:
-        self._closing_ctrl.close_denominations = value
-
-    @property
-    def _close_saved_counts(self) -> dict[int, int]:
-        return self._closing_ctrl.close_saved_counts
-
-    @_close_saved_counts.setter
-    def _close_saved_counts(self, value: dict[int, int]) -> None:
-        self._closing_ctrl.close_saved_counts = value
-
-    @property
     def _close_typing(self) -> int:
         return self._closing_ctrl.close_typing
 
     @_close_typing.setter
     def _close_typing(self, value: int) -> None:
         self._closing_ctrl.close_typing = value
-
-    @property
-    def _close_typing_fresh(self) -> bool:
-        return self._closing_ctrl.close_typing_fresh
-
-    @_close_typing_fresh.setter
-    def _close_typing_fresh(self, value: bool) -> None:
-        self._closing_ctrl.close_typing_fresh = value
-
-    @property
-    def _close_typing_prior(self) -> int | None:
-        return self._closing_ctrl.close_typing_prior
-
-    @_close_typing_prior.setter
-    def _close_typing_prior(self, value: int | None) -> None:
-        self._closing_ctrl.close_typing_prior = value
-
-    @property
-    def _close_confirm_clear(self) -> bool:
-        return self._closing_ctrl.close_confirm_clear
-
-    @_close_confirm_clear.setter
-    def _close_confirm_clear(self, value: bool) -> None:
-        self._closing_ctrl.close_confirm_clear = value
 
     @property
     def _close_method_page(self) -> int:
@@ -1260,44 +1208,12 @@ class Controller(QObject):
         self._setup_ctrl.entry = value
 
     @property
-    def _setup_message(self) -> str:
-        return self._setup_ctrl.message
-
-    @_setup_message.setter
-    def _setup_message(self, value: str) -> None:
-        self._setup_ctrl.message = value
-
-    @property
-    def _setup_shop_name(self) -> str:
-        return self._setup_ctrl.shop_name
-
-    @_setup_shop_name.setter
-    def _setup_shop_name(self, value: str) -> None:
-        self._setup_ctrl.shop_name = value
-
-    @property
-    def _setup_cash_step(self) -> int:
-        return self._setup_ctrl.cash_step
-
-    @_setup_cash_step.setter
-    def _setup_cash_step(self, value: int) -> None:
-        self._setup_ctrl.cash_step = value
-
-    @property
     def _setup_busy(self) -> bool:
         return self._setup_ctrl.busy
 
     @_setup_busy.setter
     def _setup_busy(self, value: bool) -> None:
         self._setup_ctrl.busy = value
-
-    @property
-    def _setup_token(self) -> int:
-        return self._setup_ctrl.token
-
-    @_setup_token.setter
-    def _setup_token(self, value: int) -> None:
-        self._setup_ctrl.token = value
 
     @property
     def _agent(self) -> AgentReview | None:
@@ -1674,6 +1590,7 @@ class Controller(QObject):
             else:
                 self._idle.stop()
             self._sync_scale_poll()
+            self._sync_lockout_timer()
         prev_live = self._live
         self._live = self._sample()
         weighing_active = self._weighing_product() is not None
@@ -1840,12 +1757,19 @@ class Controller(QObject):
         # Only the number of digits typed ever reaches the screen.
         digit_count = len(lock.entry)
         dots = "\u25cf " * digit_count
+        busy = bool(lock.busy or self._passcode_verifying)
+        busy_text = ("Saving..." if lock.kind == "set" else "Checking...") if busy else ""
+        lockout_seconds = self._lockout_seconds(lock)
         return {
             "title": title,
             "hint": hint,
             "dots": dots,
             "digitCount": digit_count,
-            "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
+            "busy": busy,
+            "busyText": busy_text,
+            "lockoutSeconds": lockout_seconds,
+            "confirming": lock.kind == "set" and bool(lock.first),
+            "canSubmit": digit_count > 0 and not busy and lockout_seconds == 0,
             "message": lock.message,
             "cancel": lock.cancel or "Cancel",
             "escalate": escalate,
@@ -1888,6 +1812,18 @@ class Controller(QObject):
         if self._lock and not self._lock.busy:
             self._lock.entry = self._lock.entry[:-1]
             self._emit()
+
+    @Slot()
+    def lockRestart(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or lock.kind != "set":
+            return
+        if not lock.first and not lock.entry:
+            return
+        lock.first = ""
+        lock.entry = ""
+        lock.message = ""
+        self._emit()
 
     @Slot()
     def lockCancel(self) -> None:
@@ -1940,6 +1876,56 @@ class Controller(QObject):
             return 0.0
         remaining = min(max(person.locked_until - wall_now, 0.0), float(MAX_WAIT))
         return mono_now + remaining if remaining > 0.0 else 0.0
+
+    def _lock_candidates(self, lock: Lock) -> list[Person]:
+        if lock.kind == "payout":
+            return self._payout_approvers()
+        if lock.kind != "clerk":
+            return self.till.admins()
+        person = self.till.people.get(lock.name)
+        return [person] if person is not None and person.active else []
+
+    def _lockout_remaining(self, lock: Lock) -> float:
+        mono_now = self.monotonic()
+        if lock.kind == "set":
+            left = self._clash_until - mono_now
+            return min(left, float(MAX_WAIT)) if left > 0 else 0.0
+        wall_now = self.now()
+        candidates = [
+            replace(person, locked_until=self._person_locked_monotonic(person, mono_now, wall_now))
+            for person in self._lock_candidates(lock)
+        ]
+        return lockout_remaining(candidates, mono_now)
+
+    def _lockout_seconds(self, lock: Lock) -> int:
+        left = self._lockout_remaining(lock)
+        return math.ceil(left) if left > 0 else 0
+
+    def _sync_lockout_timer(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or self._passcode_verifying:
+            self._lockout_timer.stop()
+            return
+        left = self._lockout_remaining(lock)
+        if left <= 0.0:
+            self._lockout_timer.stop()
+            return
+        frac = left - math.floor(left)
+        step = frac if frac > 0.0 else min(left, 1.0)
+        delay_ms = max(50, min(1000, math.ceil(step * 1000)))
+        self._lockout_timer.start(delay_ms)
+
+    def _refresh_lockout(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or self._passcode_verifying:
+            return
+        remaining = self._lockout_seconds(lock)
+        if "Wait " in lock.message:
+            if remaining == 0:
+                lock.message = re.sub(r"(?:Too many wrong tries\.\s+)?Wait \d+ seconds\.", "", lock.message).strip()
+            else:
+                lock.message = re.sub(r"Wait \d+ seconds\.", f"Wait {remaining} seconds.", lock.message)
+        self._emit()
 
     def _set_passcode(self, lock: Lock, code: str) -> None:
         # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
@@ -2008,15 +1994,7 @@ class Controller(QObject):
         )
 
     def _try_passcode(self, lock: Lock, code: str) -> None:
-        def candidates() -> list[Person]:
-            if lock.kind == "payout":
-                return self._payout_approvers()
-            if lock.kind != "clerk":
-                return self.till.admins()
-            person = self.till.people.get(lock.name)
-            return [person] if person is not None and person.active else []
-
-        snapshot = [replace(person) for person in candidates()]
+        snapshot = [replace(person) for person in self._lock_candidates(lock)]
         if not snapshot:
             self._lock = None
             self._emit("No active account can authorize this action.")
@@ -2042,7 +2020,7 @@ class Controller(QObject):
             current = self._lock is lock and lock.token == token
             if current:
                 lock.busy = False
-            if error is not None or candidates() != snapshot:
+            if error is not None or self._lock_candidates(lock) != snapshot:
                 if current:
                     lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
                     self._emit()
@@ -5676,6 +5654,7 @@ class Controller(QObject):
         """Stop the UI timers so a closed window does not leave active timers behind."""
         self._idle.stop()
         self._poll.stop()
+        self._lockout_timer.stop()
         self._agent_ctrl.stop()
         self._backups.stop_timer()
 
