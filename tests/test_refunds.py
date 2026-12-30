@@ -733,3 +733,66 @@ def test_refund_screen_list_rows_scrollable_summary_and_modal_slip_picker(qt_app
         assert keeps_boxes[0].bottom() <= flick_rect.bottom() + 1.0
     finally:
         shop.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_refund_receipt_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    import logging
+    import os
+    import threading
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.devices import DeviceError, ReceiptPrinterSimulator
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer)
+    started, release = threading.Event(), threading.Event()
+    try:
+        app.start("Alex")
+        app.tap("bread")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        sale_number = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            started.set()
+            release.wait(2.0)
+            raise DeviceError("Printer state uncertain.", code=code)
+
+        monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+        _unlock_refund(app)
+        app.refundOpen(sale_number)
+        app.refundAll(True)
+        app.refundReason("Rang up wrong")
+        app.refundReview()
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.refundConfirm()
+            assert started.wait(1.0)
+            refund_id = app.view["refund"]["refundId"]
+            app.go("sell")
+            release.set()
+            _wait_until(lambda: bool(app.view["message"]))
+
+        assert app.view["message"] == f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the refund receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        app.close()
+        app.till.close()

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -1405,3 +1406,64 @@ def test_close_screen_x_report_button_visibility_and_layout_1024x768(qshop: Scre
     assert app.till.store.db.execute("SELECT count(*) FROM day_close").fetchone() == (0,)
     assert app.view["message"] == "Simulated X-report sent to printer (demo mode)."
     assert app.view["messageGood"] is True
+
+
+def test_print_z_report_device_error_and_generic_exception_paths(
+    qt_app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    tmp_path: Path,
+) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer)
+    try:
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_bg(lambda: not app.view["saved"].get("printing"))
+        app.newSale()
+
+        _admin(app, "close")
+        _type_and_save_count(app, "2.75")
+        app.finishDay()
+        assert app.view["screen"] == "close_done"
+
+        def fail_device(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            raise DeviceError("The printer is out of paper.", code="printer_paper")
+
+        monkeypatch.setattr(printer, "print_receipt", fail_device)
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.printZReport()
+            _wait_bg(lambda: not app.view["closeDone"]["printing"])
+
+        assert app.view["closeDone"]["printerAlert"] == "The printer is out of paper."
+        assert app.view["closeDone"]["printStatus"] == ""
+        assert app.view["closeDone"]["reprint"] is False
+        assert app.view["message"] == ""
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == "the Z-report did not print: printer_paper"
+            for record in caplog.records
+        )
+
+        def fail_generic(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            raise RuntimeError("usb dropped")
+
+        caplog.clear()
+        monkeypatch.setattr(printer, "print_receipt", fail_generic)
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.printZReport()
+            _wait_bg(lambda: not app.view["closeDone"]["printing"])
+
+        assert app.view["closeDone"]["printerAlert"] == "The Z-report did not print."
+        assert app.view["closeDone"]["printStatus"] == ""
+        assert app.view["closeDone"]["reprint"] is False
+        assert app.view["message"] == ""
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == "the Z-report did not print: RuntimeError"
+            for record in caplog.records
+        )
+    finally:
+        app.close()
+        app.till.close()

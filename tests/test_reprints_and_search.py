@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -15,7 +16,7 @@ from trial import wait_for_passcode
 from ui_helpers import ScreenHarness
 
 from napos.data.invoices import InvoiceStore
-from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
+from napos.devices import CashDrawerSimulator, DeviceError, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import CASH, OTHER, Order
@@ -806,3 +807,45 @@ def test_payout_history_export_and_prepare_parity_with_filters() -> None:
         assert not any("Locks" in row for row in rows)
     finally:
         till.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_past_reprint_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    qt_app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer)
+    started, release = threading.Event(), threading.Event()
+    try:
+        app.start("Alex")
+        sale_id = _make_cash_sale(app, "bread")
+
+        def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            started.set()
+            release.wait(2.0)
+            raise DeviceError("Printer state uncertain.", code=code)
+
+        monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+        _unlock(app, "refund")
+        app.refundOpen(sale_id)
+        app.refundViewReceipt()
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.reprintReceiptPreview()
+            assert started.wait(1.0)
+            app.go("sell")
+            release.set()
+            _wait_until(lambda: bool(app.view["message"]))
+
+        assert app.view["message"] == f"Receipt {sale_id} unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the past receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        app.close()
+        app.till.close()
