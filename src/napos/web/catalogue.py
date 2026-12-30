@@ -19,6 +19,10 @@ def _edited(value: object, original: str, label: str, *, optional: bool = False)
     return text(value, label, 40, optional=optional)
 
 
+def _product_label(product: Product) -> str:
+    return f"{product.display_name} ({product.key})"
+
+
 @dataclass(frozen=True)
 class Draft:
     token: str
@@ -89,14 +93,20 @@ class Catalogue:
             record = mapping(row)
             key, cents = record.get("key"), record.get("cents")
             if not isinstance(key, str) or key in seen or key not in self.till.products:
+                if isinstance(key, str) and key in seen and key in self.till.products:
+                    raise ValueError(f"{_product_label(self.till.products[key])}: Unknown or repeated product.")
                 raise ValueError("Unknown or repeated product.")
             seen.add(key)
             old = self.till.products[key]
+            label = _product_label(old)
             if old.hidden or record.get("revision") != self.till.catalog_revisions[key]:
-                raise ValueError("Product changed. Reload first.")
+                raise ValueError(f"{label}: Product changed. Reload first.")
             if type(cents) is not int or not (1 <= cents <= MAX_PRICE or cents == old.price):
-                raise ValueError("Enter a positive price in whole cents.")
-            name = _edited(record.get("name"), old.name, "name")
+                raise ValueError(f"{label}: Enter a positive price in whole cents.")
+            try:
+                name = _edited(record.get("name"), old.name, "name")
+            except ValueError as error:
+                raise ValueError(f"{label}: {error}") from error
             changed = replace(old, name=name, price=cents)
             if changed != old:
                 updates[key] = changed
@@ -113,7 +123,7 @@ class Catalogue:
                 other != key and updates.get(other, product).display_name.casefold() == updated.display_name.casefold()
                 for other, product in self.till.products.items()
             ):
-                raise ValueError("Choose a distinct product and size.")
+                raise ValueError(f"{_product_label(updated)}: Choose a distinct product and size.")
         if not summary:
             raise ValueError("There are no changes to review.")
         self.draft = Draft(
