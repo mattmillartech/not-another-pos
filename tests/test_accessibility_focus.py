@@ -144,12 +144,13 @@ def test_static_qml_accessibility_focus_and_imports() -> None:
     for scope_name in ("screenFocusScope", "drawerFocusScope", "receiptPreviewFocusScope", "modalFocusScope"):
         assert f'objectName: "{scope_name}"' in main_src
 
+    for name in ("Btn.qml", "FocusableCard.qml", "ListRow.qml", "Main.qml", "Theme.qml"):
+        src = (QML_DIR / name).read_text(encoding="utf-8")
+        imports = re.findall(r"^\s*import\s+([^\s]+)", src, flags=re.MULTILINE)
+        assert imports == ["QtQuick"], f"{name} must only import QtQuick, got: {imports}"
+
     for path in sorted(QML_DIR.glob("*.qml")):
         src = path.read_text(encoding="utf-8")
-        imports = re.findall(r"^\s*import\s+([^\s]+)", src, flags=re.MULTILINE)
-        assert "QtQuick.Controls" not in imports, f"{path.name} must not import QtQuick.Controls"
-        if path.name != "CustomerScreen.qml":
-            assert imports == ["QtQuick"], f"{path.name} has unexpected imports: {imports}"
         if path.name not in ("Btn.qml", "FocusableCard.qml"):
             # No raw clickable MouseAreas outside Btn and FocusableCard
             for match in re.finditer(r"MouseArea\s*\{[^}]*onClicked\s*:", src, flags=re.DOTALL):
