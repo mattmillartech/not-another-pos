@@ -258,6 +258,9 @@ class FakeShellHost:
     def now(self) -> float:
         return self.timestamp
 
+    def monotonic(self) -> float:
+        return self.timestamp
+
     def screen(self) -> str:
         return self._screen
 

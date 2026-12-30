@@ -71,7 +71,7 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
-from ..domain.stored_value import mask_code, validate_code
+from ..domain.stored_value import mask_code
 from ..domain.tax import NO_TAX, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.catalog import filter_products
@@ -111,7 +111,17 @@ from .reporting import ReportController
 from .setup_ctrl import SetupController
 from .shop_ctrl import ShopController
 from .staff import StaffController
-from .state import AdminPanel, Good, InputMode, Lock, Naming, SellPanel
+from .state import (
+    ADMIN_KEYPAD_PANELS,
+    ADMIN_QUANTITY_PANELS,
+    SELL_KEYPAD_PANELS,
+    AdminPanel,
+    Good,
+    InputMode,
+    Lock,
+    Naming,
+    SellPanel,
+)
 from .tax_ctrl import TaxController
 from .workers import DaemonPool
 
@@ -123,27 +133,6 @@ if TYPE_CHECKING:
     from ..services.payouts import PayoutDesk, PayoutService
     from ..services.reports import ReportDesk
     from .agent_review import AgentReview
-
-SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
-ADMIN_KEYPAD_PANELS = frozenset(
-    {
-        AdminPanel.PRICING,
-        AdminPanel.COST,
-        AdminPanel.RECEIVING,
-        AdminPanel.CORRECTING,
-        AdminPanel.TARE,
-        AdminPanel.THRESHOLD,
-        AdminPanel.SELLING,
-    }
-)
-ADMIN_QUANTITY_PANELS = frozenset(
-    {
-        AdminPanel.CORRECTING,
-        AdminPanel.RECEIVING,
-        AdminPanel.TARE,
-        AdminPanel.THRESHOLD,
-    }
-)
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -265,6 +254,9 @@ class _ShellBridge:
 
     def now(self) -> float:
         return self._controller.now()
+
+    def monotonic(self) -> float:
+        return self._controller.monotonic()
 
     def screen(self) -> str:
         return self._controller._screen
@@ -488,6 +480,7 @@ class Controller(QObject):
         self._entering_tare = False
         self._tare_admin_ok = False
         self._weight_admin_ok = False
+        self._weigh_session = 0
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
@@ -1698,12 +1691,7 @@ class Controller(QObject):
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
-            if (
-                self._elevated
-                or (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
-                or self._sell_panel == SellPanel.TAX_EXEMPT
-                or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-            ):
+            if self._elevated or self._admin_sell_panel_open():
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -1859,13 +1847,16 @@ class Controller(QObject):
         lock = self._lock
         if lock is None:
             return {}
+        escalate = ""
         if lock.kind == "set":
             title = f"Choose a passcode for {lock.name}" if not lock.first else "Type it again"
             hint = "4 to 8 digits."
         else:
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
-            if lock.kind == "payout" and len(self._payout_approvers()) > len(self.till.admins()):
+            if lock.kind == "payout" and any(not person.admin for person in self._payout_approvers()):
                 title = f"{lock.name}'s passcode"
+                if self.till.admins():
+                    escalate = "Admin passcode"
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
@@ -1879,6 +1870,8 @@ class Controller(QObject):
             "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
             "message": lock.message,
             "cancel": lock.cancel or "Cancel",
+            "escalate": escalate,
+            "canEscalate": bool(escalate) and not lock.busy and not self._passcode_verifying,
         }
 
     def _full_length(self, lock: Lock) -> int:
@@ -1935,6 +1928,20 @@ class Controller(QObject):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
+
+    @Slot()
+    def lockEscalate(self) -> None:
+        """Switch a clerk payout confirmation to a separate admin passcode prompt."""
+        lock = self._lock
+        if lock is None or lock.kind != "payout" or lock.busy or self._passcode_verifying:
+            return
+        if not any(not person.admin for person in self._payout_approvers()):
+            return
+        question = self._payouts.question()
+        if not question:
+            return
+        lock.token += 1
+        self._ask_admin("", question, record=self._record_payout)
 
     @Slot()
     def lockOk(self) -> None:
@@ -2061,9 +2068,13 @@ class Controller(QObject):
                 if current:
                     lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
                     self._emit()
+                elif self._lock is not None:
+                    self._emit()
                 return
             attempt, updated = outcome
             if not current and attempt.person is not None:
+                if self._lock is not None:
+                    self._emit()
                 return
             for person in updated:
                 mono_deadline = person.locked_until
@@ -2076,6 +2087,8 @@ class Controller(QObject):
                 _, warning = self.till.keep_attempt(updated, attempt)
                 if warning:
                     self._emit(warning)
+                elif self._lock is not None:
+                    self._emit()
                 return
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
@@ -2193,28 +2206,31 @@ class Controller(QObject):
             self._by_amount, self._discount_kind = False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
-        elif screen == "type_tare":
-            self._tare_admin_ok = True
-            self._entering_tare, self._entry = True, ""
-        elif screen == "type_weight":
-            self._weight_admin_ok = True
-            self._weigh_by("manual")
         elif screen:
             self._screen = screen
         self._emit(message)
         if screen == "devices":
             self._scan_devices(keep_message=True)
 
-    @Slot()
-    def idle(self) -> None:
-        """Lock an admin screen or panel nobody has touched for a while."""
-        if (
+    def _admin_sell_panel_open(self) -> bool:
+        """Whether the active Sell panel requires admin idle-timeout locking."""
+        return (
             (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
             or self._sell_panel == SellPanel.TAX_EXEMPT
             or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-        ):
+            or (self._sell_panel == SellPanel.WEIGH and (self._weight_admin_ok or self._tare_admin_ok))
+        )
+
+    @Slot()
+    def idle(self) -> None:
+        """Lock an admin screen or panel nobody has touched for a while."""
+        if self._admin_sell_panel_open():
             self._set_sell_panel(SellPanel.GRID)
             self._emit()
+        if self._sell_panel != SellPanel.WEIGH:
+            self._cancel_weigh_lock()
+        self._weight_admin_ok = False
+        self._tare_admin_ok = False
         if not self._elevated:
             return
         self._elevated = False
@@ -3329,7 +3345,21 @@ class Controller(QObject):
             return self.products[self._weigh]
         return None
 
+    def _weigh_binding(self) -> tuple[int, str | None, int | None]:
+        """Identity of the currently active weigh panel session and item."""
+        return (self._weigh_session, self._weigh, self._line)
+
+    def _cancel_weigh_lock(self) -> None:
+        """Dismiss and invalidate any pending manual weigh/tare approval lock."""
+        lock = self._lock
+        if lock is not None and lock.then in ("type_tare", "type_weight"):
+            self._lock = None
+            lock.busy = False
+            lock.token += 1
+
     def _reset_weighing(self) -> None:
+        self._weigh_session += 1
+        self._cancel_weigh_lock()
         self._weigh, self._line, self._entry = None, None, ""
         self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
         self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
@@ -4602,21 +4632,22 @@ class Controller(QObject):
 
     def _ask_payout(self, question: str) -> None:
         """A clerk confirms their own payout; over the limit, or with no passcode, an admin has to."""
-        if len(self._payout_approvers()) == len(self.till.admins()):
+        if all(person.admin for person in self._payout_approvers()):
             over = self._payout_service.refusal(self._clerk, self._payouts.amount_due())
             question += f": {over}" if over else ": you have no passcode yet"
+            self._ask_admin("", question, record=self._record_payout)
+            return
         self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
         self._emit()
 
     def _payout_approvers(self) -> list[Person]:
-        """Admins, and the signed-in clerk if this payout is within the limit and they have a passcode."""
-        admins = self.till.admins()
+        """The signed-in clerk when this payout is within their limit and they have a passcode, else admins."""
         clerk = self.till.people.get(self._clerk)
         due = self._payouts.amount_due()
         within = due > 0 and not self._payout_service.refusal(self._clerk, due)
         if self._clerk_payouts and within and clerk and clerk.active and clerk.passcode and not clerk.admin:
-            return [*admins, clerk]
-        return admins
+            return [clerk]
+        return self.till.admins()
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
@@ -4904,7 +4935,14 @@ class Controller(QObject):
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_tare_admin and not self._tare_admin_ok:
-            self._ask_admin("type_tare")
+            binding = self._weigh_binding()
+
+            def allow_tare(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._tare_admin_ok = True
+                    self._entering_tare, self._entry = True, ""
+
+            self._ask_admin("type_tare", act=allow_tare)
             return
         self._entering_tare, self._entry = True, ""
         self._emit()
@@ -4943,7 +4981,14 @@ class Controller(QObject):
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
-            self._ask_admin("type_weight")
+            binding = self._weigh_binding()
+
+            def allow_weight(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._weight_admin_ok = True
+                    self._weigh_by("manual")
+
+            self._ask_admin("type_weight", act=allow_weight)
             return
         self._weigh_by("manual")
         self._emit()
@@ -5906,11 +5951,7 @@ class Controller(QObject):
             and not self._lock
             and not self._naming
         ):
-            try:
-                self._gc_sell_code = validate_code(code)
-                self._emit()
-            except ValueError as error:
-                self._emit(str(error))
+            self._emit(self._gift_cards_ctrl.set_sell_code(code))
             return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
@@ -7756,6 +7797,8 @@ class Controller(QObject):
             self._gift_cards_ctrl.reset_sell()
         if previous != panel:
             self._entry = ""
+        if panel == SellPanel.WEIGH:
+            self._weigh_session += 1
         self._sell_panel = panel
 
     def _set_admin_panel(self, panel: AdminPanel) -> None:

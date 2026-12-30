@@ -54,7 +54,24 @@ Rectangle {
             bottomRightEnabled: !!componentRoot.l.canSubmit
             keyHandler: function(k) { k === "back" ? componentRoot.app.lockBack() : k === "OK" ? componentRoot.app.lockOk() : componentRoot.app.lockTap(k) }
         }
-        Btn { width: 328; height: 64; text: componentRoot.l.cancel || "Cancel"; onTapped: componentRoot.app.lockCancel() }
+        Row {
+            width: 328
+            spacing: 8
+            Btn {
+                width: componentRoot.l.escalate ? 120 : 328
+                height: 64
+                text: componentRoot.l.cancel || "Cancel"
+                onTapped: componentRoot.app.lockCancel()
+            }
+            Btn {
+                visible: !!componentRoot.l.escalate
+                enabled: !!componentRoot.l.canEscalate
+                width: 200
+                height: 64
+                text: componentRoot.l.escalate || ""
+                onTapped: componentRoot.app.lockEscalate()
+            }
+        }
         Label { width: 328; horizontalAlignment: Text.AlignHCenter; color: Theme.danger; font.bold: true; wrapMode: Text.WordWrap; text: componentRoot.l.message || componentRoot.app.view.message }
     }
 }

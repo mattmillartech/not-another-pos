@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import pytest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
@@ -9,6 +12,7 @@ from trial import wait_for_passcode
 
 from napos.devices.base import DeviceStatus
 from napos.domain.scale import ScaleSimulator, WeighSettings
+from napos.ui import controller as controller_mod
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -251,6 +255,264 @@ def test_admin_passcode_settings_for_manual_weight_and_manual_tare(scale_screen)
     assert controller.view["weigh"]["mode"] == "manual"
     # Mode switch cleared the manual tare override.
     assert controller.view["weigh"]["tareSource"] == "None"
+
+
+def test_admin_weigh_overrides_arm_idle_and_reset_on_idle_lock(scale_screen) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    open_admin(controller, "settings")
+    controller.toggleManualWeightAdmin()
+    controller.toggleManualTareAdmin()
+    controller.go("sell")
+
+    # Admin manual tare approval arms the idle timer and resets on idle().
+    controller.tap("nuts")
+    assert not controller._idle.isActive()
+    controller.startTypeTare()
+    enter_passcode(controller, "1234")
+    assert controller._tare_admin_ok
+    assert controller._idle.isActive()
+
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller._idle.isActive()
+    assert not controller._tare_admin_ok
+    assert not controller._weight_admin_ok
+
+    # Subsequent startTypeTare() requires admin passcode again.
+    controller.tap("nuts")
+    controller.startTypeTare()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+
+    # Admin manual weight approval arms the idle timer and resets on idle().
+    controller.useManualWeight()
+    enter_passcode(controller, "1234")
+    assert controller._weight_admin_ok
+    assert controller._idle.isActive()
+
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller._idle.isActive()
+    assert not controller._weight_admin_ok
+    assert not controller._tare_admin_ok
+
+    # Subsequent useManualWeight() requires admin passcode again.
+    controller.tap("nuts")
+    controller.useManualWeight()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    controller.cancelEntry()
+
+    # Defensive reset clears override flags even when another sell panel is active.
+    controller._weight_admin_ok = True
+    controller._tare_admin_ok = True
+    controller.idle()
+    assert not controller._weight_admin_ok
+    assert not controller._tare_admin_ok
+
+
+def test_non_admin_weighing_stays_open_across_idle(scale_screen) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    controller.tap("nuts")
+    assert controller.view["weigh"]
+    assert not controller._idle.isActive()
+
+    controller.idle()
+    assert controller.view["weigh"]
+    assert controller.view["weigh"]["mode"] == "scale"
+
+    controller.useManualWeight()
+    assert controller.view["weigh"]["mode"] == "manual"
+    assert not controller._idle.isActive()
+
+    controller.idle()
+    assert controller.view["weigh"]
+    assert controller.view["weigh"]["mode"] == "manual"
+
+
+def test_idle_dismisses_second_admin_weigh_dialog_and_requires_new_approval_for_next_item(scale_screen) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    open_admin(controller, "settings")
+    controller.toggleManualWeightAdmin()
+    controller.toggleManualTareAdmin()
+    controller.go("sell")
+
+    # Approve manual tare on nuts, then open a second admin dialog for manual weight.
+    controller.tap("nuts")
+    controller.startTypeTare()
+    enter_passcode(controller, "1234")
+    assert controller._tare_admin_ok
+    assert controller._idle.isActive()
+
+    controller.useManualWeight()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    assert controller._lock is not None
+
+    # Idle transition resets the weigh panel and dismisses the pending second dialog.
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller.view["lock"]
+    assert controller._lock is None
+    assert not controller._idle.isActive()
+    assert not controller._tare_admin_ok
+    assert not controller._weight_admin_ok
+    assert controller._weigh is None
+
+    # A subsequent weighed item must obtain its own approval, and cancelling preserves its binding.
+    controller.tap("cheese")
+    assert controller._weigh == "cheese"
+    assert controller.view["weigh"]["mode"] == "scale"
+    assert not controller._tare_admin_ok
+    assert not controller._weight_admin_ok
+
+    controller.startTypeTare()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    assert controller._weigh == "cheese"
+    assert not controller._tare_admin_ok
+
+    controller.useManualWeight()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    enter_passcode(controller, "1234")
+    assert controller._weigh == "cheese"
+    assert controller._weight_admin_ok
+    assert controller.view["weigh"]["mode"] == "manual"
+    assert controller._idle.isActive()
+
+    # Reverse direction: manual weight approved on cheese, second dialog open for manual tare.
+    controller.startTypeTare()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+
+    controller.idle()
+    assert not controller.view["weigh"]
+    assert not controller.view["lock"]
+    assert controller._lock is None
+    assert not controller._idle.isActive()
+    assert not controller._weight_admin_ok
+    assert not controller._tare_admin_ok
+
+    controller.tap("nuts")
+    controller.startTypeTare()
+    assert controller.view["lock"]["title"] == "Admin passcode"
+    controller.lockCancel()
+    assert controller._weigh == "nuts"
+
+
+def test_idle_during_active_second_weigh_verification_blocks_stale_callback_and_preserves_next_item_binding(
+    scale_screen, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller, _, _, _ = scale_screen
+    controller.start("Alex")
+
+    open_admin(controller, "settings")
+    controller.toggleManualWeightAdmin()
+    controller.toggleManualTareAdmin()
+    controller.go("sell")
+
+    # Approve first override (manual tare) on nuts so the idle timer is armed.
+    controller.tap("nuts")
+    controller.startTypeTare()
+    enter_passcode(controller, "1234")
+    assert controller._tare_admin_ok
+    assert controller._idle.isActive()
+
+    started = threading.Event()
+    release = threading.Event()
+    real_check = controller_mod.check
+    gate_enabled = [True]
+
+    def gated_check(people, code: str, now: float):
+        result = real_check(people, code, now)
+        if gate_enabled[0]:
+            started.set()
+            release.wait(timeout=5.0)
+        return result
+
+    monkeypatch.setattr(controller_mod, "check", gated_check)
+    try:
+        # Start a second admin approval verification (manual weight) on nuts.
+        controller.useManualWeight()
+        abandoned_lock = controller._lock
+        assert abandoned_lock is not None
+        abandoned_act = abandoned_lock.act
+        assert abandoned_act is not None
+        for digit in "1234":
+            controller.lockKey(digit)
+        controller.lockOk()
+        assert started.wait(timeout=5.0)
+        assert controller._passcode_verifying
+
+        # Idle fires while the second verification is still running off-thread.
+        controller.idle()
+        assert not controller.view["weigh"]
+        assert not controller.view["lock"]
+        assert controller._lock is None
+        assert not controller._idle.isActive()
+        assert not controller._tare_admin_ok
+        assert not controller._weight_admin_ok
+        assert controller._weigh is None
+
+        # Open a subsequent weighed item and start its own approval dialog before the late callback finishes.
+        controller.tap("cheese")
+        assert controller._weigh == "cheese"
+        assert controller.view["weigh"]["mode"] == "scale"
+        controller.useManualWeight()
+        cheese_lock = controller._lock
+        assert cheese_lock is not None
+        assert cheese_lock is not abandoned_lock
+        for digit in "1234":
+            controller.lockKey(digit)
+        assert not controller.view["lock"]["canSubmit"]
+
+        # Release the abandoned nuts verification and drain Qt events deterministically.
+        gate_enabled[0] = False
+        release.set()
+        deadline = time.monotonic() + 5.0
+        while controller._passcode_verifying and time.monotonic() < deadline:
+            QGuiApplication.processEvents()
+            time.sleep(0.005)
+        QGuiApplication.processEvents()
+        assert not controller._passcode_verifying
+
+        # Late callback from abandoned nuts must not authorize cheese or clobber its binding/dialog.
+        assert controller._weigh == "cheese"
+        assert controller.view["weigh"]["mode"] == "scale"
+        assert not controller._weight_admin_ok
+        assert not controller._tare_admin_ok
+        assert not controller._idle.isActive()
+        assert controller._lock is cheese_lock
+        assert controller.view["lock"]["canSubmit"]
+
+        # Even invoking the stale approval callback directly cannot bind to cheese.
+        abandoned_act("Admin")
+        assert controller._weigh == "cheese"
+        assert controller.view["weigh"]["mode"] == "scale"
+        assert not controller._weight_admin_ok
+
+        # Cancelling cheese's lock preserves the cheese item binding.
+        controller.lockCancel()
+        assert controller._lock is None
+        assert controller._weigh == "cheese"
+        assert controller.view["weigh"]["mode"] == "scale"
+        assert not controller._weight_admin_ok
+
+        # Cheese must obtain its own admin approval.
+        controller.useManualWeight()
+        assert controller.view["lock"]["title"] == "Admin passcode"
+        enter_passcode(controller, "1234")
+        assert controller._weigh == "cheese"
+        assert controller._weight_admin_ok
+        assert controller.view["weigh"]["mode"] == "manual"
+        assert controller._idle.isActive()
+    finally:
+        gate_enabled[0] = False
+        release.set()
 
 
 def preset(controller: Controller, key: str, tare: str) -> None:

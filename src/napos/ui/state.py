@@ -40,6 +40,28 @@ class AdminPanel(StrEnum):
     PICTURES = "pictures"
 
 
+SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
+ADMIN_KEYPAD_PANELS = frozenset(
+    {
+        AdminPanel.PRICING,
+        AdminPanel.COST,
+        AdminPanel.RECEIVING,
+        AdminPanel.CORRECTING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+        AdminPanel.SELLING,
+    }
+)
+ADMIN_QUANTITY_PANELS = frozenset(
+    {
+        AdminPanel.CORRECTING,
+        AdminPanel.RECEIVING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+    }
+)
+
+
 class InputMode(StrEnum):
     """Physical keyboard input routing mode for the active screen."""
 
@@ -115,6 +137,7 @@ class ShellHost(Protocol):
     def till(self) -> Till: ...
 
     def now(self) -> float: ...
+    def monotonic(self) -> float: ...
     def screen(self) -> str: ...
     def elevated(self) -> bool: ...
     def clerk(self) -> str: ...
