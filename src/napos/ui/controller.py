@@ -90,7 +90,7 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
-from ..domain.stored_value import StoredValueSummary, mask_code, validate_code
+from ..domain.stored_value import StoredValueSummary, mask_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.agent import AgentDesk
@@ -5841,11 +5841,7 @@ class Controller(
             and not self._lock
             and not self._naming
         ):
-            try:
-                self._gc_sell_code = validate_code(code)
-                self._emit()
-            except ValueError as error:
-                self._emit(str(error))
+            self._emit(self._set_gc_sell_code(code))
             return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK

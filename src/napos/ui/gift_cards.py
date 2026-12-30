@@ -129,27 +129,28 @@ class GiftCards(ControllerHost):
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._emit()
 
+    def _set_gc_sell_code(self, text: str) -> str:
+        """Validate and apply a manually entered or scanned gift card code."""
+        try:
+            normalized = validate_code(text)
+        except ValueError as error:
+            return str(error)
+        if problem := self._gc_guess(normalized):
+            return problem
+        self._gc_sell_code = normalized
+        return ""
+
     @Slot()
     def giftCardSellEnterCode(self) -> None:
         if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
-
-        def take(text: str) -> str:
-            try:
-                normalized = validate_code(text)
-            except ValueError as error:
-                return str(error)
-            if problem := self._gc_guess(normalized):
-                return problem
-            self._gc_sell_code = normalized
-            return ""
 
         self._open_naming(
             "gc_sell_code",
             self._gc_sell_code,
             title="Gift card code",
             hint="Type or scan the card code (e.g. GC-4829-1037).",
-            done=take,
+            done=self._set_gc_sell_code,
         )
 
     @Slot(int)
