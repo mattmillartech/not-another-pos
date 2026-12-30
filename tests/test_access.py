@@ -1,7 +1,7 @@
 """Passcodes and the wait after wrong tries."""
 
 from napos.domain.access import MAX_WAIT, WAIT, Person
-from napos.services.access import Attempt, check, hash_passcode
+from napos.services.access import Attempt, check, hash_passcode, lockout_remaining
 
 
 def test_a_clock_set_back_does_not_lock_the_till_for_longer_than_the_longest_wait() -> None:
@@ -130,3 +130,24 @@ def test_clock_set_back_clamps_locked_admin_group_without_locking_clerk_and_empt
     assert admin_two.locked_until == 1000.0 + MAX_WAIT
     assert clerk.locked_until == 0.0
     assert check([], "1234", 1000.0) == Attempt(wait=0)
+
+
+def test_lockout_remaining_matches_role_group_semantics() -> None:
+    admin_one = Person("Admin 1", admin=True, passcode=hash_passcode("1234"), locked_until=0.0)
+    admin_two = Person("Admin 2", admin=True, passcode=hash_passcode("5678"), locked_until=150.0)
+    clerk_one = Person("Alex", admin=False, passcode=hash_passcode("2468"), locked_until=0.0)
+    clerk_two = Person("Sam", admin=False, passcode=hash_passcode("1357"), locked_until=120.0)
+
+    assert lockout_remaining([], 100.0) == 0.0
+    # Shared admin group: one locked admin locks the whole admin group.
+    assert lockout_remaining([admin_one, admin_two], 100.0) == 50.0
+    # Mixed roles: any unlocked role group yields 0.0.
+    assert lockout_remaining([admin_one, admin_two, clerk_one], 100.0) == 0.0
+    assert lockout_remaining([admin_one, clerk_two], 100.0) == 0.0
+    # Two clerks: one unlocked yields 0.0.
+    assert lockout_remaining([clerk_one, clerk_two], 100.0) == 0.0
+    # All groups locked: earliest expiry is returned.
+    assert lockout_remaining([admin_one, admin_two, clerk_two], 100.0) == 20.0
+    # Clock set back clamps to MAX_WAIT.
+    far = Person("Admin 3", admin=True, passcode=hash_passcode("9999"), locked_until=300_000_000.0)
+    assert lockout_remaining([far], 100.0) == float(MAX_WAIT)

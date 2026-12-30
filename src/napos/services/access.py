@@ -45,6 +45,37 @@ def _matches(stored: str, code: str) -> bool:
         return False
 
 
+def _role_groups(people: Sequence[Person]) -> list[list[Person]]:
+    """Group admins together and keep each non-admin in their own lockout group."""
+    groups: list[list[Person]] = []
+    admins = [person for person in people if person.admin]
+    if admins:
+        groups.append(admins)
+    for person in people:
+        if not person.admin:
+            groups.append([person])
+    return groups
+
+
+def lockout_remaining(people: Sequence[Person], now: float) -> float:
+    """Seconds until any eligible role group is unlocked, or 0.0 if one already is.
+
+    Mirrors ``check``: admins share their maximum deadline, each non-admin keeps
+    their own, an unlocked group yields 0.0, and when every group is locked the
+    earliest remaining wait (clamped to ``MAX_WAIT``) is returned.
+    """
+    if not people:
+        return 0.0
+    locked_remaining: list[float] = []
+    for group in _role_groups(people):
+        until = max(person.locked_until for person in group)
+        if now < until:
+            locked_remaining.append(min(until - now, float(MAX_WAIT)))
+        else:
+            return 0.0
+    return min(locked_remaining) if locked_remaining else 0.0
+
+
 def check(people: Sequence[Person], code: str, now: float) -> Attempt:
     """Try a passcode against unlocked role groups, scoping failure counts by role.
 
@@ -53,13 +84,8 @@ def check(people: Sequence[Person], code: str, now: float) -> Attempt:
     """
     if not people:
         return Attempt(wait=0)
-    groups: list[list[Person]] = []
+    groups = _role_groups(people)
     admins = [person for person in people if person.admin]
-    if admins:
-        groups.append(admins)
-    for person in people:
-        if not person.admin:
-            groups.append([person])
     unlocked_groups: list[list[Person]] = []
     locked_deadlines: list[float] = []
     for group in groups:
