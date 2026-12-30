@@ -54,45 +54,31 @@ Item {
             width: 556
             spacing: 8
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name, currency & cash rounding" }
-            Rectangle {
+            SettingRow {
                 objectName: "setupShopNameTile"
-                width: 556
                 height: 50
                 radius: Theme.radiusMd
-                color: setup.s.busy ? Theme.surfaceDisabled : setupShopArea.pressed ? Theme.surfacePressed : Theme.surface
-                border.color: setup.s.busy ? Theme.disabledBorder : Theme.border
-                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: setup.s.busy ? Theme.textDisabled : Theme.textMuted; text: "Shop name" }
-                Label {
-                    x: 164
-                    width: 376
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    elide: Text.ElideRight
-                    font.bold: !!setup.s.shopName
-                    color: setup.s.busy ? Theme.textDisabled : setup.s.shopName ? Theme.textPrimary : Theme.textDisabled
-                    text: setup.s.shopName || "Tap to set"
-                }
-                MouseArea { id: setupShopArea; anchors.fill: parent; enabled: !setup.s.busy; onClicked: setup.app.setupEditShopName() }
+                padX: 16
+                labelWidth: 140
+                boldWhenSet: true
+                enabled: !setup.s.busy
+                label: "Shop name"
+                value: setup.s.shopName || ""
+                placeholder: "Tap to set"
+                onClicked: setup.app.setupEditShopName()
             }
-            Rectangle {
+            SettingRow {
                 objectName: "setupCurrencyRow"
-                width: 556
                 height: 50
                 radius: Theme.radiusMd
-                color: setup.s.busy ? Theme.surfaceDisabled : setupCurrencyArea.pressed ? Theme.surfacePressed : Theme.surface
-                border.color: setup.s.busy ? Theme.disabledBorder : Theme.border
-                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: setup.s.busy ? Theme.textDisabled : Theme.textMuted; text: "Currency" }
-                Label {
-                    x: 164
-                    width: 376
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    elide: Text.ElideRight
-                    font.bold: true
-                    color: setup.s.busy ? Theme.textDisabled : Theme.textPrimary
-                    text: setup.s.currencySummary || ""
-                }
-                MouseArea { id: setupCurrencyArea; anchors.fill: parent; enabled: !setup.s.busy; onClicked: setup.app.openCurrencyPicker() }
+                padX: 16
+                labelWidth: 140
+                boldWhenSet: true
+                enabled: !setup.s.busy
+                label: "Currency"
+                value: setup.s.currencySummary || ""
+                placeholder: ""
+                onClicked: setup.app.openCurrencyPicker()
             }
             Row {
                 spacing: 11
