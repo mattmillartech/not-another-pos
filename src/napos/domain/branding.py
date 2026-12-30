@@ -78,9 +78,9 @@ THEME_PRESETS: tuple[ThemePreset, ...] = (
         },
     ),
     ThemePreset(
-        key="berry_hut",
-        name="Berry Hut",
-        description="Rich berry red, fresh leaf green, and warm neutral tones.",
+        key="crimson_leaf",
+        name="Crimson Leaf",
+        description="Rich crimson red, fresh leaf green, and warm neutral tones.",
         swatches=("#7d1c3d", "#1b6b3a", "#4e182b", "#f4efea"),
         tokens={
             **_BASE_STATUS_AND_SCRIMS,

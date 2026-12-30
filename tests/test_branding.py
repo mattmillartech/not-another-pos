@@ -162,11 +162,11 @@ def _wait_until(predicate: Any, timeout_ms: int = 2000) -> None:
 # ----- 1. Curated Presets & WCAG Accessibility -----
 
 
-def test_curated_presets_include_default_and_berry_hut() -> None:
+def test_curated_presets_include_default_and_crimson_leaf() -> None:
     keys = [preset.key for preset in THEME_PRESETS]
     assert keys[0] == DEFAULT_THEME_KEY
-    assert "berry_hut" in THEME_BY_KEY
-    assert THEME_BY_KEY["berry_hut"].name == "Berry Hut"
+    assert "crimson_leaf" in THEME_BY_KEY
+    assert THEME_BY_KEY["crimson_leaf"].name == "Crimson Leaf"
     assert len(THEME_PRESETS) >= 3
     assert resolve_theme("unknown_theme").key == DEFAULT_THEME_KEY
 
@@ -234,11 +234,11 @@ def test_theme_preview_save_cancel_leave_and_reset_without_printing() -> None:
         assert app.till.branding.theme == DEFAULT_THEME_KEY
         assert app.theme["selected"] == THEME_BY_KEY[DEFAULT_THEME_KEY].tokens["selected"]
 
-        # Preview Berry Hut without persisting
-        app.previewTheme("berry_hut")
+        # Preview Crimson Leaf without persisting
+        app.previewTheme("crimson_leaf")
         assert app.till.branding.theme == DEFAULT_THEME_KEY
         assert app.view["branding"]["previewing"] is True
-        assert app.theme["selected"] == THEME_BY_KEY["berry_hut"].tokens["selected"]
+        assert app.theme["selected"] == THEME_BY_KEY["crimson_leaf"].tokens["selected"]
 
         # Cancel preview reverts live theme
         app.cancelThemePreview()
@@ -253,11 +253,11 @@ def test_theme_preview_save_cancel_leave_and_reset_without_printing() -> None:
 
         # Preview and save persists
         app.go("branding")
-        app.previewTheme("berry_hut")
+        app.previewTheme("crimson_leaf")
         app.saveTheme()
-        assert app.till.branding.theme == "berry_hut"
+        assert app.till.branding.theme == "crimson_leaf"
         assert app.view["branding"]["previewing"] is False
-        assert app.theme["selected"] == THEME_BY_KEY["berry_hut"].tokens["selected"]
+        assert app.theme["selected"] == THEME_BY_KEY["crimson_leaf"].tokens["selected"]
 
         # Reset to default persists Classic NAPOS
         app.resetTheme()
@@ -275,9 +275,9 @@ def test_branding_view_is_empty_when_idle_locked() -> None:
     try:
         app.start("Alex")
         admin(app, "branding")
-        app.previewTheme("berry_hut")
+        app.previewTheme("crimson_leaf")
         assert app.view["branding"] != {}
-        assert app.theme["selected"] == THEME_BY_KEY["berry_hut"].tokens["selected"]
+        assert app.theme["selected"] == THEME_BY_KEY["crimson_leaf"].tokens["selected"]
 
         app.idle()
         app._screen = "branding"
@@ -484,7 +484,7 @@ def test_escpos_printer_opt_in_default_and_unsupported_fallback_exact_bytes(colu
     app = Controller(printer=ctrl_printer)
     try:
         app.till.set_devices(replace(app.till.devices, columns=columns))
-        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=stripe_png, receipt_logo=False))
+        app.till.set_branding(BrandingSettings(theme="crimson_leaf", logo_png=stripe_png, receipt_logo=False))
         app.start("Alex")
         admin(app, "shop")
         app.printTestReceipt()
@@ -527,7 +527,7 @@ def test_uncertain_printer_output_never_triggers_automatic_second_print(tmp_path
     printer = EscposPrinter(timeout_transport, 48)
     app = Controller(printer=printer)
     try:
-        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=stripe_png, receipt_logo=True))
+        app.till.set_branding(BrandingSettings(theme="crimson_leaf", logo_png=stripe_png, receipt_logo=True))
         app.start("Alex")
         admin(app, "shop")
         app.printTestReceipt()
@@ -559,7 +559,7 @@ def test_legacy_printer_without_logo_param_prints_cleanly() -> None:
     legacy = _LegacyPrinterNoLogo()
     app = Controller(printer=legacy)  # type: ignore[arg-type]
     try:
-        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_png, receipt_logo=True))
+        app.till.set_branding(BrandingSettings(theme="crimson_leaf", logo_png=logo_png, receipt_logo=True))
         app.start("Alex")
         admin(app, "shop")
         assert app.view["shopSettings"]["receiptLogoSource"].startswith("image://pictures/receipt_logo/")
@@ -576,7 +576,7 @@ def test_test_receipt_and_simulator_respect_receipt_logo_toggle() -> None:
     printer = ReceiptPrinterSimulator()
     app = Controller(printer=printer)
     try:
-        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_png, receipt_logo=False))
+        app.till.set_branding(BrandingSettings(theme="crimson_leaf", logo_png=logo_png, receipt_logo=False))
         app.start("Alex")
         admin(app, "shop")
         assert app.view["shopSettings"]["receiptLogoSource"] == ""
@@ -647,9 +647,9 @@ def test_theme_and_logo_propagate_to_clerk_and_customer_displays(
         _assert_both_windows_theme("default")
 
         # 1. Live theme preview updates BOTH separate QML engines immediately
-        app.previewTheme("berry_hut")
+        app.previewTheme("crimson_leaf")
         QTest.qWait(50)
-        _assert_both_windows_theme("berry_hut")
+        _assert_both_windows_theme("crimson_leaf")
 
         # 2. Canceling preview reverts BOTH windows consistently
         app.cancelThemePreview()
@@ -738,11 +738,11 @@ def test_branding_screen_and_settings_fit_at_1024x768(qt_app: QGuiApplication, q
         assert shop.app.view["screen"] == "branding"
         shop.read("Theme & branding")
         shop.read("Classic NAPOS")
-        shop.read("Berry Hut")
+        shop.read("Crimson Leaf")
         shop.read("No logo configured")
         shop.clear()
 
-        shop.app.previewTheme("berry_hut")
+        shop.app.previewTheme("crimson_leaf")
         shop.app.saveTheme()
         shop.app.till.set_branding(
             replace(shop.app.till.branding, logo_png=_synthetic_logo_png(280, 100), receipt_logo=True)
@@ -762,11 +762,11 @@ def test_branding_persists_across_restart_and_backup_restore_and_is_isolated(tmp
     logo_a = decode_logo(_synthetic_logo_png(260, 100, transparent=True))
     logo_b = decode_logo(_synthetic_logo_jpeg(220, 110))
 
-    # Till A: Berry Hut + logo_a + receipt_logo=True
+    # Till A: Crimson Leaf + logo_a + receipt_logo=True
     folder_a = tmp_path / "till-a"
     till_a, recovery_a = open_past_setup(folder_a)
     try:
-        till_a.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_a, receipt_logo=True))
+        till_a.set_branding(BrandingSettings(theme="crimson_leaf", logo_png=logo_a, receipt_logo=True))
         assert till_a.branding_logo_path is not None
         assert till_a.branding_logo_path.read_bytes() == logo_a
 
@@ -781,7 +781,7 @@ def test_branding_persists_across_restart_and_backup_restore_and_is_isolated(tmp
     # Restart Till A: branding persists
     reopened_a = till_for(["--trial", str(folder_a)])
     try:
-        assert reopened_a.branding == BrandingSettings(theme="berry_hut", logo_png=logo_a, receipt_logo=True)
+        assert reopened_a.branding == BrandingSettings(theme="crimson_leaf", logo_png=logo_a, receipt_logo=True)
         assert reopened_a.branding_logo_path is not None
         assert reopened_a.branding_logo_path.read_bytes() == logo_a
     finally:
@@ -804,7 +804,7 @@ def test_branding_persists_across_restart_and_backup_restore_and_is_isolated(tmp
     restore(backup_file, folder_c, lambda: " ".join(recovery_a))
     restored = till_for(["--trial", str(folder_c)])
     try:
-        assert restored.branding == BrandingSettings(theme="berry_hut", logo_png=logo_a, receipt_logo=True)
+        assert restored.branding == BrandingSettings(theme="crimson_leaf", logo_png=logo_a, receipt_logo=True)
         assert restored.branding_logo_path is not None
         assert restored.branding_logo_path.read_bytes() == logo_a
     finally:
