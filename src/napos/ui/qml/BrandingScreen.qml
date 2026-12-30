@@ -299,9 +299,12 @@ Item {
                     visible: !screen.b.receiptLogo
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontXs
                     color: Theme.textSubtle
-                    text: screen.b.hasLogo ? "Receipt header logo is off (text header only)." : "Text header only."
+                    text: screen.b.hasLogo
+                        ? "Receipt header logo is off (text-only default; opt in for ESC/POS raster printers)."
+                        : "Text-only receipt header (default)."
                 }
             }
         }

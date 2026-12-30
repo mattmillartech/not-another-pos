@@ -6535,6 +6535,8 @@ class Controller(
 
     @staticmethod
     def _printer_accepts_logo(printer: ReceiptPrinter) -> bool:
+        if not getattr(printer, "supports_raster_logo", True):
+            return False
         try:
             params = inspect.signature(printer.print_receipt).parameters
         except (TypeError, ValueError):

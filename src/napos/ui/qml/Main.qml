@@ -57,6 +57,7 @@ Rectangle {
     onAskedFromCardChanged: shieldTimer.restart()
 
     Rectangle {
+        objectName: "clerkCanvas"
         anchors.centerIn: parent
         width: 1024
         height: 768

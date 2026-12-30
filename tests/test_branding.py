@@ -18,7 +18,7 @@ from ui_helpers import ScreenHarness, admin
 
 from napos.__main__ import till_for
 from napos.devices import escpos
-from napos.devices.base import DeviceStatus
+from napos.devices.base import DeviceError, DeviceStatus
 from napos.devices.printer import EscposPrinter, ReceiptPrinterSimulator
 from napos.devices.receipt_logo import (
     MAX_LOGO_FILE_BYTES,
@@ -108,6 +108,33 @@ class _RecordingTransport:
 
     def close(self) -> None:
         pass
+
+
+class _UncertainTimeoutTransport:
+    """Transport that records every write attempt and raises timeout (uncertain printer output)."""
+
+    def __init__(self) -> None:
+        self.attempts: list[bytes] = []
+
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        self.attempts.append(data)
+        raise DeviceError("Printer timed out waiting for acknowledgement.", code="timeout")
+
+    def close(self) -> None:
+        pass
+
+
+def _deterministic_stripe_png() -> bytes:
+    """16x4 synthetic PNG: left 8px solid black, right 8px transparent (composites to white)."""
+    image = QImage(16, 4, QImage.Format.Format_ARGB32)
+    image.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(image)
+    painter.fillRect(QRect(0, 0, 8, 4), QColor("#000000"))
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "PNG")
+    return bytes(buf.data().data())
 
 
 class _LegacyPrinterNoLogo:
@@ -368,14 +395,43 @@ def test_logo_import_replace_remove_and_invalid_handling_in_controller(tmp_path:
 
 
 @pytest.mark.parametrize("columns", [32, 48])
-def test_receipt_dithering_and_escpos_encoding_at_supported_widths(columns: int) -> None:
+def test_receipt_dithering_and_escpos_exact_bytes_at_supported_widths(columns: int) -> None:
+    # 1. Pixel-exact deterministic 16x4 PNG -> exact MSB-first bit-packed raster bytes (0xFF 0x00 per row)
+    stripe_png = _deterministic_stripe_png()
+    stripe_bitmap = dither_logo_for_receipt(stripe_png, columns=columns)
+    assert stripe_bitmap is not None
+    assert stripe_bitmap.width == 16
+    assert stripe_bitmap.height == 4
+    assert stripe_bitmap.width_bytes == 2
+    assert stripe_bitmap.data == b"\xff\x00" * 4
+
+    lines = ("Example Market", "Receipt #104  ·  Alex", "Bread loaf  x 1  $6.50", "Total  $6.50")
+    expected_rows = [row for line in lines for row in escpos.lay_out(line, columns)]
+    expected_body = "".join(row + "\n" for row in expected_rows).encode("cp437")
+    expected_tail = escpos.code128("R-104")
+    expected_text_only = escpos.RESET + escpos.TABLE_437 + expected_body + expected_tail + escpos.FEED_AND_CUT
+
+    # Text-only default emits exact text bytes with zero GS v 0 raster prefix
+    without_logo = escpos.receipt(lines, columns, barcode="R-104")
+    assert without_logo == expected_text_only
+    assert b"\x1dv0\x00" not in without_logo
+
+    # Deterministic opt-in raster logo emits exact GS v 0 header + packed bitmap + text + barcode + cut
+    expected_stripe_head = (
+        escpos.ALIGN_CENTER + b"\x1dv0\x00" + struct.pack("<HH", 2, 4) + (b"\xff\x00" * 4) + b"\n" + escpos.ALIGN_LEFT
+    )
+    assert escpos.receipt(lines, columns, barcode="R-104", logo=stripe_png) == (
+        escpos.RESET + escpos.TABLE_437 + expected_stripe_head + expected_body + expected_tail + escpos.FEED_AND_CUT
+    )
+
+    # 2. Larger synthetic color+alpha logo scales to fit paper width and emits exact GS v 0 framing
     logo_png = _synthetic_logo_png(500, 180, transparent=True)
     bitmap = dither_logo_for_receipt(logo_png, columns=columns)
     assert bitmap is not None
     assert bitmap.width <= paper_dots_for_columns(columns)
     assert bitmap.height <= 144
     assert len(bitmap.data) == bitmap.width_bytes * bitmap.height
-    assert any(byte != 0 for byte in bitmap.data)  # contains dark dots
+    assert any(byte != 0 for byte in bitmap.data)
 
     preview = monochrome_preview_png(logo_png, columns=columns)
     preview_img = QImage.fromData(preview)
@@ -383,34 +439,126 @@ def test_receipt_dithering_and_escpos_encoding_at_supported_widths(columns: int)
     assert preview_img.width() == bitmap.width
     assert preview_img.height() == bitmap.height
 
-    lines = ("Example Market", "Receipt #104  ·  Alex", "Bread loaf  x 1  $6.50", "Total  $6.50")
-    without_logo = escpos.receipt(lines, columns, barcode="R-104")
+    expected_raster_head = (
+        escpos.ALIGN_CENTER
+        + b"\x1dv0\x00"
+        + struct.pack("<HH", bitmap.width_bytes, bitmap.height)
+        + bitmap.data
+        + b"\n"
+        + escpos.ALIGN_LEFT
+    )
     with_logo = escpos.receipt(lines, columns, barcode="R-104", logo=logo_png)
+    assert with_logo == (
+        escpos.RESET + escpos.TABLE_437 + expected_raster_head + expected_body + expected_tail + escpos.FEED_AND_CUT
+    )
 
-    assert b"\x1dv0\x00" in with_logo
-    assert b"\x1dv0\x00" not in without_logo
-    # Essential text and barcode bytes are unchanged
-    assert b"Total" in with_logo
-    assert b"$6.50" in with_logo
-    assert b"{BR-104" in with_logo
-    assert with_logo.endswith(escpos.FEED_AND_CUT)
-
-    # Corrupt logo falls back identically to no logo
-    with_corrupt = escpos.receipt(lines, columns, barcode="R-104", logo=b"not-valid-png")
-    assert with_corrupt == without_logo
+    # 3. Absent, corrupt, or bomb logo falls back to exact text-only bytes
+    assert escpos.receipt(lines, columns, barcode="R-104", logo=b"") == expected_text_only
+    assert escpos.receipt(lines, columns, barcode="R-104", logo=b"not-valid-png") == expected_text_only
+    assert escpos.receipt(lines, columns, barcode="R-104", logo=_png_header_only_bomb(10000, 10000)) == (
+        expected_text_only
+    )
 
 
-def test_escpos_and_legacy_printers_handle_logo_and_fallback() -> None:
-    logo_png = _synthetic_logo_png(240, 90, transparent=True)
-    transport = _RecordingTransport()
-    printer = EscposPrinter(transport, 48)
+@pytest.mark.parametrize("columns", [32, 48])
+def test_escpos_printer_opt_in_default_and_unsupported_fallback_exact_bytes(columns: int) -> None:
+    stripe_png = _deterministic_stripe_png()
     lines = ("Example Market", "Receipt #1", "Total  $9.25")
-    printer.print_receipt(lines, barcode="R-1", logo=logo_png)
-    assert len(transport.sent) == 1
-    assert b"\x1dv0\x00" in transport.sent[0]
-    assert b"$9.25" in transport.sent[0]
+    expected_text_only = escpos.receipt(lines, columns, barcode="R-1")
+    expected_with_logo = escpos.receipt(lines, columns, barcode="R-1", logo=stripe_png)
+    assert expected_with_logo != expected_text_only
 
-    # Legacy printer without `logo` parameter in signature still prints cleanly via Controller
+    # Direct EscposPrinter: text-only when logo omitted, exact raster+text when opt-in logo passed
+    transport = _RecordingTransport()
+    printer = EscposPrinter(transport, columns)
+    printer.print_receipt(lines, barcode="R-1")
+    printer.print_receipt(lines, barcode="R-1", logo=stripe_png)
+    assert transport.sent == [expected_text_only, expected_with_logo]
+
+    # Unsupported EscposPrinter configuration (supports_raster_logo=False) stays strictly text-only
+    unsupported_transport = _RecordingTransport()
+    unsupported_printer = EscposPrinter(unsupported_transport, columns, supports_raster_logo=False)
+    unsupported_printer.print_receipt(lines, barcode="R-1", logo=stripe_png)
+    assert unsupported_transport.sent == [expected_text_only]
+
+    # End-to-end via Controller: uploading a logo keeps receipt output text-only until explicitly opted in
+    ctrl_transport = _RecordingTransport()
+    ctrl_printer = EscposPrinter(ctrl_transport, columns)
+    app = Controller(printer=ctrl_printer)
+    try:
+        app.till.set_devices(replace(app.till.devices, columns=columns))
+        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=stripe_png, receipt_logo=False))
+        app.start("Alex")
+        admin(app, "shop")
+        app.printTestReceipt()
+        _wait_until(lambda: not app.view["shopSettings"]["printing"])
+        assert len(ctrl_transport.sent) == 1
+        assert b"\x1dv0\x00" not in ctrl_transport.sent[0]
+
+        # Opting in via BrandingScreen never triggers a surprise print
+        admin(app, "branding")
+        app.toggleReceiptLogo()
+        assert app.till.branding.receipt_logo is True
+        assert len(ctrl_transport.sent) == 1
+
+        # Next explicit print includes exact raster prefix + identical text body
+        admin(app, "shop")
+        app.printTestReceipt()
+        _wait_until(lambda: not app.view["shopSettings"]["printing"])
+        assert len(ctrl_transport.sent) == 2
+        expected_raster = (
+            escpos.ALIGN_CENTER
+            + b"\x1dv0\x00"
+            + struct.pack("<HH", 2, 4)
+            + (b"\xff\x00" * 4)
+            + b"\n"
+            + escpos.ALIGN_LEFT
+        )
+        assert ctrl_transport.sent[1] == (
+            escpos.RESET
+            + escpos.TABLE_437
+            + expected_raster
+            + ctrl_transport.sent[0][len(escpos.RESET + escpos.TABLE_437) :]
+        )
+    finally:
+        app.close()
+
+
+def test_uncertain_printer_output_never_triggers_automatic_second_print(tmp_path: Path) -> None:
+    stripe_png = _deterministic_stripe_png()
+    timeout_transport = _UncertainTimeoutTransport()
+    printer = EscposPrinter(timeout_transport, 48)
+    app = Controller(printer=printer)
+    try:
+        app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=stripe_png, receipt_logo=True))
+        app.start("Alex")
+        admin(app, "shop")
+        app.printTestReceipt()
+        _wait_until(lambda: not app.view["shopSettings"]["printing"])
+        # Exactly one send attempt — never an automatic second/fallback print after uncertain output
+        assert len(timeout_transport.attempts) == 1
+        assert b"\x1dv0\x00" in timeout_transport.attempts[0]
+        assert "check the printer" in app.view["message"].lower()
+
+        # Changing branding settings with a real EscposPrinter never triggers any surprise print
+        logo_file = tmp_path / "logo.png"
+        logo_file.write_bytes(stripe_png)
+        admin(app, "branding")
+        app.previewTheme("harbour_slate")
+        app.cancelThemePreview()
+        app.previewTheme("meadow_earth")
+        app.saveTheme()
+        app.import_logo_file(str(logo_file))
+        app.toggleReceiptLogo()
+        app.removeLogo()
+        app.resetTheme()
+        assert len(timeout_transport.attempts) == 1
+    finally:
+        app.close()
+
+
+def test_legacy_printer_without_logo_param_prints_cleanly() -> None:
+    logo_png = _synthetic_logo_png(240, 90, transparent=True)
     legacy = _LegacyPrinterNoLogo()
     app = Controller(printer=legacy)  # type: ignore[arg-type]
     try:
@@ -458,10 +606,14 @@ def test_test_receipt_and_simulator_respect_receipt_logo_toggle() -> None:
 
 
 def test_theme_and_logo_propagate_to_clerk_and_customer_displays(
-    qt_app: QGuiApplication, qt_messages: list[str]
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path
 ) -> None:
     assert qt_app
-    logo_png = _synthetic_logo_png(240, 90, transparent=True)
+    logo_a_path = tmp_path / "logo-a.png"
+    logo_b_path = tmp_path / "logo-b.jpg"
+    logo_a_path.write_bytes(_synthetic_logo_png(240, 90, transparent=True))
+    logo_b_path.write_bytes(_synthetic_logo_jpeg(200, 100))
+
     app = Controller()
     clerk_view = make_view(app)
     customer_view = QQuickView()
@@ -470,40 +622,104 @@ def test_theme_and_logo_propagate_to_clerk_and_customer_displays(
     customer_view.setInitialProperties({"app": app})
     customer_view.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
     assert customer_view.status() == QQuickView.Status.Ready
+    # Clerk and customer windows MUST use separate QML engines (and thus separate Theme singletons)
+    assert clerk_view.engine() is not customer_view.engine()
     customer_view.resize(1024, 768)
     clerk_view.show()
     customer_view.show()
+
+    def _assert_both_windows_theme(theme_key: str) -> None:
+        tokens = THEME_BY_KEY[theme_key].tokens
+        clerk_canvas = clerk_view.rootObject().findChild(QQuickItem, "clerkCanvas")
+        customer_canvas = customer_view.rootObject().findChild(QQuickItem, "customerCanvas")
+        customer_header = customer_view.rootObject().findChild(QQuickItem, "customerHeaderBar")
+        assert clerk_canvas is not None
+        assert customer_canvas is not None
+        assert customer_header is not None
+        assert clerk_view.rootObject().property("color").name() == tokens["windowBg"]
+        assert customer_view.rootObject().property("color").name() == tokens["windowBg"]
+        assert clerk_canvas.property("color").name() == tokens["canvasBg"]
+        assert customer_canvas.property("color").name() == tokens["canvasBg"]
+        assert customer_header.property("color").name() == tokens["selected"]
+
     try:
         app.start("Alex")
         admin(app, "branding")
         QTest.qWait(50)
 
-        assert clerk_view.rootObject().property("color").name() == THEME_BY_KEY["default"].tokens["windowBg"]
-        assert customer_view.rootObject().property("color").name() == THEME_BY_KEY["default"].tokens["windowBg"]
+        _assert_both_windows_theme("default")
 
-        # Preview Berry Hut updates both displays immediately via Theme singleton
+        # 1. Live theme preview updates BOTH separate QML engines immediately
         app.previewTheme("berry_hut")
         QTest.qWait(50)
-        expected_bg = THEME_BY_KEY["berry_hut"].tokens["windowBg"]
-        assert clerk_view.rootObject().property("color").name() == expected_bg
-        assert customer_view.rootObject().property("color").name() == expected_bg
+        _assert_both_windows_theme("berry_hut")
 
-        # Save theme & set logo -> customer display exposes logo image
-        app.saveTheme()
-        app.till.set_branding(replace(app.till.branding, logo_png=logo_png, receipt_logo=True))
-        app._emit()
+        # 2. Canceling preview reverts BOTH windows consistently
+        app.cancelThemePreview()
         QTest.qWait(50)
-        customer_logo = customer_view.rootObject().findChild(QQuickItem, "customerBrandLogo")
-        assert customer_logo is not None
-        assert customer_logo.property("source").toString().startswith("image://pictures/logo/")
-        assert app.customer["logoSource"].startswith("image://pictures/logo/")
+        _assert_both_windows_theme("default")
 
-        # Reset back to default propagates to both displays
+        # 3. Preview + save persists and updates BOTH windows consistently
+        app.previewTheme("harbour_slate")
+        QTest.qWait(50)
+        _assert_both_windows_theme("harbour_slate")
+        app.saveTheme()
+        QTest.qWait(50)
+        _assert_both_windows_theme("harbour_slate")
+
+        # 4. Importing a logo updates BOTH clerk preview and customer display consistently
+        clerk_logo = clerk_view.rootObject().findChild(QQuickItem, "brandingLogoPreview")
+        customer_logo = customer_view.rootObject().findChild(QQuickItem, "customerBrandLogo")
+        assert clerk_logo is not None
+        assert customer_logo is not None
+        assert clerk_logo.property("source").toString() == ""
+        assert customer_logo.property("source").toString() == ""
+
+        app.import_logo_file(str(logo_a_path))
+        QTest.qWait(50)
+        first_src = clerk_logo.property("source").toString()
+        assert first_src.startswith("image://pictures/logo/")
+        assert customer_logo.property("source").toString() == first_src
+        assert app.customer["logoSource"] == first_src
+        assert clerk_logo.isVisible()
+        assert customer_logo.isVisible()
+        _wait_until(
+            lambda: (
+                clerk_logo.property("implicitWidth") == 240
+                and customer_logo.property("implicitWidth") == 240
+                and clerk_logo.property("implicitHeight") == 90
+                and customer_logo.property("implicitHeight") == 90
+            )
+        )
+
+        # 5. Replacing the logo updates BOTH windows to the new content-hashed URL
+        app.import_logo_file(str(logo_b_path))
+        QTest.qWait(50)
+        second_src = clerk_logo.property("source").toString()
+        assert second_src.startswith("image://pictures/logo/")
+        assert second_src != first_src
+        assert customer_logo.property("source").toString() == second_src
+        _wait_until(
+            lambda: (
+                clerk_logo.property("implicitWidth") == 200
+                and customer_logo.property("implicitWidth") == 200
+                and clerk_logo.property("implicitHeight") == 100
+                and customer_logo.property("implicitHeight") == 100
+            )
+        )
+
+        # 6. Removing the logo clears and hides BOTH windows cleanly
+        app.removeLogo()
+        QTest.qWait(50)
+        assert clerk_logo.property("source").toString() == ""
+        assert customer_logo.property("source").toString() == ""
+        assert not clerk_logo.isVisible()
+        assert not customer_logo.isVisible()
+
+        # 7. Resetting theme propagates back to Classic NAPOS on BOTH windows
         app.resetTheme()
         QTest.qWait(50)
-        default_bg = THEME_BY_KEY["default"].tokens["windowBg"]
-        assert clerk_view.rootObject().property("color").name() == default_bg
-        assert customer_view.rootObject().property("color").name() == default_bg
+        _assert_both_windows_theme("default")
     finally:
         customer_view.setSource(QUrl())
         customer_view.close()

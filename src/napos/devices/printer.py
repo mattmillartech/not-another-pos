@@ -78,11 +78,23 @@ class ReceiptPrinterSimulator(_SimulatedDevice):
 class EscposPrinter:
     """An ESC/POS receipt printer. It cannot be asked how it is, so its status is what the last job showed."""
 
-    def __init__(self, transport: Transport, columns: int, name: str = "Receipt printer") -> None:
+    def __init__(
+        self,
+        transport: Transport,
+        columns: int,
+        name: str = "Receipt printer",
+        *,
+        supports_raster_logo: bool = True,
+    ) -> None:
         self._transport = transport
         self._columns = columns
         self._name = name
+        self._supports_raster_logo = supports_raster_logo
         self._problem = ""
+
+    @property
+    def supports_raster_logo(self) -> bool:
+        return self._supports_raster_logo
 
     @property
     def connected(self) -> bool:
@@ -103,9 +115,10 @@ class EscposPrinter:
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
+        raster_logo = logo if self._supports_raster_logo else b""
         try:
             self._transport.send(
-                escpos.receipt(output, self._columns, barcode=barcode, logo=logo),
+                escpos.receipt(output, self._columns, barcode=barcode, logo=raster_logo),
                 deadline=deadline,
             )
         except DeviceError as error:

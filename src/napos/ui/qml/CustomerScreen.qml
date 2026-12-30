@@ -17,6 +17,7 @@ Rectangle {
     Component.onCompleted: Theme.applyPalette(screen.activeTheme)
 
     Rectangle {
+        objectName: "customerCanvas"
         anchors.centerIn: parent
         width: 1024
         height: 768
@@ -25,6 +26,7 @@ Rectangle {
         clip: true
 
         Rectangle {
+            objectName: "customerHeaderBar"
             width: parent.width
             height: 96
             color: Theme.selected
