@@ -13,6 +13,7 @@ Rectangle {
     readonly property bool showReason: !enabled && reason !== ""
     property bool primary: false
     property bool selected: false
+    property bool checkable: false
     property bool danger: false
     property bool warning: false
     property int size: Theme.fontBody
@@ -40,16 +41,48 @@ Rectangle {
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
     // A darker bottom edge gives the button depth; pressing it in shrinks the edge and drops the words.
-    Rectangle {
+    // Clip a full-height rounded rectangle to the bottom strip so the accent matches the button's exact corner arc.
+    Item {
         objectName: "btnEdge"
         visible: btn.enabled
+        clip: true
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: btn.down ? 1 : 3
-        bottomLeftRadius: btn.radius
-        bottomRightRadius: btn.radius
-        color: btn.edge
+
+        Rectangle {
+            objectName: "btnEdgeFill"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: btn.height
+            radius: btn.radius
+            color: btn.edge
+        }
+    }
+    Rectangle {
+        id: checkBox
+        objectName: "btnCheckBox"
+        visible: btn.checkable
+        anchors.left: parent.left
+        anchors.leftMargin: 12
+        anchors.verticalCenter: parent.verticalCenter
+        width: 22
+        height: 22
+        radius: 4
+        color: btn.selected ? "#26ffffff" : "transparent"
+        border.width: btn.selected ? 0 : 1
+        border.color: Theme.border
+        Text {
+            anchors.centerIn: parent
+            visible: btn.selected
+            textFormat: Text.PlainText
+            text: "\u2713"
+            font.pixelSize: 15
+            font.bold: true
+            color: Theme.textOnDark
+        }
     }
     Text {
         id: label
@@ -59,7 +92,7 @@ Rectangle {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         anchors.right: btn.badgeText !== "" ? badgePill.left : btn.rightText ? rightLabel.left : parent.right
-        anchors.leftMargin: btn.rightText ? 12 : 4
+        anchors.leftMargin: btn.checkable ? 44 : btn.rightText ? 12 : 4
         anchors.rightMargin: (btn.rightText || btn.badgeText !== "") ? 8 : 4
         anchors.topMargin: (btn.compactNote ? 3 : 4) + (btn.down ? 2 : 0)
         anchors.bottomMargin: (btn.showReason ? reasonLabel.height + 6 : btn.note !== "" ? btn.noteBottomMargin + noteLabel.height + (btn.compactNote ? 1 : 2) : 4) - (btn.down ? 2 : 0)

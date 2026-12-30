@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -1453,3 +1454,47 @@ def test_devices_screen_renders_live_printer_readiness_on_scan_selection_and_tes
         _unmount(view)
         controller.close()
         till.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_sale_receipt_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    assert app
+    started, release = threading.Event(), threading.Event()
+    printer = ReceiptPrinterSimulator()
+
+    def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+        started.set()
+        release.wait(2.0)
+        raise DeviceError("Printer state uncertain.", code=code)
+
+    monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+    controller = Controller(printer=printer)
+    try:
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(1000)
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            controller.acceptCash()
+            assert started.wait(1.0)
+            controller.newSale()
+            release.set()
+            for _ in range(300):
+                QTest.qWait(10)
+                if controller.view["message"]:
+                    break
+
+        assert controller.view["message"] == "Receipt 1 unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        controller.close()
+        controller.till.close()

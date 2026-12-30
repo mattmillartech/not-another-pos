@@ -47,15 +47,20 @@ Rectangle {
         maximumLineCount: 3
         font.bold: true
         color: Theme.danger
-        text: picker.app.view.message
+        text: picker.app.status.message
     }
-    Btn {
-        x: 8; y: 640; width: 330; height: 56
-        visible: !!picker.p.noneLabel
-        selected: !!picker.p.noneOn
-        text: picker.p.noneLabel || ""
-        onTapped: picker.app.choose("")
+    Row {
+        x: 8
+        y: 640
+        spacing: 8
+        Btn {
+            width: 330; height: 56
+            visible: !!picker.p.noneLabel
+            selected: !!picker.p.noneOn
+            text: picker.p.noneLabel || ""
+            onTapped: picker.app.choose("")
+        }
+        Btn { width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.newChoice() }
+        Btn { width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.manageGroups() }
     }
-    Btn { x: 346; y: 640; width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.newChoice() }
-    Btn { x: 684; y: 640; width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.manageGroups() }
 }

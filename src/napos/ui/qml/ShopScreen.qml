@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 
 // Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {
@@ -7,6 +8,16 @@ Item {
     id: screen
     property var v: screen.app.view
     property var s: v.shopSettings || ({})
+    property bool ready: false
+    readonly property string receiptFooter: screen.s.footer || ""
+
+    Component.onCompleted: screen.ready = true
+    onReceiptFooterChanged: {
+        if (screen.ready) {
+            previewFlick.scrollToBottomPending = true
+            Qt.callLater(previewFlick.scrollToBottom)
+        }
+    }
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -28,81 +39,32 @@ Item {
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: shopNameArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                font.bold: !!screen.s.name
-                color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.name || "Not set"
-            }
-            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
+        SettingRow {
+            label: "Shop name"
+            value: screen.s.name || ""
+            boldWhenSet: true
+            onClicked: screen.app.editShopName()
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: header1Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine1 || "Not set"
-            }
-            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
+        SettingRow {
+            label: "Receipt header"
+            value: screen.s.headerLine1 || ""
+            onClicked: screen.app.editReceiptHeader(0)
         }
 
-        Rectangle {
-            width: 556
+        SettingRow {
             height: 56
-            radius: Theme.radiusLg
-            color: header2Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
-            Label {
-                x: 236
-                width: 302
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine2 || "Optional"
-            }
-            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
+            labelWidth: 210
+            label: "Receipt header (line 2)"
+            value: screen.s.headerLine2 || ""
+            placeholder: "Optional"
+            onClicked: screen.app.editReceiptHeader(1)
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: footerArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.footer || "Not set"
-            }
-            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
+        SettingRow {
+            label: "Receipt footer"
+            value: screen.s.footer || ""
+            onClicked: screen.app.editReceiptFooter()
         }
 
         Item { width: 1; height: 14 }
@@ -146,22 +108,92 @@ Item {
 
         Rectangle {
             width: 400
-            height: 348
+            height: 416
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
-            Text {
+            clip: true
+
+            Flickable {
+                id: previewFlick
+                objectName: "shopPreviewFlickable"
+                property bool scrollToBottomPending: false
+
+                function applyScroll() {
+                    const maxY = Math.max(0, contentHeight - height)
+                    if (scrollToBottomPending) {
+                        contentY = maxY
+                        scrollToBottomPending = false
+                    } else if (contentY > maxY) {
+                        contentY = maxY
+                    } else if (contentY < 0) {
+                        contentY = 0
+                    }
+                }
+
+                function scrollToBottom() {
+                    shopPreviewCol.forceLayout()
+                    applyScroll()
+                }
+
                 anchors.fill: parent
-                anchors.margins: 20
-                objectName: "shopReceiptPaper"
-                font.family: Theme.receiptFamily
-                font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
-                lineHeight: 1.4
-                color: Theme.textPrimary
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
+                anchors.leftMargin: 14
+                anchors.topMargin: 20
+                anchors.bottomMargin: 20
+                anchors.rightMargin: 8
+                contentWidth: width
+                contentHeight: shopPreviewCol.implicitHeight
                 clip: true
-                text: screen.s.preview || ""
+                boundsBehavior: Flickable.StopAtBounds
+                onContentHeightChanged: applyScroll()
+                onHeightChanged: applyScroll()
+
+                Column {
+                    id: shopPreviewCol
+                    width: previewFlick.width - 16
+                    spacing: 12
+
+                    Text {
+                        id: previewText
+                        objectName: "shopReceiptPaper"
+                        width: parent.width
+                        font.family: Theme.receiptFamily
+                        font.pixelSize: 12  // 48 fixed-width columns inside the 362 px paper area
+                        lineHeight: 1.4
+                        color: Theme.textPrimary
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: screen.s.preview || ""
+                    }
+
+                    BarcodePreview {
+                        objectName: "shopReceiptBarcode"
+                        width: parent.width
+                        code: screen.s.barcode || ""
+                        bars: screen.s.barcodeBars || []
+                        totalModules: screen.s.barcodeModules || 0
+                        barHeight: 36
+                    }
+                }
+
+                Controls.ScrollBar.vertical: Controls.ScrollBar {
+                    id: previewScrollBar
+                    objectName: "shopPreviewScrollBar"
+                    policy: previewFlick.contentHeight > previewFlick.height
+                            ? Controls.ScrollBar.AlwaysOn
+                            : Controls.ScrollBar.AlwaysOff
+                    implicitWidth: 10
+                    contentItem: Rectangle {
+                        implicitWidth: 6
+                        radius: width / 2
+                        color: previewScrollBar.pressed ? Theme.selected : Theme.border
+                    }
+                    background: Rectangle {
+                        implicitWidth: 10
+                        radius: width / 2
+                        color: Theme.surfaceMuted
+                    }
+                }
             }
         }
 

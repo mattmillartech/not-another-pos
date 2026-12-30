@@ -31,7 +31,7 @@ The Linux scripts fetch the wheels and, for the `.deb`, the Python first; `dpkg-
 
 ## What CI verifies
 
-For each of the four packages, one job builds it, writes a `SHA256SUMS` file alongside the package, and (on `main`) publishes a GitHub build provenance attestation; a second job downloads the artifact, verifies `SHA256SUMS`, installs the package on a fresh runner or container, and runs the installed program from outside the checkout:
+For each of the four packages, one job builds it and writes a `SHA256SUMS` file alongside the package; a second job downloads the artifact, verifies `SHA256SUMS`, installs the package on a fresh runner or container, and runs the installed program from outside the checkout; and on `main`, a third job publishes a GitHub build provenance attestation after the install job passes:
 
 - The downloaded package matches `SHA256SUMS` before installation begins.
 - The installed Python, `napos`, `sqlcipher3` and PySide6 are the packaged ones.

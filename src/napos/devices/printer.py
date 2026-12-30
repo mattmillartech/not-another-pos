@@ -19,6 +19,7 @@ class PrintedReceipt:
 
     lines: tuple[str, ...]
     reprint: bool = False
+    barcode: str = ""
 
     @property
     def text(self) -> str:
@@ -34,7 +35,7 @@ class ReceiptPrinter(Protocol):
 
     def status(self) -> DeviceStatus: ...
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False) -> None:
+    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, barcode: str = "") -> None:
         """Print `lines`. When `reprint` is True, mark the copy as a reprint."""
 
 
@@ -50,13 +51,13 @@ class ReceiptPrinterSimulator(_SimulatedDevice):
             return DeviceStatus(name=self._name, connected=True, simulated=True)
         return DeviceStatus(self._name, connected=False, message="Receipt printer is unplugged.", simulated=True)
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False) -> None:
+    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, barcode: str = "") -> None:
         if not self._connected:
             raise DeviceError("Receipt printer is unplugged.", code="printer_unplugged")
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
-        self.printed.append(PrintedReceipt(lines=tuple(output), reprint=reprint))
+        self.printed.append(PrintedReceipt(lines=tuple(output), reprint=reprint, barcode=barcode))
 
 
 class EscposPrinter:
@@ -97,12 +98,19 @@ class EscposPrinter:
         self._readiness = readiness
         return readiness
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, deadline: float | None = None) -> None:
+    def print_receipt(
+        self,
+        lines: Sequence[str],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
+        deadline: float | None = None,
+    ) -> None:
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
         try:
-            self._transport.send(escpos.receipt(output, self._columns), deadline=deadline)
+            self._transport.send(escpos.receipt(output, self._columns, barcode=barcode), deadline=deadline)
         except DeviceError as error:
             self._readiness = readiness_from_error(error)
             raise

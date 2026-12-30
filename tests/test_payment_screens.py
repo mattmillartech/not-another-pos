@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
+from PySide6.QtCore import QObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import wait_for_background
 from ui_helpers import ScreenHarness
 
 from napos import demo
@@ -170,10 +173,12 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     shop.tap((396, 724))
     assert not app.view["lock"]
     shop.tap((720, 160))  # Cash
+    wait_for_background(app)
     pulses = shop.drawer.pulses  # type: ignore[attr-defined]
     shop.tap((396, 724))
     assert app.view["lock"]["message"] == "$20.00 paid by Maple hall"
     shop.enter()
+    wait_for_background(app)
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
     ScreenHarness.tap(shop, "Done")
@@ -334,6 +339,7 @@ def test_change_for_a_certificate_opens_the_drawer_and_is_in_the_count(shop: Sho
     other = shop.see()["other"]
     assert (other["typed"], other["change"], other["remaining"]) == ("$20.00", "$3.50", "$0.00")
     shop.tap(START)
+    wait_for_background(app)
     assert app.view["saved"]["change"] == "$3.50" and shop.drawer.pulses == 1  # type: ignore[attr-defined]
     app.newSale()
     close = shop.admin("close")
@@ -676,3 +682,186 @@ def test_other_payment_remaining_preview_for_partial_no_change_and_invalid_offer
     shop.press("5")
     other = shop.see()["other"]
     assert (other["ready"], other["remaining"]) == (False, "$3.02")
+
+
+def test_over_balance_split_shows_raw_entry_disables_actions_and_clears_on_backspace(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2374, "Basket", "")
+    app.go("pay")
+    app.payMode("others")
+    shop.press("150")
+    pay = shop.see()
+    assert pay["splitAmount"] == "$150.00"
+    assert pay["splitValid"] is False
+    assert "$23.74" in pay["splitError"]
+
+    root = shop.view.rootObject()
+    assert root is not None
+    split_label = root.findChild(QObject, "paySplitAmountLabel")
+    banner = root.findChild(QObject, "payMessageBanner")
+    guidance = root.findChild(QObject, "paySplitGuidance")
+    debit_btn = root.findChild(QObject, "payDebitBtn")
+    credit_btn = root.findChild(QObject, "payCreditBtn")
+    invoice_btn = root.findChild(QObject, "payInvoiceBtn")
+    start_btn = root.findChild(QObject, "payStartCardBtn")
+    assert all(
+        obj is not None for obj in (split_label, banner, guidance, debit_btn, credit_btn, invoice_btn, start_btn)
+    )
+    assert split_label.property("text") == "$150.00"  # type: ignore[union-attr]
+    assert "$23.74" in str(banner.property("text"))  # type: ignore[union-attr]
+    assert "$23.74" in str(guidance.property("text"))  # type: ignore[union-attr]
+    assert not bool(debit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert not bool(credit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert not bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
+
+    # Direct slot calls cannot stage cards, start cards, or open invoices while over-balance.
+    app.paying.stageCard("Debit")
+    assert shop.see()["stagedCard"] == ""
+    app.paying.startCard()
+    assert shop.see()["mode"] == "others" and app.sale.pending is None
+    app.paying.payInvoice()
+    assert shop.see()["mode"] == "others"
+
+    # Backspace immediately drops $150.00 -> $15.00 and clears the error.
+    app.key("back")
+    pay = shop.see()
+    assert (pay["splitAmount"], pay["splitValid"], pay["splitError"]) == ("$15.00", True, "")
+    assert split_label.property("text") == "$15.00"  # type: ignore[union-attr]
+    assert bool(debit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert bool(credit_btn.property("enabled"))  # type: ignore[union-attr]
+    assert bool(invoice_btn.property("enabled"))  # type: ignore[union-attr]
+
+    # Staging a card then typing over balance disables Start <card> and blocks startCard().
+    app.paying.stageCard("Debit")
+    shop.press("0")
+    pay = shop.see()
+    assert (pay["stagedCard"], pay["splitAmount"], pay["splitValid"]) == ("Debit", "$150.00", False)
+    assert bool(start_btn.property("visible")) and not bool(start_btn.property("enabled"))  # type: ignore[union-attr]
+    app.paying.startCard()
+    assert shop.see()["mode"] == "others" and app.sale.pending is None
+
+    # Backspace restores valid split and allows starting Debit for $15.00.
+    app.key("back")
+    pay = shop.see()
+    assert (pay["splitAmount"], pay["splitValid"]) == ("$15.00", True)
+    assert bool(start_btn.property("enabled"))  # type: ignore[union-attr]
+    app.paying.startCard()
+    pay = shop.see()
+    assert (pay["mode"], pay["pendingMethod"], pay["pending"]) == ("card", "Debit", "$15.00")
+
+
+def test_partial_cash_displays_received_and_remaining_due(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2374, "Basket", "")
+    app.go("pay")
+    shop.press("10")
+    pay = shop.see()
+    assert (pay["part"], pay["received"], pay["partRemaining"], pay["canAccept"]) == (True, "$10.00", "$13.74", True)
+
+    root = shop.view.rootObject()
+    assert root is not None
+    right_title = root.findChild(QObject, "payCashRightTitle")
+    right_value = root.findChild(QObject, "payCashRightValue")
+    assert right_title is not None and right_value is not None
+    assert right_title.property("text") == "Remaining due"
+    assert right_value.property("text") == "$13.74"
+
+    app.acceptCash()
+    pay = shop.see()
+    assert pay["remainingDue"] == "$13.74"
+    assert app.sale.due == 1374
+
+
+def test_zero_rounded_cash_due_enables_accept_without_typing_zero(shop: Shop) -> None:
+    app = shop.app
+    assert app.sale.cash_step == 5
+    app.sale.add_custom(2, "Two cent item", "")
+    assert app.sale.due == 2 and app.sale.cash_due == 0
+    app.go("pay")
+    pay = shop.see()
+    assert (pay["nothingDue"], pay["zeroCashDue"], pay["canAccept"], pay["due"]) == (False, True, True, "$0.00")
+
+    root = shop.view.rootObject()
+    assert root is not None
+    accept_btn = root.findChild(QObject, "payAcceptCashBtn")
+    assert accept_btn is not None
+    assert bool(accept_btn.property("enabled"))
+    assert accept_btn.property("text") == "Finish: $0.00 cash due"
+
+    # Typing an invalid coin multiple still disables acceptance until cleared.
+    shop.press("0.03")
+    pay = shop.see()
+    assert (pay["zeroCashDue"], pay["canAccept"]) == (False, False)
+    assert not bool(accept_btn.property("enabled"))
+    for _ in range(4):
+        app.key("back")
+    pay = shop.see()
+    assert (pay["zeroCashDue"], pay["canAccept"]) == (True, True)
+    assert bool(accept_btn.property("enabled"))
+
+    # Tapping/accepting settles the sale via sale.pay_cash(0) without typing 0.
+    app.acceptCash()
+    QTest.qWait(30)
+    assert app.view["screen"] == "saved"
+    assert app.sale.due == 0 and app.sale.rounding == -2
+
+
+def test_pending_debit_blocks_rounded_zero_cash(shop: Shop) -> None:
+    app = shop.app
+    app.sale.add_custom(2, "Two cent item", "")
+    app.go("pay")
+    app.paying.stageCard("Debit")
+    app.paying.startCard()
+    pending = app.sale.pending
+    assert pending is not None and app.sale.cash_due == 0
+    assert not app.pay["canAccept"]
+    app.acceptCash()
+    assert app.sale.pending is pending and not app.sale.payments
+
+
+def test_delayed_drawer_pulse_is_awaited_for_invoice_cash_payment_and_checkout(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    class DelayedCashDrawer(CashDrawerSimulator):
+        def __init__(self, delay: float = 0.08) -> None:
+            super().__init__()
+            self._delay = delay
+
+        def open(self) -> None:
+            time.sleep(self._delay)
+            super().open()
+
+    drawer = DelayedCashDrawer()
+    shop = Shop(Controller(demo_till(drawer), printer=ReceiptPrinterSimulator()), messages=qt_messages)
+    try:
+        ctrl = shop.app
+        ctrl.start("Alex")
+
+        # 1. Checkout drawer kick with a delayed CashDrawerSimulator pulses exactly once.
+        shop.pay("pie", "tea")  # $26.49
+        shop.press("20")
+        shop.twice(INVOICE)
+        ctrl.paying.invoiceTypeCustomer()
+        shop.write("maple hall")
+        ctrl.paying.acceptInvoice()
+        pulses_before_checkout = drawer.pulses
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        wait_for_background(ctrl)
+        assert drawer.pulses == pulses_before_checkout + 1
+        ctrl.newSale()
+
+        # 2. Invoice cash payment waits deterministically after passcode confirmation for exactly one pulse.
+        shop.admin("invoices")
+        ctrl.invoiceLook(1)
+        ctrl.invoicePay()
+        ctrl.invoiceWay("Cash")
+        wait_for_background(ctrl)
+        pulses = drawer.pulses
+        ctrl.invoiceConfirm()
+        shop.enter()
+        wait_for_background(ctrl)
+        assert "Put $20.00 in the drawer" in ctrl.view["invoices"]["done"]["do"]
+        assert drawer.pulses == pulses + 1
+    finally:
+        shop.close()
