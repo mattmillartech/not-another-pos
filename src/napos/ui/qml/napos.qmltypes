@@ -505,6 +505,7 @@ Module {
         }
         Method { name: "printTestReceipt" }
         Method { name: "reprintReceipt" }
+        Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
         Method { name: "newSale" }
         Method { name: "pollAgent" }
@@ -677,6 +678,10 @@ Module {
         }
         Method { name: "refundViewReceipt" }
         Method { name: "closeReceiptPreview" }
+        Method {
+            name: "setReceiptPreviewMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "reprintReceiptPreview" }
         Method {
             name: "refundReprintSlip"
