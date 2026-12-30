@@ -21,14 +21,11 @@ from napos.devices import escpos
 from napos.devices.base import DeviceError, DeviceStatus
 from napos.devices.printer import EscposPrinter, ReceiptPrinterSimulator
 from napos.devices.receipt_logo import (
-    MAX_LOGO_FILE_BYTES,
     MAX_LOGO_HEIGHT,
     MAX_LOGO_WIDTH,
-    decode_logo,
     dither_logo_for_receipt,
     monochrome_preview_png,
     paper_dots_for_columns,
-    read_logo,
 )
 from napos.domain.branding import (
     DEFAULT_THEME_KEY,
@@ -40,7 +37,7 @@ from napos.domain.branding import (
 from napos.services.backups import snapshot
 from napos.services.restore import restore
 from napos.ui.controller import ADMIN_SCREENS, Controller
-from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider
+from napos.ui.pictures import MAX_LOGO_FILE_BYTES, PICTURE_PROVIDER, PictureProvider, decode_logo, read_logo
 from napos.ui.window import CUSTOMER_QML, make_view
 
 

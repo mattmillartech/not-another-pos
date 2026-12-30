@@ -1,5 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
+import QtQuick.Controls.Basic as Controls
 
 // Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {
@@ -7,6 +8,16 @@ Item {
     id: screen
     property var v: screen.app.view
     property var s: v.shopSettings || ({})
+    property bool ready: false
+    readonly property string receiptFooter: screen.s.footer || ""
+
+    Component.onCompleted: screen.ready = true
+    onReceiptFooterChanged: {
+        if (screen.ready) {
+            previewFlick.scrollToBottomPending = true
+            Qt.callLater(previewFlick.scrollToBottom)
+        }
+    }
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -153,16 +164,42 @@ Item {
             clip: true
 
             Flickable {
+                id: previewFlick
+                objectName: "shopPreviewFlickable"
+                property bool scrollToBottomPending: false
+
+                function applyScroll() {
+                    const maxY = Math.max(0, contentHeight - height)
+                    if (scrollToBottomPending) {
+                        contentY = maxY
+                        scrollToBottomPending = false
+                    } else if (contentY > maxY) {
+                        contentY = maxY
+                    } else if (contentY < 0) {
+                        contentY = 0
+                    }
+                }
+
+                function scrollToBottom() {
+                    shopPreviewCol.forceLayout()
+                    applyScroll()
+                }
+
                 anchors.fill: parent
-                anchors.margins: 20
+                anchors.leftMargin: 14
+                anchors.topMargin: 20
+                anchors.bottomMargin: 20
+                anchors.rightMargin: 8
                 contentWidth: width
                 contentHeight: shopPreviewCol.implicitHeight
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
+                onContentHeightChanged: applyScroll()
+                onHeightChanged: applyScroll()
 
                 Column {
                     id: shopPreviewCol
-                    width: parent.width
+                    width: previewFlick.width - 16
                     spacing: 12
 
                     Image {
@@ -177,10 +214,11 @@ Item {
                     }
 
                     Text {
-                        width: parent.width
+                        id: previewText
                         objectName: "shopReceiptPaper"
+                        width: parent.width
                         font.family: Theme.receiptFamily
-                        font.pixelSize: 12  // 48 fixed-width columns inside the 360 px paper area
+                        font.pixelSize: 12  // 48 fixed-width columns inside the 362 px paper area
                         lineHeight: 1.4
                         color: Theme.textPrimary
                         textFormat: Text.PlainText
@@ -195,6 +233,25 @@ Item {
                         bars: screen.s.barcodeBars || []
                         totalModules: screen.s.barcodeModules || 0
                         barHeight: 36
+                    }
+                }
+
+                Controls.ScrollBar.vertical: Controls.ScrollBar {
+                    id: previewScrollBar
+                    objectName: "shopPreviewScrollBar"
+                    policy: previewFlick.contentHeight > previewFlick.height
+                            ? Controls.ScrollBar.AlwaysOn
+                            : Controls.ScrollBar.AlwaysOff
+                    implicitWidth: 10
+                    contentItem: Rectangle {
+                        implicitWidth: 6
+                        radius: width / 2
+                        color: previewScrollBar.pressed ? Theme.selected : Theme.border
+                    }
+                    background: Rectangle {
+                        implicitWidth: 10
+                        radius: width / 2
+                        color: Theme.surfaceMuted
                     }
                 }
             }
