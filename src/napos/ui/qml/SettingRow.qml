@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 
 // Clickable label-and-value setting card used on shop and setup screens.
-Rectangle {
+FocusableCard {
     id: row
     property string label: ""
     property string value: ""
@@ -15,8 +15,10 @@ Rectangle {
     width: 556
     height: 60
     radius: Theme.radiusLg
-    color: !row.enabled ? Theme.surfaceDisabled : area.pressed ? Theme.surfacePressed : Theme.surface
-    border.color: !row.enabled ? Theme.disabledBorder : Theme.border
+    baseColor: !row.enabled ? Theme.surfaceDisabled : Theme.surface
+    borderColor: !row.enabled ? Theme.disabledBorder : Theme.border
+    accessibleName: row.label + ", " + (row.value || row.placeholder)
+    onTapped: row.clicked()
 
     Label {
         x: row.padX
@@ -35,12 +37,5 @@ Rectangle {
         font.bold: row.boldWhenSet && !!row.value
         color: !row.enabled ? Theme.textDisabled : row.value ? Theme.textPrimary : Theme.textDisabled
         text: row.value || row.placeholder
-    }
-
-    MouseArea {
-        id: area
-        anchors.fill: parent
-        enabled: row.enabled
-        onClicked: row.clicked()
     }
 }
