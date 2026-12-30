@@ -20,7 +20,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QScreen,
 )
-from PySide6.QtQuick import QQuickView
+from PySide6.QtQuick import QQuickItem, QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
@@ -122,6 +122,26 @@ class TillView(QQuickView):
         self._teardown()
         return super().close()
 
+    def _focused_modal_control(self, mode: InputMode) -> QQuickItem | None:
+        item = self.activeFocusItem()
+        if item is None or not item.isVisible() or not item.isEnabled():
+            return None
+        if not bool(item.property("activeFocusOnTab")):
+            return None
+        root = self.rootObject()
+        if root is None:
+            return None
+        scope_name = "screenFocusScope" if mode == InputMode.SETUP else "modalFocusScope"
+        scope = root.findChild(QQuickItem, scope_name)
+        if not isinstance(scope, QQuickItem) or not scope.isVisible():
+            return None
+        cur: QQuickItem | None = item
+        while cur is not None:
+            if cur is scope:
+                return item
+            cur = cur.parentItem()
+        return None
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         controller = self.controller
         scanner = controller.scanner
@@ -134,6 +154,7 @@ class TillView(QQuickView):
         repeated = event.isAutoRepeat()
         is_enter = key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
         is_clear = key == Qt.Key.Key_Delete or (ctrl and key in (Qt.Key.Key_Backspace, Qt.Key.Key_U, Qt.Key.Key_K))
+        focused_modal_control = self._focused_modal_control(mode) if mode in _MODAL_ENTRY_MODES else None
 
         if kb_scanner is not None:
             # The time of the press, not of its arrival: a busy till hands over many at once.
@@ -160,7 +181,9 @@ class TillView(QQuickView):
                     event.accept()
                     return
             elif (editing and mode not in (InputMode.SCAN, InputMode.NONE)) or (
-                key == Qt.Key.Key_Space and mode not in _MODAL_ENTRY_MODES and kb_scanner.starts_burst(at)
+                key == Qt.Key.Key_Space
+                and (mode not in _MODAL_ENTRY_MODES or focused_modal_control is not None)
+                and kb_scanner.starts_burst(at)
             ):
                 kb_scanner.reset()
             elif text:
@@ -173,10 +196,16 @@ class TillView(QQuickView):
             super().keyPressEvent(event)
             return
 
+        if focused_modal_control is not None and not ctrl and key in _MODAL_ACTIVATION_KEYS:
+            super().keyPressEvent(event)
+            return
+
         handler = _KEY_HANDLERS.get(mode)
         if handler is not None and handler(
             controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear
         ):
+            if focused_modal_control is not None and controller.input_mode == mode:
+                focused_modal_control.setFocus(False)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -351,6 +380,14 @@ _QML_FOCUS_KEYS: frozenset[int] = frozenset(
         Qt.Key.Key_Right,
         Qt.Key.Key_Up,
         Qt.Key.Key_Down,
+        Qt.Key.Key_Return,
+        Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+    }
+)
+
+_MODAL_ACTIVATION_KEYS: frozenset[int] = frozenset(
+    {
         Qt.Key.Key_Return,
         Qt.Key.Key_Enter,
         Qt.Key.Key_Space,

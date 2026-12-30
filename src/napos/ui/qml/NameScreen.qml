@@ -28,7 +28,10 @@ Rectangle {
         }
         MouseArea {
             anchors.fill: parent
-            onPressed: function(mouse) { screen.app.nameCursor(typed.positionAt(mouse.x - typed.x, typed.height / 2)) }
+            onPressed: function(mouse) {
+                screen.forceActiveFocus()
+                screen.app.nameCursor(typed.positionAt(mouse.x - typed.x, typed.height / 2))
+            }
         }
     }
     Btn { x: 840; y: 80; width: 80; height: 72; size: 30; text: "\u2190"; enabled: (screen.n.cursor || 0) > 0; onTapped: screen.app.nameStep(-1) }

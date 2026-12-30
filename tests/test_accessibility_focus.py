@@ -12,9 +12,12 @@ from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
+from trial import wait_for_passcode
 from ui_helpers import admin
 
+from napos import demo
 from napos.devices import KeyboardScanner
+from napos.services.till import open_trial
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -397,6 +400,232 @@ def test_modal_overlay_traps_focus_and_restores_on_close(
     QTest.qWait(50)
 
     assert view.activeFocusItem() is drawer_btn
+
+
+def _tab_to_btn(view: QQuickView, text: str, *, backwards: bool = False, limit: int = 80) -> QQuickItem:
+    key = Qt.Key.Key_Backtab if backwards else Qt.Key.Key_Tab
+    key_text = "" if backwards else "\t"
+    modifiers = Qt.KeyboardModifier.ShiftModifier if backwards else Qt.KeyboardModifier.NoModifier
+    for _ in range(limit):
+        _send_key(view, key, key_text, modifiers=modifiers)
+        cur = view.activeFocusItem()
+        if cur is not None and cur.metaObject().className().startswith("Btn_") and cur.property("text") == text:
+            return cur
+    raise AssertionError(f"Tab navigation did not reach Btn {text!r}")
+
+
+def _type_slow(view: QQuickView, text: str, *, gap: int = 120) -> None:
+    _CLOCK[0] += 1000
+    for ch in text:
+        if ch == " ":
+            _send_key(view, Qt.Key.Key_Space, " ", gap=gap)
+        else:
+            _send_key(view, Qt.Key(ord(ch.upper())), ch, gap=gap)
+
+
+# ----- Modal keyboard activation (LockScreen, NameScreen, SetupScreen) -----
+
+
+@pytest.mark.parametrize("activation_key", [Qt.Key.Key_Return, Qt.Key.Key_Space])
+def test_lock_screen_focused_cancel_activates_cancel_not_lock_ok(
+    mounted: tuple[Controller, QQuickView],
+    activation_key: Qt.Key,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    QTest.qWait(50)
+    assert controller.input_mode == "lock"
+
+    # Type a valid PIN while entry owns focus
+    _type_slow(view, demo.ADMIN_PASSCODE)
+    assert controller.view["lock"]["canSubmit"] is True
+
+    # Navigate to Cancel via Shift+Tab and verify focus ring is visible
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=True)
+    ring = cancel_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ring is not None and ring.isVisible()
+
+    # Press Enter or Space -> must cancel, never log into Admin
+    key_text = "\r" if activation_key == Qt.Key.Key_Return else " "
+    _send_key(view, activation_key, key_text)
+    QTest.qWait(40)
+    assert not controller.view["lock"]
+    assert controller.view["screen"] == "sell"
+
+
+def test_lock_screen_focused_ok_confirms_once_and_typing_returns_to_entry(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.go("admin")
+    QTest.qWait(50)
+    assert controller.input_mode == "lock"
+
+    lock_ok_calls = 0
+    original_lock_ok = controller.lockOk
+
+    def _counted_lock_ok() -> None:
+        nonlocal lock_ok_calls
+        lock_ok_calls += 1
+        original_lock_ok()
+
+    monkeypatch.setattr(controller, "lockOk", _counted_lock_ok)
+
+    # Tab to Cancel, then type a digit -> focus returns to entry (Cancel loses focus ring)
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=True)
+    assert view.activeFocusItem() is cancel_btn
+    _type_slow(view, demo.ADMIN_PASSCODE[0])
+    assert view.activeFocusItem() is not cancel_btn
+    cancel_ring = cancel_btn.findChild(QQuickItem, "btnFocusRing")
+    assert cancel_ring is not None and not cancel_ring.isVisible()
+
+    # Finish typing valid PIN, then Tab forward to explicit OK and press Enter
+    _type_slow(view, demo.ADMIN_PASSCODE[1:])
+    assert controller.view["lock"]["canSubmit"] is True
+    ok_btn = _tab_to_btn(view, "OK", backwards=False)
+    ok_ring = ok_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ok_ring is not None and ok_ring.isVisible()
+
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    wait_for_passcode(controller)
+    assert lock_ok_calls == 1
+    assert not controller.view["lock"]
+    assert controller.view["screen"] == "admin"
+
+
+@pytest.mark.parametrize("activation_key", [Qt.Key.Key_Return, Qt.Key.Key_Space])
+def test_name_screen_focused_cancel_activates_cancel_without_saving_or_inserting_space(
+    mounted: tuple[Controller, QQuickView],
+    activation_key: Qt.Key,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.renameProduct()
+    QTest.qWait(50)
+    assert controller.input_mode == "name"
+
+    # Replace with a valid name containing spaces while entry owns focus
+    _send_key(view, Qt.Key.Key_Delete)
+    _type_slow(view, "Flat White")
+    assert controller.view["naming"]["text"] == "Flat White"
+
+    # Navigate to Cancel via Shift+Tab and verify focus ring
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=True)
+    ring = cancel_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ring is not None and ring.isVisible()
+
+    # Enter or Space activates Cancel (no save, no space inserted)
+    key_text = "\r" if activation_key == Qt.Key.Key_Return else " "
+    _send_key(view, activation_key, key_text)
+    QTest.qWait(40)
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].name == "Coffee"
+
+
+def test_name_screen_focused_ok_saves_once_and_entry_typing_spaces_and_scanner_work(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.renameProduct()
+    QTest.qWait(50)
+
+    name_ok_calls = 0
+    original_name_ok = controller.nameOk
+
+    def _counted_name_ok() -> None:
+        nonlocal name_ok_calls
+        name_ok_calls += 1
+        original_name_ok()
+
+    monkeypatch.setattr(controller, "nameOk", _counted_name_ok)
+
+    # Clear, Tab to Cancel, then type a character -> returns focus to entry so Space inserts a space
+    _send_key(view, Qt.Key.Key_Delete)
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=True)
+    assert view.activeFocusItem() is cancel_btn
+
+    _type_slow(view, "Flat White")
+    assert view.activeFocusItem() is not cancel_btn
+    assert controller.view["naming"]["text"] == "Flat White"
+
+    # Navigate to explicit OK via Shift+Tab (last button in NameScreen) and confirm once with Enter
+    ok_btn = _tab_to_btn(view, "OK", backwards=True)
+    ok_ring = ok_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ok_ring is not None and ok_ring.isVisible()
+
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    QTest.qWait(40)
+    assert name_ok_calls == 1
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].name == "Flat White"
+
+    # Scanner Enter in barcode modal populates field without activating OK or Cancel
+    controller.editBarcode()
+    QTest.qWait(50)
+    assert controller.input_mode == "barcode"
+    _send_scan(view, "5901234", end="\r")
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "5901234"
+    assert controller.products["coffee"].barcode == "0001005"
+    assert name_ok_calls == 1
+
+    # Even if Cancel was focused via Shift+Tab, a scanner burst isolates its Enter and populates the field
+    _send_key(view, Qt.Key.Key_Delete)
+    _tab_to_btn(view, "Cancel", backwards=True)
+    _send_scan(view, "5901239", end="\r")
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "5901239"
+    assert controller.products["coffee"].barcode == "0001005"
+    assert name_ok_calls == 1
+    controller.nameCancel()
+
+
+def test_setup_screen_focused_button_activates_that_button_not_setup_ok(
+    app: QGuiApplication,
+    tmp_path: Path,
+) -> None:
+    till = open_trial(tmp_path / "setup_focus", demo.PRODUCTS, demo.TAX, demo.people())
+    controller = Controller(till=till, scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        assert controller.view["screen"] == "setup"
+        assert controller.input_mode == "setup"
+
+        # Type valid 4-digit passcode in entry focus
+        _type_slow(view, "2468")
+        assert controller.view["setup"]["confirmed"] is False
+
+        # Tab to recovery key confirmation button and press Enter -> toggles confirm, does not submit setup
+        confirm_btn = _tab_to_btn(view, "I have recorded the recovery key", backwards=False)
+        ring = confirm_btn.findChild(QQuickItem, "btnFocusRing")
+        assert ring is not None and ring.isVisible()
+
+        _send_key(view, Qt.Key.Key_Return, "\r")
+        QTest.qWait(30)
+        assert controller.view["setup"]["confirmed"] is True
+        assert controller.view["setup"]["confirming"] is False
+        assert controller.view["screen"] == "setup"
+
+        # Tab to explicit OK and press Enter -> advances to confirm-passcode step once
+        ok_btn = _tab_to_btn(view, "OK", backwards=False)
+        assert view.activeFocusItem() is ok_btn
+        _send_key(view, Qt.Key.Key_Return, "\r")
+        QTest.qWait(30)
+        assert controller.view["setup"]["confirming"] is True
+        assert controller.view["screen"] == "setup"
+    finally:
+        _unmount(view)
+        controller.close()
+        till.store.db.close()
 
 
 # ----- USB scanner burst isolation & TillView key forwarding -----
