@@ -123,13 +123,17 @@ class DayCloseService:
         self._counted_activity = activity
         self._counted_position = position
 
-    def clear_count(self) -> None:
-        """Clear any saved open-day drawer count from storage and memory."""
-        self.till.clear_drawer_count()
+    def reset_count(self) -> None:
+        """Clear in-memory open-day drawer count state after storage has already invalidated it."""
         self.counted = None
         self.denominations = None
         self._counted_activity = 0
         self._counted_position = None
+
+    def clear_count(self) -> None:
+        """Clear any saved open-day drawer count from storage and memory."""
+        self.till.clear_drawer_count()
+        self.reset_count()
 
     def is_stale(self, activity: int) -> bool:
         if self.counted is None:

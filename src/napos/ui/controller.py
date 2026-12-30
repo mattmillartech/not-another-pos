@@ -5833,9 +5833,8 @@ class Controller(
         self._close_saved_counts = dict(self._close_denominations)
 
     def _reconcile_close_after_currency_change(self) -> None:
-        """Clear any persisted open-day drawer count and reset denomination state after a currency switch."""
-        if self._day_close.counted is not None or self.till.drawer_count() is not None:
-            self._day_close.clear_count()
+        """Reset in-memory close state after a currency switch atomically invalidated any persisted drawer count."""
+        self._day_close.reset_count()
         self._reset_close_denominations()
         self._reset_close_typing()
         self._confirming_close = False
@@ -5901,13 +5900,7 @@ class Controller(
         if self.till.shop_profile.cash_step != before_step:
             self._apply_cash_step()
         if self.till.shop_profile.currency_code != before_currency:
-            try:
-                self._reconcile_close_after_currency_change()
-            except SaveFailed as error:
-                self._reset_close_denominations()
-                self._reset_close_typing()
-                self._confirming_close = False
-                return f"Currency saved, but old drawer count could not be cleared: {error}"
+            self._reconcile_close_after_currency_change()
         return ""
 
     def _edit_shop_profile_field(

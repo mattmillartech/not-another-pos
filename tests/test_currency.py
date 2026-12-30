@@ -10,6 +10,7 @@ from trial import wait_for_passcode
 
 from napos import demo
 from napos.__main__ import till_for
+from napos.data.store import DRAWER_COUNT_SETTING
 from napos.devices import escpos
 from napos.domain.money import (
     CURRENCIES,
@@ -502,3 +503,103 @@ def test_currency_switch_reconciles_persisted_drawer_count(qt_app: QGuiApplicati
     finally:
         controller.close()
         till.close()
+
+
+def test_currency_switch_and_drawer_count_clear_are_atomic_across_failure_and_reopen(
+    qt_app: QGuiApplication, tmp_path: Path
+) -> None:
+    """A failure during drawer-count invalidation rolls back the currency change so disk state stays consistent."""
+    assert qt_app
+    till_dir = tmp_path / "till"
+    till = open_trial(till_dir, [], demo.TAX, demo.people())
+    till.complete_setup("4821", shop=ShopProfile(name="Corner Shop", currency_code="USD"))
+    controller = Controller(till)
+    try:
+        # Save an open-day USD drawer count including 25c quarters.
+        controller.go("close")
+        _type_lock(controller, "4821")
+        assert controller.view["screen"] == "close"
+        controller.setCloseMode("denominations")
+        controller.stepDenomination(10000, 1)
+        controller.stepDenomination(25, 4)
+        controller.saveCount()
+
+        saved_before = till.drawer_count()
+        assert saved_before is not None
+        assert saved_before.counted == 10100
+        assert saved_before.denominations == {10000: 1, 25: 4}
+
+        # Non-currency shop edits preserve the persisted drawer count.
+        controller.go("shop")
+        assert controller._save_shop_profile(ShopProfile(name="Corner Market", currency_code="USD")) == ""
+        assert till.shop_profile.name == "Corner Market"
+        assert till.drawer_count() == saved_before
+
+        # Deterministically abort the drawer-count DELETE after shop.currency = 'EUR' has run inside the transaction.
+        till.store.db.execute(
+            f"""
+            CREATE TEMP TRIGGER fail_drawer_count_delete
+            BEFORE DELETE ON setting
+            WHEN OLD.name = '{DRAWER_COUNT_SETTING}'
+            BEGIN
+                SELECT RAISE(ABORT, 'simulated drawer count delete failure');
+            END
+            """
+        )
+
+        controller.chooseCurrency("EUR")
+
+        # Failure rolls back the entire transaction: old currency and old drawer count remain intact.
+        assert "Not saved:" in controller.view["message"]
+        assert till.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+        assert till.store.shop_profile().currency_code == "USD"
+        assert till.drawer_count() == saved_before
+        assert controller._day_close.counted == 10100
+        assert controller._day_close.denominations == {10000: 1, 25: 4}
+        assert tuple(controller._close_denominations) == denominations_for("USD")
+    finally:
+        controller.close()
+        till.close()
+
+    # Reopen the encrypted till from disk after the failed switch: consistent USD + USD drawer count.
+    reopened = open_trial(till_dir, [], demo.TAX, demo.people())
+    reopened_controller = Controller(reopened)
+    try:
+        assert reopened.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+        reopened_count = reopened.drawer_count()
+        assert reopened_count == saved_before
+        assert reopened_controller._day_close.counted == 10100
+        assert reopened_controller._day_close.denominations == {10000: 1, 25: 4}
+
+        # Now perform the currency switch without the fault: currency update and drawer-count clear commit atomically.
+        reopened_controller.go("shop")
+        _type_lock(reopened_controller, "4821")
+        assert reopened_controller.view["screen"] == "shop"
+        reopened_controller.chooseCurrency("EUR")
+        assert reopened_controller.view["message"] == ""
+        assert reopened.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+        assert reopened.drawer_count() is None
+        assert reopened_controller._day_close.counted is None
+        assert reopened_controller._day_close.denominations is None
+        assert tuple(reopened_controller._close_denominations) == denominations_for("EUR")
+    finally:
+        reopened_controller.close()
+        reopened.close()
+
+    # Reopen from disk again: EUR and cleared drawer count both survived reopen cleanly.
+    final_till = open_trial(till_dir, [], demo.TAX, demo.people())
+    final_controller = Controller(final_till)
+    try:
+        assert final_till.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+        assert final_till.drawer_count() is None
+        assert final_controller._day_close.counted is None
+        assert final_controller._day_close.denominations is None
+        assert tuple(final_controller._close_denominations) == denominations_for("EUR")
+        assert all(qty == 0 for qty in final_controller._close_denominations.values())
+    finally:
+        final_controller.close()
+        final_till.close()

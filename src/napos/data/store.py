@@ -425,6 +425,10 @@ class Store:
         clean = profile.normalized()
         clean.check()
         with transaction(self.db):
+            previous_row = self.db.execute("SELECT value FROM setting WHERE name = 'shop.currency'").fetchone()
+            previous_currency = (
+                str(previous_row[0]).strip().upper() if previous_row and previous_row[0] else DEFAULT_CURRENCY
+            )
             for name, value in (
                 ("shop.name", clean.name),
                 ("shop.receipt_header", clean.receipt_header),
@@ -433,6 +437,8 @@ class Store:
                 ("cash.step", str(clean.cash_step)),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+            if clean.currency_code != previous_currency:
+                self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
 
     def shop_profile(self) -> ShopProfile:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
