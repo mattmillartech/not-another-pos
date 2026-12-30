@@ -22,7 +22,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from .permissions import try_to_restrict
+from .permissions import active_pinned_directory, pin_directory, try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -1506,6 +1506,20 @@ def _sales_in(connection: Connection) -> int:
 def clear_partials(folder: Path, name: str) -> None:
     """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
     left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
+    pinned = active_pinned_directory(folder)
+    if pinned is not None:
+        pinned.verify()
+        try:
+            names = [entry for entry in pinned.listdir() if left.fullmatch(entry)]
+        except OSError as error:  # it only costs space; the backup itself says if the folder is no good
+            logging.getLogger(__name__).warning("half copies could not be looked for: %s", error)
+            return
+        for entry in names:
+            try:
+                pinned.unlink(entry)
+            except OSError as error:
+                logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
+        return
     try:
         found = [path for path in folder.iterdir() if left.fullmatch(path.name)]
     except OSError as error:  # it only costs space; the backup itself says if the folder is no good
@@ -1588,19 +1602,23 @@ def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
 def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
     """Copy the finished export to `destination`, read it back there, and only then give it that name."""
     # Written beside the destination and renamed, so a half copy never takes its name.
-    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
-    try:
-        _private_file(partial)
-        with local.open("rb") as incoming, partial.open("r+b") as copy:
-            shutil.copyfileobj(incoming, copy)
-            copy.flush()
-            os.fsync(copy.fileno())
-        if check_copy(partial, key) != expected:
-            raise RuntimeError("the backup does not read back")
-        partial.replace(destination)
-        sync_folder(destination.parent)
-    finally:
-        partial.unlink(missing_ok=True)
+    partial_name = f"{destination.name}.partial-{secrets.token_hex(4)}"
+    partial = destination.with_name(partial_name)
+    with pin_directory(destination.parent) as pinned:
+        try:
+            handle, partial_info = pinned.open_new_file(partial_name)
+            with local.open("rb") as incoming, os.fdopen(handle, "r+b") as copy:
+                shutil.copyfileobj(incoming, copy)
+                copy.flush()
+                os.fsync(copy.fileno())
+            pinned.verify_file(partial_name, partial_info)
+            if check_copy(partial, key) != expected:
+                raise RuntimeError("the backup does not read back")
+            pinned.verify_file(partial_name, partial_info)
+            pinned.replace(partial_name, destination.name)
+            pinned.sync()
+        finally:
+            pinned.unlink(partial_name, missing_ok=True, verify=False)
 
 
 def backup(

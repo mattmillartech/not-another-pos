@@ -264,6 +264,132 @@ def test_snapshot_refuses_a_junction_backup_folder(till: Till, tmp_path: Path, m
     assert copies(folder) == []
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_snapshot_barrier_swap_folder_before_clear_partials(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_partial = outside / f"{backups.name_for(START - 7200)}.partial-0123abcd"
+    outside_partial.write_bytes(b"keep-partial")
+    outside_old = outside / backups.name_for(START - 86400 * 60)
+    outside_old.write_bytes(b"keep-old")
+
+    real_clear = backups.clear_partials
+
+    def barrier_clear(target: Path, pattern: str) -> None:
+        if target == folder:
+            folder.rename(tmp_path / "folder-moved")
+            folder.symlink_to(outside, target_is_directory=True)
+        real_clear(target, pattern)
+
+    monkeypatch.setattr(backups, "clear_partials", barrier_clear)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert outside_partial.read_bytes() == b"keep-partial"
+    assert outside_old.read_bytes() == b"keep-old"
+    assert copies(outside) == [outside_old]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_snapshot_barrier_swap_folder_before_deliver(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    sentinel = outside / backups.name_for(START - 86400 * 60)
+    sentinel.write_bytes(b"keep")
+
+    real_export = database._export
+
+    def barrier_export(source: str, local: Path, export_key: bytes) -> tuple[int, int]:
+        result = real_export(source, local, export_key)
+        folder.rename(tmp_path / "folder-moved")
+        folder.symlink_to(outside, target_is_directory=True)
+        return result
+
+    monkeypatch.setattr(database, "_export", barrier_export)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert sentinel.read_bytes() == b"keep"
+    assert list(outside.iterdir()) == [sentinel]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    outside_target = tmp_path / "outside.db"
+    outside_target.write_bytes(b"do-not-clobber")
+
+    real_check = database.check_copy
+    swapped = False
+
+    def barrier_check(path: Path, check_key: bytes) -> tuple[int, int]:
+        nonlocal swapped
+        result = real_check(path, check_key)
+        if path.parent == folder and not swapped:
+            swapped = True
+            path.unlink()
+            path.symlink_to(outside_target)
+        return result
+
+    monkeypatch.setattr(database, "check_copy", barrier_check)
+    with pytest.raises(OSError, match=r"not a regular file|changed while writing"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert swapped
+    assert outside_target.read_bytes() == b"do-not-clobber"
+    assert copies(folder) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_snapshot_barrier_swap_folder_before_rotation(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+    monkeypatch.setattr(backups, "KEEP_SNAPSHOTS", 1)
+    monkeypatch.setattr(backups, "KEEP_DAYS", 1)
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_old = outside / backups.name_for(START - 86400 * 60)
+    outside_old.write_bytes(b"keep-old")
+
+    real_backup = backups.backup
+
+    def barrier_backup(*arguments: Any, **options: Any) -> None:
+        real_backup(*arguments, **options)
+        folder.rename(tmp_path / "folder-moved")
+        folder.symlink_to(outside, target_is_directory=True)
+
+    monkeypatch.setattr(backups, "backup", barrier_backup)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert outside_old.read_bytes() == b"keep-old"
+
+
 def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
     assert till.backups is not None
     folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
@@ -919,14 +1045,24 @@ def test_an_export_left_by_a_power_cut_is_removed_when_the_till_starts(tmp_path:
 
 
 def stuck(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
-    real = Path.unlink
+    real_path_unlink = Path.unlink
+    real_os_unlink = os.unlink
 
-    def unlink(path: Path, missing_ok: bool = False) -> None:
+    def path_unlink(path: Path, missing_ok: bool = False) -> None:
         if path.name in names:
             raise OSError(errno.EPERM, "Operation not permitted")
-        real(path, missing_ok)
+        real_path_unlink(path, missing_ok)
 
-    monkeypatch.setattr(Path, "unlink", unlink)
+    def os_unlink(path: Any, *, dir_fd: int | None = None) -> None:
+        if Path(path).name in names:
+            raise OSError(errno.EPERM, "Operation not permitted")
+        if dir_fd is not None:
+            real_os_unlink(path, dir_fd=dir_fd)
+        else:
+            real_os_unlink(path)
+
+    monkeypatch.setattr(Path, "unlink", path_unlink)
+    monkeypatch.setattr(os, "unlink", os_unlink)
 
 
 def test_one_copy_that_cannot_be_removed_does_not_stop_the_rotation(
@@ -1111,6 +1247,7 @@ def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int)
     real_disk_usage = shutil.disk_usage
     real_deliver = database._deliver
     real_iterdir = Path.iterdir
+    real_listdir = os.listdir
     real_make_room = backups._make_room
 
     def limited_disk_usage(path: Any) -> Any:
@@ -1130,6 +1267,11 @@ def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int)
             counts["iterdir"] += 1
         return real_iterdir(self)
 
+    def tracked_listdir(path: Any = ".") -> list[str]:
+        if in_make_room:
+            counts["iterdir"] += 1
+        return real_listdir(path)
+
     def tracked_make_room(made: Path, size: int) -> bool:
         nonlocal in_make_room
         in_make_room = True
@@ -1141,6 +1283,7 @@ def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int)
     monkeypatch.setattr(shutil, "disk_usage", limited_disk_usage)
     monkeypatch.setattr(database, "_deliver", limited_deliver)
     monkeypatch.setattr(Path, "iterdir", tracked_iterdir)
+    monkeypatch.setattr(os, "listdir", tracked_listdir)
     monkeypatch.setattr(backups, "_make_room", tracked_make_room)
     return counts
 

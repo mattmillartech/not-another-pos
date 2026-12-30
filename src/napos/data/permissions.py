@@ -6,15 +6,22 @@ on Linux, so that backups run and an administrator can help a locked-out owner.
 
 from __future__ import annotations
 
+import contextvars
 import ctypes
+import errno
 import logging
+import ntpath
 import os
 import re
+import stat
 import subprocess
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager
 from ctypes import wintypes
 from functools import lru_cache
 from pathlib import Path
+from typing import Any, Self
 
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
@@ -207,3 +214,461 @@ def try_to_restrict(path: Path) -> None:
             restrict_file(path)
     except OSError as error:
         logging.getLogger(__name__).warning("%s", error)
+
+
+# Windows CreateFileW / GetFileInformationByHandle constants for non-following handle checks.
+_GENERIC_READ = 0x80000000
+_GENERIC_WRITE = 0x40000000
+_FILE_SHARE_READ = 0x00000001
+_FILE_SHARE_WRITE = 0x00000002
+_CREATE_NEW = 1
+_OPEN_EXISTING = 3
+_OPEN_ALWAYS = 4
+_FILE_ATTRIBUTE_DIRECTORY = 0x00000010
+_FILE_ATTRIBUTE_NORMAL = 0x00000080
+_FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
+_FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
+_FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
+_FILE_TYPE_DISK = 1
+_VOLUME_NAME_DOS = 0x0
+_ERROR_FILE_NOT_FOUND = 2
+_ERROR_PATH_NOT_FOUND = 3
+_ERROR_FILE_EXISTS = 80
+_ERROR_ALREADY_EXISTS = 183
+_INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+
+
+class _FILETIME(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class _BY_HANDLE_FILE_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("dwFileAttributes", wintypes.DWORD),
+        ("ftCreationTime", _FILETIME),
+        ("ftLastAccessTime", _FILETIME),
+        ("ftLastWriteTime", _FILETIME),
+        ("dwVolumeSerialNumber", wintypes.DWORD),
+        ("nFileSizeHigh", wintypes.DWORD),
+        ("nFileSizeLow", wintypes.DWORD),
+        ("nNumberOfLinks", wintypes.DWORD),
+        ("nFileIndexHigh", wintypes.DWORD),
+        ("nFileIndexLow", wintypes.DWORD),
+    ]
+
+
+def _last_win_error() -> int:
+    get_last_error = getattr(ctypes, "get_last_error", None)
+    return int(get_last_error()) if callable(get_last_error) else 0
+
+
+def _win_error(code: int, message: str) -> OSError:
+    """Build an OSError from a Win32 error code (portable across platforms for testing)."""
+    if code in (_ERROR_FILE_NOT_FOUND, _ERROR_PATH_NOT_FOUND):
+        return FileNotFoundError(errno.ENOENT, message)
+    if code in (_ERROR_FILE_EXISTS, _ERROR_ALREADY_EXISTS):
+        return FileExistsError(errno.EEXIST, message)
+    winerror = getattr(ctypes, "WinError", None)
+    if callable(winerror):
+        return winerror(code)  # type: ignore[no-any-return]
+    return OSError(f"{message}: winerror {code}")
+
+
+def _windows_final_path(kernel32: Any, handle: int) -> str:
+    """Return the canonical path for an open Windows handle via GetFinalPathNameByHandleW."""
+    get_final = kernel32.GetFinalPathNameByHandleW
+    get_final.argtypes = (wintypes.HANDLE, wintypes.LPWSTR, wintypes.DWORD, wintypes.DWORD)
+    get_final.restype = wintypes.DWORD
+    size = 260
+    while True:
+        buf = ctypes.create_unicode_buffer(size)
+        written = int(get_final(handle, buf, size, _VOLUME_NAME_DOS))
+        if written == 0:
+            raise _win_error(_last_win_error(), "could not resolve final handle path")
+        if written < size:
+            return buf.value
+        size = written + 1
+
+
+def _windows_handle_info(kernel32: Any, handle: int) -> tuple[int, tuple[int, int, int]]:
+    """Return `(dwFileAttributes, (volume_serial, index_high, index_low))` for an open Windows handle."""
+    get_info = kernel32.GetFileInformationByHandle
+    get_info.argtypes = (wintypes.HANDLE, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION))
+    get_info.restype = wintypes.BOOL
+    info = _BY_HANDLE_FILE_INFORMATION()
+    if not get_info(handle, ctypes.byref(info)):
+        raise _win_error(_last_win_error(), "could not inspect open handle")
+    return int(info.dwFileAttributes), (
+        int(info.dwVolumeSerialNumber),
+        int(info.nFileIndexHigh),
+        int(info.nFileIndexLow),
+    )
+
+
+def _windows_close_handle(kernel32: Any, handle: int) -> None:
+    close = kernel32.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    close(handle)
+
+
+def _windows_create_file(
+    kernel32: Any,
+    path: Path,
+    access: int,
+    share: int,
+    disposition: int,
+    flags: int,
+) -> int:
+    create = kernel32.CreateFileW
+    create.argtypes = (
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    )
+    create.restype = wintypes.HANDLE
+    handle = create(str(path), access, share, None, disposition, flags, None)
+    if handle is None or handle == _INVALID_HANDLE_VALUE:
+        raise _win_error(_last_win_error(), f"could not open {path}")
+    return int(handle)
+
+
+def _windows_open_dir_handle(kernel32: Any, folder: Path) -> tuple[int, tuple[int, int, int], str]:
+    """Open `folder` on Windows without following symlinks or NTFS junctions."""
+    handle = _windows_create_file(
+        kernel32,
+        folder,
+        0,
+        _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+        _OPEN_EXISTING,
+        _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
+    )
+    try:
+        attrs, identity = _windows_handle_info(kernel32, handle)
+        if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(errno.ELOOP, f"{folder} is a link")
+        if not (attrs & _FILE_ATTRIBUTE_DIRECTORY):
+            raise NotADirectoryError(errno.ENOTDIR, f"{folder} is not a directory")
+        final_path = _windows_final_path(kernel32, handle)
+    except BaseException:
+        _windows_close_handle(kernel32, handle)
+        raise
+    return handle, identity, final_path
+
+
+def _norm_win_dir(path: str) -> str:
+    stripped = path.rstrip("\\/")
+    return os.path.normcase(stripped or path)
+
+
+def open_regular_file_windows(
+    folder: Path,
+    name: str,
+    *,
+    create_new: bool = False,
+    kernel32: Any | None = None,
+    open_osfhandle: Any | None = None,
+) -> int:
+    """Open or create a regular file inside `folder` on Windows without following links or reparse points."""
+    if kernel32 is None:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    if open_osfhandle is None:
+        if sys.platform != "win32":
+            raise RuntimeError("open_regular_file_windows requires Windows or an injected open_osfhandle")
+        import msvcrt
+
+        open_osfhandle = msvcrt.open_osfhandle
+
+    path = folder / name
+    dir_handle, _, dir_final = _windows_open_dir_handle(kernel32, folder)
+    try:
+        disposition = _CREATE_NEW if create_new else _OPEN_ALWAYS
+        file_handle = _windows_create_file(
+            kernel32,
+            path,
+            _GENERIC_READ | _GENERIC_WRITE,
+            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+            disposition,
+            _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
+        )
+        try:
+            get_type = kernel32.GetFileType
+            get_type.argtypes = (wintypes.HANDLE,)
+            get_type.restype = wintypes.DWORD
+            if int(get_type(file_handle)) != _FILE_TYPE_DISK:
+                raise OSError(f"{path} is not a regular file")
+            attrs, _ = _windows_handle_info(kernel32, file_handle)
+            if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+                raise OSError(errno.ELOOP, f"{path} is a link")
+            if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+                raise OSError(f"{path} is not a regular file")
+            file_final = _windows_final_path(kernel32, file_handle)
+            if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(dir_final):
+                raise OSError(f"{folder} changed while opening")
+            return int(open_osfhandle(file_handle, os.O_RDWR))
+        except BaseException:
+            _windows_close_handle(kernel32, file_handle)
+            raise
+    finally:
+        _windows_close_handle(kernel32, dir_handle)
+
+
+_HAS_DIR_FD = (
+    os.name != "nt"
+    and os.open in os.supports_dir_fd
+    and os.stat in os.supports_dir_fd
+    and os.unlink in os.supports_dir_fd
+    and os.rename in os.supports_dir_fd
+)
+
+
+def _supports_posix_dir_fd() -> bool:
+    return _HAS_DIR_FD and bool(getattr(os, "O_NOFOLLOW", 0))
+
+
+def _validate_entry_name(name: str) -> None:
+    if not name or name in (".", "..") or Path(name).name != name or "/" in name or "\\" in name:
+        raise ValueError(f"invalid entry name: {name!r}")
+
+
+class PinnedDirectory:
+    """An opened, identity-verified directory handle that rejects symlink/junction swaps."""
+
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        self._fd: int | None = None
+        self._win_handle: int | None = None
+        self._kernel32: Any | None = None
+        self._posix_id: tuple[int, int] | None = None
+        self._win_id: tuple[int, int, int] | None = None
+        self._win_final: str | None = None
+
+        if is_link(folder):
+            raise ValueError(f"The backup folder cannot be a link: {folder}")
+
+        if _supports_posix_dir_fd():
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+            flags |= getattr(os, "O_CLOEXEC", 0)
+            try:
+                fd = os.open(folder, flags)
+            except OSError as error:
+                if error.errno == errno.ELOOP or (error.errno == errno.ENOTDIR and is_link(folder)):
+                    raise ValueError(f"The backup folder cannot be a link: {folder}") from error
+                raise
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISDIR(info.st_mode):
+                    raise NotADirectoryError(errno.ENOTDIR, f"{folder} is not a directory")
+                if is_link(folder):
+                    raise ValueError(f"The backup folder cannot be a link: {folder}")
+                self._fd = fd
+                self._posix_id = (info.st_dev, info.st_ino)
+            except BaseException:
+                os.close(fd)
+                raise
+        elif sys.platform == "win32":
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            try:
+                handle, identity, final_path = _windows_open_dir_handle(kernel32, folder)
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise ValueError(f"The backup folder cannot be a link: {folder}") from error
+                raise
+            self._kernel32 = kernel32
+            self._win_handle = handle
+            self._win_id = identity
+            self._win_final = final_path
+        else:
+            info = os.lstat(folder)
+            if stat.S_ISLNK(info.st_mode):
+                raise ValueError(f"The backup folder cannot be a link: {folder}")
+            if not stat.S_ISDIR(info.st_mode):
+                raise NotADirectoryError(errno.ENOTDIR, f"{folder} is not a directory")
+            self._posix_id = (info.st_dev, info.st_ino)
+
+    def close(self) -> None:
+        if self._fd is not None:
+            fd, self._fd = self._fd, None
+            os.close(fd)
+        if self._win_handle is not None and self._kernel32 is not None:
+            handle, self._win_handle = self._win_handle, None
+            _windows_close_handle(self._kernel32, handle)
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def verify(self) -> None:
+        """Confirm `self.folder` has not been replaced by a link or a different directory."""
+        if is_link(self.folder):
+            raise ValueError(f"The backup folder cannot be a link: {self.folder}")
+        if self._win_handle is not None and self._kernel32 is not None:
+            try:
+                probe, identity, final_path = _windows_open_dir_handle(self._kernel32, self.folder)
+            except OSError as error:
+                if error.errno == errno.ELOOP:
+                    raise ValueError(f"The backup folder cannot be a link: {self.folder}") from error
+                raise
+            _windows_close_handle(self._kernel32, probe)
+            if identity != self._win_id or (
+                self._win_final is not None and _norm_win_dir(final_path) != _norm_win_dir(self._win_final)
+            ):
+                raise ValueError(f"The backup folder changed while writing: {self.folder}")
+            return
+        info = os.lstat(self.folder)
+        if stat.S_ISLNK(info.st_mode):
+            raise ValueError(f"The backup folder cannot be a link: {self.folder}")
+        if not stat.S_ISDIR(info.st_mode):
+            raise NotADirectoryError(errno.ENOTDIR, f"{self.folder} is not a directory")
+        if self._posix_id is not None and (info.st_dev, info.st_ino) != self._posix_id:
+            raise ValueError(f"The backup folder changed while writing: {self.folder}")
+
+    def listdir(self) -> list[str]:
+        """List entry names from the pinned directory."""
+        self.verify()
+        if self._fd is not None:
+            flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_CLOEXEC", 0)
+            fresh = os.open(".", flags, dir_fd=self._fd)
+            try:
+                return os.listdir(fresh)
+            finally:
+                os.close(fresh)
+        return [entry.name for entry in self.folder.iterdir()]
+
+    def lstat(self, name: str) -> os.stat_result:
+        """Stat an entry inside the pinned directory without following symlinks."""
+        _validate_entry_name(name)
+        self.verify()
+        if self._fd is not None:
+            return os.stat(name, dir_fd=self._fd, follow_symlinks=False)
+        return os.lstat(self.folder / name)
+
+    def open_new_file(self, name: str) -> tuple[int, os.stat_result]:
+        """Create and open a brand-new private regular file inside the pinned directory."""
+        _validate_entry_name(name)
+        self.verify()
+        if self._fd is not None:
+            flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(name, flags, 0o600, dir_fd=self._fd)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"{self.folder / name} is not a regular file")
+                fchmod = getattr(os, "fchmod", None)
+                if callable(fchmod):
+                    try:
+                        fchmod(fd, 0o600)
+                    except OSError as error:
+                        logging.getLogger(__name__).warning("%s", error)
+                return fd, info
+            except BaseException:
+                os.close(fd)
+                raise
+        if self._win_handle is not None and self._kernel32 is not None:
+            fd = open_regular_file_windows(self.folder, name, create_new=True, kernel32=self._kernel32)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"{self.folder / name} is not a regular file")
+                try_to_restrict(self.folder / name)
+                return fd, info
+            except BaseException:
+                os.close(fd)
+                raise
+        target = self.folder / name
+        flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        fd = os.open(target, flags, 0o600)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError(f"{target} is not a regular file")
+            self.verify()
+            try_to_restrict(target)
+            return fd, info
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def verify_file(self, name: str, expected: os.stat_result) -> None:
+        """Confirm `name` in the pinned directory is still the same regular file as `expected`."""
+        _validate_entry_name(name)
+        self.verify()
+        entry = self.lstat(name)
+        if not stat.S_ISREG(entry.st_mode):
+            raise OSError(f"{self.folder / name} is not a regular file")
+        if expected.st_ino != 0 and (entry.st_dev, entry.st_ino) != (expected.st_dev, expected.st_ino):
+            raise OSError(f"{self.folder / name} changed while writing")
+
+    def replace(self, src_name: str, dst_name: str) -> None:
+        """Atomically rename `src_name` over `dst_name` within the pinned directory."""
+        _validate_entry_name(src_name)
+        _validate_entry_name(dst_name)
+        self.verify()
+        if self._fd is not None:
+            os.replace(src_name, dst_name, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+            return
+        (self.folder / src_name).replace(self.folder / dst_name)
+
+    def unlink(self, name: str, *, missing_ok: bool = False, verify: bool = True) -> None:
+        """Remove `name` inside the pinned directory without following links."""
+        _validate_entry_name(name)
+        if verify:
+            self.verify()
+        if self._fd is not None:
+            try:
+                os.unlink(name, dir_fd=self._fd)
+            except FileNotFoundError:
+                if not missing_ok:
+                    raise
+            return
+        if not verify:
+            # Without a POSIX dir_fd, never unlink by path if the folder was swapped.
+            try:
+                self.verify()
+            except (OSError, ValueError):
+                return
+        (self.folder / name).unlink(missing_ok=missing_ok)
+
+    def sync(self) -> None:
+        """Flush the pinned directory to disk on POSIX."""
+        if self._fd is not None:
+            try:
+                os.fsync(self._fd)
+            except OSError as error:
+                if error.errno not in (errno.EINVAL, errno.ENOTSUP):
+                    raise
+
+
+_active_pinned: contextvars.ContextVar[PinnedDirectory | None] = contextvars.ContextVar(
+    "napos_active_pinned_dir", default=None
+)
+
+
+def active_pinned_directory(folder: Path) -> PinnedDirectory | None:
+    """Return the active PinnedDirectory if it matches `folder`."""
+    pinned = _active_pinned.get()
+    if pinned is not None and pinned.folder == folder:
+        return pinned
+    return None
+
+
+@contextmanager
+def pin_directory(folder: Path) -> Iterator[PinnedDirectory]:
+    """Open and pin `folder` for the current context, reusing an active pin for the same folder."""
+    existing = active_pinned_directory(folder)
+    if existing is not None:
+        existing.verify()
+        yield existing
+        return
+    with PinnedDirectory(folder) as pinned:
+        token = _active_pinned.set(pinned)
+        try:
+            yield pinned
+        finally:
+            _active_pinned.reset(token)

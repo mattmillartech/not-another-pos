@@ -19,7 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..data.database import backup, clear_partials, is_full, open_encrypted
-from ..data.permissions import is_link, try_to_restrict
+from ..data.permissions import active_pinned_directory, is_link, pin_directory, try_to_restrict
 from ..data.store import Store
 
 # Every half hour while the till is on, so a dead computer costs at most half an hour of sales,
@@ -118,7 +118,9 @@ def _removable(folder: Path, made: str) -> list[Path]:
     The newest stays, and so does the newest not dated after the one being made: whichever way a
     clock has been wrong, the last good copy is one of the two.
     """
-    ours = sorted(path.name for path in folder.iterdir() if _day(path.name))
+    pinned = active_pinned_directory(folder)
+    names = pinned.listdir() if pinned is not None else [path.name for path in folder.iterdir()]
+    ours = sorted(name for name in names if _day(name))
     kept = {*ours[-1:], *[name for name in ours if name <= made][-1:]}
     return [folder / name for name in ours if name not in kept]
 
@@ -126,10 +128,12 @@ def _removable(folder: Path, made: str) -> list[Path]:
 def _make_room(made: Path, size: int) -> bool:
     """Give up this till's oldest copies for a new one of `size`, where that can make room for it."""
     log = logging.getLogger(__name__)
+    pinned = active_pinned_directory(made.parent)
     old: list[tuple[Path, int]] = []
     for path in _removable(made.parent, made.name):
         try:
-            old.append((path, path.stat().st_size))
+            entry_stat = pinned.lstat(path.name) if pinned is not None else path.stat()
+            old.append((path, entry_stat.st_size))
         except OSError as error:
             log.warning("an old backup could not be measured: %s", error)
     reclaimable = sum(bytes_ for _, bytes_ in old)
@@ -148,7 +152,10 @@ def _make_room(made: Path, size: int) -> bool:
             break
         reclaimable -= bytes_
         try:
-            path.unlink()
+            if pinned is not None:
+                pinned.unlink(path.name)
+            else:
+                path.unlink()
         except OSError as error:
             log.warning("an old backup could not be removed: %s", error)
         else:
@@ -158,24 +165,29 @@ def _make_room(made: Path, size: int) -> bool:
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
     """Write one checked copy of the open till's database, then remove the copies no longer kept."""
-    if is_link(folder):
-        raise ValueError(f"The backup folder cannot be a link: {folder}")
-    if not folder.is_dir():
-        raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.")
-    clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
-    made = folder / name_for(when)
-    backup(database, made, key, replace=True, make_room=functools.partial(_make_room, made))
-    # The new copy is safe whatever happens here; old ones only cost space.
     try:
-        gone = doomed((path.name for path in folder.iterdir()), made.name)
-    except OSError as error:
-        logging.getLogger(__name__).warning("old backups could not be looked for: %s", error)
-        return
-    for name in gone:
+        cm = pin_directory(folder)
+        pinned = cm.__enter__()
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.") from error
+    try:
+        clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
+        made = folder / name_for(when)
+        backup(database, made, key, replace=True, make_room=functools.partial(_make_room, made))
+        # The new copy is safe whatever happens here; old ones only cost space.
+        pinned.verify()
         try:
-            (folder / name).unlink()
-        except OSError as error:  # one that will not go does not keep the others
-            logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+            gone = doomed(pinned.listdir(), made.name)
+        except OSError as error:
+            logging.getLogger(__name__).warning("old backups could not be looked for: %s", error)
+            return
+        for name in gone:
+            try:
+                pinned.unlink(name)
+            except OSError as error:  # one that will not go does not keep the others
+                logging.getLogger(__name__).warning("an old backup could not be removed: %s", error)
+    finally:
+        cm.__exit__(None, None, None)
 
 
 def problem(error: BaseException) -> str:
