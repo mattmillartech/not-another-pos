@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls as Controls
+import QtQuick.Controls.Basic as Controls
 
 // Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
 Item {

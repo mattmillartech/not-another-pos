@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls as Controls
+import QtQuick.Controls.Basic as Controls
 
 // Centered monospace receipt preview modal for saved sales and invoices.
 ModalOverlay {
