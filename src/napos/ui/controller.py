@@ -5803,6 +5803,18 @@ class Controller(
             and not self._receipt_preview
         )
 
+    def _refund_sale_scan_active(self) -> bool:
+        """Whether the open refund can provide feedback without changing the sale."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+            and self._desk.typing is None
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        )
+
     def _open_scanned_receipt(self, number: int) -> None:
         """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
         if self._unsaved is not None:
@@ -5833,8 +5845,11 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._admin_home_scan_active() or self._refund_scan_active() or (
-            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        elif (
+            self._admin_home_scan_active()
+            or self._refund_scan_active()
+            or self._refund_sale_scan_active()
+            or (self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action))
         ):
             self._emit(message)
 
@@ -5894,15 +5909,10 @@ class Controller(
                 return
             self.refundOpen(sale_number)
             return
-        if (
-            self._screen == "refund"
-            and self._elevated
-            and self._desk.number is not None
-            and not self._desk.reviewing
-            and self._desk.done is None
-            and self._desk.typing is None
-            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
-        ):
+        if self._refund_sale_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
             self._emit(
                 "Go back to Sales list to scan another receipt."
                 if parse_receipt_barcode(code) is not None
