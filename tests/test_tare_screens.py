@@ -73,8 +73,8 @@ def test_admin_preset_tare_preloads_and_bills_net_weight(scale_screen) -> None:
     assert w["tareSource"] == "Preset"
     assert w["mode"] == "scale"
 
-    # Place 0.525 kg filled container on scale -> 0.500 kg net -> $9.50.
-    scale.set_reading(525, unit="kg", stable=True)
+    # Scale reports 1.157 lb, converted to 0.525 kg gross -> 0.500 kg net -> $9.50.
+    scale.set_reading(1157, unit="lb", stable=True)
     controller.refreshScale()
     w = controller.view["weigh"]
     assert w["grossText"] == "0.525 kg"
@@ -123,11 +123,12 @@ def test_live_scale_tare_capture_and_blocking_conditions(scale_screen) -> None:
     assert not controller.view["weigh"]["canTare"]
     assert "settle" in controller.view["weigh"]["blocked"].lower()
 
-    # Wrong unit -> blocked.
+    # A different scale unit is accepted and converted to the product unit.
     scale.set_reading(150, unit="lb", stable=True)
     controller.refreshScale()
-    assert not controller.view["weigh"]["valid"]
-    assert "expected kg" in controller.view["weigh"]["blocked"]
+    assert controller.view["weigh"]["valid"]
+    assert controller.view["weigh"]["grossText"] == "0.068 kg"
+    assert not controller.view["weigh"]["blocked"]
 
     # Stale reading -> blocked.
     scale.set_reading(150, unit="kg", stable=True, at=clock[0] - 10.0)
@@ -135,8 +136,8 @@ def test_live_scale_tare_capture_and_blocking_conditions(scale_screen) -> None:
     assert not controller.view["weigh"]["valid"]
     assert "stale" in controller.view["weigh"]["blocked"].lower()
 
-    # Place empty 0.150 kg jar on scale and tap Tare.
-    scale.set_reading(150, unit="kg", stable=True)
+    # Place empty jar on scale reporting 0.331 lb (0.150 kg rounded) and tap Tare.
+    scale.set_reading(331, unit="lb", stable=True)
     controller.refreshScale()
     assert controller.view["weigh"]["canTare"]
     controller.captureTare()
@@ -147,8 +148,8 @@ def test_live_scale_tare_capture_and_blocking_conditions(scale_screen) -> None:
     assert not w["valid"]
     assert "more than the tare" in w["blocked"].lower()
 
-    # Fill jar to 0.650 kg gross -> 0.500 kg net -> $12.25.
-    scale.set_reading(650, unit="kg", stable=True)
+    # Fill jar to 1.433 lb (0.650 kg gross) -> 0.500 kg net -> $12.25.
+    scale.set_reading(1433, unit="lb", stable=True)
     controller.refreshScale()
     assert controller.view["weigh"]["netText"] == "0.5 kg"
     assert controller.view["weigh"]["total"] == "$12.25"
@@ -161,7 +162,7 @@ def test_live_scale_tare_capture_and_blocking_conditions(scale_screen) -> None:
     assert "stale" in controller.view["message"].lower()
 
     # Fresh reading succeeds and clears live tare override for next weighing.
-    scale.set_reading(650, unit="kg", stable=True)
+    scale.set_reading(1433, unit="lb", stable=True)
     controller.refreshScale()
     controller.acceptEntry()
     assert controller.view["count"] == 1
