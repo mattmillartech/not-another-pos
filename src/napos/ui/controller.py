@@ -220,6 +220,7 @@ AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
+_UNCONFIRMED_PRINT_CODES = ("printer_status_unknown", "printer_cancel_unconfirmed")
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
@@ -6516,6 +6517,7 @@ class Controller(
     def _print_refund_receipt(
         self,
         printer: ReceiptPrinter,
+        gate: Patience,
         receipt: tuple[str, ...],
         refund_id: int,
         sale_number: int,
@@ -6524,12 +6526,7 @@ class Controller(
         reprint: bool,
         token: object,
     ) -> None:
-        def done(_: Any, error: Exception | None) -> None:
-            problem = code = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the refund receipt did not print: %s", code)
-                problem = f"{error} The refund is saved." if isinstance(error, DeviceError) else REFUND_PRINTER_FAILED
+        def on_done(problem: str, unconfirmed: bool) -> None:
             status = (
                 ""
                 if problem
@@ -6539,7 +6536,7 @@ class Controller(
                 )
             )
             current = self._refund_print.get("token") is token
-            if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+            if unconfirmed:
                 note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
             else:
                 note = f"The refund receipt #{refund_id} did not print. The refund is saved."
@@ -6560,12 +6557,19 @@ class Controller(
                     message = f"{message} {note}".strip()
                 self._emit(message)
 
-        gate = self._printer_gate()
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
         logo = self._active_receipt_logo()
-        self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode, logo=logo),
-            done,
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=receipt,
+            log_label="the refund receipt",
+            fallback_problem=REFUND_PRINTER_FAILED,
+            device_error_suffix=" The refund is saved.",
+            on_done=on_done,
+            reprint=reprint,
+            barcode=barcode,
+            logo=logo,
         )
 
     def _clear_past_reprint(self) -> None:
@@ -6665,12 +6669,7 @@ class Controller(
             "reprintStatus": "",
         }
 
-        def done(_: Any, error: Exception | None) -> None:
-            problem = code = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the past receipt did not print: %s", code)
-                problem = f"{error} The sale record is unchanged." if isinstance(error, DeviceError) else PRINTER_FAILED
+        def on_done(problem: str, unconfirmed: bool) -> None:
             if self._past_reprint.get("token") is token:
                 self._past_reprint = {
                     "token": token,
@@ -6682,7 +6681,7 @@ class Controller(
                 }
                 message = self._message
                 if problem and not self._showing_past_sale(screen, number):
-                    if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                    if unconfirmed:
                         note = f"Receipt {number} unconfirmed. Check the printer and its queue."
                     else:
                         note = f"The receipt for sale {number} did not print. The sale is saved."
@@ -6693,9 +6692,17 @@ class Controller(
         barcode = receipt_barcode(number)
         logo = self._active_receipt_logo()
         self._emit()
-        self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint_flag, barcode=barcode, logo=logo),
-            done,
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=receipt,
+            log_label="the past receipt",
+            fallback_problem=PRINTER_FAILED,
+            device_error_suffix=" The sale record is unchanged.",
+            on_done=on_done,
+            reprint=reprint_flag,
+            barcode=barcode,
+            logo=logo,
         )
 
     def _printer_gate(self) -> Patience:
@@ -6756,6 +6763,38 @@ class Controller(
                 ) from error
             raise
 
+    def _dispatch_print(
+        self,
+        *,
+        printer: ReceiptPrinter,
+        gate: Patience,
+        lines: tuple[str, ...],
+        log_label: str,
+        fallback_problem: str,
+        on_done: Callable[[str, bool], None],
+        device_error_suffix: str = "",
+        reprint: bool = False,
+        barcode: str | None = None,
+        logo: bytes = b"",
+    ) -> None:
+        def done(_: Any, error: Exception | None) -> None:
+            problem = ""
+            unconfirmed = False
+            if error is not None:
+                code = error.code if isinstance(error, DeviceError) else type(error).__name__
+                logging.getLogger(__name__).warning("%s did not print: %s", log_label, code)
+                problem = f"{error}{device_error_suffix}" if isinstance(error, DeviceError) else fallback_problem
+                unconfirmed = code in _UNCONFIRMED_PRINT_CODES
+            on_done(problem, unconfirmed)
+
+        def send() -> None:
+            if logo:
+                self._send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode or "", logo=logo)
+            else:
+                self._send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode or "")
+
+        self._run_off_thread(send, done)
+
     def _print(self, reprint: bool) -> None:
         """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
         printer, receipt, number = self.printer, self._last_receipt, self._saved["receipt"]
@@ -6774,27 +6813,30 @@ class Controller(
         reprint: bool,
         status_text: str = "",
     ) -> None:
-        def done(_: Any, error: Exception | None) -> None:
-            problem = code = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the receipt did not print: %s", code)
-                problem = f"{error} The sale is saved." if isinstance(error, DeviceError) else PRINTER_FAILED
+        def on_done(problem: str, unconfirmed: bool) -> None:
             if self._saved.get("receipt") == number:
                 printed = "" if problem else (status_text if status_text else ("Receipt reprinted." if reprint else ""))
                 self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
                 self._emit(self._message)
             elif problem and self._scan_active() and not self._message:
-                if code in ("printer_status_unknown", "printer_cancel_unconfirmed"):
+                if unconfirmed:
                     self._emit(f"Receipt {number} unconfirmed. Check the printer and its queue.")
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
         barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
         logo = self._active_receipt_logo()
-        self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode, logo=logo),
-            done,
+        self._dispatch_print(
+            printer=printer,
+            lines=receipt,
+            log_label="the receipt",
+            fallback_problem=PRINTER_FAILED,
+            device_error_suffix=" The sale is saved.",
+            on_done=on_done,
+            gate=gate,
+            reprint=reprint,
+            barcode=barcode,
+            logo=logo,
         )
 
     def _finish_or_stay(self, change: int) -> None:
@@ -8658,8 +8700,9 @@ class Controller(
             "printerAlert": "",
             "reprintStatus": "",
         }
+        gate = self._printer_gate()
         self._emit()
-        self._print_refund_receipt(printer, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+        self._print_refund_receipt(printer, gate, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -8785,7 +8828,7 @@ class Controller(
         start_print: Callable[[], None] | None = None
         if just_saved and self.printer is not None:
             refund_id, sale_number = just_saved[0]
-            printer = self.printer
+            printer, gate = self.printer, self._printer_gate()
             token = object()
             self._refund_print = {
                 "token": token,
@@ -8808,7 +8851,7 @@ class Controller(
                     self._emit(self._message)
                     return
                 self._print_refund_receipt(
-                    printer, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                    printer, gate, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
                 )
 
             start_print = _start
@@ -9347,16 +9390,12 @@ class Controller(
             parked_count=len(self.till.parked),
             trial=self.hardware is not None,
         )
+        gate = self._printer_gate()
         self._x_report_printing = True
         self._emit()
 
-        def done(_: Any, error: Exception | None) -> None:
+        def on_done(problem: str, _unconfirmed: bool) -> None:
             self._x_report_printing = False
-            problem = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the X-report did not print: %s", code)
-                problem = f"{error}" if isinstance(error, DeviceError) else "The X-report did not print."
             if self._screen != "close" or self._message:
                 self._emit(self._message)
                 return
@@ -9366,8 +9405,14 @@ class Controller(
                 status = "Simulated X-report sent to printer (demo mode)." if self._simulated else "X-report printed."
                 self._emit(Good(status))
 
-        gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=lines,
+            log_label="the X-report",
+            fallback_problem="The X-report did not print.",
+            on_done=on_done,
+        )
 
     @Slot()
     def printZReport(self) -> None:
@@ -9380,18 +9425,14 @@ class Controller(
         ):
             return
         printer = self.printer
+        gate = self._printer_gate()
         lines = self._last_z_report
         reprint = bool(self._close_done.get("reprint"))
         token = self._close_done.get("token")
         self._close_done = {**self._close_done, "printing": True, "printerAlert": "", "printStatus": ""}
         self._emit()
 
-        def done(_: Any, error: Exception | None) -> None:
-            problem = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the Z-report did not print: %s", code)
-                problem = f"{error}" if isinstance(error, DeviceError) else "The Z-report did not print."
+        def on_done(problem: str, _unconfirmed: bool) -> None:
             if self._close_done.get("token") == token:
                 if problem:
                     self._close_done = {
@@ -9415,8 +9456,15 @@ class Controller(
                     }
                 self._emit(self._message)
 
-        gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint), done)
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=lines,
+            log_label="the Z-report",
+            fallback_problem="The Z-report did not print.",
+            on_done=on_done,
+            reprint=reprint,
+        )
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
