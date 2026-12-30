@@ -1600,25 +1600,53 @@ def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
 
 
 def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
-    """Copy the finished export to `destination`, read it back there, and only then give it that name."""
+    """Copy the finished export to `destination`, read it back there, and only then give it that name.
+
+    End-to-end verified-to-published identity invariant:
+    - Exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on POSIX `dir_fd`, `CREATE_NEW` without
+      `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE` on Windows) yields a non-zero `FileIdentity` (or fails
+      closed if the filesystem cannot provide one).
+    - On Linux, `copy` stays open across readback (`/proc/self/fd/{fd}` verified against `partial_id`),
+      atomic `replace(..., src_dir_fd, dst_dir_fd)`, and post-replace `verify_file(destination.name)`,
+      preventing inode reuse while proving the published entry is the exact verified inode.
+    - On Windows, `copy` stays open (forbidding concurrent writes, deletes, or renames) through
+      `verify_file` and `check_copy`, then closes immediately before `replace` and post-replace
+      `verify_file(destination.name, partial_id)` via Win32 file-index/final-path probing (failing
+      closed if identity cannot be verified or changes).
+    """
     # Written beside the destination and renamed, so a half copy never takes its name.
     partial_name = f"{destination.name}.partial-{secrets.token_hex(4)}"
-    partial = destination.with_name(partial_name)
     with pin_directory(destination.parent) as pinned:
+        created = False
         try:
-            handle, partial_info = pinned.open_new_file(partial_name)
-            with local.open("rb") as incoming, os.fdopen(handle, "r+b") as copy:
-                shutil.copyfileobj(incoming, copy)
+            handle, partial_id = pinned.open_new_file(partial_name)
+            created = True
+            try:
+                copy = os.fdopen(handle, "r+b")
+            except BaseException:
+                os.close(handle)
+                raise
+            with copy:
+                with local.open("rb") as incoming:
+                    shutil.copyfileobj(incoming, copy)
                 copy.flush()
                 os.fsync(copy.fileno())
-            pinned.verify_file(partial_name, partial_info)
-            if check_copy(partial, key) != expected:
-                raise RuntimeError("the backup does not read back")
-            pinned.verify_file(partial_name, partial_info)
-            pinned.replace(partial_name, destination.name)
+                readback_path = pinned.readback_path(copy.fileno(), partial_name, partial_id)
+                if check_copy(readback_path, key) != expected:
+                    raise RuntimeError("the backup does not read back")
+                pinned.verify_file(partial_name, partial_id)
+                if pinned.keeps_open_across_replace:
+                    pinned.replace(partial_name, destination.name)
+                    created = False
+                    pinned.verify_file(destination.name, partial_id)
+            if not pinned.keeps_open_across_replace:
+                pinned.replace(partial_name, destination.name)
+                created = False
+                pinned.verify_file(destination.name, partial_id)
             pinned.sync()
         finally:
-            pinned.unlink(partial_name, missing_ok=True, verify=False)
+            if created:
+                pinned.unlink(partial_name, missing_ok=True, verify=False)
 
 
 def backup(

@@ -6,11 +6,13 @@ import errno
 import os
 import shutil
 import stat
+import sys
 import threading
 import time
 from collections.abc import Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, NamedTuple, cast
 
 import pytest
@@ -20,7 +22,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from trial import open_past_setup
 from ui_helpers import admin
 
-from napos.data import database
+from napos.data import database, permissions
 from napos.data.database import check_copy
 from napos.data.keys import read_key
 from napos.domain.sale import Sale
@@ -341,23 +343,155 @@ def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
     outside_target.write_bytes(b"do-not-clobber")
 
     real_check = database.check_copy
+    readback_paths: list[Path] = []
     swapped = False
 
     def barrier_check(path: Path, check_key: bytes) -> tuple[int, int]:
         nonlocal swapped
+        readback_paths.append(path)
         result = real_check(path, check_key)
-        if path.parent == folder and not swapped:
+        is_deliver_readback = path.parent == folder or path.parent == Path("/proc/self/fd")
+        if is_deliver_readback and not swapped:
             swapped = True
-            path.unlink()
-            path.symlink_to(outside_target)
+            partial = next(folder.glob("*.partial-*"))
+            partial.unlink()
+            partial.symlink_to(outside_target)
         return result
 
     monkeypatch.setattr(database, "check_copy", barrier_check)
     with pytest.raises(OSError, match=r"not a regular file|changed while writing"):
         backups.snapshot(till.backups.database, key, folder, START)
     assert swapped
+    if sys.platform.startswith("linux"):
+        assert any(p.parent == Path("/proc/self/fd") for p in readback_paths)
     assert outside_target.read_bytes() == b"do-not-clobber"
     assert copies(folder) == []
+
+
+def test_deliver_failed_exclusive_create_leaves_preexisting_partial_untouched(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    local = tmp_path / "local.db"
+    local.write_bytes(b"synthetic-export")
+    destination = folder / "backup.db"
+    key = read_key(till.backups.till_folder / "till.key")
+
+    monkeypatch.setattr(database.secrets, "token_hex", lambda _n: "deadbeef")
+    candidate = folder / "backup.db.partial-deadbeef"
+    candidate.write_bytes(b"preexisting-partial")
+
+    with pytest.raises(FileExistsError):
+        database._deliver(local, destination, key, (1, 0))
+    assert candidate.exists()
+    assert candidate.read_bytes() == b"preexisting-partial"
+    assert not destination.exists()
+
+    def denied_open(self: Any, name: str) -> tuple[int, Any]:
+        raise PermissionError(errno.EACCES, "Permission denied", name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", denied_open)
+    with pytest.raises(PermissionError):
+        database._deliver(local, destination, key, (1, 0))
+    assert candidate.exists()
+    assert candidate.read_bytes() == b"preexisting-partial"
+    assert not destination.exists()
+
+
+def test_deliver_local_open_failure_closes_acquired_fd_without_leaking(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    local = tmp_path / "local.db"
+    local.write_bytes(b"synthetic-export")
+    destination = folder / "backup.db"
+    key = read_key(till.backups.till_folder / "till.key")
+
+    acquired_fds: list[int] = []
+    created_names: list[str] = []
+    real_open_new_file = permissions.PinnedDirectory.open_new_file
+
+    def spy_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
+        fd, identity = real_open_new_file(self, name)
+        acquired_fds.append(fd)
+        created_names.append(name)
+        return fd, identity
+
+    real_path_open = Path.open
+
+    def failing_local_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == local:
+            raise OSError(errno.EIO, "simulated local read failure")
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", spy_open_new_file)
+    monkeypatch.setattr(Path, "open", failing_local_open)
+
+    with pytest.raises(OSError, match="simulated local read failure"):
+        database._deliver(local, destination, key, (1, 0))
+
+    assert len(acquired_fds) == 1
+    with pytest.raises(OSError) as bad_fd:
+        os.fstat(acquired_fds[0])
+    assert bad_fd.value.errno == errno.EBADF
+    assert not (folder / created_names[0]).exists()
+    assert not destination.exists()
+
+
+def test_deliver_post_replace_identity_mismatch_fails_closed(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    real_replace = permissions.PinnedDirectory.replace
+
+    def swapped_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        real_replace(self, src_name, dst_name)
+        replacement = self.folder / f"{dst_name}.other"
+        replacement.write_bytes(b"different-inode")
+        replacement.replace(self.folder / dst_name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", swapped_replace)
+    with pytest.raises(OSError, match="changed while writing"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fstat st_ino test")
+def test_pinned_directory_fails_closed_when_inode_is_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    with permissions.pin_directory(folder) as pinned:
+        real_fstat = os.fstat
+        opened_fds: list[int] = []
+
+        def zero_ino_fstat(fd: int) -> Any:
+            real = real_fstat(fd)
+            opened_fds.append(fd)
+            return SimpleNamespace(st_mode=real.st_mode, st_dev=real.st_dev, st_ino=0)
+
+        monkeypatch.setattr(os, "fstat", zero_ino_fstat)
+        with pytest.raises(OSError, match="no verifiable file identity"):
+            pinned.open_new_file("zero-ino.partial-00000000")
+
+        monkeypatch.undo()
+        assert len(opened_fds) == 1
+        with pytest.raises(OSError) as bad_fd:
+            os.fstat(opened_fds[0])
+        assert bad_fd.value.errno == errno.EBADF
+        assert not (folder / "zero-ino.partial-00000000").exists()
+
+        sample = folder / "sample.db"
+        sample.write_bytes(b"ok")
+        with pytest.raises(OSError, match="no verifiable file identity"):
+            pinned.verify_file("sample.db", permissions.FileIdentity(posix=(1, 0)))
 
 
 @pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")

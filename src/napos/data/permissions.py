@@ -19,6 +19,7 @@ import sys
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Self
@@ -374,15 +375,15 @@ else:
     _WINDOWS_OPEN_OSFHANDLE = None
 
 
-def open_regular_file_windows(
+def _open_regular_file_windows_with_identity(
     folder: Path,
     name: str,
     *,
     create_new: bool = False,
     kernel32: Any | None = None,
     open_osfhandle: Callable[[int, int], int] | None = None,
-) -> int:
-    """Open or create a regular file inside `folder` on Windows without following links or reparse points."""
+) -> tuple[int, tuple[int, int, int]]:
+    """Open or create a regular file inside `folder` on Windows and return `(fd, (vol_serial, idx_hi, idx_lo))`."""
     if kernel32 is None:
         if sys.platform != "win32":
             raise RuntimeError("open_regular_file_windows requires Windows or an injected kernel32")
@@ -396,11 +397,14 @@ def open_regular_file_windows(
     dir_handle, _, dir_final = _windows_open_dir_handle(kernel32, folder)
     try:
         disposition = _CREATE_NEW if create_new else _OPEN_ALWAYS
+        # Newly created backup partials disallow concurrent writers and renames/deletes while open;
+        # lock files allow shared read/write so competing processes can open and arbitrate via locking.
+        share = _FILE_SHARE_READ if create_new else (_FILE_SHARE_READ | _FILE_SHARE_WRITE)
         file_handle = _windows_create_file(
             kernel32,
             path,
             _GENERIC_READ | _GENERIC_WRITE,
-            _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+            share,
             disposition,
             _FILE_ATTRIBUTE_NORMAL | _FILE_FLAG_OPEN_REPARSE_POINT,
         )
@@ -410,7 +414,7 @@ def open_regular_file_windows(
             get_type.restype = wintypes.DWORD
             if int(get_type(file_handle)) != _FILE_TYPE_DISK:
                 raise OSError(f"{path} is not a regular file")
-            attrs, _ = _windows_handle_info(kernel32, file_handle)
+            attrs, identity = _windows_handle_info(kernel32, file_handle)
             if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
                 raise OSError(errno.ELOOP, f"{path} is a link")
             if attrs & _FILE_ATTRIBUTE_DIRECTORY:
@@ -418,12 +422,75 @@ def open_regular_file_windows(
             file_final = _windows_final_path(kernel32, file_handle)
             if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(dir_final):
                 raise OSError(f"{folder} changed while opening")
-            return int(open_osfhandle(file_handle, os.O_RDWR))
+            return int(open_osfhandle(file_handle, os.O_RDWR)), identity
         except BaseException:
             _windows_close_handle(kernel32, file_handle)
             raise
     finally:
         _windows_close_handle(kernel32, dir_handle)
+
+
+def open_regular_file_windows(
+    folder: Path,
+    name: str,
+    *,
+    create_new: bool = False,
+    kernel32: Any | None = None,
+    open_osfhandle: Callable[[int, int], int] | None = None,
+) -> int:
+    """Open or create a regular file inside `folder` on Windows without following links or reparse points."""
+    fd, _ = _open_regular_file_windows_with_identity(
+        folder,
+        name,
+        create_new=create_new,
+        kernel32=kernel32,
+        open_osfhandle=open_osfhandle,
+    )
+    return fd
+
+
+def _windows_probe_regular_file(
+    kernel32: Any,
+    folder: Path,
+    name: str,
+    expected_dir_final: str | None,
+) -> tuple[int, int, int]:
+    """Open `folder / name` without following reparse points and return its `(vol_serial, idx_hi, idx_lo)`."""
+    path = folder / name
+    file_handle = _windows_create_file(
+        kernel32,
+        path,
+        0,
+        _FILE_SHARE_READ | _FILE_SHARE_WRITE,
+        _OPEN_EXISTING,
+        _FILE_FLAG_OPEN_REPARSE_POINT,
+    )
+    try:
+        get_type = kernel32.GetFileType
+        get_type.argtypes = (wintypes.HANDLE,)
+        get_type.restype = wintypes.DWORD
+        if int(get_type(file_handle)) != _FILE_TYPE_DISK:
+            raise OSError(f"{path} is not a regular file")
+        attrs, identity = _windows_handle_info(kernel32, file_handle)
+        if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(errno.ELOOP, f"{path} is a link")
+        if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+            raise OSError(f"{path} is not a regular file")
+        if expected_dir_final is not None:
+            file_final = _windows_final_path(kernel32, file_handle)
+            if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(expected_dir_final):
+                raise OSError(f"{path} changed while writing")
+        return identity
+    finally:
+        _windows_close_handle(kernel32, file_handle)
+
+
+@dataclass(frozen=True)
+class FileIdentity:
+    """Platform-native stable identity for an opened regular file."""
+
+    posix: tuple[int, int] | None = None
+    windows: tuple[int, int, int] | None = None
 
 
 _HAS_DIR_FD = (
@@ -558,7 +625,12 @@ class PinnedDirectory:
             return os.stat(name, dir_fd=self._fd, follow_symlinks=False)
         return os.lstat(self.folder / name)
 
-    def open_new_file(self, name: str) -> tuple[int, os.stat_result]:
+    @property
+    def keeps_open_across_replace(self) -> bool:
+        """Whether a file opened inside this directory can stay open across `replace`."""
+        return self._fd is not None
+
+    def open_new_file(self, name: str) -> tuple[int, FileIdentity]:
         """Create and open a brand-new private regular file inside the pinned directory."""
         _validate_entry_name(name)
         self.verify()
@@ -569,26 +641,34 @@ class PinnedDirectory:
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode):
                     raise OSError(f"{self.folder / name} is not a regular file")
+                if info.st_ino == 0:
+                    raise OSError(f"{self.folder / name} has no verifiable file identity")
                 fchmod = getattr(os, "fchmod", None)
                 if callable(fchmod):
                     try:
                         fchmod(fd, 0o600)
                     except OSError as error:
                         logging.getLogger(__name__).warning("%s", error)
-                return fd, info
+                return fd, FileIdentity(posix=(info.st_dev, info.st_ino))
             except BaseException:
                 os.close(fd)
+                self.unlink(name, missing_ok=True, verify=False)
                 raise
         if self._win_handle is not None and self._kernel32 is not None:
-            fd = open_regular_file_windows(self.folder, name, create_new=True, kernel32=self._kernel32)
+            fd, win_identity = _open_regular_file_windows_with_identity(
+                self.folder, name, create_new=True, kernel32=self._kernel32
+            )
             try:
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode):
                     raise OSError(f"{self.folder / name} is not a regular file")
+                if win_identity[1] == 0 and win_identity[2] == 0:
+                    raise OSError(f"{self.folder / name} has no verifiable file identity")
                 try_to_restrict(self.folder / name)
-                return fd, info
+                return fd, FileIdentity(windows=win_identity)
             except BaseException:
                 os.close(fd)
+                self.unlink(name, missing_ok=True, verify=False)
                 raise
         target = self.folder / name
         flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -597,21 +677,47 @@ class PinnedDirectory:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 raise OSError(f"{target} is not a regular file")
+            if info.st_ino == 0:
+                raise OSError(f"{target} has no verifiable file identity")
             self.verify()
             try_to_restrict(target)
-            return fd, info
+            return fd, FileIdentity(posix=(info.st_dev, info.st_ino))
         except BaseException:
             os.close(fd)
+            self.unlink(name, missing_ok=True, verify=False)
             raise
 
-    def verify_file(self, name: str, expected: os.stat_result) -> None:
-        """Confirm `name` in the pinned directory is still the same regular file as `expected`."""
+    def readback_path(self, fd: int, name: str, expected: FileIdentity) -> Path:
+        """Return a verified path for readback of `fd` (preferring `/proc/self/fd/{fd}` on Linux)."""
+        self.verify_file(name, expected)
+        if self._fd is not None and expected.posix is not None:
+            proc_fd = Path(f"/proc/self/fd/{fd}")
+            try:
+                info = os.stat(proc_fd)
+            except OSError:
+                pass
+            else:
+                if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == expected.posix:
+                    return proc_fd
+        return self.folder / name
+
+    def verify_file(self, name: str, expected: FileIdentity) -> None:
+        """Confirm `name` in the pinned directory is still the exact regular file `expected`, failing closed."""
         _validate_entry_name(name)
         self.verify()
+        if self._win_handle is not None and self._kernel32 is not None:
+            if expected.windows is None or (expected.windows[1] == 0 and expected.windows[2] == 0):
+                raise OSError(f"{self.folder / name} has no verifiable file identity")
+            identity = _windows_probe_regular_file(self._kernel32, self.folder, name, self._win_final)
+            if (identity[1] == 0 and identity[2] == 0) or identity != expected.windows:
+                raise OSError(f"{self.folder / name} changed while writing")
+            return
+        if expected.posix is None or expected.posix[1] == 0:
+            raise OSError(f"{self.folder / name} has no verifiable file identity")
         entry = self.lstat(name)
         if not stat.S_ISREG(entry.st_mode):
             raise OSError(f"{self.folder / name} is not a regular file")
-        if expected.st_ino != 0 and (entry.st_dev, entry.st_ino) != (expected.st_dev, expected.st_ino):
+        if entry.st_ino == 0 or (entry.st_dev, entry.st_ino) != expected.posix:
             raise OSError(f"{self.folder / name} changed while writing")
 
     def replace(self, src_name: str, dst_name: str) -> None:

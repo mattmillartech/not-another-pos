@@ -329,11 +329,13 @@ class _FakeKernel32:
         file_final: str = r"\\?\C:\shop\till\till.lock",
     ) -> None:
         self.closed: list[int] = []
+        self.shares: list[int] = []
         next_handle = 100
 
         def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
             nonlocal next_handle
             assert flags & permissions._FILE_FLAG_OPEN_REPARSE_POINT
+            self.shares.append(share)
             next_handle += 1
             return next_handle
 
@@ -400,6 +402,71 @@ def test_open_regular_file_windows_rejects_reparse_points_non_disk_and_folder_sw
     fd = permissions.open_regular_file_windows(folder, LOCK, kernel32=k_ok, open_osfhandle=lambda h, f: h + 1000)
     assert fd == 1102
     assert k_ok.closed == [101]
+    # Lock files allow shared read/write (without delete) so competing processes can arbitrate.
+    assert k_ok.shares[1] == (permissions._FILE_SHARE_READ | permissions._FILE_SHARE_WRITE)
+
+    # Exclusive new partial files disallow concurrent writers and deletes while open.
+    k_new = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db.partial-12345678")
+    fd_new, identity = permissions._open_regular_file_windows_with_identity(
+        folder,
+        "backup.db.partial-12345678",
+        create_new=True,
+        kernel32=k_new,
+        open_osfhandle=lambda h, f: h + 1000,
+    )
+    assert fd_new == 1102
+    assert identity == (1, 0, 102)
+    assert k_new.closed == [101]
+    assert k_new.shares[1] == permissions._FILE_SHARE_READ
+
+
+def test_windows_probe_and_verify_file_identity_invariants(tmp_path: Path) -> None:
+    folder = tmp_path / "usb"
+    folder.mkdir()
+
+    def _make_win_pinned(kernel32: _FakeKernel32) -> permissions.PinnedDirectory:
+        pinned = object.__new__(permissions.PinnedDirectory)
+        pinned.folder = folder
+        pinned._fd = None
+        pinned._win_handle = 101
+        pinned._kernel32 = kernel32
+        pinned._posix_id = None
+        pinned._win_id = (1, 0, 101)
+        pinned._win_final = r"\\?\C:\shop\till"
+        return pinned
+
+    # Matching file index succeeds and closes both dir verify probe (101) and file probe (102).
+    k_match = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
+    _make_win_pinned(k_match).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 102)))
+    assert set(k_match.closed) == {101, 102}
+
+    # Mismatched file index fails closed and closes handles.
+    k_mismatch = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
+    with pytest.raises(OSError, match="changed while writing"):
+        _make_win_pinned(k_mismatch).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 999)))
+    assert set(k_mismatch.closed) == {101, 102}
+
+    # Reparse point at destination fails closed with ELOOP.
+    k_reparse = _FakeKernel32(
+        file_attrs=permissions._FILE_ATTRIBUTE_REPARSE_POINT,
+        file_final=r"\\?\C:\shop\till\backup.db",
+    )
+    with pytest.raises(OSError, match="link") as failed:
+        _make_win_pinned(k_reparse).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 102)))
+    assert failed.value.errno == errno.ELOOP
+    assert set(k_reparse.closed) == {101, 102}
+
+    # Parent final-path mismatch fails closed.
+    k_parent = _FakeKernel32(file_final=r"\\?\C:\outside\backup.db")
+    with pytest.raises(OSError, match="changed while writing"):
+        _make_win_pinned(k_parent).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 102)))
+    assert set(k_parent.closed) == {101, 102}
+
+    # Zero file index fails closed without probing.
+    k_zero = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
+    with pytest.raises(OSError, match="no verifiable file identity"):
+        _make_win_pinned(k_zero).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 0)))
+    assert k_zero.closed == [101]
 
 
 def test_open_regular_file_windows_ignores_partial_msvcrt_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
