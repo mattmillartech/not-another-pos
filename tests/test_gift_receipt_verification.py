@@ -269,9 +269,13 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
         assert forbidden not in hist_body
     app.closeReceiptPreview()
 
-    # Verify invoice sale gift preview/print from InvoiceScreen omits customer, unpaid amount, and PO note.
+    # Verify invoice sale gift preview/print from InvoiceScreen omits customer, unpaid amount, PO note, and checkout notes.
     app.go("sell")
     app.tap("coffee")
+    inv_line_note = "Invoice trade price $3.80 (15% off)"
+    inv_sale_note = "Billing contact: alex.harbour@example.test / 555-0177"
+    app.sale.set_line_note(0, inv_line_note)
+    app.sale.set_note(inv_sale_note)
     app.go("pay")
     app.sale.pay_invoice(app.sale.due, "Harbour Catering", "PO-908")
     app._finish_or_stay(0)
@@ -282,18 +286,42 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     _unlock(app, "invoices")
     app.invoiceLook(inv_sale_id)
     app.invoiceViewReceipt()
+    assert inv_line_note in app.view["receiptPreview"]["text"]
+    assert inv_sale_note in app.view["receiptPreview"]["text"]
     app.setReceiptPreviewMode("gift")
     inv_preview = app.view["receiptPreview"]
     assert inv_preview["barcode"] == receipt_barcode(inv_sale_id)
-    for forbidden in ("$", "Harbour Catering", "Invoice", "not paid yet", "PO-908", "Total"):
+    for forbidden in (
+        "$",
+        "Harbour Catering",
+        "Invoice",
+        "not paid yet",
+        "PO-908",
+        "Total",
+        "Note:",
+        "3.80",
+        "15%",
+        "alex.harbour@example.test",
+        "555-0177",
+    ):
         assert forbidden not in inv_preview["text"]
     app.reprintReceiptPreview()
     _wait_until(lambda: len(sink.sent) == 6 and not app.view["receiptPreview"]["printing"])
     inv_gift_bytes = sink.sent[-1]
-    assert escpos.code128(receipt_barcode(inv_sale_id)) in inv_gift_bytes
+    inv_barcode_cmd = escpos.code128(receipt_barcode(inv_sale_id))
+    assert inv_barcode_cmd in inv_gift_bytes
     assert escpos.KICK_DRAWER not in inv_gift_bytes
-    assert b"$" not in inv_gift_bytes
-    assert b"Harbour Catering" not in inv_gift_bytes
+    inv_body = inv_gift_bytes.replace(inv_barcode_cmd, b"").decode("cp437", errors="replace")
+    for forbidden in (
+        "$",
+        "Harbour Catering",
+        "Note:",
+        "3.80",
+        "15%",
+        "alex.harbour@example.test",
+        "555-0177",
+    ):
+        assert forbidden not in inv_body
     app.closeReceiptPreview()
 
 
