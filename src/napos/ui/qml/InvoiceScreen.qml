@@ -70,6 +70,9 @@ Item {
                     required property var modelData
                     width: 600; height: 80; clip: true
                     selected: !!modelData.on
+                    accessibleName: (delegateItem.modelData.customer || "")
+                        + (delegateItem.modelData.amount ? ", " + delegateItem.modelData.amount : "")
+                        + (delegateItem.modelData.state ? ", " + delegateItem.modelData.state : "")
                     onTapped: screen.app.invoices.invoiceLook(delegateItem.modelData.on ? 0 : delegateItem.modelData.id)
                     Label { id: who; x: 12; y: 6; width: 416; wrapMode: Text.Wrap; maximumLineCount: 2; lineHeight: 0.92; font.pixelSize: 17; font.bold: true; text: delegateItem.modelData.customer }
                     Label { x: 12; y: who.lineCount > 1 ? 42 : 30; width: 416; elide: Text.ElideRight; font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: delegateItem.modelData.detail }

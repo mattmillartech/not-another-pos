@@ -304,13 +304,15 @@ Item {
             property string pressedTicket
             width: 182; height: 64; text: "Reject"; danger: true
             onPressed: pressedTicket = screen.proposal.ticket || ""
-            onTapped: screen.app.agent.reviewAgentProposal(pressedTicket, false)
+            onPointerTapped: screen.app.agent.reviewAgentProposal(pressedTicket, false)
+            onKeyTapped: screen.app.agent.reviewAgentProposal(screen.proposal.ticket || "", false)
         }
         Btn {
             property string pressedTicket
             width: 182; height: 64; text: "Approve"; primary: true; enabled: !screen.proposal.problem
             onPressed: pressedTicket = screen.proposal.ticket || ""
-            onTapped: screen.app.agent.reviewAgentProposal(pressedTicket, true)
+            onPointerTapped: screen.app.agent.reviewAgentProposal(pressedTicket, true)
+            onKeyTapped: screen.app.agent.reviewAgentProposal(screen.proposal.ticket || "", true)
         }
     }
 

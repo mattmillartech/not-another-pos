@@ -62,6 +62,9 @@ Item {
                         ? "(has a refund) \u00b7 (corrected)"
                         : (saleRow.modelData.refunded ? "(has a refund)" : (saleRow.modelData.corrected ? "(corrected)" : ""))
                     width: 600; height: 64; clip: true
+                    accessibleName: "Sale " + saleRow.modelData.number
+                        + (saleRow.modelData.total ? ", " + saleRow.modelData.total : "")
+                        + (saleRow.statusText ? ", " + saleRow.statusText : "")
                     onTapped: screen.app.refunds.refundOpen(saleRow.modelData.number)
                     Label {
                         x: 14; y: 8; width: 380
@@ -570,6 +573,8 @@ Item {
                     id: slipRow
                     required property var modelData
                     width: 512; height: 64; clip: true
+                    accessibleName: "Refund #" + slipRow.modelData.id
+                        + (slipRow.modelData.total ? ", " + slipRow.modelData.total : "")
                     onTapped: {
                         var rid = slipRow.modelData.id
                         var appObj = screen.app
