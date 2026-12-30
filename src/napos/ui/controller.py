@@ -847,19 +847,20 @@ class Controller(
             naming,
             naming.text if naming else "",
             naming.shift if naming else False,
+            naming.caps_lock if naming else False,
         )
 
     def field_restore(self, snapshot: tuple[object, ...]) -> None:
         """Put the fields back as they were: what came since was a barcode, not typing."""
         if snapshot == self.field_snapshot():
             return
-        entry, prefilled, setup, lock, code, naming, text, shift = snapshot
+        entry, prefilled, setup, lock, code, naming, text, shift, caps_lock = snapshot
         self._entry, self._setup_entry = str(entry), str(setup)
         self._threshold_prefilled = bool(prefilled)
         if self._lock is not None and self._lock is lock:
             self._lock.entry = str(code)
         if self._naming is not None and self._naming is naming:
-            self._naming.text, self._naming.shift = str(text), bool(shift)
+            self._naming.text, self._naming.shift, self._naming.caps_lock = str(text), bool(shift), bool(caps_lock)
         self._emit(self._message)
 
     @property
@@ -1758,17 +1759,22 @@ class Controller(
             title = "Name of the new product"
         else:
             title = "New name"
+        auto_upper = not naming.cursor and naming.purpose not in (
+            "search",
+            "admin_search",
+            "pick_search",
+            "barcode",
+            "unit",
+            "pack_name",
+        )
         return {
             "title": title,
             "text": naming.text,
             "cursor": naming.cursor,
-            # A capital starts each name; Shift gives one anywhere else.
-            "upper": naming.shift
-            or (
-                not naming.cursor
-                and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit", "pack_name")
-            ),
+            # A capital starts each name; Caps Lock holds uppercase, and one-shot Shift inverts it for one keystroke.
+            "upper": (naming.caps_lock != naming.shift) if (naming.caps_lock or naming.shift) else auto_upper,
             "shift": naming.shift,
+            "capsLock": naming.caps_lock,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
@@ -7116,6 +7122,13 @@ class Controller(
     def nameShift(self) -> None:
         if self._naming:
             self._naming.shift = not self._naming.shift
+            self._emit()
+
+    @Slot()
+    def nameCapsLock(self) -> None:
+        if self._naming:
+            self._naming.caps_lock = not self._naming.caps_lock
+            self._naming.shift = False
             self._emit()
 
     @Slot()
