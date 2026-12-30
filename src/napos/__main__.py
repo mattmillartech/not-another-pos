@@ -83,6 +83,7 @@ def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[N
     writer.setblocking(False)
     previous_wakeup_fd: int | None = None
     previous_handlers: list[tuple[int, Any]] = []
+    installed_signals: set[int] = set()
     notifier: QSocketNotifier | None = None
     shutting_down = False
 
@@ -99,10 +100,13 @@ def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[N
             received.extend(chunk)
         if shutting_down:
             return
+        termination = bytes(signum for signum in received if signum in installed_signals)
+        if not termination:
+            return
         shutting_down = True
         if notifier is not None:
             notifier.setEnabled(False)
-        log.info("received %s; shutting down cleanly", _format_signal_names(bytes(received)))
+        log.info("received %s; shutting down cleanly", _format_signal_names(termination))
         app.quit()
 
     try:
@@ -113,6 +117,7 @@ def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[N
                 continue
             with suppress(OSError, ValueError):
                 previous_handlers.append((signum, signal.signal(signum, _ignore_signal)))
+                installed_signals.add(signum)
         notifier = QSocketNotifier(reader.fileno(), QSocketNotifier.Type.Read, app)
         notifier.activated.connect(_on_signal)
         yield

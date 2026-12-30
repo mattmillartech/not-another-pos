@@ -23,7 +23,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from PySide6.QtCore import QTimer, QUrl
+from PySide6.QtCore import QSocketNotifier, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -945,6 +945,206 @@ def test_qt_signal_shutdown_wakes_event_loop_ignores_duplicates_and_restores_sta
     signal.set_wakeup_fd(restored_wakeup_fd)
     assert restored_wakeup_fd == prior_wakeup_fd
     assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def test_qt_signal_shutdown_ignores_spurious_empty_activation(
+    qt_app: QGuiApplication,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("tests.signal_shutdown.spurious")
+    quit_calls = 0
+    real_quit = qt_app.quit
+
+    def counting_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+        real_quit()
+
+    monkeypatch.setattr(qt_app, "quit", counting_quit)
+    events: list[str] = []
+    with (
+        caplog.at_level(logging.INFO, logger=logger.name),
+        start._qt_signal_shutdown(qt_app, logger),
+    ):
+        notifiers = qt_app.findChildren(QSocketNotifier)
+        assert len(notifiers) == 1
+        notifier = notifiers[0]
+
+        def send_spurious_then_check() -> None:
+            notifier.activated.emit(notifier.socket())
+            events.append("after_spurious")
+            QTimer.singleShot(0, verify_still_open_then_quit)
+
+        def verify_still_open_then_quit() -> None:
+            assert quit_calls == 0
+            assert notifier.isEnabled()
+            assert caplog.text == ""
+            events.append("still_open")
+            signal.raise_signal(signal.SIGINT)
+
+        QTimer.singleShot(0, send_spurious_then_check)
+        code = qt_app.exec()
+
+    assert code == 0
+    assert events == ["after_spurious", "still_open"]
+    assert quit_calls == 1
+    assert "SIGINT" in caplog.text
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="requires POSIX SIGUSR1")
+def test_qt_signal_shutdown_keeps_running_on_handled_non_termination_signal(
+    qt_app: QGuiApplication,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("tests.signal_shutdown.non_termination")
+    sigusr1 = signal.SIGUSR1
+    handled_usr1: list[int] = []
+
+    def on_usr1(signum: int, _frame: object) -> None:
+        handled_usr1.append(signum)
+
+    quit_calls = 0
+    real_quit = qt_app.quit
+
+    def counting_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+        real_quit()
+
+    about_to_quit_calls: list[bool] = []
+
+    def on_about_to_quit() -> None:
+        about_to_quit_calls.append(True)
+
+    previous_usr1 = signal.signal(sigusr1, on_usr1)
+    monkeypatch.setattr(qt_app, "quit", counting_quit)
+    qt_app.aboutToQuit.connect(on_about_to_quit)
+    events: list[str] = []
+    activations: list[int] = []
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger=logger.name),
+            start._qt_signal_shutdown(qt_app, logger),
+        ):
+            notifiers = qt_app.findChildren(QSocketNotifier)
+            assert len(notifiers) == 1
+            notifier = notifiers[0]
+            notifier.activated.connect(lambda _fd: activations.append(1))
+            deadline = time.monotonic() + 5.0
+
+            def send_non_termination() -> None:
+                signal.raise_signal(sigusr1)
+                events.append("sent_sigusr1")
+                QTimer.singleShot(10, verify_still_open_then_terminate)
+
+            def verify_still_open_then_terminate() -> None:
+                if not activations:
+                    if time.monotonic() >= deadline:
+                        real_quit()
+                        return
+                    QTimer.singleShot(10, verify_still_open_then_terminate)
+                    return
+                assert handled_usr1 == [int(sigusr1)]
+                assert quit_calls == 0
+                assert about_to_quit_calls == []
+                assert notifier.isEnabled()
+                assert caplog.text == ""
+                events.append("still_open_after_sigusr1")
+                signal.raise_signal(signal.SIGTERM)
+
+            QTimer.singleShot(0, send_non_termination)
+            code = qt_app.exec()
+
+        assert signal.getsignal(sigusr1) is on_usr1
+    finally:
+        qt_app.aboutToQuit.disconnect(on_about_to_quit)
+        signal.signal(sigusr1, previous_usr1)
+
+    assert code == 0
+    assert events == ["sent_sigusr1", "still_open_after_sigusr1"]
+    assert handled_usr1 == [int(sigusr1)]
+    assert len(activations) >= 2
+    assert quit_calls == 1
+    assert about_to_quit_calls == [True]
+    assert "SIGTERM" in caplog.text
+    assert "SIGUSR1" not in caplog.text
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
+def test_qt_signal_shutdown_ignores_termination_signal_whose_handler_failed_to_install(
+    qt_app: QGuiApplication,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("tests.signal_shutdown.uninstalled")
+    handled_term: list[int] = []
+
+    def on_term(signum: int, _frame: object) -> None:
+        handled_term.append(signum)
+
+    real_signal = signal.signal
+
+    def fail_sigterm_install(signum: int, handler: object) -> object:
+        if signum == signal.SIGTERM and handler is start._ignore_signal:
+            raise OSError("cannot install SIGTERM handler")
+        return real_signal(signum, handler)  # type: ignore[arg-type]
+
+    quit_calls = 0
+    real_quit = qt_app.quit
+
+    def counting_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+        real_quit()
+
+    previous_term = real_signal(signal.SIGTERM, on_term)
+    monkeypatch.setattr(signal, "signal", fail_sigterm_install)
+    monkeypatch.setattr(qt_app, "quit", counting_quit)
+    events: list[str] = []
+    activations: list[int] = []
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger=logger.name),
+            start._qt_signal_shutdown(qt_app, logger),
+        ):
+            notifiers = qt_app.findChildren(QSocketNotifier)
+            assert len(notifiers) == 1
+            notifier = notifiers[0]
+            notifier.activated.connect(lambda _fd: activations.append(1))
+            deadline = time.monotonic() + 5.0
+
+            def send_uninstalled_sigterm() -> None:
+                signal.raise_signal(signal.SIGTERM)
+                events.append("sent_sigterm")
+                QTimer.singleShot(10, verify_still_open_then_sigint)
+
+            def verify_still_open_then_sigint() -> None:
+                if not activations:
+                    if time.monotonic() >= deadline:
+                        real_quit()
+                        return
+                    QTimer.singleShot(10, verify_still_open_then_sigint)
+                    return
+                assert handled_term == [int(signal.SIGTERM)]
+                assert quit_calls == 0
+                assert notifier.isEnabled()
+                events.append("still_open_after_uninstalled_sigterm")
+                signal.raise_signal(signal.SIGINT)
+
+            QTimer.singleShot(0, send_uninstalled_sigterm)
+            code = qt_app.exec()
+    finally:
+        monkeypatch.undo()
+        real_signal(signal.SIGTERM, previous_term)
+
+    assert code == 0
+    assert events == ["sent_sigterm", "still_open_after_uninstalled_sigterm"]
+    assert handled_term == [int(signal.SIGTERM)]
+    assert quit_calls == 1
+    assert "SIGINT" in caplog.text
+    assert "SIGTERM" not in caplog.text
 
 
 def _signal_handler_installed(pid: int, signum: int) -> bool | None:
