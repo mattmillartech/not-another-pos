@@ -242,6 +242,92 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop, corrected: boo
     shop.clear()
 
 
+@pytest.mark.parametrize("corrected", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_full_day_with_stored_value_and_wrapped_invoices_fits_the_close(
+    shop: Shop, corrected: bool, stale: bool
+) -> None:
+    app = shop.app
+    old = 0
+    if corrected:
+        old = sold_on(shop)
+        day = DayCloseService(app.till)
+        day.save_count(0, 0)
+        day.finish("Admin", 0, False)
+    pay_every_way(shop)
+    for number, way in enumerate(WAYS):
+        app.tap("pie")
+        app.go("pay")
+        app.sale.pay_invoice(app.sale.due, "Ash")
+        app._finish_or_stay(0)
+        service = InvoiceService(app.till, app.sale.cash_step)
+        invoice = service.book.invoice(app.view["saved"]["receipt"])
+        assert service.mark_paid(f"sv-w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
+        app.newSale()
+    gift_sale = Sale()
+    gift_sale.add_gift_card(2500, "GC-CLOSE-FIT-01")
+    gift_sale.pay_cash(2500)
+    app.till.store.save_sale("sale-close-fit-gc", "Alex", gift_sale)
+    app.till.saved()
+    if corrected:
+        book = CorrectionStore(app.till.store)
+        today = sold_on(shop)
+        book.correct("sv-one", old, book.standing(old)[0], "Cash", "Wrong button", "Alex", "Admin")
+        book.correct("sv-two", today, book.standing(today)[0], "Cash", "Wrong button", "Alex", "Admin")
+        app.till.saved()
+    shop.admin("close")
+    shop.press("100")
+    app.saveCount()
+    if stale:
+        app.go("sell")
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+        close = shop.admin("close")
+    else:
+        close = app.view["close"]
+
+    assert close["methodPages"] > 1
+    assert close["invoicesPaid"]
+    assert close["storedValue"]
+    assert bool(close["stale"]) is stale
+    assert bool(close["cashCorrections"]) is corrected
+
+    shop.clear()
+    actions = shop.read("Cash drawer actions")
+    assert actions.at.top() >= 632
+
+    root = shop.view.rootObject()
+    assert root is not None
+    flickable = root.findChild(QQuickItem, "closeSummaryFlickable")
+    assert flickable is not None
+    assert bool(flickable.property("clip")) is True
+    assert float(flickable.height()) == 560.0
+    assert bool(flickable.property("interactive")) is False
+
+    summary_words = [
+        words for words in shop.words() if words.at.left() < 600 and 64 <= words.at.top() < actions.at.top()
+    ]
+    assert summary_words
+    assert max(words.at.bottom() for words in summary_words) <= 624.0
+    if stale:
+        warning = shop.read("The drawer changed after this count. Count again.")
+        assert warning.at.bottom() <= 624.0
+        assert warning.at.bottom() < actions.at.top()
+    else:
+        difference = shop.read("Difference")
+        assert difference.at.bottom() <= 624.0
+        assert difference.at.bottom() < actions.at.top()
+
+
+def test_quiet_day_close_keeps_default_row_size(shop: Shop) -> None:
+    shop.admin("close")
+    shop.clear()
+    assert shop.read("Opening float").size == 18
+
+
 def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
     app = shop.app
     shop.admin("payouts")
