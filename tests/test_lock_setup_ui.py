@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QUrl
+from PySide6.QtCore import QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
@@ -415,4 +415,177 @@ def test_setup_screen_boxed_slots_and_start_over(
     finally:
         _close_view(view, controller)
         till.close()
+    assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_mixed_role_payout_lockout_allows_unlocked_group_via_touch_and_keyboard(
+    qt_app: QGuiApplication, qt_messages: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert qt_app
+    controller = Controller()
+    mono = [1000.0]
+    wall = [50_000.0]
+    controller.monotonic = lambda: mono[0]
+    controller.now = lambda: wall[0]
+
+    alex = replace(controller.till.people["Alex"], passcode=access.hash_passcode("2468"))
+    manager = Person("Manager", admin=True, passcode=access.hash_passcode("5678"))
+    controller.till.keep([alex, manager])
+
+    authorised: list[str] = []
+
+    def open_mixed_payout() -> None:
+        controller._lock = controller_mod.Lock(
+            "payout",
+            "Alex",
+            message="Confirm payout",
+            record=lambda verified: (authorised.append(verified[0].person.name), "")[1] or (verified[0], ""),
+        )
+        controller._emit()
+
+    def mixed_approvers() -> list[Person]:
+        return [*controller.till.admins(), controller.till.people["Alex"]]
+
+    monkeypatch.setattr(controller, "_payout_approvers", mixed_approvers)
+
+    qt_messages.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        # 1. Admin group locked (only Manager has deadline; Admin shares group), Alex unlocked.
+        controller._locked_monotonic["Manager"] = mono[0] + 50.0
+        open_mixed_payout()
+        QTest.qWait(40)
+        assert controller.view["lock"]["lockoutSeconds"] == 0
+        assert not _find_by_object_name(view, "lockoutBanner")
+        for label in ("2", "4", "6", "8", "\u232b"):
+            assert _find_visible_btn(view, label).isEnabled()
+
+        # Server-side check remains authoritative: locked admin PIN is rejected without naming anyone.
+        enter(controller, demo.ADMIN_PASSCODE)
+        QTest.qWait(40)
+        assert authorised == []
+        assert controller.view["lock"]
+        assert "Admin" not in controller.view["lock"]["message"]
+        assert "Manager" not in controller.view["lock"]["message"]
+        assert "Alex" not in controller.view["lock"]["message"]
+
+        # Touch path: unlocked clerk Alex taps valid PIN on touchscreen.
+        for digit in "2468":
+            _tap_item(view, _find_visible_btn(view, digit))
+        wait_for_passcode(controller)
+        assert authorised == ["Alex"]
+        assert not controller.view["lock"]
+
+        # Physical keyboard path: unlocked clerk Alex types PIN + Enter while admin group is locked.
+        authorised.clear()
+        open_mixed_payout()
+        QTest.qWait(40)
+        assert controller.view["lock"]["lockoutSeconds"] == 0
+        for digit in "2468":
+            QTest.keyClick(view, getattr(Qt.Key, f"Key_{digit}"))
+        assert controller.view["lock"]["canSubmit"] is True
+        QTest.keyClick(view, Qt.Key.Key_Return)
+        wait_for_passcode(controller)
+        assert authorised == ["Alex"]
+        assert not controller.view["lock"]
+
+        # 2. Vice versa: admin lockout expired, Alex locked, admin group unlocked.
+        authorised.clear()
+        mono[0] += 60.0
+        wall[0] += 60.0
+        controller._locked_monotonic["Alex"] = mono[0] + 40.0
+        open_mixed_payout()
+        QTest.qWait(40)
+        assert controller.view["lock"]["lockoutSeconds"] == 0
+        assert not _find_by_object_name(view, "lockoutBanner")
+        for digit in demo.ADMIN_PASSCODE:
+            _tap_item(view, _find_visible_btn(view, digit))
+        wait_for_passcode(controller)
+        assert authorised == ["Admin"]
+        assert not controller.view["lock"]
+
+        # Physical keyboard path for unlocked admin while clerk is locked.
+        authorised.clear()
+        open_mixed_payout()
+        QTest.qWait(40)
+        for digit in demo.ADMIN_PASSCODE:
+            QTest.keyClick(view, getattr(Qt.Key, f"Key_{digit}"))
+        assert controller.view["lock"]["canSubmit"] is True
+        QTest.keyClick(view, Qt.Key.Key_Return)
+        wait_for_passcode(controller)
+        assert authorised == ["Admin"]
+        assert not controller.view["lock"]
+
+        # 3. All groups locked: show earliest expiry (20s, not 50s) and hide locked approver identities.
+        controller._locked_monotonic["Manager"] = mono[0] + 50.0
+        controller._locked_monotonic["Alex"] = mono[0] + 20.0
+        open_mixed_payout()
+        QTest.qWait(40)
+        assert controller.view["lock"]["lockoutSeconds"] == 20
+        assert controller.view["lock"]["canSubmit"] is False
+        assert _find_by_object_name(view, "lockoutBanner")
+        banner_text = _find_visible_text(view, "Wait 20 seconds.")
+        assert banner_text is not None
+        rendered = str(banner_text.property("text") or "")
+        for name in ("Admin", "Manager", "Alex"):
+            assert name not in rendered
+        for label in KEYPAD_LABELS:
+            assert not _find_visible_btn(view, label).isEnabled()
+    finally:
+        _close_view(view, controller)
+    assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_lock_screen_wait_expiration_updates_without_keypad_action(
+    qt_app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    assert qt_app
+    controller = Controller()
+    mono = [1000.0]
+    wall = [50_000.0]
+    controller.monotonic = lambda: mono[0]
+    controller.now = lambda: wall[0]
+
+    qt_messages.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        controller.go("admin")
+        for _ in range(5):
+            enter(controller, "0000")
+        QTest.qWait(40)
+        assert controller.view["lock"]["lockoutSeconds"] == 30
+        assert _find_by_object_name(view, "lockoutBanner")
+        assert _find_visible_text(view, "Wait 30 seconds.") is not None
+        assert controller._lockout_timer.isActive()
+        for label in KEYPAD_LABELS:
+            assert not _find_visible_btn(view, label).isEnabled()
+
+        # Advance clock while staying on the locked screen: countdown refreshes automatically.
+        mono[0] += 29.85
+        QTest.qWait(1100)
+        assert controller.view["lock"]["lockoutSeconds"] == 1
+        assert _find_visible_text(view, "Wait 1 seconds.") is not None
+        assert controller._lockout_timer.isActive()
+
+        # Advance past expiry without tapping any disabled keypad key or cancelling.
+        mono[0] += 0.25
+        QTest.qWait(300)
+        assert controller.view["lock"]["lockoutSeconds"] == 0
+        assert not controller._lockout_timer.isActive()
+        assert not _find_by_object_name(view, "lockoutBanner")
+        assert _find_visible_text(view, "Wait ") is None
+        for label in ("1", "2", "3", "4", "\u232b"):
+            assert _find_visible_btn(view, label).isEnabled()
+
+        # Immediately authorize via touchscreen after automatic expiry.
+        for digit in demo.ADMIN_PASSCODE:
+            _tap_item(view, _find_visible_btn(view, digit))
+        wait_for_passcode(controller)
+        assert controller.view["screen"] == "admin"
+    finally:
+        _close_view(view, controller)
     assert not [m for m in qt_messages if ".qml" in m]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import logging
 import math
+import re
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
@@ -92,7 +93,7 @@ from ..domain.scale import (
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import StoredValueSummary, mask_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
-from ..services.access import Attempt, check, hash_passcode, in_use, length
+from ..services.access import Attempt, check, hash_passcode, in_use, length, lockout_remaining
 from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
@@ -538,6 +539,9 @@ class Controller(
         self._poll = QTimer(self)
         self._poll.setInterval(SCALE_POLL)
         self._poll.timeout.connect(self.refreshScale)
+        self._lockout_timer = QTimer(self)
+        self._lockout_timer.setSingleShot(True)
+        self._lockout_timer.timeout.connect(self._refresh_lockout)
         self._live: tuple[bool, int | None, str] = (False, None, "")  # the scale as the screen shows it
         self._line_shown = ""  # and as Admin > Devices shows it
         self.sale = self._new_sale()
@@ -1033,6 +1037,7 @@ class Controller(
             else:
                 self._idle.stop()
             self._sync_scale_poll()
+            self._sync_lockout_timer()
         prev_live = self._live
         self._live = self._sample()
         weighing_active = self._weighing_product() is not None
@@ -1482,18 +1487,47 @@ class Controller(
         person = self.till.people.get(lock.name)
         return [person] if person is not None and person.active else []
 
-    def _lockout_seconds(self, lock: Lock) -> int:
+    def _lockout_remaining(self, lock: Lock) -> float:
         mono_now = self.monotonic()
         if lock.kind == "set":
             left = self._clash_until - mono_now
-            return math.ceil(min(left, float(MAX_WAIT))) if left > 0 else 0
+            return min(left, float(MAX_WAIT)) if left > 0 else 0.0
         wall_now = self.now()
-        until = max(
-            (self._person_locked_monotonic(person, mono_now, wall_now) for person in self._lock_candidates(lock)),
-            default=0.0,
-        )
-        left = until - mono_now
-        return math.ceil(min(left, float(MAX_WAIT))) if left > 0 else 0
+        candidates = [
+            replace(person, locked_until=self._person_locked_monotonic(person, mono_now, wall_now))
+            for person in self._lock_candidates(lock)
+        ]
+        return lockout_remaining(candidates, mono_now)
+
+    def _lockout_seconds(self, lock: Lock) -> int:
+        left = self._lockout_remaining(lock)
+        return math.ceil(left) if left > 0 else 0
+
+    def _sync_lockout_timer(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or self._passcode_verifying:
+            self._lockout_timer.stop()
+            return
+        left = self._lockout_remaining(lock)
+        if left <= 0.0:
+            self._lockout_timer.stop()
+            return
+        frac = left - math.floor(left)
+        step = frac if frac > 0.0 else min(left, 1.0)
+        delay_ms = max(50, min(1000, math.ceil(step * 1000)))
+        self._lockout_timer.start(delay_ms)
+
+    def _refresh_lockout(self) -> None:
+        lock = self._lock
+        if lock is None or lock.busy or self._passcode_verifying:
+            return
+        remaining = self._lockout_seconds(lock)
+        if "Wait " in lock.message:
+            if remaining == 0:
+                lock.message = re.sub(r"(?:Too many wrong tries\.\s+)?Wait \d+ seconds\.", "", lock.message).strip()
+            else:
+                lock.message = re.sub(r"Wait \d+ seconds\.", f"Wait {remaining} seconds.", lock.message)
+        self._emit()
 
     def _set_passcode(self, lock: Lock, code: str) -> None:
         # Being told a passcode is taken is a right guess at someone's, so clashes make one wait too.
@@ -5429,6 +5463,7 @@ class Controller(
         """Stop the UI timers so a closed window does not leave active timers behind."""
         self._idle.stop()
         self._poll.stop()
+        self._lockout_timer.stop()
         self._agent_poll.stop()
         self._backups.stop_timer()
 
