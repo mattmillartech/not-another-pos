@@ -8,8 +8,18 @@ from pathlib import Path
 from time import monotonic
 from typing import Literal, Protocol
 
-from PySide6.QtCore import QRect, Qt, QUrl
-from PySide6.QtGui import QCloseEvent, QFont, QFontDatabase, QGuiApplication, QKeyEvent, QScreen
+from PySide6.QtCore import QEvent, QRect, Qt, QUrl
+from PySide6.QtGui import (
+    QCloseEvent,
+    QCursor,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QInputDevice,
+    QKeyEvent,
+    QMouseEvent,
+    QScreen,
+)
 from PySide6.QtQuick import QQuickView
 
 from ..devices import KeyboardScanner
@@ -59,6 +69,45 @@ class TillView(QQuickView):
         self._before_burst = controller.field_snapshot()
         self._before_lone: tuple[object, ...] | None = None
         self._scan_ended: int | None = None  # when the Enter or Tab that ended the last scan came
+        self._touch_cursor_hidden = False
+
+    def event(self, event: QEvent) -> bool:
+        """Keep the clerk's pointer out of the way during direct touch.
+
+        Do not consume events: Qt Quick still gets the original touch and mouse
+        input. A touch-generated mouse event must never switch back to mouse mode.
+        Set the window cursor after Qt Quick has processed the input, since its
+        hover handling can also choose a cursor.
+        """
+        kind = event.type()
+        touch = kind in (
+            QEvent.Type.TouchBegin,
+            QEvent.Type.TouchUpdate,
+            QEvent.Type.TouchEnd,
+            QEvent.Type.TouchCancel,
+        )
+        if touch:
+            self._touch_cursor_hidden = True
+        elif isinstance(event, QMouseEvent):
+            device_type = event.pointingDevice().type()
+            if device_type == QInputDevice.DeviceType.TouchScreen:
+                self._touch_cursor_hidden = True
+            elif (
+                kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
+                and event.source() == Qt.MouseEventSource.MouseEventNotSynthesized
+                and device_type in (QInputDevice.DeviceType.Mouse, QInputDevice.DeviceType.TouchPad)
+                and getattr(self, "_touch_cursor_hidden", False)
+            ):
+                self._touch_cursor_hidden = False
+                self.unsetCursor()
+        handled = super().event(event)
+        if (
+            (touch or isinstance(event, QMouseEvent))
+            and getattr(self, "_touch_cursor_hidden", False)
+            and self.cursor().shape() != Qt.CursorShape.BlankCursor
+        ):
+            self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
+        return handled
 
     def _teardown(self) -> None:
         self.controller.stop_timers()
