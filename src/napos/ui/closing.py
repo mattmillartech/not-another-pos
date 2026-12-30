@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -15,7 +14,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from .. import demo
 from ..data.reports import local as local_time
 from ..data.store import MAX_DRAWER_CASH
-from ..devices import DeviceError, Patience, ReceiptPrinter
+from ..devices import Patience, ReceiptPrinter
 from ..domain.money import money
 from ..domain.reports import Corrected
 from ..domain.stored_value import StoredValueSummary
@@ -103,7 +102,7 @@ class CloseController(QObject):
         save: Callable[[Callable[[], Any]], bool],
         printer: Callable[[], ReceiptPrinter | None],
         printer_gate: Callable[[], Patience],
-        send_receipt: Callable[..., None],
+        dispatch_print: Callable[..., None],
         has_hardware: Callable[[], bool],
         is_simulated: Callable[[], bool],
         dispatch_drawer: Callable[..., None],
@@ -131,7 +130,7 @@ class CloseController(QObject):
         self._save = save
         self._printer = printer
         self._printer_gate = printer_gate
-        self._send_receipt = send_receipt
+        self._dispatch_print = dispatch_print
         self._has_hardware = has_hardware
         self._is_simulated = is_simulated
         self._dispatch_drawer = dispatch_drawer
@@ -881,16 +880,12 @@ class CloseController(QObject):
             parked_count=len(self._host.till.parked),
             trial=self._has_hardware(),
         )
+        gate = self._printer_gate()
         self.x_report_printing = True
         self._host.emit()
 
-        def done(_: Any, error: Exception | None) -> None:
+        def on_done(problem: str, _unconfirmed: bool) -> None:
             self.x_report_printing = False
-            problem = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the X-report did not print: %s", code)
-                problem = f"{error}" if isinstance(error, DeviceError) else "The X-report did not print."
             if self._host.screen() != "close" or self._get_message():
                 self._host.emit(self._get_message())
                 return
@@ -902,8 +897,14 @@ class CloseController(QObject):
                 )
                 self._host.emit(Good(status))
 
-        gate = self._printer_gate()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=lines,
+            log_label="the X-report",
+            fallback_problem="The X-report did not print.",
+            on_done=on_done,
+        )
 
     @Slot()
     def printZReport(self) -> None:
@@ -916,18 +917,14 @@ class CloseController(QObject):
             or self.close_done.get("printing")
         ):
             return
+        gate = self._printer_gate()
         lines = self.last_z_report
         reprint = bool(self.close_done.get("reprint"))
         token = self.close_done.get("token")
         self.close_done = {**self.close_done, "printing": True, "printerAlert": "", "printStatus": ""}
         self._host.emit()
 
-        def done(_: Any, error: Exception | None) -> None:
-            problem = ""
-            if error is not None:
-                code = error.code if isinstance(error, DeviceError) else type(error).__name__
-                logging.getLogger(__name__).warning("the Z-report did not print: %s", code)
-                problem = f"{error}" if isinstance(error, DeviceError) else "The Z-report did not print."
+        def on_done(problem: str, _unconfirmed: bool) -> None:
             if self.close_done.get("token") == token:
                 if problem:
                     self.close_done = {
@@ -951,8 +948,15 @@ class CloseController(QObject):
                     }
                 self._host.emit(self._get_message())
 
-        gate = self._printer_gate()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint), done)
+        self._dispatch_print(
+            printer=printer,
+            gate=gate,
+            lines=lines,
+            log_label="the Z-report",
+            fallback_problem="The Z-report did not print.",
+            on_done=on_done,
+            reprint=reprint,
+        )
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:

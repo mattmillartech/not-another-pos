@@ -11,7 +11,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
-from ..devices import ReceiptPrinter
+from ..devices import Patience, ReceiptPrinter
 from ..domain.corrections import blocked as correction_blocked
 from ..domain.receipt import is_sample_receipt_barcode, parse_receipt_barcode
 from ..domain.refunds import INVOICE
@@ -43,6 +43,7 @@ class RefundController(QObject):
         corrections: Callable[[], CorrectionDesk],
         method_name: Callable[[str], str],
         printer: Callable[[], ReceiptPrinter | None],
+        printer_gate: Callable[[], Patience],
         past_reprint: Callable[[], dict[str, Any]],
         past_reprint_view: Callable[[str, int | None], dict[str, Any]],
         clear_past_reprint: Callable[[], None],
@@ -65,6 +66,7 @@ class RefundController(QObject):
         self._corrections = corrections
         self._method_name = method_name
         self._printer = printer
+        self._printer_gate = printer_gate
         self._past_reprint = past_reprint
         self._past_reprint_view = past_reprint_view
         self._clear_past_reprint = clear_past_reprint
@@ -276,8 +278,9 @@ class RefundController(QObject):
             "printerAlert": "",
             "reprintStatus": "",
         }
+        gate = self._printer_gate()
         self._host.emit()
-        self._print_refund_receipt(printer, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+        self._print_refund_receipt(printer, gate, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -405,6 +408,7 @@ class RefundController(QObject):
         printer = self._printer()
         if just_saved and printer is not None:
             refund_id, sale_number = just_saved[0]
+            gate = self._printer_gate()
             token = object()
             self.refund_print = {
                 "token": token,
@@ -427,7 +431,7 @@ class RefundController(QObject):
                     self._host.emit(self._get_message())
                     return
                 self._print_refund_receipt(
-                    printer, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                    printer, gate, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
                 )
 
             start_print = _start
