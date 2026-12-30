@@ -375,7 +375,9 @@ def open_regular_file_windows(
 ) -> int:
     """Open or create a regular file inside `folder` on Windows without following links or reparse points."""
     if kernel32 is None:
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        if sys.platform != "win32":
+            raise RuntimeError("open_regular_file_windows requires Windows or an injected kernel32")
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     if open_osfhandle is None:
         if sys.platform != "win32":
             raise RuntimeError("open_regular_file_windows requires Windows or an injected open_osfhandle")
