@@ -115,7 +115,7 @@ def test_scale_reading_validation() -> None:
     assert check_reading(ScaleReading(500, "kg", True, now + 0.1), "kg", now) == (None, "Scale reading is stale.")
     assert check_reading(ScaleReading(500, "kg", True, now - MAX_READING_AGE), "kg", now) == (500, "")
     assert check_reading(ScaleReading(500, "kg", False, now), "kg", now)[1] == "Wait for the scale to settle."
-    assert check_reading(ScaleReading(500, "lb", True, now), "kg", now)[1] == "Scale is in lb, expected kg."
+    assert check_reading(ScaleReading(500, "lb", True, now), "kg", now) == (227, "")
     assert check_reading(ScaleReading(0, "kg", True, now), "kg", now)[1] == "Place item on the scale."
     assert check_reading(ScaleReading(500, "kg", True, now), "kg", now) == (500, "")
 
@@ -255,3 +255,79 @@ def test_custom_amounts_from_before_tares_get_no_weight(tmp_path: Path, monkeypa
         )
         db.close()
     assert Store(connect(tmp_path / "till.db", key)).past_sale(1).gross_weights == [0]
+
+@pytest.mark.parametrize(
+    "source,target,expected",
+    [
+        ("kg", "kg", 1000),
+        ("kg", "lb", 2205),
+        ("kg", "g", 1_000_000),
+        ("kg", "oz", 35_274),
+        ("lb", "kg", 454),
+        ("lb", "lb", 1000),
+        ("lb", "g", 453_592),
+        ("lb", "oz", 16_000),
+        ("g", "kg", 1),
+        ("g", "lb", 2),
+        ("g", "g", 1000),
+        ("g", "oz", 35),
+        ("oz", "kg", 28),
+        ("oz", "lb", 63),
+        ("oz", "g", 28_350),
+        ("oz", "oz", 1000),
+    ],
+)
+def test_scale_conversion_all_unit_pairs(source: str, target: str, expected: int) -> None:
+    assert check_reading(ScaleReading(1000, source.upper(), True, 1.0), target, 1.0) == (expected, "")
+
+
+@pytest.mark.parametrize(
+    "weight,source,target,expected",
+    [
+        (499, "g", "kg", None),
+        (500, "g", "kg", 1),
+        (501, "g", "kg", 1),
+        (1499, "g", "kg", 1),
+        (1500, "g", "kg", 2),
+        (1000, "oz", "lb", 63),
+        (2000, "oz", "lb", 125),
+        (0, "lb", "kg", None),
+        (-500, "lb", "kg", None),
+    ],
+)
+def test_scale_conversion_rounding_and_nonpositive(weight: int, source: str, target: str, expected: int | None) -> None:
+    value, fault = check_reading(ScaleReading(weight, source, True, 1.0), target, 1.0)
+    assert value == expected
+    assert fault == ("Place item on the scale." if expected is None else "")
+
+
+@pytest.mark.parametrize("tare_source", [TARE_PRESET, TARE_SCALE])
+def test_converted_weight_persists_in_pricing_unit(tmp_path: Path, tare_source: str) -> None:
+    store = Store(connect(tmp_path / "till.db", create_key(tmp_path / "till.key")))
+    store.put_product(STRAWBERRIES)
+    gross, fault = check_reading(ScaleReading(1157, "lb", True, 1.0), "kg", 1.0)
+    assert (gross, fault) == (525, "")
+    captured_tare, fault = check_reading(ScaleReading(55, "lb", True, 1.0), "kg", 1.0)
+    assert (captured_tare, fault) == (25, "")
+    tare = STRAWBERRIES.tare if tare_source == TARE_PRESET else captured_tare
+    assert gross is not None and tare is not None
+    sale = Sale()
+    sale.add_weighed(STRAWBERRIES, gross, tare, tare_source)
+    line = sale.lines[0]
+    assert (line.gross_weight, line.tare_weight, line.quantity, sale.total) == (525, 25, 500, 600)
+    sale.pay_exact("Debit", sale.total)
+    number = store.save_sale("converted-sale", "Alex", sale)
+    assert store.db.execute("SELECT unit, gross_weight, tare_weight, quantity, net FROM sale_line").fetchall() == [
+        ("kg", 525, 25, 500, 600)
+    ]
+    past = store.past_sale(number)
+    assert past.lines[0].quantity == 500
+    assert (past.gross_weights, past.tare_weights, past.tare_sources) == ([525], [25], [tare_source])
+    assert "Net 0.5 kg" in format_receipt_line(
+        ReceiptLine("Strawberries", "kg", 500, 525, 25, tare_source, False, 600)
+    )
+    quote = store.quotes(number, [250])[0]
+    assert quote.choice.money == 300
+    store.save_refund("converted-refund", number, "Alex", "Half returned", quote)
+    assert store.quotes(number, [250])[0].choice.money == 300
+    store.db.close()
