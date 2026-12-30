@@ -13,7 +13,7 @@ from concurrent.futures import Future
 from contextlib import suppress
 from pathlib import Path
 from queue import Empty, Full, Queue
-from threading import Lock, RLock, Thread, current_thread
+from threading import Event, Lock, RLock, Thread, current_thread
 from typing import TYPE_CHECKING, Literal, Protocol
 
 import uvicorn
@@ -44,7 +44,7 @@ DEFAULT_PORT = 8443
 DISPATCH_MAX_OPS = 4
 DISPATCH_TIME_BUDGET = 0.05
 STOP_JOIN_TIMEOUT = 2.0
-PortalState = Literal["idle", "starting", "running", "stopping", "stopped", "stop_timed_out"]
+PortalState = Literal["idle", "starting", "running", "stopping", "stopped", "stop_timed_out", "failed"]
 Reply = Future[dict[str, object]]
 
 
@@ -95,6 +95,10 @@ class Portal:
         self._closing = False
         self._dispatch_scheduled = False
         self._state: PortalState = "idle"
+        self._ready = False
+        self._ready_event = Event()
+        self._server_exited = Event()
+        self._startup_error: BaseException | None = None
         self._pending_replies: set[Reply] = set()
         self._listener: socket.socket | None = None
         self.server: uvicorn.Server | None = None
@@ -105,6 +109,30 @@ class Portal:
     def state(self) -> PortalState:
         with self._lock:
             return self._state
+
+    @property
+    def is_ready(self) -> bool:
+        with self._lock:
+            return (
+                self._ready
+                and self._state == "running"
+                and not self._closing
+                and not self._server_exited.is_set()
+                and self.thread is not None
+                and self.thread.is_alive()
+            )
+
+    @property
+    def startup_error(self) -> BaseException | None:
+        with self._lock:
+            return self._startup_error
+
+    def wait_until_ready(self, timeout: float = 5.0) -> bool:
+        with self._lock:
+            if self._state in ("idle", "stopped", "stop_timed_out", "failed") or self._closing:
+                return False
+        self._ready_event.wait(timeout=max(0.0, timeout))
+        return self.is_ready
 
     def _unavailable(self) -> JSONResponse:
         return JSONResponse(
@@ -254,10 +282,25 @@ class Portal:
             if self._state != "idle":
                 raise RuntimeError("Portal has already been started.")
             self._state = "starting"
+            self._ready = False
+            self._startup_error = None
+            self._ready_event.clear()
+            self._server_exited.clear()
             bind_port = self.port if port is None else port
 
         listener: socket.socket | None = None
         try:
+
+            async def _notify_ready() -> None:
+                if self._ready_event.is_set():
+                    return
+                await asyncio.sleep(0)
+                with self._lock:
+                    if self._closing or self._server_exited.is_set():
+                        return
+                    self._ready = True
+                    self._ready_event.set()
+
             app = Starlette(
                 routes=[
                     *[Route(path, self.handle, methods=["GET"]) for path in ASSETS],
@@ -277,6 +320,7 @@ class Portal:
                 limit_concurrency=16,
                 ws="none",
                 log_config=None,
+                callback_notify=_notify_ready,
             )
             config.load()
             server = uvicorn.Server(config)
@@ -284,17 +328,32 @@ class Portal:
             _configure_listener(listener)
             listener.bind((config.host, config.port))
             bound_port = int(listener.getsockname()[1]) if hasattr(listener, "getsockname") else bind_port
-            listener.listen(config.backlog)
-            listener.setblocking(False)
 
             def serve() -> None:
+                exit_error: BaseException | None = None
                 try:
                     with self._lock:
                         if self._closing:
                             return
                     server.run(sockets=[listener])
+                except BaseException as exc:  # noqa: BLE001 - record background server startup/runtime failure
+                    exit_error = exc
                 finally:
                     self._close_listener(listener)
+                    with self._lock:
+                        if exit_error is not None and self._startup_error is None:
+                            self._startup_error = exit_error
+                        was_ready = self._ready
+                        self._ready = False
+                        self._server_exited.set()
+                        self._ready_event.set()
+                        if self._state in ("starting", "running"):
+                            if self._closing:
+                                self._state = "stopped"
+                            elif exit_error is not None or not was_ready:
+                                self._state = "failed"
+                            else:
+                                self._state = "stopped"
 
             with self._lock:
                 if self._closing:
@@ -314,6 +373,8 @@ class Portal:
                 self.server = None
                 self.thread = None
                 self._listener = None
+                self._ready = False
+                self._ready_event.set()
                 if self._state == "starting":
                     self._state = "stopped" if self._closing else "idle"
             raise
@@ -326,6 +387,8 @@ class Portal:
             if self._state not in ("stopped", "stop_timed_out"):
                 self._state = "stopping"
             self._drain_pending_locked()
+            self._ready = False
+            self._ready_event.set()
             server = self.server
             thread = self.thread
 
