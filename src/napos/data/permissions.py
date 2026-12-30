@@ -16,7 +16,7 @@ import re
 import stat
 import subprocess
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from ctypes import wintypes
 from functools import lru_cache
@@ -365,13 +365,22 @@ def _norm_win_dir(path: str) -> str:
     return os.path.normcase(stripped or path)
 
 
+_WINDOWS_OPEN_OSFHANDLE: Callable[[int, int], int] | None
+if sys.platform == "win32":
+    import msvcrt
+
+    _WINDOWS_OPEN_OSFHANDLE = msvcrt.open_osfhandle
+else:
+    _WINDOWS_OPEN_OSFHANDLE = None
+
+
 def open_regular_file_windows(
     folder: Path,
     name: str,
     *,
     create_new: bool = False,
     kernel32: Any | None = None,
-    open_osfhandle: Any | None = None,
+    open_osfhandle: Callable[[int, int], int] | None = None,
 ) -> int:
     """Open or create a regular file inside `folder` on Windows without following links or reparse points."""
     if kernel32 is None:
@@ -379,11 +388,9 @@ def open_regular_file_windows(
             raise RuntimeError("open_regular_file_windows requires Windows or an injected kernel32")
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     if open_osfhandle is None:
-        if sys.platform != "win32":
+        if _WINDOWS_OPEN_OSFHANDLE is None:
             raise RuntimeError("open_regular_file_windows requires Windows or an injected open_osfhandle")
-        import msvcrt
-
-        open_osfhandle = msvcrt.open_osfhandle
+        open_osfhandle = _WINDOWS_OPEN_OSFHANDLE
 
     path = folder / name
     dir_handle, _, dir_final = _windows_open_dir_handle(kernel32, folder)
