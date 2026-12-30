@@ -159,13 +159,19 @@ class TillView(QQuickView):
                     self._scan_ended = at
                     event.accept()
                     return
-            elif editing and mode not in (InputMode.SCAN, InputMode.NONE):
+            elif (editing and mode not in (InputMode.SCAN, InputMode.NONE)) or (
+                key == Qt.Key.Key_Space and mode not in _MODAL_ENTRY_MODES and kb_scanner.starts_burst(at)
+            ):
                 kb_scanner.reset()
             elif text:
                 if kb_scanner.starts_burst(at):
                     self._before_lone = self._before_burst if kb_scanner.follows_lone_key(at) else None
                     self._before_burst = controller.field_snapshot()
                 kb_scanner.key(text, at, repeated)
+
+        if mode not in _MODAL_ENTRY_MODES and not ctrl and key in _QML_FOCUS_KEYS:
+            super().keyPressEvent(event)
+            return
 
         handler = _KEY_HANDLERS.get(mode)
         if handler is not None and handler(
@@ -327,6 +333,29 @@ def _handle_keypad_input(
         return True
     return False
 
+
+_MODAL_ENTRY_MODES: frozenset[InputMode] = frozenset(
+    {
+        InputMode.BARCODE,
+        InputMode.NAME,
+        InputMode.LOCK,
+        InputMode.SETUP,
+    }
+)
+
+_QML_FOCUS_KEYS: frozenset[int] = frozenset(
+    {
+        Qt.Key.Key_Tab,
+        Qt.Key.Key_Backtab,
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_Return,
+        Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+    }
+)
 
 _KEY_HANDLERS: dict[InputMode, _KeyHandler] = {
     InputMode.BARCODE: _handle_barcode_input,

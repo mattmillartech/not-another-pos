@@ -1,0 +1,457 @@
+"""Accessibility metadata, keyboard focus navigation, and modal focus trapping tests."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtQml import QQmlExpression, qmlContext
+from PySide6.QtQuick import QQuickItem, QQuickView
+from PySide6.QtTest import QTest
+from ui_helpers import admin
+
+from napos.devices import KeyboardScanner
+from napos.ui.controller import Controller
+from napos.ui.window import make_view
+
+QML_DIR = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "qml"
+
+_CLOCK = [5000]
+
+
+def _mount(controller: Controller) -> QQuickView:
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(40)
+    return view
+
+
+def _unmount(view: QQuickView) -> None:
+    view.setSource(QUrl())
+    view.close()
+    QTest.qWait(20)
+
+
+@pytest.fixture
+def mounted(app: QGuiApplication) -> Iterator[tuple[Controller, QQuickView]]:
+    controller = Controller(scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        yield controller, view
+    finally:
+        _unmount(view)
+        controller.close()
+
+
+def _send_key(
+    view: QQuickView,
+    key: Qt.Key,
+    text: str = "",
+    *,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+    gap: int = 120,
+    repeated: bool = False,
+) -> None:
+    _CLOCK[0] += gap
+    event = QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text, repeated)
+    event.setTimestamp(_CLOCK[0])
+    QCoreApplication.sendEvent(view, event)
+    QTest.qWait(15)
+
+
+def _send_scan(view: QQuickView, code: str, *, end: str = "\r") -> None:
+    _CLOCK[0] += 1000
+    for ch in code:
+        _send_key(view, Qt.Key(ord(ch.upper())), ch, gap=10)
+    end_key = Qt.Key.Key_Tab if end == "\t" else Qt.Key.Key_Return
+    _send_key(view, end_key, end, gap=10)
+
+
+def _walk(item: QQuickItem) -> list[QQuickItem]:
+    found = [item]
+    for child in item.childItems():
+        found.extend(_walk(child))
+    return found
+
+
+def _eval_prop(item: QQuickItem, expr: str) -> object:
+    val, is_undef = QQmlExpression(qmlContext(item), item, expr).evaluate()
+    assert not is_undef, f"Expression {expr!r} evaluated to undefined on {item}"
+    return val
+
+
+def _is_descendant(item: QQuickItem | None, ancestor: QQuickItem) -> bool:
+    cur = item
+    while cur is not None:
+        if cur is ancestor:
+            return True
+        cur = cur.parentItem()
+    return False
+
+
+def _find_btn(root: QQuickItem, text: str, *, visible_only: bool = True) -> QQuickItem:
+    for item in _walk(root):
+        if (
+            item.metaObject().className().startswith("Btn_")
+            and item.property("text") == text
+            and (not visible_only or item.isVisible())
+        ):
+            return item
+    raise AssertionError(f"Btn {text!r} not found")
+
+
+# ----- Static audit -----
+
+
+def test_static_qml_accessibility_focus_and_imports() -> None:
+    btn_src = (QML_DIR / "Btn.qml").read_text(encoding="utf-8")
+    for token in (
+        "Accessible.role: Accessible.Button",
+        "Accessible.name:",
+        "Accessible.description:",
+        "Accessible.checkable:",
+        "Accessible.checked:",
+        "Accessible.ignored:",
+        "activeFocusOnTab:",
+        "Keys.onReturnPressed:",
+        "Keys.onEnterPressed:",
+        "Keys.onSpacePressed:",
+        'objectName: "btnFocusRing"',
+    ):
+        assert token in btn_src, f"Missing {token!r} in Btn.qml"
+
+    card_src = (QML_DIR / "FocusableCard.qml").read_text(encoding="utf-8")
+    for token in (
+        "Accessible.role:",
+        "Accessible.name:",
+        "Accessible.description:",
+        "activeFocusOnTab:",
+        "Keys.onReturnPressed:",
+        "Keys.onEnterPressed:",
+        "Keys.onSpacePressed:",
+        'objectName: "cardFocusRing"',
+    ):
+        assert token in card_src, f"Missing {token!r} in FocusableCard.qml"
+
+    list_row_src = (QML_DIR / "ListRow.qml").read_text(encoding="utf-8")
+    assert "FocusableCard {" in list_row_src
+
+    main_src = (QML_DIR / "Main.qml").read_text(encoding="utf-8")
+    for scope_name in ("screenFocusScope", "drawerFocusScope", "receiptPreviewFocusScope", "modalFocusScope"):
+        assert f'objectName: "{scope_name}"' in main_src
+
+    for path in sorted(QML_DIR.glob("*.qml")):
+        src = path.read_text(encoding="utf-8")
+        imports = re.findall(r"^\s*import\s+([^\s]+)", src, flags=re.MULTILINE)
+        assert "QtQuick.Controls" not in imports, f"{path.name} must not import QtQuick.Controls"
+        if path.name != "CustomerScreen.qml":
+            assert imports == ["QtQuick"], f"{path.name} has unexpected imports: {imports}"
+        if path.name not in ("Btn.qml", "FocusableCard.qml"):
+            # No raw clickable MouseAreas outside Btn and FocusableCard
+            for match in re.finditer(r"MouseArea\s*\{[^}]*onClicked\s*:", src, flags=re.DOTALL):
+                raise AssertionError(f"Clickable MouseArea found in {path.name}: {match.group(0)}")
+
+
+# ----- Btn accessibility metadata & disabled exclusion -----
+
+
+def test_btn_accessibility_metadata_and_disabled_exclusion(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(30)
+    root = view.rootObject()
+
+    # Enabled Btn on SellScreen
+    drawer_btn = _find_btn(root, "Drawer")
+    assert _eval_prop(drawer_btn, "Accessible.role") == _eval_prop(drawer_btn, "Accessible.Button")
+    assert _eval_prop(drawer_btn, "Accessible.name") == "Drawer"
+    assert _eval_prop(drawer_btn, "Accessible.description") == ""
+    assert _eval_prop(drawer_btn, "Accessible.ignored") is False
+    assert bool(drawer_btn.property("activeFocusOnTab")) is True
+
+    # Disabled Btn with reason stays out of tab chain while exposing name + reason
+    controller.tap("bread")
+    controller.go("pay")
+    QTest.qWait(40)
+    accept_btn = root.findChild(QQuickItem, "payAcceptCashBtn")
+    assert accept_btn is not None
+    assert accept_btn.isEnabled() is False
+    assert bool(accept_btn.property("activeFocusOnTab")) is False
+    assert _eval_prop(accept_btn, "Accessible.name") == "Accept cash"
+    assert _eval_prop(accept_btn, "Accessible.description") == "Enter cash amount"
+    assert _eval_prop(accept_btn, "Accessible.ignored") is False
+
+    # Tab traversal skips the disabled Accept cash button
+    visited: list[QQuickItem] = []
+    for _ in range(30):
+        _send_key(view, Qt.Key.Key_Tab, "\t")
+        focused = view.activeFocusItem()
+        if focused is not None:
+            visited.append(focused)
+    assert accept_btn not in visited
+
+    # Btn with text + rightText on AdminScreen exposes both in Accessible.name
+    admin(controller, "admin")
+    QTest.qWait(40)
+    price_btns = [
+        item
+        for item in _walk(root)
+        if item.isVisible()
+        and item.metaObject().className().startswith("Btn_")
+        and item.property("text")
+        and item.property("rightText")
+    ]
+    assert price_btns, "Expected AdminScreen product list Btn with rightText"
+    sample = price_btns[0]
+    expected_name = f"{sample.property('text')}, {sample.property('rightText')}"
+    assert _eval_prop(sample, "Accessible.name") == expected_name
+
+
+# ----- Tab / Shift+Tab traversal and Enter / Space activation -----
+
+
+def test_sell_screen_tab_shift_tab_and_enter_space_activation(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(40)
+    root = view.rootObject()
+
+    # Tab forward twice, then Shift+Tab back to the first control
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    first = view.activeFocusItem()
+    assert first is not None
+    ring = first.findChild(QQuickItem, "btnFocusRing") or first.findChild(QQuickItem, "cardFocusRing")
+    assert ring is not None and ring.isVisible()
+
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    second = view.activeFocusItem()
+    assert second is not None and second is not first
+
+    _send_key(view, Qt.Key.Key_Backtab, "", modifiers=Qt.KeyboardModifier.ShiftModifier)
+    assert view.activeFocusItem() is first
+
+    # Tab until a product tile FocusableCard receives focus, then activate with Return
+    tile: QQuickItem | None = None
+    for _ in range(40):
+        _send_key(view, Qt.Key.Key_Tab, "\t")
+        cur = view.activeFocusItem()
+        if cur is not None and cur.metaObject().className().startswith("FocusableCard_"):
+            name = str(_eval_prop(cur, "Accessible.name"))
+            if "$" in name:
+                tile = cur
+                break
+    assert tile is not None, "Expected Tab to reach a product tile FocusableCard"
+    tile_ring = tile.findChild(QQuickItem, "cardFocusRing")
+    assert tile_ring is not None and tile_ring.isVisible()
+    assert _eval_prop(tile, "Accessible.role") == _eval_prop(tile, "Accessible.Button")
+
+    assert len(controller.sale.lines) == 0
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    assert len(controller.sale.lines) == 1
+
+    # Activate Pay button with Space
+    pay_btns = [
+        item
+        for item in _walk(root)
+        if item.isVisible()
+        and item.metaObject().className().startswith("Btn_")
+        and str(item.property("text") or "").startswith("Pay")
+    ]
+    assert pay_btns, "Expected Pay button in Cart"
+    pay_btn = pay_btns[0]
+    pay_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    assert view.activeFocusItem() is pay_btn
+    _send_key(view, Qt.Key.Key_Space, " ")
+    assert controller.view["screen"] == "pay"
+
+
+def test_pay_screen_keyboard_navigation_and_keypad_digits_coexist(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    QTest.qWait(40)
+    assert controller.input_mode == "keypad"
+
+    # Tab moves focus across PayScreen controls
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    first = view.activeFocusItem()
+    assert first is not None
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    second = view.activeFocusItem()
+    assert second is not None and second is not first
+
+    # Physical keypad digits still route to entry while a control has focus
+    _send_key(view, Qt.Key.Key_5, "5")
+    assert controller.view["entry"] == "5"
+
+    # Space activates a focused button on PayScreen (e.g., Other payment methods)
+    other_btn = _find_btn(view.rootObject(), "Other payment methods")
+    other_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    _send_key(view, Qt.Key.Key_Space, " ")
+    assert controller.view["pay"]["mode"] == "others"
+
+
+def test_invoice_screen_list_row_accessibility_and_keyboard_activation(mounted: tuple[Controller, QQuickView]) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.payMode("others")
+    controller.paying.payInvoice()
+    controller.paying.invoiceTypeCustomer()
+    for ch in "Acme Cafe":
+        controller.nameKey(ch)
+    controller.nameOk()
+    controller.paying.acceptInvoice()
+    controller.newSale()
+
+    admin(controller, "invoices")
+    QTest.qWait(40)
+    root = view.rootObject()
+
+    rows = [item for item in _walk(root) if item.isVisible() and item.metaObject().className().startswith("ListRow_")]
+    assert rows, "Expected at least one invoice ListRow"
+    row = rows[0]
+    assert _eval_prop(row, "Accessible.role") == _eval_prop(row, "Accessible.Button")
+    acc_name = str(_eval_prop(row, "Accessible.name"))
+    assert "Acme Cafe" in acc_name
+    assert bool(row.property("activeFocusOnTab")) is True
+
+    row.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    row_ring = row.findChild(QQuickItem, "cardFocusRing")
+    assert row_ring is not None and row_ring.isVisible()
+
+    assert not any(r["on"] for r in controller.view["invoices"]["rows"])
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    assert any(r["on"] for r in controller.view["invoices"]["rows"])
+
+
+# ----- Modal focus trapping and restoration -----
+
+
+@pytest.mark.parametrize("overlay", ["drawer", "lock", "name"])
+def test_modal_overlay_traps_focus_and_restores_on_close(
+    mounted: tuple[Controller, QQuickView],
+    overlay: str,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(40)
+    root = view.rootObject()
+
+    screen_scope = root.findChild(QQuickItem, "screenFocusScope")
+    assert screen_scope is not None
+
+    # Focus a known SellScreen button before opening the overlay
+    drawer_btn = _find_btn(root, "Drawer")
+    drawer_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    assert view.activeFocusItem() is drawer_btn
+
+    if overlay == "drawer":
+        controller.openDrawer("no_sale")
+        scope_name = "drawerFocusScope"
+    elif overlay == "lock":
+        controller.go("admin")
+        scope_name = "modalFocusScope"
+    else:
+        controller.openSearch()
+        scope_name = "modalFocusScope"
+    QTest.qWait(50)
+
+    overlay_scope = root.findChild(QQuickItem, scope_name)
+    assert overlay_scope is not None and overlay_scope.isVisible()
+    assert _is_descendant(view.activeFocusItem(), overlay_scope)
+
+    # Tab and Shift+Tab must remain trapped inside the overlay scope
+    seen: set[QObject] = set()
+    for _ in range(15):
+        _send_key(view, Qt.Key.Key_Tab, "\t")
+        cur = view.activeFocusItem()
+        assert cur is not None and _is_descendant(cur, overlay_scope), f"Focus escaped {scope_name}: {cur}"
+        assert not _is_descendant(cur, screen_scope)
+        seen.add(cur)
+    assert len(seen) >= 2
+
+    for _ in range(5):
+        _send_key(view, Qt.Key.Key_Backtab, "", modifiers=Qt.KeyboardModifier.ShiftModifier)
+        cur = view.activeFocusItem()
+        assert cur is not None and _is_descendant(cur, overlay_scope)
+
+    # Close overlay and verify focus returns to the previously focused SellScreen button
+    if overlay == "drawer":
+        controller.drawerCancel()
+    elif overlay == "lock":
+        controller.lockCancel()
+    else:
+        controller.nameCancel()
+    QTest.qWait(50)
+
+    assert view.activeFocusItem() is drawer_btn
+
+
+# ----- USB scanner burst isolation & TillView key forwarding -----
+
+
+@pytest.mark.parametrize("end", ["\r", "\t"])
+def test_scanner_burst_does_not_activate_focused_button(
+    mounted: tuple[Controller, QQuickView],
+    end: str,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(40)
+    root = view.rootObject()
+
+    admin_btn = _find_btn(root, "Admin")
+    admin_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    assert view.activeFocusItem() is admin_btn
+
+    # Fast barcode scan for coffee ("0001005") ending with Enter or Tab
+    _send_scan(view, "0001005", end=end)
+    assert [(line.product.key, line.quantity) for line in controller.sale.lines] == [("coffee", 1000)]
+    assert controller.view["screen"] == "sell"
+    assert not controller.view["lock"]
+
+
+def test_till_view_forwards_focus_keys_outside_modal_modes(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(30)
+
+    forwarded: list[Qt.Key] = []
+    original_key_press = QQuickView.keyPressEvent
+
+    def _spy(self: QQuickView, event: QKeyEvent) -> None:
+        forwarded.append(Qt.Key(event.key()))
+        original_key_press(self, event)
+
+    monkeypatch.setattr(QQuickView, "keyPressEvent", _spy)
+
+    keys = [
+        (Qt.Key.Key_Tab, "\t"),
+        (Qt.Key.Key_Backtab, ""),
+        (Qt.Key.Key_Left, ""),
+        (Qt.Key.Key_Right, ""),
+        (Qt.Key.Key_Up, ""),
+        (Qt.Key.Key_Down, ""),
+        (Qt.Key.Key_Return, "\r"),
+        (Qt.Key.Key_Enter, "\r"),
+        (Qt.Key.Key_Space, " "),
+    ]
+    for key, text in keys:
+        _send_key(view, key, text)
+
+    assert forwarded == [k for k, _ in keys]
