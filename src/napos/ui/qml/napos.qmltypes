@@ -726,6 +726,7 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "reprintReceipt" }
+        Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
         Method { name: "newSale" }
         Method {
@@ -856,6 +857,10 @@ Module {
         Method { name: "toggleManualTareAdmin" }
         Method { name: "toggleCounted" }
         Method { name: "closeReceiptPreview" }
+        Method {
+            name: "setReceiptPreviewMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "reprintReceiptPreview" }
     }
     Component {

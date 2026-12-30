@@ -5,17 +5,28 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable, Sequence
+from datetime import datetime
 from time import monotonic
 from typing import Any
 
+from ..data.store import SavedReceipt
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..devices.serial_scale import SerialScale
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
 from ..domain.money import quantity_text
-from ..domain.receipt import code128b_bars, receipt_barcode
+from ..domain.receipt import (
+    code128b_bars,
+    format_gift_receipt,
+    format_gift_receipt_lines,
+    format_receipt,
+    format_receipt_lines,
+    receipt_barcode,
+)
+from ..domain.refunds import INVOICE
 from ..domain.scale import ScaleReading
+from ..domain.shop import ShopProfile
 from .workers import DaemonPool
 
 TEST_SLIP = ("Not Another POS", "Test slip", "Price line  $12.50", "Accents: é è ç à")
@@ -100,14 +111,95 @@ def send_receipt(
         raise
 
 
-def build_receipt_preview(screen: str, number: int, lines: tuple[str, ...]) -> dict[str, Any]:
+def build_gift_receipt(
+    shop: ShopProfile,
+    *,
+    number: int,
+    clerk: str,
+    now_ts: float,
+    lines: Sequence[str],
+    trial: bool,
+) -> tuple[str, ...]:
+    """Build a price-hidden gift receipt for the current sale."""
+    when = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M")
+    prefix = ("TRIAL: not a real sale",) if trial else ()
+    return format_gift_receipt(shop, number=number, clerk=clerk, when=when, lines=lines, prefix=prefix)
+
+
+def build_saved_receipt(
+    shop: ShopProfile,
+    saved: SavedReceipt,
+    *,
+    method_name: Callable[[str], str],
+    trial: bool,
+) -> tuple[str, ...]:
+    """Reprint persisted transaction values with the current shop header and method names."""
+    when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+    payments = []
+    for payment in saved.payments:
+        name = method_name(payment.method)
+        if payment.method == INVOICE:
+            name = f"Invoice to {payment.customer}, not paid yet"
+        payments.append((name, payment.received or payment.applied, payment.note))
+    exempt_lines = (
+        ()
+        if saved.tax_exempt
+        else tuple((line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt)
+    )
+    return format_receipt(
+        shop,
+        number=saved.number,
+        clerk=saved.clerk,
+        when=when,
+        lines=format_receipt_lines(saved.lines),
+        total=saved.total,
+        payments=payments,
+        discounts=saved.discount,
+        tax_total=saved.tax_total,
+        tax_exempt=saved.tax_exempt,
+        tax_exempt_reason=saved.tax_exempt_reason,
+        tax_exempt_ref=saved.tax_exempt_ref,
+        exempt_lines=exempt_lines,
+        rounding=saved.rounding,
+        change=saved.change,
+        sale_note=saved.note,
+        prefix=(
+            *(("TRIAL: not a real sale",) if trial else ()),
+            *(("Way of paying corrected after the sale",) if saved.corrected else ()),
+        ),
+        customer=saved.customer_name,
+    )
+
+
+def build_saved_gift_receipt(shop: ShopProfile, saved: SavedReceipt, *, trial: bool) -> tuple[str, ...]:
+    """Build a price-hidden gift receipt for a persisted sale with the current shop header."""
+    when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+    prefix = ("TRIAL: not a real sale",) if trial else ()
+    return format_gift_receipt(
+        shop,
+        number=saved.number,
+        clerk=saved.clerk,
+        when=when,
+        lines=format_gift_receipt_lines(saved.lines),
+        prefix=prefix,
+    )
+
+
+def build_receipt_preview(
+    screen: str,
+    number: int,
+    lines: tuple[str, ...],
+    gift_lines: tuple[str, ...] = (),
+) -> dict[str, Any]:
     barcode = receipt_barcode(number)
     bars, modules = code128b_bars(barcode)
     return {
         "screen": screen,
         "number": number,
         "title": f"Receipt #{number}",
-        "text": "\n".join(lines),
+        "mode": "standard",
+        "standardText": "\n".join(lines),
+        "giftText": "\n".join(gift_lines),
         "barcode": barcode,
         "barcodeBars": bars,
         "barcodeModules": modules,
@@ -115,11 +207,14 @@ def build_receipt_preview(screen: str, number: int, lines: tuple[str, ...]) -> d
 
 
 def receipt_preview_view(preview: dict[str, Any], past_reprint: dict[str, Any]) -> dict[str, Any]:
+    mode = str(preview.get("mode", "standard"))
+    text_key = "giftText" if mode == "gift" else "standardText"
     return {
         "open": True,
         "number": int(preview["number"]),
         "title": str(preview["title"]),
-        "text": str(preview["text"]),
+        "mode": mode,
+        "text": str(preview.get(text_key, preview.get("text", ""))),
         "barcode": str(preview.get("barcode", "")),
         "barcodeBars": preview.get("barcodeBars", []),
         "barcodeModules": int(preview.get("barcodeModules", 0)),

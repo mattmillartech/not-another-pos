@@ -36,6 +36,7 @@ from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
+    format_gift_receipt_lines,
     format_receipt,
     format_receipt_line,
     format_receipt_line_parts,
@@ -88,7 +89,16 @@ from .backing_up import BackupController
 from .closing import CloseController, DrawerAction
 from .correcting import CorrectionController
 from .customers import CustomerController
-from .devices import ScaleLifecycle, build_receipt_preview, receipt_preview_view, scale_line, send_receipt
+from .devices import (
+    ScaleLifecycle,
+    build_gift_receipt,
+    build_receipt_preview,
+    build_saved_gift_receipt,
+    build_saved_receipt,
+    receipt_preview_view,
+    scale_line,
+    send_receipt,
+)
 from .devices_ctrl import DevicesController
 from .gift_cards import GiftCardController
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_template_file
@@ -407,6 +417,7 @@ class Controller(QObject):
         self._printer_calls: dict[str, Patience] = {}  # by printer name, kept while the till runs
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
+        self._last_gift_receipt: tuple[str, ...] = ()
         if self.scanner is not None:
             self.scanner.subscribe(self._on_scan)
         self.now: Callable[[], float] = time
@@ -6035,44 +6046,28 @@ class Controller(QObject):
             customer=sale.customer_name,
         )
 
+    def _gift_receipt(self, number: int, lines: Sequence[str]) -> tuple[str, ...]:
+        """The price-hidden gift receipt for the sale on screen, for the printer."""
+        return build_gift_receipt(
+            self.till.shop_profile,
+            number=number,
+            clerk=self._seller,
+            now_ts=self.now(),
+            lines=lines,
+            trial=self.hardware is not None,
+        )
+
+    def _gift_receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
+        """Format a price-hidden gift receipt for a persisted sale with the current shop header."""
+        return build_saved_gift_receipt(self.till.shop_profile, saved, trial=self.hardware is not None)
+
     def _receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
         """Reprint persisted transaction values with the current shop header and method names."""
-        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
-        payments = []
-        for payment in saved.payments:
-            name = self._method_name(payment.method)
-            if payment.method == INVOICE:
-                name = f"Invoice to {payment.customer}, not paid yet"
-            payments.append((name, payment.received or payment.applied, payment.note))
-        exempt_lines = (
-            ()
-            if saved.tax_exempt
-            else tuple(
-                (line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt
-            )
-        )
-        return format_receipt(
+        return build_saved_receipt(
             self.till.shop_profile,
-            number=saved.number,
-            clerk=saved.clerk,
-            when=when,
-            lines=format_receipt_lines(saved.lines),
-            total=saved.total,
-            payments=payments,
-            discounts=saved.discount,
-            tax_total=saved.tax_total,
-            tax_exempt=saved.tax_exempt,
-            tax_exempt_reason=saved.tax_exempt_reason,
-            tax_exempt_ref=saved.tax_exempt_ref,
-            exempt_lines=exempt_lines,
-            rounding=saved.rounding,
-            change=saved.change,
-            sale_note=saved.note,
-            prefix=(
-                *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
-                *(("Way of paying corrected after the sale",) if saved.corrected else ()),
-            ),
-            customer=saved.customer_name,
+            saved,
+            method_name=self._method_name,
+            trial=self.hardware is not None,
         )
 
     def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
@@ -6201,7 +6196,8 @@ class Controller(QObject):
             self._emit(f"There is no sale {number}.")
             return
         lines = self._receipt_for_saved(saved)
-        self._receipt_preview = build_receipt_preview(screen, number, lines)
+        gift_lines = self._gift_receipt_for_saved(saved)
+        self._receipt_preview = build_receipt_preview(screen, number, lines, gift_lines)
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
@@ -6233,8 +6229,8 @@ class Controller(QObject):
             return self._desk.number == number
         return self._invoices.one is not None and self._invoices.one.number == number
 
-    def _reprint_past(self, number: int, screen: str) -> None:
-        """Rebuild and reprint a saved sale receipt off-thread. Never opens the drawer or alters records."""
+    def _reprint_past(self, number: int, screen: str, *, gift: bool = False) -> None:
+        """Rebuild and reprint a saved sale receipt (or gift receipt) off-thread. Never opens the drawer or alters records."""
         printer = self.printer
         if printer is None or self._past_reprint.get("printing") or self._refund_print.get("printing"):
             return
@@ -6244,7 +6240,9 @@ class Controller(QObject):
         except KeyError:
             self._emit(f"There is no sale {number}.")
             return
-        receipt = self._receipt_for_saved(saved)
+        receipt = self._gift_receipt_for_saved(saved) if gift else self._receipt_for_saved(saved)
+        reprint_flag = not gift
+        done_status = "Gift receipt printed." if gift else "Receipt reprinted."
         token = object()
         self._past_reprint = {
             "token": token,
@@ -6268,7 +6266,7 @@ class Controller(QObject):
                     "number": number,
                     "printing": False,
                     "printerAlert": problem,
-                    "reprintStatus": "" if problem else "Receipt reprinted.",
+                    "reprintStatus": "" if problem else done_status,
                 }
                 message = self._message
                 if problem and not self._showing_past_sale(screen, number):
@@ -6282,7 +6280,10 @@ class Controller(QObject):
         gate = self._printer_gate()
         barcode = receipt_barcode(number)
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True, barcode=barcode), done)
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint_flag, barcode=barcode),
+            done,
+        )
 
     def _printer_gate(self) -> Patience:
         """The wait that belongs to the chosen printer. Take it along with the printer itself.
@@ -6312,7 +6313,14 @@ class Controller(QObject):
         self._print_receipt(printer, self._printer_gate(), receipt, number, reprint=reprint)
 
     def _print_receipt(
-        self, printer: ReceiptPrinter, gate: Patience, receipt: tuple[str, ...], number: str, *, reprint: bool
+        self,
+        printer: ReceiptPrinter,
+        gate: Patience,
+        receipt: tuple[str, ...],
+        number: str,
+        *,
+        reprint: bool,
+        status_text: str = "",
     ) -> None:
         def done(_: Any, error: Exception | None) -> None:
             problem = code = ""
@@ -6321,7 +6329,7 @@ class Controller(QObject):
                 logging.getLogger(__name__).warning("the receipt did not print: %s", code)
                 problem = f"{error} The sale is saved." if isinstance(error, DeviceError) else PRINTER_FAILED
             if self._saved.get("receipt") == number:
-                printed = "" if problem or not reprint else "Receipt reprinted."
+                printed = "" if problem else (status_text if status_text else ("Receipt reprinted." if reprint else ""))
                 self._saved = {**self._saved, "printing": False, "printerAlert": problem, "reprintStatus": printed}
                 self._emit(self._message)
             elif problem and self._scan_active() and not self._message:
@@ -6355,6 +6363,7 @@ class Controller(QObject):
             for label, price in (format_receipt_line_parts(line),)
         ]
         self._last_receipt = self._receipt(number, lines, change)
+        self._last_gift_receipt = self._gift_receipt(number, format_gift_receipt_lines(receipt_lines))
         more = len(receipt_lines) - RECEIPT_ROWS
         bill = self.sale.invoice
         pulses: list[Callable[[], str]] = []
@@ -6411,6 +6420,22 @@ class Controller(QObject):
             self._emit()
 
     @Slot()
+    def printGiftReceipt(self) -> None:
+        """Print a price-hidden gift receipt for the saved sale. The drawer stays shut and nothing is recorded."""
+        printer = self.printer
+        if self._screen == "saved" and printer is not None and not self._saved["printing"] and self._last_gift_receipt:
+            self._saved = {**self._saved, "printing": True, "printerAlert": "", "reprintStatus": ""}
+            self._print_receipt(
+                printer,
+                self._printer_gate(),
+                self._last_gift_receipt,
+                self._saved["receipt"],
+                reprint=False,
+                status_text="Gift receipt printed.",
+            )
+            self._emit()
+
+    @Slot()
     def saveAgain(self) -> None:
         if self._unsaved is not None:
             self._finish_or_stay(self._unsaved)
@@ -6419,7 +6444,7 @@ class Controller(QObject):
     def newSale(self) -> None:
         if self.sale.frozen and not self._recorded:
             return  # money has been taken for the sale on screen
-        self._last_receipt, self._saved = (), {}
+        self._last_receipt, self._last_gift_receipt, self._saved = (), (), {}
         self._show_sale(self._new_sale(), uuid4().hex, None, self._clerk)
         self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
@@ -7801,11 +7826,22 @@ class Controller(QObject):
             self._receipt_preview = {}
             self._emit()
 
+    @Slot(str)
+    def setReceiptPreviewMode(self, mode: str) -> None:
+        if not self._elevated or not self._receipt_preview:
+            return
+        if mode not in ("standard", "gift"):
+            return
+        if self._receipt_preview.get("mode") != mode:
+            self._receipt_preview["mode"] = mode
+            self._emit()
+
     @Slot()
     def reprintReceiptPreview(self) -> None:
         if not self._elevated or not self._receipt_preview:
             return
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
+        gift = str(self._receipt_preview.get("mode", "standard")) == "gift"
         if self._showing_past_sale(screen, number):
-            self._reprint_past(number, screen)
+            self._reprint_past(number, screen, gift=gift)
