@@ -1,0 +1,1024 @@
+"""Stateful Hypothesis tests for persisted core ledger operations.
+
+Exercises interleaved sales (cash, card, gift card, and split tenders), mid-sequence
+cash rounding step changes, partial and full refunds (with restocking and cash, card,
+or store-credit destinations), and all stored-value card lifecycle operations against
+an in-memory SQLCipher Store.
+
+Invoices, payment corrections, stock payouts, and multi-day close_day transitions are
+intentionally out of scope for this focused phase; helper types and store setup are
+structured so later phases can extend them cleanly.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+from hypothesis import settings
+from hypothesis import strategies as st
+from hypothesis.stateful import (
+    Bundle,
+    MultipleResults,
+    RuleBasedStateMachine,
+    initialize,
+    invariant,
+    multiple,
+    precondition,
+    rule,
+)
+
+from napos.data.database import connect
+from napos.data.store import Store
+from napos.domain.money import CASH_STEPS, ONE
+from napos.domain.refunds import CARDS, CASH, GIFT_CARD
+from napos.domain.sale import Product, Sale
+from napos.domain.stored_value import (
+    KIND_GIFT_CARD,
+    KIND_STORE_CREDIT,
+    MAX_LOAD,
+    StoredValueSummary,
+    validate_code,
+)
+from napos.domain.tax import TaxRate, TaxSettings
+
+CLERK = "Alex"
+ADMIN = "Sam"
+TEST_KEY = b"\x37" * 32
+
+SEEDED_TAX = TaxSettings(
+    enabled=True,
+    included=False,
+    rates=(TaxRate("std", "Sales tax", 1000),),
+    default="std",
+)
+
+SEEDED_PRODUCTS: tuple[Product, ...] = (
+    Product("apple", "Apple", 333, "Produce", stock=50 * ONE, tax="none"),
+    Product("mug", "Ceramic Mug", 507, "Goods", stock=50 * ONE, tax=""),
+    Product("jar", "Honey Jar", 1299, "Pantry", stock=50 * ONE, tax=""),
+    Product("loaf", "Country Loaf", 250, "Bakery", stock=50 * ONE, tax="none"),
+)
+
+PRODUCT_KEYS: tuple[str, ...] = tuple(product.key for product in SEEDED_PRODUCTS)
+PRODUCT_BY_KEY: dict[str, Product] = {product.key: product for product in SEEDED_PRODUCTS}
+
+
+class DeterministicClock:
+    """Monotonic UTC clock for reproducible ledger timestamps."""
+
+    def __init__(self, start: datetime | None = None) -> None:
+        self._current = start or datetime(2026, 1, 15, 9, 0, 0, tzinfo=UTC)
+
+    def __call__(self) -> str:
+        stamp = self._current.isoformat(timespec="seconds")
+        self._current += timedelta(seconds=1)
+        return stamp
+
+
+def make_in_memory_store(
+    products: tuple[Product, ...] = SEEDED_PRODUCTS,
+    tax: TaxSettings = SEEDED_TAX,
+) -> tuple[Store, DeterministicClock]:
+    """Create an initialized in-memory SQLCipher Store with a deterministic clock."""
+    clock = DeterministicClock()
+    store = Store(connect(Path(":memory:"), TEST_KEY), clock=clock)
+    store.initialise(products, tax)
+    return store, clock
+
+
+@dataclass
+class ShadowSaleLine:
+    """Shadow state for one persisted sale line."""
+
+    product_key: str
+    quantity: int  # thousandths
+    net: int  # cents
+    tax: int  # cents
+    gift_card_code: str = ""
+    returned_qty: int = 0
+    returned_amount: int = 0
+    returned_tax: int = 0
+
+    @property
+    def remaining_qty(self) -> int:
+        return self.quantity - self.returned_qty
+
+    @property
+    def remaining_pieces(self) -> int:
+        return self.remaining_qty // ONE
+
+
+@dataclass
+class ShadowSale:
+    """Shadow state for one persisted sale and its cumulative refunds."""
+
+    sale_id: int
+    checkout: str
+    cash_step: int
+    lines: list[ShadowSaleLine]
+    collected: int  # net money collected across all tenders (sum of payment.applied)
+    refunded_cash: int = 0
+    refunded_other: int = 0
+
+    @property
+    def refunded_total(self) -> int:
+        return self.refunded_cash + self.refunded_other
+
+    @property
+    def has_returnable(self) -> bool:
+        return any(line.remaining_pieces > 0 for line in self.lines)
+
+
+@dataclass
+class ShadowLedger:
+    """Independent Python shadow model of single-day sales, refunds, stock, and stored value."""
+
+    cash_step: int = 1
+    stock: dict[str, int] = field(default_factory=dict)
+    card_balances: dict[str, int] = field(default_factory=dict)
+    card_kinds: dict[str, str] = field(default_factory=dict)
+    checkout_holds: dict[tuple[str, str], int] = field(default_factory=dict)
+    sales: dict[int, ShadowSale] = field(default_factory=dict)
+    refund_ids: list[int] = field(default_factory=list)
+    sales_by_method: dict[str, int] = field(default_factory=dict)
+    refunds_by_method: dict[str, int] = field(default_factory=dict)
+    sv_issued: int = 0
+    sv_reloaded: int = 0
+    sv_refund_credited: int = 0
+    sv_redeemed: int = 0
+    sv_reversed: int = 0
+    sv_adjusted: int = 0
+    sv_refunded: int = 0
+    sale_tax_total: int = 0
+    refund_tax_total: int = 0
+    last_sale_id: int = 0
+    last_refund_id: int = 0
+
+    @classmethod
+    def from_products(cls, products: tuple[Product, ...] = SEEDED_PRODUCTS) -> ShadowLedger:
+        return cls(stock={product.key: int(product.stock) for product in products if product.stock is not None})
+
+    @property
+    def total_liability(self) -> int:
+        return sum(self.card_balances.values())
+
+    @property
+    def expected_sv_summary(self) -> StoredValueSummary:
+        return StoredValueSummary(
+            issued=self.sv_issued,
+            reloaded=self.sv_reloaded,
+            refund_credited=self.sv_refund_credited,
+            redeemed=self.sv_redeemed,
+            reversed_amount=self.sv_reversed,
+            adjusted=self.sv_adjusted,
+            outstanding=self.total_liability,
+            refunded=self.sv_refunded,
+        )
+
+    @property
+    def expected_tax_net(self) -> int:
+        return self.sale_tax_total - self.refund_tax_total
+
+    def record_card_issue(self, code: str, amount: int, kind: str = KIND_GIFT_CARD) -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] = amount
+        self.card_kinds[normalized] = kind
+        self.sv_issued += amount
+
+    def record_card_reload(self, code: str, amount: int) -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] += amount
+        self.sv_reloaded += amount
+
+    def record_card_redeem(self, code: str, amount: int, checkout: str = "") -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] -= amount
+        self.sv_redeemed += amount
+        if checkout:
+            key = (checkout, normalized)
+            self.checkout_holds[key] = self.checkout_holds.get(key, 0) + amount
+
+    def record_card_reverse(self, code: str, amount: int, checkout: str = "") -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] += amount
+        self.sv_reversed += amount
+        if checkout:
+            key = (checkout, normalized)
+            remaining = self.checkout_holds.get(key, 0) - amount
+            if remaining > 0:
+                self.checkout_holds[key] = remaining
+            else:
+                self.checkout_holds.pop(key, None)
+
+    def record_card_refund_credit(self, code: str, amount: int) -> None:
+        normalized = validate_code(code)
+        if normalized not in self.card_balances:
+            self.card_balances[normalized] = 0
+            self.card_kinds[normalized] = KIND_STORE_CREDIT
+        self.card_balances[normalized] += amount
+        self.sv_refund_credited += amount
+
+    def record_card_refund_debit(self, code: str, amount: int) -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] -= amount
+        self.sv_refunded += amount
+
+    def record_card_adjust(self, code: str, delta: int) -> None:
+        normalized = validate_code(code)
+        self.card_balances[normalized] += delta
+        self.sv_adjusted += delta
+
+
+def _tax_back_for_piece_line(line: ShadowSaleLine, quantity: int) -> int:
+    """Cumulative half-up tax reversal matching SaleStore._tax_back for non-packed lines."""
+    after = line.returned_qty + quantity
+    return int((line.tax * after * 2 + line.quantity) // (line.quantity * 2) - line.returned_tax)
+
+
+def _settle_cash(sale: Sale, extra_steps: int) -> None:
+    """Pay the remaining balance on `sale` in cash, honoring its cash_step."""
+    owed = sale.cash_due
+    if owed == 0:
+        sale.pay_cash(0)
+    else:
+        sale.pay_cash(owed + extra_steps * sale.cash_step)
+
+
+_product_items_st = st.lists(
+    st.tuples(st.sampled_from(PRODUCT_KEYS), st.integers(min_value=1, max_value=4)),
+    min_size=1,
+    max_size=3,
+)
+
+
+class CoreLedgerStateMachine(RuleBasedStateMachine):
+    """Stateful invariant checks for sales, refunds, cash rounding, and stored value."""
+
+    sales = Bundle("sales")
+    cards = Bundle("cards")
+    refunds = Bundle("refunds")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.store, self.clock = make_in_memory_store()
+        self.shadow = ShadowLedger.from_products(SEEDED_PRODUCTS)
+        self._seq = 0
+
+    def teardown(self) -> None:
+        self.store.db.close()
+
+    def _next_id(self, prefix: str) -> str:
+        self._seq += 1
+        return f"{prefix}-{self._seq:04d}"
+
+    def _next_card_code(self, prefix: str = "GC") -> str:
+        self._seq += 1
+        return f"{prefix}-{self._seq:04d}-{(self._seq * 17) % 10000:04d}"
+
+    def _sv_entry_count(self) -> int:
+        row = self.store.db.execute("SELECT count(*) FROM stored_value_entry").fetchone()
+        return int(row[0])
+
+    def _new_sale(self) -> Sale:
+        return Sale(cash_step=self.store.cash_step(), tax=SEEDED_TAX)
+
+    def _commit_sale(self, sale: Sale) -> int:
+        """Persist `sale`, verify idempotent retry, and mirror every effect into `self.shadow`."""
+        checkout = self._next_id("chk")
+        priced = sale.priced()
+        entries_before = self._sv_entry_count()
+
+        sale_id = self.store.save_sale(checkout, CLERK, sale)
+        # Idempotent retry with the same checkout must return the same receipt number and write nothing.
+        retry_id = self.store.save_sale(checkout, CLERK, sale)
+        assert retry_id == sale_id
+
+        shadow_lines: list[ShadowSaleLine] = []
+        for line in priced:
+            shadow_lines.append(
+                ShadowSaleLine(
+                    product_key=line.product.key,
+                    quantity=line.quantity,
+                    net=line.gross,
+                    tax=line.tax,
+                    gift_card_code=line.gift_card_code,
+                )
+            )
+            self.shadow.sale_tax_total += line.tax
+            if line.is_gift_card:
+                if line.gift_card_action == "reload":
+                    self.shadow.record_card_reload(line.gift_card_code, line.gross)
+                else:
+                    self.shadow.record_card_issue(line.gift_card_code, line.gross, KIND_GIFT_CARD)
+            elif line.product.key in self.shadow.stock:
+                self.shadow.stock[line.product.key] -= line.quantity
+
+        collected = 0
+        for payment in sale.payments:
+            self.shadow.sales_by_method[payment.method] = (
+                self.shadow.sales_by_method.get(payment.method, 0) + payment.applied
+            )
+            collected += payment.applied
+            if payment.method == GIFT_CARD:
+                self.shadow.record_card_redeem(payment.gift_card_code, payment.applied, checkout=checkout)
+
+        # Verify retry did not duplicate stored-value entries.
+        expected_new_entries = sum(1 for line in priced if line.is_gift_card) + len(
+            {p.gift_card_code for p in sale.payments if p.method == GIFT_CARD}
+        )
+        assert self._sv_entry_count() == entries_before + expected_new_entries
+
+        self.shadow.sales[sale_id] = ShadowSale(
+            sale_id=sale_id,
+            checkout=checkout,
+            cash_step=sale.cash_step,
+            lines=shadow_lines,
+            collected=collected,
+        )
+        self.shadow.last_sale_id = max(self.shadow.last_sale_id, sale_id)
+        return sale_id
+
+    # ----- initialization -----
+
+    @initialize(target=cards, amount=st.integers(min_value=500, max_value=10_000))
+    def seed_initial_card(self, amount: int) -> str:
+        """Seed one initial gift card so card-funded sales and lifecycle rules are enabled immediately."""
+        code = self._next_card_code("GC")
+        request = self._next_id("sv-init")
+        bal = self.store.stored_value.issue(request=request, code=code, amount=amount, clerk=CLERK, kind=KIND_GIFT_CARD)
+        assert bal == amount
+        self.shadow.record_card_issue(code, amount, KIND_GIFT_CARD)
+        return code
+
+    # ----- cash rounding rules -----
+
+    @rule(step=st.sampled_from(CASH_STEPS))
+    def set_cash_step(self, step: int) -> None:
+        self.store.put_cash_step(step)
+        assert self.store.cash_step() == step
+        self.shadow.cash_step = step
+
+    # ----- sale rules -----
+
+    @rule(
+        target=sales,
+        items=_product_items_st,
+        tender_mode=st.sampled_from(("cash", "debit", "credit", "split_card_cash", "split_cards")),
+        split_pct=st.integers(min_value=10, max_value=85),
+        extra_cash_steps=st.integers(min_value=0, max_value=4),
+    )
+    def save_product_sale(
+        self,
+        items: list[tuple[str, int]],
+        tender_mode: str,
+        split_pct: int,
+        extra_cash_steps: int,
+    ) -> int:
+        sale = self._new_sale()
+        for key, pieces in items:
+            sale.add(PRODUCT_BY_KEY[key], pieces * ONE)
+
+        total = sale.total
+        if tender_mode == "cash":
+            _settle_cash(sale, extra_cash_steps)
+        elif tender_mode == "debit":
+            sale.pay_exact("Debit", total)
+        elif tender_mode == "credit":
+            sale.pay_exact("Credit", total)
+        elif tender_mode == "split_card_cash":
+            card_part = max(1, min(total - 1, total * split_pct // 100)) if total > 1 else 0
+            if card_part > 0:
+                sale.pay_exact("Debit", card_part)
+            _settle_cash(sale, extra_cash_steps)
+        else:
+            first_part = max(1, min(total - 1, total * split_pct // 100)) if total > 1 else total
+            sale.pay_exact("Debit", first_part)
+            if sale.due > 0:
+                sale.pay_exact("Credit", sale.due)
+
+        return self._commit_sale(sale)
+
+    @precondition(lambda self: any(bal > 0 for bal in self.shadow.card_balances.values()))
+    @rule(
+        target=sales,
+        code=cards,
+        items=_product_items_st,
+        redeem_pct=st.integers(min_value=20, max_value=100),
+        remainder_mode=st.sampled_from(("cash", "Debit", "Credit")),
+        extra_cash_steps=st.integers(min_value=0, max_value=3),
+    )
+    def save_gift_card_funded_sale(
+        self,
+        code: str,
+        items: list[tuple[str, int]],
+        redeem_pct: int,
+        remainder_mode: str,
+        extra_cash_steps: int,
+    ) -> MultipleResults[int]:
+        balance = self.shadow.card_balances.get(code, 0)
+        if balance <= 0:
+            return multiple()
+
+        sale = self._new_sale()
+        for key, pieces in items:
+            sale.add(PRODUCT_BY_KEY[key], pieces * ONE)
+
+        cap = min(balance, sale.total)
+        redeem_amount = max(1, cap * redeem_pct // 100)
+        sale.pay_gift_card(code, redeem_amount, balance)
+
+        if sale.due > 0:
+            if remainder_mode == "cash":
+                _settle_cash(sale, extra_cash_steps)
+            else:
+                sale.pay_exact(remainder_mode, sale.due)
+
+        return multiple(self._commit_sale(sale))
+
+    @rule(
+        target=sales,
+        amount=st.integers(min_value=100, max_value=10_000),
+        with_product=st.booleans(),
+        product_key=st.sampled_from(PRODUCT_KEYS),
+        tender_mode=st.sampled_from(("cash", "Debit", "Credit")),
+        extra_cash_steps=st.integers(min_value=0, max_value=2),
+    )
+    def save_sale_issuing_gift_card(
+        self,
+        amount: int,
+        with_product: bool,
+        product_key: str,
+        tender_mode: str,
+        extra_cash_steps: int,
+    ) -> int:
+        code = self._next_card_code("GC")
+        sale = self._new_sale()
+        sale.add_gift_card(amount, code, reload=False)
+        if with_product:
+            sale.add(PRODUCT_BY_KEY[product_key], ONE)
+
+        if tender_mode == "cash":
+            _settle_cash(sale, extra_cash_steps)
+        else:
+            sale.pay_exact(tender_mode, sale.total)
+
+        return self._commit_sale(sale)
+
+    @rule(
+        target=sales,
+        code=cards,
+        amount=st.integers(min_value=100, max_value=5_000),
+        tender_mode=st.sampled_from(("cash", "Debit", "Credit")),
+    )
+    def save_sale_reloading_gift_card(
+        self,
+        code: str,
+        amount: int,
+        tender_mode: str,
+    ) -> int:
+        sale = self._new_sale()
+        sale.add_gift_card(amount, code, reload=True)
+        if tender_mode == "cash":
+            _settle_cash(sale, 0)
+        else:
+            sale.pay_exact(tender_mode, sale.total)
+        return self._commit_sale(sale)
+
+    # ----- refund rules -----
+
+    @rule(
+        target=refunds,
+        sale_id=sales,
+        fraction_pct=st.integers(min_value=1, max_value=100),
+        full_refund=st.booleans(),
+        restock_mask=st.integers(min_value=0, max_value=15),
+        destination=st.sampled_from(("original", "cash_instead_of_card", "store_credit_new", "store_credit_existing")),
+    )
+    def refund_sale(
+        self,
+        sale_id: int,
+        fraction_pct: int,
+        full_refund: bool,
+        restock_mask: int,
+        destination: str,
+    ) -> MultipleResults[int]:
+        shadow_sale = self.shadow.sales[sale_id]
+        if not shadow_sale.has_returnable:
+            return multiple()
+
+        quantities: list[int] = []
+        restock: set[int] = set()
+        for idx, line in enumerate(shadow_sale.lines):
+            rem = line.remaining_pieces
+            if rem <= 0:
+                quantities.append(0)
+                continue
+            pieces = rem if full_refund else max(1, (rem * fraction_pct + 99) // 100)
+            quantities.append(pieces * ONE)
+            if (restock_mask >> idx) & 1:
+                restock.add(idx)
+
+        if not any(quantities):
+            return multiple()
+
+        cash_instead_of_card = destination == "cash_instead_of_card"
+        to_store_credit = destination in ("store_credit_new", "store_credit_existing")
+        if destination == "store_credit_existing" and self.shadow.card_balances:
+            existing_codes = list(self.shadow.card_balances)
+            store_credit_code = existing_codes[sale_id % len(existing_codes)]
+        elif to_store_credit:
+            store_credit_code = self._next_card_code("SC")
+        else:
+            store_credit_code = ""
+
+        # If any returned line loaded a gift card whose current balance is below the loaded amount,
+        # quotes() must refuse the refund without modifying persisted state.
+        blocked_gift_line = any(
+            qty > 0 and line.gift_card_code and self.shadow.card_balances.get(line.gift_card_code, 0) < line.net
+            for qty, line in zip(quantities, shadow_sale.lines, strict=True)
+        )
+        if blocked_gift_line:
+            with pytest.raises(ValueError, match="has been used"):
+                self.store.quotes(
+                    sale_id,
+                    quantities,
+                    cash_instead_of_card=cash_instead_of_card,
+                    to_store_credit=to_store_credit,
+                    store_credit_code=store_credit_code,
+                )
+            return multiple()
+
+        quotes = self.store.quotes(
+            sale_id,
+            quantities,
+            cash_instead_of_card=cash_instead_of_card,
+            to_store_credit=to_store_credit,
+            store_credit_code=store_credit_code,
+        )
+        assert quotes
+        chosen = quotes[0]
+
+        request = self._next_id("ref")
+        entries_before = self._sv_entry_count()
+        plan = self.store.plan(sale_id, quantities)
+
+        handover = self.store.save_refund(
+            request,
+            sale_id,
+            CLERK,
+            "Customer return",
+            chosen,
+            restock=frozenset(restock),
+            cash_instead_of_card=cash_instead_of_card,
+            to_store_credit=to_store_credit,
+            store_credit_code=store_credit_code,
+        )
+        assert handover == chosen.handover
+
+        # Idempotent retry with the same request must return the exact same handover and write nothing.
+        entries_after = self._sv_entry_count()
+        retry_handover = self.store.save_refund(
+            request,
+            sale_id,
+            CLERK,
+            "Customer return",
+            chosen,
+            restock=frozenset(restock),
+            cash_instead_of_card=cash_instead_of_card,
+            to_store_credit=to_store_credit,
+            store_credit_code=store_credit_code,
+        )
+        assert retry_handover == handover
+        assert self._sv_entry_count() == entries_after
+
+        refund_id = self.store.refund_id_for_request(request)
+        assert refund_id is not None
+
+        # Mirror line returns, tax reversals, stock restocking, and gift-card line debits.
+        expected_sv_entries = 0
+        for idx, (qty, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
+            if not qty:
+                continue
+            line = shadow_sale.lines[idx]
+            tax_back = _tax_back_for_piece_line(line, qty)
+            line.returned_qty += qty
+            line.returned_amount += amount
+            line.returned_tax += tax_back
+            self.shadow.refund_tax_total += tax_back
+
+            if idx in restock and line.product_key in self.shadow.stock:
+                self.shadow.stock[line.product_key] += qty
+            if line.gift_card_code:
+                self.shadow.record_card_refund_debit(line.gift_card_code, amount)
+                expected_sv_entries += 1
+
+        # Mirror refund payout methods and store-credit / gift-card credits.
+        if handover.cash > 0:
+            shadow_sale.refunded_cash += handover.cash
+            self.shadow.refunds_by_method[CASH] = self.shadow.refunds_by_method.get(CASH, 0) + handover.cash
+
+        for back in handover.other:
+            if back.amount <= 0:
+                continue
+            shadow_sale.refunded_other += back.amount
+            self.shadow.refunds_by_method[back.method] = self.shadow.refunds_by_method.get(back.method, 0) + back.amount
+            if back.method == GIFT_CARD:
+                self.shadow.record_card_refund_credit(back.gift_card_code, back.amount)
+                expected_sv_entries += 1
+
+        assert entries_after == entries_before + expected_sv_entries
+        self.shadow.refund_ids.append(refund_id)
+        self.shadow.last_refund_id = max(self.shadow.last_refund_id, refund_id)
+        return multiple(refund_id)
+
+    # ----- stored-value lifecycle rules + idempotent retry checks -----
+
+    @rule(
+        target=cards,
+        amount=st.integers(min_value=1, max_value=20_000),
+        card_kind=st.sampled_from((KIND_GIFT_CARD, KIND_STORE_CREDIT)),
+    )
+    def sv_issue(self, amount: int, card_kind: str) -> str:
+        code = self._next_card_code("GC" if card_kind == KIND_GIFT_CARD else "SC")
+        request = self._next_id("sv-issue")
+        entries_before = self._sv_entry_count()
+
+        bal = self.store.stored_value.issue(request=request, code=code, amount=amount, clerk=CLERK, kind=card_kind)
+        assert bal == amount
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        retry_bal = self.store.stored_value.issue(
+            request=request, code=code, amount=amount, clerk=CLERK, kind=card_kind
+        )
+        assert retry_bal == bal
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Conflicting retry on same request must fail without adding entries
+        with pytest.raises(ValueError, match="different card operation"):
+            self.store.stored_value.issue(
+                request=request,
+                code=code,
+                amount=amount + 1 if amount < MAX_LOAD else amount - 1,
+                clerk=CLERK,
+                kind=card_kind,
+            )
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_issue(code, amount, card_kind)
+        return code
+
+    @rule(code=cards, amount=st.integers(min_value=1, max_value=10_000))
+    def sv_reload(self, code: str, amount: int) -> None:
+        request = self._next_id("sv-reload")
+        entries_before = self._sv_entry_count()
+        expected = self.shadow.card_balances[code] + amount
+
+        bal = self.store.stored_value.reload(request=request, code=code, amount=amount, clerk=CLERK)
+        assert bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        retry_bal = self.store.stored_value.reload(request=request, code=code, amount=amount, clerk=CLERK)
+        assert retry_bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Conflicting retry
+        with pytest.raises(ValueError, match="different card operation"):
+            self.store.stored_value.reload(
+                request=request,
+                code=code,
+                amount=amount + 1 if amount < MAX_LOAD else amount - 1,
+                clerk=CLERK,
+            )
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_reload(code, amount)
+
+    @rule(code=cards, pct=st.integers(min_value=1, max_value=100))
+    def sv_redeem(self, code: str, pct: int) -> None:
+        balance = self.shadow.card_balances[code]
+        entries_before = self._sv_entry_count()
+
+        # Over-redemption must always be rejected without modifying the ledger.
+        with pytest.raises(ValueError, match="exceeds the card balance"):
+            self.store.stored_value.redeem(
+                request=self._next_id("sv-over"),
+                code=code,
+                amount=balance + 1,
+                clerk=CLERK,
+            )
+        assert self._sv_entry_count() == entries_before
+
+        if balance <= 0:
+            return
+
+        amount = max(1, balance * pct // 100)
+        request = self._next_id("sv-redeem")
+        checkout = self._next_id("sv-chk")
+        expected = balance - amount
+
+        bal = self.store.stored_value.redeem(request=request, code=code, amount=amount, clerk=CLERK, checkout=checkout)
+        assert bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        retry_bal = self.store.stored_value.redeem(
+            request=request, code=code, amount=amount, clerk=CLERK, checkout=checkout
+        )
+        assert retry_bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_redeem(code, amount, checkout=checkout)
+
+    @rule(code=cards, amount=st.integers(min_value=1, max_value=2_000))
+    def sv_reverse(self, code: str, amount: int) -> None:
+        # Prefer reversing an active checkout hold for this card if one exists.
+        matching_hold = next(
+            ((chk, held) for (chk, card), held in self.shadow.checkout_holds.items() if card == code and held > 0),
+            None,
+        )
+        if matching_hold is not None:
+            checkout, held = matching_hold
+            rev_amount = min(amount, held)
+        else:
+            checkout = self._next_id("sv-rev-chk")
+            rev_amount = amount
+
+        request = self._next_id("sv-rev")
+        entries_before = self._sv_entry_count()
+        expected = self.shadow.card_balances[code] + rev_amount
+
+        bal = self.store.stored_value.reverse(
+            request=request,
+            code=code,
+            amount=rev_amount,
+            clerk=CLERK,
+            authorised_by=ADMIN,
+            checkout=checkout,
+        )
+        assert bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        retry_bal = self.store.stored_value.reverse(
+            request=request,
+            code=code,
+            amount=rev_amount,
+            clerk=CLERK,
+            authorised_by=ADMIN,
+            checkout=checkout,
+        )
+        assert retry_bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_reverse(code, rev_amount, checkout=checkout)
+
+    @rule(
+        code=cards,
+        positive=st.booleans(),
+        magnitude=st.integers(min_value=1, max_value=5_000),
+    )
+    def sv_adjust(self, code: str, positive: bool, magnitude: int) -> None:
+        balance = self.shadow.card_balances[code]
+        entries_before = self._sv_entry_count()
+
+        # Negative adjustment below zero must be rejected without modifying the ledger.
+        if balance < MAX_LOAD:
+            with pytest.raises(ValueError, match="below \\$0\\.00"):
+                self.store.stored_value.adjust(
+                    self._next_id("sv-adj-bad"),
+                    code,
+                    -(balance + 1),
+                    CLERK,
+                    ADMIN,
+                    "Over-deduction check",
+                )
+            assert self._sv_entry_count() == entries_before
+
+        delta = min(magnitude, MAX_LOAD) if positive or balance == 0 else -min(magnitude, balance)
+
+        request = self._next_id("sv-adj")
+        reason = "Balance correction"
+        entry = self.store.stored_value.adjust(request, code, delta, CLERK, ADMIN, reason)
+        assert entry.amount == delta
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry returns the same entry without adding rows.
+        retry_entry = self.store.stored_value.adjust(request, code, delta, CLERK, ADMIN, reason)
+        assert retry_entry == entry
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_adjust(code, delta)
+
+    @rule(
+        target=cards,
+        refund_id=refunds,
+        amount=st.integers(min_value=1, max_value=5_000),
+        use_new_card=st.booleans(),
+    )
+    def sv_refund_credit(self, refund_id: int, amount: int, use_new_card: bool) -> MultipleResults[str]:
+        existing_codes = list(self.shadow.card_balances)
+        if use_new_card or not existing_codes:
+            code = self._next_card_code("SC")
+            is_new = True
+        else:
+            code = existing_codes[refund_id % len(existing_codes)]
+            is_new = False
+
+        request = self._next_id("sv-ref-cred")
+        entries_before = self._sv_entry_count()
+        expected = self.shadow.card_balances.get(code, 0) + amount
+
+        bal = self.store.stored_value.refund_credit(
+            request=request,
+            code=code,
+            amount=amount,
+            clerk=CLERK,
+            refund_id=refund_id,
+            note="Manual store credit",
+        )
+        assert bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        retry_bal = self.store.stored_value.refund_credit(
+            request=request,
+            code=code,
+            amount=amount,
+            clerk=CLERK,
+            refund_id=refund_id,
+            note="Manual store credit",
+        )
+        assert retry_bal == expected
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_refund_credit(code, amount)
+        return multiple(code) if is_new else multiple()
+
+    @rule(
+        refund_id=refunds,
+        code=cards,
+        pct=st.integers(min_value=1, max_value=100),
+    )
+    def sv_refund_debit(self, refund_id: int, code: str, pct: int) -> None:
+        balance = self.shadow.card_balances[code]
+        if balance <= 0:
+            return
+
+        amount = max(1, balance * pct // 100)
+        request = self._next_id("sv-ref-deb")
+        entries_before = self._sv_entry_count()
+
+        self.store.stored_value.refund_debit(
+            request=request,
+            code=code,
+            amount=amount,
+            clerk=CLERK,
+            refund_id=refund_id,
+        )
+        assert self._sv_entry_count() == entries_before + 1
+
+        # Idempotent retry
+        self.store.stored_value.refund_debit(
+            request=request,
+            code=code,
+            amount=amount,
+            clerk=CLERK,
+            refund_id=refund_id,
+        )
+        assert self._sv_entry_count() == entries_before + 1
+
+        self.shadow.record_card_refund_debit(code, amount)
+
+    # ----- invariants checked after every step -----
+
+    @invariant()
+    def check_stored_value_trigger_parity(self) -> None:
+        db = self.store.db
+        ledger_total, ledger_last_id = db.execute(
+            "SELECT coalesce(sum(amount), 0), coalesce(max(id), 0) FROM stored_value_entry"
+        ).fetchone()
+        summary_total, summary_last_id = db.execute(
+            "SELECT total_liability, last_entry_id FROM stored_value_totals WHERE id = 1"
+        ).fetchone()
+
+        assert (int(summary_total), int(summary_last_id)) == (int(ledger_total), int(ledger_last_id))
+        assert self.store.stored_value.total_liability() == int(ledger_total) == self.shadow.total_liability
+
+        ledger_balances = {
+            str(code): int(bal)
+            for code, bal in db.execute(
+                "SELECT code, coalesce(sum(amount), 0) FROM stored_value_entry GROUP BY code"
+            ).fetchall()
+        }
+        trigger_balances = {
+            str(code): int(bal) for code, bal in db.execute("SELECT code, balance FROM stored_value_balance").fetchall()
+        }
+        assert trigger_balances == ledger_balances == self.shadow.card_balances
+        assert all(bal >= 0 for bal in trigger_balances.values())
+
+    @invariant()
+    def check_stock_conservation(self) -> None:
+        products_by_key = {product.key: product for product in self.store.products()}
+        for key, expected_stock in self.shadow.stock.items():
+            movement_sum = int(
+                self.store.db.execute(
+                    "SELECT coalesce(sum(quantity), 0) FROM stock_movement WHERE product_key = ?",
+                    (key,),
+                ).fetchone()[0]
+            )
+            assert movement_sum == expected_stock
+            assert self.store.stock(key) == expected_stock
+            assert products_by_key[key].stock == expected_stock
+
+    @invariant()
+    def check_refund_bounds(self) -> None:
+        db = self.store.db
+        for sale_id, shadow_sale in self.shadow.sales.items():
+            sold_rows = db.execute(
+                "SELECT position, quantity, net, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
+                (sale_id,),
+            ).fetchall()
+            refunded_by_pos = {
+                int(pos): (int(qty), int(amt), int(tax))
+                for pos, qty, amt, tax in db.execute(
+                    "SELECT l.position, coalesce(sum(l.quantity), 0), coalesce(sum(l.amount), 0),"
+                    " coalesce(sum(l.tax), 0)"
+                    " FROM refund r JOIN refund_line l ON l.refund_id = r.id"
+                    " WHERE r.sale_id = ? GROUP BY l.position",
+                    (sale_id,),
+                ).fetchall()
+            }
+            assert len(sold_rows) == len(shadow_sale.lines)
+            for (pos, sold_qty, sold_net, sold_tax), shadow_line in zip(sold_rows, shadow_sale.lines, strict=True):
+                ref_qty, ref_amt, ref_tax = refunded_by_pos.get(int(pos), (0, 0, 0))
+                assert 0 <= ref_qty <= int(sold_qty)
+                assert 0 <= ref_amt <= int(sold_net)
+                assert 0 <= ref_tax <= int(sold_tax)
+                assert ref_qty == shadow_line.returned_qty
+                assert ref_amt == shadow_line.returned_amount
+                assert ref_tax == shadow_line.returned_tax
+
+            net_collected = int(
+                db.execute("SELECT coalesce(sum(applied), 0) FROM payment WHERE sale_id = ?", (sale_id,)).fetchone()[0]
+            )
+            assert net_collected == shadow_sale.collected
+
+            cash_refunded = int(
+                db.execute("SELECT coalesce(sum(money_paid), 0) FROM refund WHERE sale_id = ?", (sale_id,)).fetchone()[
+                    0
+                ]
+            )
+            other_refunded = int(
+                db.execute(
+                    "SELECT coalesce(sum(m.amount), 0)"
+                    " FROM refund r JOIN refund_method m ON m.refund_id = r.id"
+                    " WHERE r.sale_id = ? AND (m.held OR m.given_by <> ?)",
+                    (sale_id, CASH),
+                ).fetchone()[0]
+            )
+            assert cash_refunded == shadow_sale.refunded_cash
+            assert other_refunded == shadow_sale.refunded_other
+            assert 0 <= cash_refunded + other_refunded <= net_collected
+
+    @invariant()
+    def check_day_totals_parity(self) -> None:
+        totals = self.store.day_totals()
+        expected_sales = dict(self.shadow.sales_by_method)
+        expected_refunds = {method: amount for method, amount in self.shadow.refunds_by_method.items() if amount > 0}
+        expected_last_sv = int(
+            self.store.db.execute("SELECT coalesce(max(id), 0) FROM stored_value_entry").fetchone()[0]
+        )
+
+        assert dict(totals.sales_by_method) == expected_sales
+        assert totals.cash_sales == expected_sales.get(CASH, 0)
+        assert dict(totals.refunds_by_method) == expected_refunds
+        assert totals.cash_refunds == expected_refunds.get(CASH, 0)
+        assert totals.stored_value == self.shadow.expected_sv_summary
+        assert totals.tax_net == self.shadow.expected_tax_net
+        assert totals.last_sale == self.shadow.last_sale_id
+        assert totals.last_refund == self.shadow.last_refund_id
+        assert totals.last_stored_value_entry == expected_last_sv
+
+        # Sanity check: all payment methods used are within the focused core tender set.
+        assert set(expected_sales) <= {CASH, *CARDS, GIFT_CARD}
+
+
+TestCoreLedgerStateful = CoreLedgerStateMachine.TestCase
+TestCoreLedgerStateful.settings = settings(stateful_step_count=20)
+
+
+def test_empty_store_satisfies_all_invariants() -> None:
+    """Verify all core ledger invariants hold on a freshly initialized store before any operations."""
+    machine = CoreLedgerStateMachine()
+    try:
+        machine.check_stored_value_trigger_parity()
+        machine.check_stock_conservation()
+        machine.check_refund_bounds()
+        machine.check_day_totals_parity()
+    finally:
+        machine.teardown()
