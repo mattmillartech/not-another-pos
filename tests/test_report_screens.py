@@ -214,7 +214,7 @@ def test_dates_are_stepped_and_a_layout_is_deleted_only_after_asking(screen) -> 
     tap(820, 728)  # twice in a row keeps it
     assert len(controller._reports.layouts) == 6 and not reports(controller)["removing"]
     tap(820, 728)
-    tap(820, 584)
+    tap(820, 656)
     assert len(controller._reports.layouts) == 5 and reports(controller)["layoutPage"] == 0
 
 

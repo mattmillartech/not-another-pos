@@ -135,7 +135,7 @@ Item {
     }
     Btn { x: 624; y: 552; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.changed; text: screen.r.changed ? "Save changes to " + screen.r.layout : "Save changes"; onTapped: screen.app.reportSaveChanges() }
     Btn { x: 624; y: 624; width: 392; height: 64; visible: !screen.r.removing; text: "Save as a new layout"; onTapped: screen.app.reportSaveAs() }
-    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.layout; text: "Delete this layout"; onTapped: screen.app.reportRemove() }
-    Btn { x: 624; y: 552; width: 392; height: 64; visible: !!screen.r.removing; danger: true; text: "Delete " + (screen.r.layout || ""); onTapped: screen.app.reportConfirmRemove() }
+    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.layout; danger: true; text: "Delete this layout"; onTapped: screen.app.reportRemove() }
+    Btn { x: 624; y: 624; width: 392; height: 64; visible: !!screen.r.removing; danger: true; selected: true; text: "Delete " + (screen.r.layout || ""); onTapped: screen.app.reportConfirmRemove() }
     Btn { x: 624; y: 696; width: 392; height: 64; visible: !!screen.r.removing; text: "Keep it"; onTapped: screen.app.reportKeep() }
 }
