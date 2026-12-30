@@ -1,25 +1,15 @@
 pragma ComponentBehavior: Bound
 import QtQuick
 
-Rectangle {
+FocusableCard {
     id: row
     property bool selected: false
-    property color baseColor: Theme.surface
-    property bool bordered: true
-    readonly property alias pressed: area.pressed
-    default property alias content: contentItem.data
-    signal tapped()
 
-    radius: Theme.radiusMd
-    color: selected ? (area.pressed ? Theme.surfaceSelectedPressed : Theme.surfaceSelected) : (area.pressed ? Theme.surfacePressed : baseColor)
-    border.color: selected ? Theme.selected : Theme.border
-    border.width: bordered ? 1 : 0
-
-    MouseArea {
-        id: area
-        anchors.fill: parent
-        onClicked: row.tapped()
-    }
+    baseColor: Theme.surface
+    pressedColor: row.selected ? Theme.surfaceSelectedPressed : Theme.surfacePressed
+    color: row.selected ? (row.down ? Theme.surfaceSelectedPressed : Theme.surfaceSelected) : (row.down ? Theme.surfacePressed : row.baseColor)
+    borderColor: row.selected ? Theme.selected : Theme.border
+    checked: row.selected
 
     Rectangle {
         objectName: "selectedBar"
@@ -29,10 +19,5 @@ Rectangle {
         topLeftRadius: row.radius
         bottomLeftRadius: row.radius
         color: Theme.selected
-    }
-
-    Item {
-        id: contentItem
-        anchors.fill: parent
     }
 }
