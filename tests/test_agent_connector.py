@@ -9,16 +9,15 @@ import stat
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
-from itertools import pairwise
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
 
 import anyio
+import anyio.lowlevel
 import pytest
 from mcp import Client, StdioServerParameters, types
 from sqlcipher3 import dbapi2 as sqlcipher
@@ -641,23 +640,34 @@ def test_call_tool_offloads_blocking_io_and_keeps_heartbeat_responsive(
     desk.enable()
     connector = Connector(desk.exchange.folder)
     worker_threads: list[int] = []
+    worker_entered = threading.Event()
+    release_worker = threading.Event()
+    woken_by_heartbeat = False
 
     def slow_list_products(missing_picture_only: bool) -> list[dict[str, object]]:
+        nonlocal woken_by_heartbeat
         worker_threads.append(threading.get_ident())
-        time.sleep(0.25)
+        worker_entered.set()
+        woken_by_heartbeat = release_worker.wait(timeout=10.0)
         return []
 
     monkeypatch.setattr(connector, "list_products", slow_list_products)
 
-    async def run_with_heartbeat() -> tuple[int, types.CallToolResult, list[float]]:
+    async def run_with_heartbeat() -> tuple[int, types.CallToolResult, int]:
         loop_thread = threading.get_ident()
-        ticks: list[float] = []
+        ticks_while_blocked = 0
         done = anyio.Event()
 
         async def heartbeat() -> None:
-            while not done.is_set():
-                ticks.append(time.monotonic())
-                await anyio.sleep(0.02)
+            nonlocal ticks_while_blocked
+            try:
+                while not worker_entered.is_set() and not done.is_set():
+                    await anyio.lowlevel.checkpoint()
+                while ticks_while_blocked < 5 and not done.is_set():
+                    ticks_while_blocked += 1
+                    await anyio.lowlevel.checkpoint()
+            finally:
+                release_worker.set()
 
         async def invoke() -> types.CallToolResult:
             try:
@@ -671,18 +681,20 @@ def test_call_tool_offloads_blocking_io_and_keeps_heartbeat_responsive(
         async def run_invoke() -> None:
             result_box.append(await invoke())
 
-        async with anyio.create_task_group() as group:
-            group.start_soon(heartbeat)
-            group.start_soon(run_invoke)
+        try:
+            async with anyio.create_task_group() as group:
+                group.start_soon(heartbeat)
+                group.start_soon(run_invoke)
+        finally:
+            release_worker.set()
 
-        return loop_thread, result_box[0], ticks
+        return loop_thread, result_box[0], ticks_while_blocked
 
-    loop_thread, result, ticks = anyio.run(run_with_heartbeat)
+    loop_thread, result, ticks_while_blocked = anyio.run(run_with_heartbeat)
     assert not result.is_error
     assert worker_threads and worker_threads[0] != loop_thread
-    assert len(ticks) >= 5
-    max_gap = max(b - a for a, b in pairwise(ticks))
-    assert max_gap < 0.15
+    assert woken_by_heartbeat is True
+    assert ticks_while_blocked >= 5
 
 
 def _error_text(result: types.CallToolResult) -> str:

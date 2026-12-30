@@ -26,7 +26,7 @@ from ..domain.stored_value import (
     generate_code,
     validate_code,
 )
-from .database import Connection, transaction
+from .database import Connection, like_pattern, transaction
 
 
 def _now() -> str:
@@ -232,16 +232,11 @@ class StoredValueStore:
         history = tuple(self.entries(card.code))
         return CardSummary(card, sum(entry.amount for entry in history), history)
 
-    @staticmethod
-    def _like(text: str) -> str:
-        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return f"%{escaped}%"
-
     def card_count(self, query: str = "") -> int:
         cleaned = query.strip()
         if not cleaned:
             return int(self.db.execute("SELECT count(*) FROM stored_value_card").fetchone()[0])
-        pattern = self._like(cleaned)
+        pattern = like_pattern(cleaned)
         return int(
             self.db.execute(
                 "SELECT count(*) FROM stored_value_card WHERE code LIKE ? ESCAPE '\\' OR clerk LIKE ? ESCAPE '\\'",
@@ -254,7 +249,7 @@ class StoredValueStore:
         params: list[object] = []
         where = ""
         if cleaned:
-            pattern = self._like(cleaned)
+            pattern = like_pattern(cleaned)
             where = " WHERE c.code LIKE ? ESCAPE '\\' OR c.clerk LIKE ? ESCAPE '\\'"
             params.extend([pattern, pattern])
         rows = self.db.execute(

@@ -60,6 +60,9 @@ Item {
                     required property var modelData
                     width: 600; height: 57
                     selected: !!modelData.on
+                    accessibleName: (delegateItem.modelData.payee || "")
+                        + (delegateItem.modelData.paid ? ", " + delegateItem.modelData.paid : "")
+                        + (delegateItem.modelData.state ? ", " + delegateItem.modelData.state : "")
                     onTapped: screen.app.payoutLook(modelData.on ? 0 : modelData.id)
                     Label { x: 12; y: 6; width: 392; font.bold: true; text: delegateItem.modelData.payee + (delegateItem.modelData.state ? "  (" + delegateItem.modelData.state + ")" : "") }
                     Label { x: 12; y: 31; width: 392; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.when + "   " + delegateItem.modelData.what }

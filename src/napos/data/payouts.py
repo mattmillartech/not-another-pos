@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from ..domain.payouts import CASH, Order, Payee, PayeeKind, PayeeTotal, Payout, Rate
-from .database import transaction
+from .database import like_pattern, transaction
 from .store import Store
 
 COLUMNS = (
@@ -159,11 +159,6 @@ class PayoutStore:
 
     # ----- looking back -----
 
-    @staticmethod
-    def _like(text: str) -> str:
-        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return f"%{escaped}%"
-
     def _history_where(
         self,
         bounds: tuple[int, int],
@@ -178,7 +173,7 @@ class PayoutStore:
             clauses.append(
                 "(p.payee LIKE ? ESCAPE '\\' OR p.payee_id IN (SELECT id FROM payee WHERE name LIKE ? ESCAPE '\\'))"
             )
-            params += [self._like(cleaned)] * 2
+            params += [like_pattern(cleaned)] * 2
         if kind:
             clauses.append("p.kind = ?")
             params.append(kind)

@@ -24,7 +24,7 @@ Item {
         Column {
             x: 8; y: 64
             id: paymentColumn
-            property bool compact: (screen.c.pages || 1) > 1 && (screen.c.historyPages || 1) > 1
+            property bool compact: (screen.c.pages || 1) > 1 || (screen.c.historyPages || 1) > 1
             spacing: compact ? 6 : 8
             width: 600
             Label { font.pixelSize: Theme.fontTitle; font.bold: true; text: "Which payment was recorded wrongly?" }

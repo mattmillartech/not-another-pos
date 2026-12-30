@@ -39,6 +39,7 @@ Item {
             y: 72 + Math.floor(tile.index / 3) * 172
             width: 328
             height: 160
+            accessibleName: tile.modelData.name || ""
             onTapped: screen.app.go(tile.modelData.to)
             Column {
                 x: 16

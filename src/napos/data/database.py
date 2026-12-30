@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from .keys import sync_folder
+from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from .permissions import try_to_restrict
 
@@ -1207,6 +1207,7 @@ def _casefold_compare(left: str, right: str) -> int:
 
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
     """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
+    validate_key(key)
     if mode is not None:
         connection = sqlcipher.connect(f"file:{quote(str(target))}?mode={mode}", isolation_level=None, uri=True)
     else:
@@ -1409,6 +1410,7 @@ def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
+    validate_key(key)
     is_memory = str(path) == ":memory:"
     if not is_memory:
         _check_log(path, key)
@@ -1541,6 +1543,12 @@ def transaction(connection: Connection) -> Iterator[None]:
         raise
 
 
+def like_pattern(text: str) -> str:
+    """Escape SQLite LIKE wildcards with `\\` and wrap `text` for substring matching."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _sales_in(connection: Connection) -> int:
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
         return 0
@@ -1605,6 +1613,7 @@ def _private_file(path: Path) -> None:
 
 def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
     """Write one moment of the database at `source` into `local`. Returns its schema version and sales."""
+    validate_key(key)
     _private_file(local)
     # mode=rw: a database that has been moved or unmounted is an error, not a new empty one,
     # and a closed WAL database without a -shm file needs write access to initialize -shm.
