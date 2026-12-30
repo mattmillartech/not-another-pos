@@ -314,9 +314,9 @@ def test_main_closes_controller_then_till_and_releases_folder_lock(
         assert till is not None
         real_close = till.close
 
-        def traced_till_close() -> None:
+        def traced_till_close(*, before_unlock=None) -> None:
             order.append("till.close")
-            real_close()
+            real_close(before_unlock=before_unlock)
 
         monkeypatch.setattr(till, "close", traced_till_close)
         return till
@@ -566,18 +566,50 @@ def test_close_shares_single_deadline_across_stuck_pools(
         flag.set()
         release.wait(10.0)
 
+    wait_calls: list[tuple[str, float | None, float]] = []
+
+    def spy_shutdown(pool: object, name: str) -> None:
+        original = pool.shutdown  # type: ignore[attr-defined]
+
+        def wrapped(
+            wait: bool = True,
+            *,
+            cancel_futures: bool = False,
+            timeout: float | None = None,
+        ) -> None:
+            started_at = time.monotonic()
+            try:
+                original(wait=wait, cancel_futures=cancel_futures, timeout=timeout)
+            finally:
+                if wait:
+                    wait_calls.append((name, timeout, time.monotonic() - started_at))
+
+        monkeypatch.setattr(pool, "shutdown", wrapped)
+
     try:
+        spy_shutdown(controller._drawer_executor, "drawer")
+        spy_shutdown(controller._passcode_executor, "passcode")
+        spy_shutdown(controller._bg_executor, "bg")
+
         controller._drawer_executor.submit(stuck, started[0])
         controller._passcode_executor.submit(stuck, started[1])
         controller._bg_executor.submit(stuck, started[2])
         for flag in started:
             assert flag.wait(5.0)
 
-        before = time.monotonic()
         controller.close()
-        elapsed = time.monotonic() - before
-        # Three stuck pools share one 0.2s deadline rather than waiting 3 * 0.2s = 0.6s sequentially.
-        assert elapsed < 0.45
+
+        # Three stuck pools share one BG_CLOSE_WAIT deadline rather than each receiving a fresh full timeout.
+        assert not release.is_set()
+        assert wait_calls
+        first_pool, first_timeout, first_elapsed = wait_calls[0]
+        assert first_pool == "drawer"
+        assert first_timeout is not None
+        assert 0 < first_timeout <= controller_mod.BG_CLOSE_WAIT
+        for _pool, timeout, _elapsed in wait_calls[1:]:
+            assert timeout is not None
+            assert 0 < timeout < controller_mod.BG_CLOSE_WAIT
+            assert timeout <= max(0.0, first_timeout - first_elapsed) + 1e-6
     finally:
         release.set()
         controller.close()

@@ -15,14 +15,14 @@ Rectangle {
     width: 556
     height: 60
     radius: Theme.radiusLg
-    color: area.pressed ? Theme.surfacePressed : Theme.surface
-    border.color: Theme.border
+    color: !row.enabled ? Theme.surfaceDisabled : area.pressed ? Theme.surfacePressed : Theme.surface
+    border.color: !row.enabled ? Theme.disabledBorder : Theme.border
 
     Label {
         x: row.padX
         width: row.labelWidth
         anchors.verticalCenter: parent.verticalCenter
-        color: Theme.textMuted
+        color: !row.enabled ? Theme.textDisabled : Theme.textMuted
         text: row.label
     }
 
@@ -33,13 +33,14 @@ Rectangle {
         horizontalAlignment: Text.AlignRight
         elide: Text.ElideRight
         font.bold: row.boldWhenSet && !!row.value
-        color: row.value ? Theme.textPrimary : Theme.textDisabled
+        color: !row.enabled ? Theme.textDisabled : row.value ? Theme.textPrimary : Theme.textDisabled
         text: row.value || row.placeholder
     }
 
     MouseArea {
         id: area
         anchors.fill: parent
+        enabled: row.enabled
         onClicked: row.clicked()
     }
 }

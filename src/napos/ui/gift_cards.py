@@ -42,12 +42,13 @@ class GiftCards(ControllerHost):
 
     def _gc_guess(self, code: str) -> str:
         """Why this code may not be looked up now. Codes that match no card are counted."""
-        if self.now() < self._gc_wait_until:
+        now = self.monotonic()
+        if now < self._gc_wait_until:
             return "Too many unknown card codes. Wait a minute."
         if self.till.gift_card_summary(code) is None:
             self._gc_unknown += 1
             if self._gc_unknown >= UNKNOWN_TRIES:
-                self._gc_unknown, self._gc_wait_until = 0, self.now() + UNKNOWN_WAIT
+                self._gc_unknown, self._gc_wait_until = 0, now + UNKNOWN_WAIT
         return ""
 
     # ----- Sell screen: issue / reload gift card -----
@@ -64,7 +65,11 @@ class GiftCards(ControllerHost):
         existing = self.till.gift_card_summary(code) if code else None
         problem = ""
         if not code:
-            problem = "Enter or generate a card code."
+            problem = (
+                "Scan or enter an existing card code."
+                if self._gc_sell_action == "reload"
+                else "Enter or generate a card code."
+            )
         elif self._gc_sell_action == "issue" and existing is not None:
             problem = f"Card {code} already exists. Switch to Reload."
         elif self._gc_sell_action == "reload" and existing is None:
@@ -73,14 +78,17 @@ class GiftCards(ControllerHost):
             problem = f"Maximum card load is {money(MAX_LOAD)}."
         ready = bool(code) and typed > 0 and not problem
         verb = "Reload" if self._gc_sell_action == "reload" else "Add gift card"
+        shown_existing = existing if self._gc_sell_action == "reload" else None
         return {
             "open": True,
             "action": self._gc_sell_action,
             "code": code,
             "amount": money(typed),
             "existing": existing is not None,
-            "existingBalance": money(existing.balance) if existing is not None else "",
-            "newBalance": money((existing.balance if existing is not None else 0) + typed) if typed > 0 else "",
+            "existingBalance": money(shown_existing.balance) if shown_existing is not None else "",
+            "newBalance": money((shown_existing.balance if shown_existing is not None else 0) + typed)
+            if typed > 0
+            else "",
             "ready": ready,
             "buttonText": f"{verb} {money(typed)}" if typed > 0 else verb,
             "problem": problem,
@@ -116,33 +124,33 @@ class GiftCards(ControllerHost):
 
     @Slot()
     def giftCardSellNewCode(self) -> None:
-        if self._sell_panel != SellPanel.GIFT_CARD_SELL:
+        if self._sell_panel != SellPanel.GIFT_CARD_SELL or self._gc_sell_action != "issue":
             return
-        self._gc_sell_action = "issue"
         self._gc_sell_code = self.till.generate_gift_card_code("GC")
         self._emit()
+
+    def _set_gc_sell_code(self, text: str) -> str:
+        """Validate and apply a manually entered or scanned gift card code."""
+        try:
+            normalized = validate_code(text)
+        except ValueError as error:
+            return str(error)
+        if problem := self._gc_guess(normalized):
+            return problem
+        self._gc_sell_code = normalized
+        return ""
 
     @Slot()
     def giftCardSellEnterCode(self) -> None:
         if self._sell_panel != SellPanel.GIFT_CARD_SELL:
             return
 
-        def take(text: str) -> str:
-            try:
-                normalized = validate_code(text)
-            except ValueError as error:
-                return str(error)
-            if self._gc_sell_action == "reload" and (problem := self._gc_guess(normalized)):
-                return problem
-            self._gc_sell_code = normalized
-            return ""
-
         self._open_naming(
             "gc_sell_code",
             self._gc_sell_code,
             title="Gift card code",
             hint="Type or scan the card code (e.g. GC-4829-1037).",
-            done=take,
+            done=self._set_gc_sell_code,
         )
 
     @Slot(int)
@@ -223,8 +231,11 @@ class GiftCards(ControllerHost):
         adjust_typed = self._typed_cents() if self._gc_adjust_open else None
         adjust_delta = (adjust_typed or 0) * self._gc_adjust_sign
         adjust_problem = ""
-        if self._gc_adjust_open and selected_card is not None and adjust_typed and selected_balance + adjust_delta < 0:
-            adjust_problem = "Balance cannot go below $0.00."
+        if self._gc_adjust_open and selected_card is not None and adjust_typed:
+            if abs(adjust_delta) > MAX_LOAD:
+                adjust_problem = f"Adjustment amount cannot exceed {money(MAX_LOAD)}."
+            elif selected_balance + adjust_delta < 0:
+                adjust_problem = "Balance cannot go below $0.00."
         adjust_ready = (
             self._gc_adjust_open
             and selected_card is not None
