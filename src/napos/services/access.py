@@ -46,26 +46,41 @@ def _matches(stored: str, code: str) -> bool:
 
 
 def check(people: Sequence[Person], code: str, now: float) -> Attempt:
-    """Try a passcode against these people, who share one count of wrong tries.
+    """Try a passcode against unlocked candidates, scoping failure counts by role.
 
+    Admins share one count of wrong tries; each non-admin keeps their own.
     Changes their `failures` and `locked_until`; the caller saves them.
     """
-    until = max((person.locked_until for person in people), default=0.0)
-    if now < until:
-        if until - now > MAX_WAIT:  # the clock has been set back: never wait longer than the longest wait
-            until = now + MAX_WAIT
-            for person in people:
-                person.locked_until = until
-        return Attempt(wait=int(until - now) + 1)
+    if not people:
+        return Attempt(wait=0)
     for person in people:
+        if person.locked_until - now > MAX_WAIT:  # the clock has been set back: never wait longer than the longest wait
+            person.locked_until = now + MAX_WAIT
+    unlocked = [person for person in people if now >= person.locked_until]
+    if not unlocked:
+        until = min(person.locked_until for person in people)
+        return Attempt(wait=int(until - now) + 1)
+    for person in unlocked:
         if _matches(person.passcode, code):
             if not length(person.passcode):
                 person.passcode = f"{person.passcode}#{len(code)}"
             for other in people:
-                other.failures, other.locked_until = 0, 0.0
+                if other is person or (person.admin and other.admin):
+                    other.failures, other.locked_until = 0, 0.0
             return Attempt(person=person)
-    failures = max((person.failures for person in people), default=0) + 1
-    wait = wait_after(failures)
-    for person in people:
-        person.failures, person.locked_until = failures, now + wait if wait else 0.0
+    wait = 0
+    admins = [person for person in unlocked if person.admin]
+    if admins:
+        failures = max(person.failures for person in admins) + 1
+        admin_wait = wait_after(failures)
+        locked_until = now + admin_wait if admin_wait else 0.0
+        for person in admins:
+            person.failures, person.locked_until = failures, locked_until
+        wait = max(wait, admin_wait)
+    for person in unlocked:
+        if not person.admin:
+            person.failures += 1
+            person_wait = wait_after(person.failures)
+            person.locked_until = now + person_wait if person_wait else 0.0
+            wait = max(wait, person_wait)
     return Attempt(wait=wait)

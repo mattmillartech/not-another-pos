@@ -1333,7 +1333,7 @@ class Controller(
             hint = "4 to 8 digits."
         else:
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
-            if lock.kind == "payout" and len(self._payout_approvers()) > len(self.till.admins()):
+            if lock.kind == "payout" and any(not person.admin for person in self._payout_approvers()):
                 title = f"{lock.name}'s passcode"
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
@@ -4247,21 +4247,20 @@ class Controller(
 
     def _ask_payout(self, question: str) -> None:
         """A clerk confirms their own payout; over the limit, or with no passcode, an admin has to."""
-        if len(self._payout_approvers()) == len(self.till.admins()):
+        if all(person.admin for person in self._payout_approvers()):
             over = self._payout_service.refusal(self._clerk, self._payouts.amount_due())
             question += f": {over}" if over else ": you have no passcode yet"
         self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
         self._emit()
 
     def _payout_approvers(self) -> list[Person]:
-        """Admins, and the signed-in clerk if this payout is within the limit and they have a passcode."""
-        admins = self.till.admins()
+        """The signed-in clerk when this payout is within their limit and they have a passcode, else admins."""
         clerk = self.till.people.get(self._clerk)
         due = self._payouts.amount_due()
         within = due > 0 and not self._payout_service.refusal(self._clerk, due)
         if self._clerk_payouts and within and clerk and clerk.active and clerk.passcode and not clerk.admin:
-            return [*admins, clerk]
-        return admins
+            return [clerk]
+        return self.till.admins()
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""

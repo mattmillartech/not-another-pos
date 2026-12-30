@@ -304,3 +304,111 @@ def test_cash_limits_use_the_rounded_drawer_amount(tmp_path: Path) -> None:
             service.pay("daily", order, clerk.name, "", 0.0, verified=verified)
     finally:
         till.close()
+
+
+def _setup_clerk_payout_controller(clerk_name: str = "Alex", clerk_code: str = "2468") -> Controller:
+    controller = Controller()
+    controller.start(clerk_name)
+    controller.till.set_clerk_payout_limit(5000)
+    controller.till.set_clerk_daily_limit(20000)
+    admin(controller, "staff")
+    controller.choosePasscode(clerk_name)
+    enter(controller, clerk_code)
+    enter(controller, clerk_code)
+    controller.go("sell")
+    return controller
+
+
+def _start_within_limit_payout(controller: Controller, dollars: str = "12") -> None:
+    controller.go("payouts")
+    payee = next(p for p in controller._payout_service.payees.values() if p.name == "Ash")
+    controller.payoutKind(payee.kind_id)
+    controller.payoutPayee(payee.id)
+    controller.payoutRate(0)
+    for digit in dollars:
+        controller.key(digit)
+    controller.payoutReview()
+    controller.payoutConfirm()
+
+
+def _db_lockout_state(controller: Controller, name: str) -> tuple[int, float]:
+    row = controller.till.store.db.execute(
+        "SELECT failures, locked_until FROM person WHERE name = ?", (name,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0]), float(row[1])
+
+
+def test_clerk_self_approved_payout_does_not_reset_admin_failures_in_sqlite(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        controller.go("admin")
+        for _ in range(4):
+            enter(controller, "9999")
+        assert _db_lockout_state(controller, admin_name)[0] == 4
+        controller.lockCancel()
+
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        enter(controller, "2468")
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 4 and admin_locked == 0.0
+
+        controller.go("sell")
+        controller.go("admin")
+        enter(controller, "9999")
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 5 and admin_locked > 0.0
+        assert "Wait" in controller.view["lock"]["message"]
+    finally:
+        controller.till.close()
+
+
+def test_five_wrong_clerk_payout_guesses_lock_only_clerk_and_leave_admins_unlocked(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_names = [person.name for person in controller.till.admins()]
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+
+        for _ in range(5):
+            enter(controller, "9999")
+
+        clerk_failures, clerk_locked = _db_lockout_state(controller, "Alex")
+        assert clerk_failures == 5 and clerk_locked > 0.0
+        assert "Wait" in controller.view["lock"]["message"]
+
+        for name in admin_names:
+            assert _db_lockout_state(controller, name) == (0, 0.0)
+
+        controller.lockCancel()
+        controller.go("sell")
+        admin(controller, "admin")
+        assert controller.view["screen"] == "admin"
+    finally:
+        controller.till.close()
+
+
+def test_locked_admin_does_not_block_clerk_self_approved_payout(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        controller.go("admin")
+        for _ in range(5):
+            enter(controller, "9999")
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 5 and admin_locked > 0.0
+        controller.lockCancel()
+
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        enter(controller, "2468")
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+
+        assert _db_lockout_state(controller, admin_name) == (admin_failures, admin_locked)
+        assert _db_lockout_state(controller, "Alex") == (0, 0.0)
+    finally:
+        controller.till.close()
