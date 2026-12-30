@@ -1,16 +1,21 @@
-"""Send bytes to a printer: through the Windows spooler, or to a device file on Linux.
+"""Send bytes to a printer: through the Windows spooler, a Linux device file, CUPS, or TCP/9100.
 
-Stop waiting at the job's deadline and withdraw pending output. If Windows cannot
-confirm withdrawal, tell the caller that the job may still run.
+Stop waiting at the job's deadline and withdraw pending output. If delivery or
+withdrawal cannot be confirmed, tell the caller that the job may still run.
 """
 
 from __future__ import annotations
 
 import errno
+import ipaddress
 import os
+import re
 import select
+import socket
+import subprocess
 import sys
 import threading
+from contextlib import suppress
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Protocol
@@ -19,6 +24,12 @@ from .base import DeviceError
 
 SEND_WAIT = 4.0  # seconds for a job to leave, under the 5 the screen waits for a receipt
 LOOK_EVERY = 0.05  # seconds between looks at a job in the queue
+DEFAULT_TCP_PORT = 9100
+_CUPS_DISCOVERY_WAIT = 2.0
+_CUPS_CANCEL_WAIT = 1.0
+_HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_CUPS_JOB_ID = re.compile(r"request id is\s+(\S+)")
+_CUPS_QUEUE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
 
 
 class Transport(Protocol):
@@ -391,13 +402,359 @@ if sys.platform == "win32":
                 )
 
 
+def _cups_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env["LC_ALL"] = "C"
+    return env
+
+
+def _validate_host(host: str) -> tuple[str, bool]:
+    """Validate an IPv4, IPv6, or DNS hostname and return (canonical_host, is_ipv6)."""
+    if not host or any(ord(ch) < 0x20 or ch.isspace() for ch in host):
+        raise ValueError("Enter a valid host or IP address.")
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        return str(addr), addr.version == 6
+    lowered = host.lower()
+    if len(lowered) > 253:
+        raise ValueError("Printer host name is too long.")
+    labels = lowered.split(".")
+    if any(not _HOSTNAME_LABEL.match(label) for label in labels):
+        raise ValueError("Enter a valid host or IP address.")
+    return lowered, False
+
+
+def _validate_port(port_text: str) -> int:
+    if not port_text or not port_text.isascii() or not port_text.isdigit():
+        raise ValueError("Port must be a number from 1 to 65535.")
+    port = int(port_text)
+    if not (1 <= port <= 65535):
+        raise ValueError("Port must be a number from 1 to 65535.")
+    return port
+
+
+def _split_host_port(authority: str) -> tuple[str, int, bool]:
+    if not authority:
+        raise ValueError("Type a printer address, such as 192.0.2.10 or 192.0.2.10:9100.")
+    if any(ch in authority for ch in ("/", "\\", "?", "#", "@")) or any(
+        ord(ch) < 0x20 or ch.isspace() for ch in authority
+    ):
+        raise ValueError("Enter only a host or IP address and optional port, such as 192.0.2.10:9100.")
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end < 0:
+            raise ValueError("IPv6 address must end with ']'.")
+        host_raw = authority[1:end]
+        rest = authority[end + 1 :]
+        if not rest:
+            port = DEFAULT_TCP_PORT
+        elif rest.startswith(":"):
+            port = _validate_port(rest[1:])
+        else:
+            raise ValueError("Enter a valid IPv6 address and optional port, such as [::1]:9100.")
+        host, is_ipv6 = _validate_host(host_raw)
+        if not is_ipv6:
+            raise ValueError("Brackets may only be used around an IPv6 address.")
+        return host, port, True
+    if authority.count(":") >= 2:
+        host, is_ipv6 = _validate_host(authority)
+        return host, DEFAULT_TCP_PORT, is_ipv6
+    if ":" in authority:
+        host_raw, port_text = authority.rsplit(":", 1)
+        port = _validate_port(port_text)
+    else:
+        host_raw = authority
+        port = DEFAULT_TCP_PORT
+    host, is_ipv6 = _validate_host(host_raw)
+    return host, port, is_ipv6
+
+
+def normalize_tcp_printer(raw: str) -> str:
+    """Validate a user-entered network printer address and normalize to tcp://<host>:<port>."""
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+        raise ValueError("Enter only a host or IP address and optional port, such as 192.0.2.10:9100.")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("Type a printer address, such as 192.0.2.10 or 192.0.2.10:9100.")
+    if "://" in cleaned:
+        scheme, authority = cleaned.split("://", 1)
+        if scheme.lower() != "tcp":
+            raise ValueError("Network printer addresses must use tcp:// or a plain host and port.")
+    else:
+        authority = cleaned
+    host, port, is_ipv6 = _split_host_port(authority)
+    if is_ipv6:
+        return f"tcp://[{host}]:{port}"
+    return f"tcp://{host}:{port}"
+
+
+def _parse_tcp_address(address: str) -> tuple[str, int]:
+    if not address.lower().startswith("tcp://"):
+        raise DeviceError(f"Invalid network printer address: {address}.", code="printer_invalid")
+    try:
+        host, port, _ = _split_host_port(address[6:])
+    except ValueError as error:
+        raise DeviceError(f"Invalid network printer address: {address}.", code="printer_invalid") from error
+    return host, port
+
+
+def _validate_cups_queue(queue: str) -> str:
+    name = queue.removeprefix("cups:")
+    if not name or not _CUPS_QUEUE_NAME.match(name):
+        raise DeviceError(f"Invalid CUPS printer queue: {queue}.", code="printer_invalid")
+    return name
+
+
+def _cups_error(queue: str, stderr: str, *, fallback: str) -> DeviceError:
+    lowered = stderr.lower()
+    if any(token in lowered for token in ("permission denied", "forbidden", "unauthorized", "not authorized")):
+        return DeviceError(
+            f"Permission denied for CUPS printer {queue}. Check CUPS permissions.",
+            code="printer_permission",
+        )
+    if any(token in lowered for token in ("unknown destination", "does not exist", "invalid destination")):
+        return DeviceError(f"CUPS has no printer named {queue}.", code="printer_missing")
+    if any(token in lowered for token in ("scheduler is not running", "cannot connect", "connection refused")):
+        return DeviceError("The CUPS print service is not available.", code="printer_cups_unavailable")
+    return DeviceError(fallback, code="printer_failed")
+
+
+class Tcp9100Transport:
+    """A network ESC/POS printer listening on raw TCP (usually port 9100)."""
+
+    def __init__(self, address: str, wait: float = SEND_WAIT) -> None:
+        self.address = address
+        self._wait = wait
+        self._one_at_a_time = threading.Lock()
+
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        deadline = _send_by(self._wait, deadline)
+        if not self._one_at_a_time.acquire(timeout=_time_left(deadline)):
+            raise DeviceError("The printer is busy.", code="printer_busy")
+        try:
+            host, port = _parse_tcp_address(self.address)
+            left = _time_left(deadline)
+            try:
+                sock = socket.create_connection((host, port), timeout=left)
+            except socket.gaierror as error:
+                raise DeviceError(f"Could not find network printer {host}.", code="printer_dns") from error
+            except ConnectionRefusedError as error:
+                raise DeviceError(
+                    f"The printer at {self.address} refused the connection.", code="printer_refused"
+                ) from error
+            except TimeoutError as error:
+                raise DeviceError(f"The printer at {self.address} did not answer.", code="printer_timeout") from error
+            except OSError as error:
+                raise DeviceError(f"Could not reach printer at {self.address}.", code="printer_unreachable") from error
+
+            submitted = False
+            try:
+                with suppress(OSError):
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                view = memoryview(data)
+                sent = 0
+                while sent < len(view):
+                    sock.settimeout(_time_left(deadline))
+                    written = sock.send(view[sent:])
+                    if written <= 0:
+                        raise DeviceError("The printer stopped taking data.", code="printer_failed")
+                    sent += written
+                    submitted = True
+                if data:
+                    sock.settimeout(_time_left(deadline))
+                    try:
+                        sock.shutdown(socket.SHUT_WR)
+                    except OSError as error:
+                        if error.errno not in (errno.ENOTCONN, errno.EINVAL):
+                            raise
+            except (DeviceError, TimeoutError, OSError) as error:
+                if submitted:
+                    raise DeviceError(
+                        "The printer did not confirm delivery. Check the printer before retrying.",
+                        code="printer_status_unknown",
+                    ) from error
+                if isinstance(error, DeviceError):
+                    raise
+                if isinstance(error, TimeoutError):
+                    raise DeviceError(
+                        f"The printer at {self.address} did not answer.", code="printer_timeout"
+                    ) from error
+                raise DeviceError("The printer stopped taking data.", code="printer_failed") from error
+            finally:
+                with suppress(OSError):
+                    remaining = deadline - monotonic()
+                    if remaining > 0:
+                        sock.settimeout(remaining)
+                with suppress(OSError):
+                    sock.close()
+        finally:
+            self._one_at_a_time.release()
+
+
+class CupsQueue:
+    """A Linux CUPS print queue, sent raw ESC/POS bytes via `lp -d <queue> -o raw`."""
+
+    def __init__(self, queue: str, wait: float = SEND_WAIT) -> None:
+        self.queue = queue.removeprefix("cups:")
+        self.name = f"cups:{self.queue}"
+        self._wait = wait
+        self._one_at_a_time = threading.Lock()
+
+    def send(self, data: bytes, *, deadline: float | None = None) -> None:
+        deadline = _send_by(self._wait, deadline)
+        if not self._one_at_a_time.acquire(timeout=_time_left(deadline)):
+            raise DeviceError("The printer is busy.", code="printer_busy")
+        try:
+            queue = _validate_cups_queue(self.queue)
+            self._check_queue(queue, deadline)
+            if not data:
+                return
+            job_id = self._submit(queue, data, deadline)
+            if job_id:
+                self._follow(queue, job_id, deadline)
+        finally:
+            self._one_at_a_time.release()
+
+    def _check_queue(self, queue: str, deadline: float) -> None:
+        try:
+            result = subprocess.run(
+                ["lpstat", "-p", queue],
+                capture_output=True,
+                text=True,
+                timeout=_time_left(deadline),
+                check=False,
+                env=_cups_env(),
+            )
+        except FileNotFoundError as error:
+            raise DeviceError(
+                "CUPS printing tools (lpstat) are not installed.", code="printer_cups_unavailable"
+            ) from error
+        except PermissionError as error:
+            raise DeviceError(
+                f"Permission denied for CUPS printer {queue}. Check CUPS permissions.", code="printer_permission"
+            ) from error
+        except subprocess.TimeoutExpired as error:
+            raise DeviceError(f"CUPS did not answer for printer {queue}.", code="printer_busy") from error
+        except OSError as error:
+            raise DeviceError(f"CUPS could not check printer {queue}.", code="printer_failed") from error
+
+        if result.returncode != 0:
+            raise _cups_error(queue, result.stderr, fallback=f"CUPS could not check printer {queue}.")
+        if "disabled since" in result.stdout.lower():
+            raise DeviceError(f"CUPS printer {queue} is disabled.", code="printer_offline")
+
+    def _submit(self, queue: str, data: bytes, deadline: float) -> str:
+        try:
+            proc = subprocess.Popen(
+                ["lp", "-d", queue, "-o", "raw"],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                env=_cups_env(),
+            )
+        except FileNotFoundError as error:
+            raise DeviceError("CUPS printing tools (lp) are not installed.", code="printer_cups_unavailable") from error
+        except PermissionError as error:
+            raise DeviceError(
+                f"Permission denied for CUPS printer {queue}. Check CUPS permissions.", code="printer_permission"
+            ) from error
+        except OSError as error:
+            raise DeviceError(f"CUPS could not start a print job for {queue}.", code="printer_failed") from error
+
+        try:
+            stdout_bytes, stderr_bytes = proc.communicate(input=data, timeout=_time_left(deadline))
+        except (subprocess.TimeoutExpired, DeviceError, OSError) as error:
+            proc.kill()
+            with suppress(subprocess.TimeoutExpired, OSError):
+                proc.communicate(timeout=_CUPS_CANCEL_WAIT)
+            raise DeviceError(
+                "The printer did not confirm delivery. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            ) from error
+
+        stdout = stdout_bytes.decode("utf-8", errors="replace")
+        stderr = stderr_bytes.decode("utf-8", errors="replace")
+        if proc.returncode != 0:
+            raise _cups_error(queue, stderr, fallback=f"CUPS did not take the print job for {queue}.")
+        match = _CUPS_JOB_ID.search(stdout)
+        return match.group(1) if match else ""
+
+    def _follow(self, queue: str, job_id: str, deadline: float) -> None:
+        """Wait until the submitted job leaves the CUPS queue, or cancel it."""
+        try:
+            while True:
+                result = subprocess.run(
+                    ["lpstat", "-o", queue],
+                    capture_output=True,
+                    text=True,
+                    timeout=_time_left(deadline),
+                    check=False,
+                    env=_cups_env(),
+                )
+                if result.returncode != 0:
+                    raise DeviceError(
+                        "CUPS could not check the print job. Check the printer and queue before retrying.",
+                        code="printer_status_unknown",
+                    )
+                active_jobs = {line.split()[0] for line in result.stdout.splitlines() if line.split()}
+                if job_id not in active_jobs:
+                    return
+                sleep(min(LOOK_EVERY, _time_left(deadline)))
+        except (subprocess.TimeoutExpired, DeviceError, OSError) as error:
+            self._cancel(job_id)
+            raise DeviceError(
+                "The printer did not confirm delivery. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            ) from error
+
+    def _cancel(self, job_id: str) -> None:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            subprocess.run(
+                ["cancel", job_id],
+                capture_output=True,
+                text=True,
+                timeout=_CUPS_CANCEL_WAIT,
+                check=False,
+                env=_cups_env(),
+            )
+
+
 def transport_for(name: str) -> Transport:
+    if name.lower().startswith("tcp://"):
+        return Tcp9100Transport(name)
     if sys.platform == "win32":
         return WindowsQueue(name)
+    if name.startswith("cups:"):
+        return CupsQueue(name)
     return DeviceFile(name)
 
 
 _DEV_DIR = Path("/dev")
+
+
+def _cups_printers() -> list[str]:
+    try:
+        result = subprocess.run(
+            ["lpstat", "-p"],
+            capture_output=True,
+            text=True,
+            timeout=_CUPS_DISCOVERY_WAIT,
+            check=False,
+            env=_cups_env(),
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    found: set[str] = set()
+    for line in result.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "printer" and _CUPS_QUEUE_NAME.match(parts[1]):
+            found.add(f"cups:{parts[1]}")
+    return sorted(found)
 
 
 def _linux_printers(dev_dir: Path) -> list[str]:
@@ -459,4 +816,4 @@ def list_printers() -> list[str]:
                 retried = True
                 continue
             raise _win_enum_error(error)
-    return _linux_printers(_DEV_DIR)
+    return sorted([*_linux_printers(_DEV_DIR), *_cups_printers()])

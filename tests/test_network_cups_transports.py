@@ -1,0 +1,498 @@
+"""Unit tests for CupsQueue, Tcp9100Transport, TCP normalization, routing, and CUPS discovery."""
+
+from __future__ import annotations
+
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from napos.devices import DeviceError, escpos, transport
+from napos.devices.hardware import Hardware
+from napos.devices.transport import (
+    CupsQueue,
+    DeviceFile,
+    Tcp9100Transport,
+    list_printers,
+    normalize_tcp_printer,
+    transport_for,
+)
+from napos.domain.devices import DeviceSettings
+
+
+class FakeSocket:
+    """In-memory socket stand-in with configurable partial writes and failure injection."""
+
+    def __init__(
+        self,
+        *,
+        chunk_size: int | None = None,
+        fail_on_send_call: int | None = None,
+        send_error: Exception | None = None,
+        zero_on_send_call: int | None = None,
+        block_send: threading.Event | None = None,
+        send_started: threading.Event | None = None,
+    ) -> None:
+        self.chunk_size = chunk_size
+        self.fail_on_send_call = fail_on_send_call
+        self.send_error = send_error
+        self.zero_on_send_call = zero_on_send_call
+        self.block_send = block_send
+        self.send_started = send_started
+        self.sent = bytearray()
+        self.send_calls = 0
+        self.timeouts: list[float | None] = []
+        self.sockopts: list[tuple[int, int, int]] = []
+        self.shutdown_how: list[int] = []
+        self.closed = False
+
+    def setsockopt(self, level: int, optname: int, value: int) -> None:
+        self.sockopts.append((level, optname, value))
+
+    def settimeout(self, value: float | None) -> None:
+        self.timeouts.append(value)
+
+    def send(self, data: memoryview | bytes) -> int:
+        self.send_calls += 1
+        if self.send_started is not None:
+            self.send_started.set()
+        if self.block_send is not None:
+            self.block_send.wait(timeout=5.0)
+        if self.fail_on_send_call == self.send_calls and self.send_error is not None:
+            raise self.send_error
+        if self.zero_on_send_call == self.send_calls:
+            return 0
+        raw = bytes(data)
+        take = len(raw) if self.chunk_size is None else min(len(raw), self.chunk_size)
+        self.sent.extend(raw[:take])
+        return take
+
+    def shutdown(self, how: int) -> None:
+        self.shutdown_how.append(how)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class FakePopen:
+    """In-memory subprocess.Popen stand-in for `lp`."""
+
+    def __init__(
+        self,
+        *,
+        stdout: bytes = b"request id is receipt-42 (0 file(s))\n",
+        stderr: bytes = b"",
+        returncode: int = 0,
+        timeout_on_communicate: bool = False,
+        block_communicate: threading.Event | None = None,
+        communicate_started: threading.Event | None = None,
+    ) -> None:
+        self.stdout_bytes = stdout
+        self.stderr_bytes = stderr
+        self.returncode = returncode
+        self.timeout_on_communicate = timeout_on_communicate
+        self.block_communicate = block_communicate
+        self.communicate_started = communicate_started
+        self.received_input: bytes | None = None
+        self.killed = False
+
+    def communicate(self, input: bytes | None = None, timeout: float | None = None) -> tuple[bytes, bytes]:
+        if input is not None:
+            self.received_input = input
+        if self.communicate_started is not None:
+            self.communicate_started.set()
+        if self.block_communicate is not None:
+            self.block_communicate.wait(timeout=5.0)
+        if self.timeout_on_communicate and not self.killed:
+            raise subprocess.TimeoutExpired(["lp"], timeout or 0.0)
+        return self.stdout_bytes, self.stderr_bytes
+
+    def kill(self) -> None:
+        self.killed = True
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("192.0.2.10", "tcp://192.0.2.10:9100"),
+        ("  192.0.2.10:9101  ", "tcp://192.0.2.10:9101"),
+        ("tcp://192.0.2.10", "tcp://192.0.2.10:9100"),
+        ("TCP://192.0.2.10:9100", "tcp://192.0.2.10:9100"),
+        ("Receipt-Printer.Local", "tcp://receipt-printer.local:9100"),
+        ("printer1:9102", "tcp://printer1:9102"),
+        ("[::1]", "tcp://[::1]:9100"),
+        ("[::1]:9101", "tcp://[::1]:9101"),
+        ("tcp://[2001:db8::1]:9100", "tcp://[2001:db8::1]:9100"),
+        ("2001:db8::1", "tcp://[2001:db8::1]:9100"),
+    ],
+)
+def test_normalize_tcp_printer_valid(raw: str, expected: str) -> None:
+    assert normalize_tcp_printer(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "",
+        "   ",
+        "http://192.0.2.10:9100",
+        "cups:receipt",
+        "192.0.2.10:0",
+        "192.0.2.10:65536",
+        "192.0.2.10:abc",
+        "192.0.2.10:",
+        "192.0.2.10/path",
+        "192.0.2.10?x=1",
+        "user@192.0.2.10:9100",
+        "192.0.2.10 9100",
+        "-badhost",
+        "bad..host",
+        "[192.0.2.10]:9100",
+        "[::1",
+        "192.0.2.10\n",
+    ],
+)
+def test_normalize_tcp_printer_rejects_invalid(raw: str) -> None:
+    with pytest.raises(ValueError):
+        normalize_tcp_printer(raw)
+
+
+def test_transport_for_routes_tcp_cups_and_local_by_platform(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert isinstance(transport_for("tcp://192.0.2.10:9100"), Tcp9100Transport)
+    assert isinstance(transport_for("TCP://192.0.2.10:9100"), Tcp9100Transport)
+    cups = transport_for("cups:receipt")
+    assert isinstance(cups, CupsQueue)
+    assert cups.queue == "receipt"
+    assert isinstance(transport_for("/dev/usb/lp0"), DeviceFile)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    assert isinstance(transport_for("tcp://192.0.2.10:9100"), Tcp9100Transport)
+    if hasattr(transport, "WindowsQueue"):
+        assert isinstance(transport_for("Receipt Printer"), transport.WindowsQueue)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Linux printer discovery")
+def test_list_printers_combines_usb_and_cups_and_skips_missing_lpstat(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    lp0 = usb / "lp0"
+    lp0.write_bytes(b"")
+    monkeypatch.setattr(transport, "_DEV_DIR", tmp_path)
+
+    def fake_lpstat(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert args == ["lpstat", "-p"]
+        assert kwargs.get("shell") in (None, False)
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            stdout=(
+                "printer receipt_front is idle.  enabled since Mon 01 Jan 2026\n"
+                "printer kitchen-1 now printing kitchen-1-5.\n"
+                "printer -invalid-flag is idle.\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_lpstat)
+    assert list_printers() == sorted([str(lp0), "cups:kitchen-1", "cups:receipt_front"])
+
+    def missing_lpstat(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("lpstat")
+
+    monkeypatch.setattr(subprocess, "run", missing_lpstat)
+    assert list_printers() == [str(lp0)]
+
+    def timed_out_lpstat(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(args, 2.0)
+
+    monkeypatch.setattr(subprocess, "run", timed_out_lpstat)
+    assert list_printers() == [str(lp0)]
+
+
+def test_tcp9100_normal_delivery_and_partial_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket(chunk_size=3)
+    connected: list[tuple[tuple[str, int], float | None]] = []
+
+    def fake_connect(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        connected.append((address, timeout))
+        return sock
+
+    monkeypatch.setattr(socket, "create_connection", fake_connect)
+    Tcp9100Transport("tcp://192.0.2.10:9100").send(b"hello receipt")
+
+    assert len(connected) == 1
+    assert connected[0][0] == ("192.0.2.10", 9100)
+    assert connected[0][1] is not None and connected[0][1] > 0
+    assert bytes(sock.sent) == b"hello receipt"
+    assert sock.send_calls == 5  # 13 bytes in 3-byte chunks
+    assert (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1) in sock.sockopts
+    assert sock.shutdown_how == [socket.SHUT_WR]
+    assert sock.closed
+
+
+def test_tcp9100_empty_payload_connects_and_closes(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket()
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: sock)
+    Tcp9100Transport("tcp://192.0.2.10:9100").send(b"")
+    assert sock.send_calls == 0
+    assert sock.closed
+
+
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (socket.gaierror("name not known"), "printer_dns"),
+        (ConnectionRefusedError("refused"), "printer_refused"),
+        (TimeoutError("timed out"), "printer_timeout"),
+        (OSError("network unreachable"), "printer_unreachable"),
+    ],
+)
+def test_tcp9100_maps_connection_errors(monkeypatch: pytest.MonkeyPatch, exc: Exception, expected_code: str) -> None:
+    def fail_connect(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        raise exc
+
+    monkeypatch.setattr(socket, "create_connection", fail_connect)
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://192.0.2.10:9100").send(b"receipt")
+    assert exc_info.value.code == expected_code
+
+
+def test_tcp9100_invalid_address_raises_printer_invalid() -> None:
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://bad host:99999").send(b"receipt")
+    assert exc_info.value.code == "printer_invalid"
+
+
+def test_tcp9100_timeout_after_partial_write_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket(chunk_size=4, fail_on_send_call=2, send_error=TimeoutError("stalled"))
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: sock)
+
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://192.0.2.10:9100").send(b"hello receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert sock.closed
+
+
+def test_tcp9100_timeout_before_any_bytes_sent_raises_printer_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket(fail_on_send_call=1, send_error=TimeoutError("stalled"))
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: sock)
+
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://192.0.2.10:9100").send(b"hello receipt")
+    assert exc_info.value.code == "printer_timeout"
+    assert sock.closed
+
+
+def test_tcp9100_serializes_concurrent_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    sock = FakeSocket(block_send=release, send_started=started)
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: sock)
+
+    shared = Tcp9100Transport("tcp://192.0.2.10:9100")
+    first = threading.Thread(target=shared.send, args=(b"first",))
+    first.start()
+    try:
+        assert started.wait(timeout=5.0)
+        with pytest.raises(DeviceError) as exc_info:
+            shared.send(b"second", deadline=time.monotonic() + 0.03)
+        assert exc_info.value.code == "printer_busy"
+    finally:
+        release.set()
+        first.join(timeout=5.0)
+
+
+def test_cups_normal_delivery_and_polling(monkeypatch: pytest.MonkeyPatch) -> None:
+    run_calls: list[list[str]] = []
+    popen_calls: list[list[str]] = []
+    poll_count = 0
+    fake_proc = FakePopen(stdout=b"request id is receipt-42 (0 file(s))\n")
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        nonlocal poll_count
+        assert kwargs.get("shell") in (None, False)
+        run_calls.append(args)
+        if args[:2] == ["lpstat", "-p"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-o"]:
+            poll_count += 1
+            out = "receipt-42 user 1024 Mon 01 Jan 2026\n" if poll_count == 1 else ""
+            return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+        raise AssertionError(f"unexpected subprocess.run: {args}")
+
+    def fake_popen(args: list[str], **kwargs: Any) -> FakePopen:
+        assert kwargs.get("shell") in (None, False)
+        popen_calls.append(args)
+        return fake_proc
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(transport, "LOOK_EVERY", 0.001)
+
+    CupsQueue("cups:receipt").send(b"\x1b@Hello\n")
+    assert run_calls[0] == ["lpstat", "-p", "receipt"]
+    assert popen_calls == [["lp", "-d", "receipt", "-o", "raw"]]
+    assert fake_proc.received_input == b"\x1b@Hello\n"
+    assert poll_count == 2
+
+
+@pytest.mark.parametrize(
+    ("returncode", "stdout", "stderr", "expected_code"),
+    [
+        (1, "", 'lpstat: Invalid destination name in list "receipt".', "printer_missing"),
+        (1, "", "lpstat: Permission denied", "printer_permission"),
+        (1, "", "lpstat: Scheduler is not running.", "printer_cups_unavailable"),
+        (0, "printer receipt disabled since Mon 01 Jan 2026 -\n\treason unknown\n", "", "printer_offline"),
+    ],
+)
+def test_cups_queue_check_errors(
+    monkeypatch: pytest.MonkeyPatch,
+    returncode: int,
+    stdout: str,
+    stderr: str,
+    expected_code: str,
+) -> None:
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, returncode, stdout=stdout, stderr=stderr),
+    )
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt").send(b"receipt")
+    assert exc_info.value.code == expected_code
+
+
+def test_cups_missing_binary_and_invalid_queue_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    def missing(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise FileNotFoundError("lpstat")
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt").send(b"receipt")
+    assert exc_info.value.code == "printer_cups_unavailable"
+
+    with pytest.raises(DeviceError) as bad_info:
+        CupsQueue("cups:-bad-option").send(b"receipt")
+    assert bad_info.value.code == "printer_invalid"
+
+
+def test_cups_lp_timeout_kills_process_and_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_proc = FakePopen(timeout_on_communicate=True)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr=""),
+    )
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
+
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt", wait=0.1).send(b"receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert fake_proc.killed
+
+
+def test_cups_poll_timeout_cancels_job_and_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
+    cancelled: list[list[str]] = []
+    fake_proc = FakePopen(stdout=b"request id is receipt-99 (0 file(s))\n")
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["lpstat", "-p"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-o"]:
+            return subprocess.CompletedProcess(args, 0, stdout="receipt-99 user 128 Mon\n", stderr="")
+        if args[0] == "cancel":
+            cancelled.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
+    monkeypatch.setattr(transport, "LOOK_EVERY", 0.005)
+
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt", wait=0.03).send(b"receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert cancelled == [["cancel", "receipt-99"]]
+
+
+def test_cups_serializes_concurrent_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = threading.Event()
+    release = threading.Event()
+    fake_proc = FakePopen(block_communicate=release, communicate_started=started)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout="printer receipt is idle.\n" if args[:2] == ["lpstat", "-p"] else "", stderr=""
+        ),
+    )
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
+
+    shared = CupsQueue("cups:receipt")
+    first = threading.Thread(target=shared.send, args=(b"first",))
+    first.start()
+    try:
+        assert started.wait(timeout=5.0)
+        with pytest.raises(DeviceError) as exc_info:
+            shared.send(b"second", deadline=time.monotonic() + 0.03)
+        assert exc_info.value.code == "printer_busy"
+    finally:
+        release.set()
+        first.join(timeout=5.0)
+
+
+def test_hardware_open_shares_tcp_and_cups_transports_with_drawer(monkeypatch: pytest.MonkeyPatch) -> None:
+    # TCP/9100: both printer and drawer share one Tcp9100Transport and send bytes over socket.
+    socks: list[FakeSocket] = []
+
+    def make_sock(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        sock = FakeSocket()
+        socks.append(sock)
+        return sock
+
+    monkeypatch.setattr(socket, "create_connection", make_sock)
+    hw = Hardware()
+    tcp_devices = hw.open(DeviceSettings(printer="tcp://192.0.2.10:9100", drawer=True))
+    assert tcp_devices.printer is not None and tcp_devices.drawer is not None
+    assert tcp_devices.printer._transport is tcp_devices.drawer._transport
+    assert isinstance(tcp_devices.printer._transport, Tcp9100Transport)
+    tcp_devices.printer.print_receipt(["Test"])
+    tcp_devices.drawer.open()
+    assert len(socks) == 2
+    assert b"Test" in bytes(socks[0].sent)
+    assert bytes(socks[1].sent) == escpos.KICK_DRAWER
+
+    # CUPS on Linux: both printer and drawer share one CupsQueue.
+    monkeypatch.setattr(sys, "platform", "linux")
+    procs: list[FakePopen] = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout="printer receipt is idle.\n" if args[:2] == ["lpstat", "-p"] else "", stderr=""
+        ),
+    )
+
+    def make_proc(args: list[str], **kwargs: Any) -> FakePopen:
+        proc = FakePopen()
+        procs.append(proc)
+        return proc
+
+    monkeypatch.setattr(subprocess, "Popen", make_proc)
+    cups_devices = hw.open(DeviceSettings(printer="cups:receipt", drawer=True))
+    assert cups_devices.printer is not None and cups_devices.drawer is not None
+    assert cups_devices.printer._transport is cups_devices.drawer._transport
+    assert isinstance(cups_devices.printer._transport, CupsQueue)
+    cups_devices.printer.print_receipt(["CUPS Test"])
+    cups_devices.drawer.open()
+    assert len(procs) == 2
+    assert procs[0].received_input is not None and b"CUPS Test" in procs[0].received_input
+    assert procs[1].received_input == escpos.KICK_DRAWER

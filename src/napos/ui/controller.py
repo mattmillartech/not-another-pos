@@ -32,6 +32,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..devices.serial_scale import SerialScale
+from ..devices.transport import normalize_tcp_printer
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.catalog_csv import (
     MAX_COUNT,
@@ -513,6 +514,9 @@ class Controller(
         self._devices: Devices | None = None
         self._found_printers: list[str] = []
         self._found_ports: list[str] = []
+        self._saved_network_printer: str = (
+            self.till.devices.printer if self.till.devices.printer.lower().startswith("tcp://") else ""
+        )
         self._devices_scanned = False
         if hardware is not None:
             self._open_devices()
@@ -1673,6 +1677,8 @@ class Controller(
             self._screen = screen
         self._emit(message)
         if screen == "devices":
+            if self.till.devices.printer.lower().startswith("tcp://"):
+                self._saved_network_printer = self.till.devices.printer
             self._scan_devices(keep_message=True)
 
     @Slot()
@@ -1766,6 +1772,7 @@ class Controller(
             "barcode",
             "unit",
             "pack_name",
+            "network_printer",
         )
         return {
             "title": title,
@@ -5396,9 +5403,9 @@ class Controller(
     def scaleLine(self) -> str:
         return self._scale_line() if self._screen == "devices" else ""
 
-    def _set_devices(self, **changes: Any) -> None:
+    def _set_devices(self, **changes: Any) -> bool:
         if not (self._elevated and self._screen == "devices"):
-            return
+            return False
         before = self.till.devices
         settings = replace(before, **changes)
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
@@ -5412,12 +5419,54 @@ class Controller(
             if scale_changed:
                 self._reopen_scale(settings)
             self._emit()
+            return True
+        return False
+
+    def _printer_choices(self) -> list[str]:
+        choices = ["", *self._found_printers]
+        for saved in (self.till.devices.printer, self._saved_network_printer):
+            if saved and saved.lower().startswith("tcp://") and saved not in choices:
+                choices.append(saved)
+        return choices
 
     @Slot()
     def nextPrinter(self) -> None:
         if not self._devices_scanned or self._device_scan is not None:
             return
-        self._set_devices(printer=after(self.till.devices.printer, ["", *self._found_printers]))
+        self._set_devices(printer=after(self.till.devices.printer, self._printer_choices()))
+
+    @Slot()
+    def editNetworkPrinter(self) -> None:
+        if not (self._elevated and self._screen == "devices"):
+            return
+        current = (
+            self.till.devices.printer
+            if self.till.devices.printer.lower().startswith("tcp://")
+            else self._saved_network_printer
+        )
+
+        def done(value: str) -> str:
+            if not value.strip():
+                if self._set_devices(printer=""):
+                    self._saved_network_printer = ""
+                    return ""
+                return self._message or "Could not save printer setting."
+            try:
+                normalized = normalize_tcp_printer(value)
+            except ValueError as error:
+                return str(error)
+            if self._set_devices(printer=normalized):
+                self._saved_network_printer = normalized
+                return ""
+            return self._message or "Could not save printer setting."
+
+        self._open_naming(
+            "network_printer",
+            current,
+            title="Network printer address",
+            hint="Host or IP, with optional port (default 9100). Example: 192.0.2.10:9100",
+            done=done,
+        )
 
     @Slot()
     def togglePaper(self) -> None:
