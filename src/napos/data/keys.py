@@ -285,12 +285,17 @@ def _systemd_creds_decrypt(executable: str, payload: bytes) -> bytes:
     return done.stdout
 
 
+def _is_linux() -> bool:
+    """Return True when running on Linux (not simulated Windows)."""
+    return sys.platform.startswith("linux") and os.name != "nt"
+
+
 def _seal_native(key: bytes) -> tuple[KeyBackend, bytes]:
     """Seal `key` with the host's native OS sealer, or raise OSError if none is available."""
     if sys.platform == "win32":
         crypt32, kernel32 = _windows_dpapi_dlls()
         return "dpapi", pack_envelope("dpapi", _dpapi_protect(crypt32, kernel32, key))
-    if sys.platform.startswith("linux") and os.name != "nt":
+    if _is_linux():
         executable = _find_systemd_creds()
         if executable is None:
             raise OSError("systemd-creds is not installed on this host")
@@ -435,7 +440,7 @@ def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
             crypt32, kernel32 = _windows_dpapi_dlls()
             key = _dpapi_unprotect(crypt32, kernel32, payload)
         else:
-            if not sys.platform.startswith("linux") or os.name == "nt":
+            if not _is_linux():
                 raise OSError(f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}")
             executable = _find_systemd_creds()
             if executable is None:

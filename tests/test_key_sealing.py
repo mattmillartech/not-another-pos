@@ -150,18 +150,19 @@ def _patch_systemd_creds_roundtrip(
 ) -> None:
     """Mock Linux systemd-creds encrypt/decrypt over stdin/stdout pipes."""
     monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
     monkeypatch.setattr(keys, "_find_systemd_creds", lambda: "/usr/bin/systemd-creds")
+    real_run = subprocess.run
 
     def fake_run(
         command: list[str],
-        *,
-        input: bytes | None = None,
-        check: bool = False,
-        capture_output: bool = False,
-        timeout: float | None = None,
+        *args: Any,
+        **kwargs: Any,
     ) -> subprocess.CompletedProcess[bytes]:
-        assert command[0] == "/usr/bin/systemd-creds"
-        assert check is False and capture_output is True and timeout
+        if not command or command[0] != "/usr/bin/systemd-creds":
+            return real_run(command, *args, **kwargs)
+        assert kwargs.get("check") is False and kwargs.get("capture_output") is True and kwargs.get("timeout")
+        input_bytes: bytes | None = kwargs.get("input")
         if recorded_commands is not None:
             recorded_commands.append(list(command))
         verb = command[1]
@@ -169,14 +170,14 @@ def _patch_systemd_creds_roundtrip(
             return subprocess.CompletedProcess(command, 0 if has_tpm2 else 1, b"", b"")
         if verb == "encrypt":
             assert command[-2:] == ["-", "-"]
-            assert input is not None
-            return subprocess.CompletedProcess(command, 0, b"SDCREDS:" + bytes(b ^ 0xA5 for b in input), b"")
+            assert input_bytes is not None
+            return subprocess.CompletedProcess(command, 0, b"SDCREDS:" + bytes(b ^ 0xA5 for b in input_bytes), b"")
         if verb == "decrypt":
             assert command[-2:] == ["-", "-"]
             if decrypt_fail_code:
                 return subprocess.CompletedProcess(command, decrypt_fail_code, b"", b"decryption failed")
-            assert input is not None and input.startswith(b"SDCREDS:")
-            return subprocess.CompletedProcess(command, 0, bytes(b ^ 0xA5 for b in input[8:]), b"")
+            assert input_bytes is not None and input_bytes.startswith(b"SDCREDS:")
+            return subprocess.CompletedProcess(command, 0, bytes(b ^ 0xA5 for b in input_bytes[8:]), b"")
         raise AssertionError(f"Unexpected systemd-creds verb: {verb}")
 
     monkeypatch.setattr(keys.subprocess, "run", fake_run)
@@ -350,10 +351,32 @@ def test_systemd_creds_decrypt_failure_gives_actionable_recovery_error(
     assert key.hex() not in str(exc_info.value)
 
 
+def test_systemd_creds_mock_works_when_os_name_is_nt_and_delegates_other_subprocesses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key_path = tmp_path / "till.key"
+    monkeypatch.setattr(keys, "restrict_file", lambda _path: None)
+    monkeypatch.setattr(keys.os, "name", "nt")
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+
+    key = create_key(key_path)
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == key
+
+    # Non-systemd-creds subprocess calls (such as Windows icacls.exe/whoami.exe) must pass through.
+    done = subprocess.run([sys.executable, "-c", "print('ok')"], check=True, capture_output=True, timeout=10)
+    assert done.stdout.strip() == b"ok"
+
+    monkeypatch.setattr(keys, "_is_linux", lambda: False)
+    with pytest.raises(OSError, match="cannot be unsealed here"):
+        read_key(key_path)
+
+
 def test_fallback_to_raw_envelope_logs_warning_without_leaking_key(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
     monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
 
     key_path = tmp_path / "till.key"
@@ -390,6 +413,7 @@ def test_seal_key_cli_upgrades_closed_till_atomically_with_no_plaintext_left(
     folder = tmp_path / "till"
     # Create till under raw fallback first.
     monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
     monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
     till = make_trial(folder)
     till.close()
@@ -430,6 +454,7 @@ def test_seal_key_fails_cleanly_when_no_native_sealer_available(
 ) -> None:
     folder = tmp_path / "till"
     monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
     monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
     till = make_trial(folder)
     till.close()
