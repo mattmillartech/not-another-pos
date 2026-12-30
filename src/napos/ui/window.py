@@ -101,9 +101,12 @@ class TillView(QQuickView):
                 self._touch_cursor_hidden = False
                 self.unsetCursor()
         handled = super().event(event)
-        if (touch or isinstance(event, QMouseEvent)) and getattr(self, "_touch_cursor_hidden", False):
-            if self.cursor().shape() != Qt.CursorShape.BlankCursor:
-                self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
+        if (
+            (touch or isinstance(event, QMouseEvent))
+            and getattr(self, "_touch_cursor_hidden", False)
+            and self.cursor().shape() != Qt.CursorShape.BlankCursor
+        ):
+            self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
         return handled
 
     def _teardown(self) -> None:
