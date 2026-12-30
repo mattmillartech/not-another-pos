@@ -4,7 +4,7 @@ const MAX_PRICE = 100000000;
 const MAX_NAME = 40;
 const find = s => document.querySelector(s);
 const statusLine = find("#status"), review = find("#review"), dialog = find("dialog");
-let initial, rows = [], token;
+let initial, rows = [], token, staleCatalogue = "";
 async function post(path, body = {}) {
     const response = await fetch(path, {
         method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)
@@ -20,6 +20,9 @@ async function post(path, body = {}) {
     }
     return value;
 }
+function isReloadRequired(message) {
+    return /reload\s+first/i.test(String(message || ""));
+}
 function parseWholeCents(raw, validity) {
     if (validity && validity.badInput) return null;
     const text = String(raw ?? "").trim();
@@ -28,12 +31,28 @@ function parseWholeCents(raw, validity) {
     return Number.isSafeInteger(value) ? value : null;
 }
 function setFieldError(input, errorEl, message) {
+    const ids = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter(id => id && id !== errorEl.id);
     if (message) {
         input.setAttribute("aria-invalid", "true");
+        if (errorEl.id) ids.push(errorEl.id);
         errorEl.textContent = message;
     } else {
         input.removeAttribute("aria-invalid");
         errorEl.textContent = "";
+    }
+    if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
+    else input.removeAttribute("aria-describedby");
+}
+function setRowError(row, message, { markInputsInvalid = false } = {}) {
+    row.rowError.textContent = message || "";
+    for (const input of [row.name, row.price]) {
+        const ids = (input.getAttribute("aria-describedby") || "").split(/\s+/).filter(id => id && id !== row.rowError.id);
+        if (message) {
+            if (markInputsInvalid) input.setAttribute("aria-invalid", "true");
+            if (row.rowError.id) ids.push(row.rowError.id);
+        }
+        if (ids.length) input.setAttribute("aria-describedby", ids.join(" "));
+        else input.removeAttribute("aria-describedby");
     }
 }
 function validateRow(row) {
@@ -42,6 +61,7 @@ function validateRow(row) {
     const nameChanged = row.name.value !== row.product.name;
     const priceChanged = parsedCents !== row.product.cents;
     row.edited = nameChanged || priceChanged;
+    if (!row.edited) row.staleError = "";
     const trimmedName = row.name.value.trim();
     let nameMessage = "";
     if (row.edited && nameChanged) {
@@ -55,18 +75,24 @@ function validateRow(row) {
     }
     row.nameInvalid = Boolean(nameMessage);
     row.priceInvalid = Boolean(priceMessage);
-    row.invalid = row.serverError || row.nameInvalid || row.priceInvalid;
+    row.invalid = Boolean(row.serverError || row.staleError || row.nameInvalid || row.priceInvalid);
     row.el.classList.toggle("edited", row.edited);
     row.el.classList.toggle("invalid", row.invalid);
+    row.el.classList.toggle("stale", Boolean(row.staleError));
     if (!row.serverError) {
         setFieldError(row.name, row.nameError, nameMessage);
         setFieldError(row.price, row.priceError, priceMessage);
+        setRowError(row, row.staleError, { markInputsInvalid: false });
     }
 }
 function filter() {
     const term = find("#filter").value.toLowerCase();
     for (const row of rows) {
-        row.el.hidden = (find("#changed").checked && !row.edited && !row.invalid) ||
+        if (row.invalid) {
+            row.el.hidden = false;
+            continue;
+        }
+        row.el.hidden = (find("#changed").checked && !row.edited) ||
             !(row.name.value + " " + row.product.category + " " + row.product.variant + " " + row.product.key).toLowerCase().includes(term);
     }
 }
@@ -74,15 +100,22 @@ function syncReviewButton() {
     const count = rows.filter(r => r.edited).length;
     const hasInvalid = rows.some(r => r.invalid);
     const settings = Boolean(initial) && (initial.shop !== find("#shop").value || initial.footer !== find("#footer").value);
-    review.disabled = (!count && !settings) || count > MAX_BATCH || hasInvalid;
+    review.disabled = (!count && !settings) || count > MAX_BATCH || hasInvalid || Boolean(staleCatalogue);
 }
 function refresh() {
     const count = rows.filter(r => r.edited).length;
-    const invalidRows = rows.filter(r => r.invalid);
-    const invalidCount = invalidRows.length;
+    const staleRows = rows.filter(r => r.staleError);
+    const inputInvalidRows = rows.filter(r => r.invalid && !r.staleError);
     const settings = Boolean(initial) && (initial.shop !== find("#shop").value || initial.footer !== find("#footer").value);
     syncReviewButton();
     const parts = [];
+    if (staleCatalogue) {
+        parts.push(staleCatalogue);
+    } else if (staleRows.length === 1) {
+        parts.push(staleRows[0].staleError);
+    } else if (staleRows.length > 1) {
+        parts.push(staleRows.length + " products changed on the till. Reload first.");
+    }
     if (count > MAX_BATCH) {
         const excess = count - MAX_BATCH;
         parts.push(
@@ -90,11 +123,11 @@ function refresh() {
             " product" + (excess === 1 ? "" : "s") + " to review this batch."
         );
     }
-    if (invalidCount > 0) {
-        const allPriceOnly = invalidRows.every(r => r.priceInvalid && !r.nameInvalid && !r.serverError);
-        const allNameOnly = invalidRows.every(r => r.nameInvalid && !r.priceInvalid && !r.serverError);
+    if (inputInvalidRows.length > 0) {
+        const allPriceOnly = inputInvalidRows.every(r => r.priceInvalid && !r.nameInvalid && !r.serverError);
+        const allNameOnly = inputInvalidRows.every(r => r.nameInvalid && !r.priceInvalid && !r.serverError);
         const kind = allPriceOnly ? "price" : (allNameOnly ? "name" : "row");
-        parts.push("Fix " + invalidCount + " invalid " + kind + (invalidCount === 1 ? "" : "s") + " highlighted below.");
+        parts.push("Fix " + inputInvalidRows.length + " invalid " + kind + (inputInvalidRows.length === 1 ? "" : "s") + " highlighted below.");
     }
     if (parts.length) {
         statusLine.classList.add("error");
@@ -105,13 +138,19 @@ function refresh() {
     }
 }
 function add(product) {
+    const index = rows.length;
     const el = find("tbody").insertRow(), name = document.createElement("input"), price = document.createElement("input");
-    const nameError = document.createElement("div"), priceError = document.createElement("div");
+    const nameError = document.createElement("div"), priceError = document.createElement("div"), rowError = document.createElement("div");
     const label = [product.name, product.variant, product.key].filter(Boolean).join(" · ");
     name.value = product.name;
     name.maxLength = MAX_NAME;
     name.setAttribute("aria-label", "Name of " + label);
     nameError.className = "field-error";
+    nameError.id = "err-name-" + index;
+    nameError.setAttribute("role", "alert");
+    rowError.className = "field-error row-error";
+    rowError.id = "err-row-" + index;
+    rowError.setAttribute("role", "alert");
     price.type = "number";
     price.min = product.cents === 0 ? "0" : "1";
     price.step = "1";
@@ -119,20 +158,23 @@ function add(product) {
     price.value = String(product.cents);
     price.setAttribute("aria-label", "Price in cents per " + product.unit + " for " + label);
     priceError.className = "field-error";
+    priceError.id = "err-price-" + index;
+    priceError.setAttribute("role", "alert");
     el.insertCell().append(name, nameError);
-    el.insertCell().textContent = [product.category, product.variant, product.key].filter(Boolean).join(" · ");
+    el.insertCell().append([product.category, product.variant, product.key].filter(Boolean).join(" · "), rowError);
     el.insertCell().append(price, " per " + product.unit, priceError);
     if (product.packSize) {
         el.cells[2].append(document.createElement("br"), "Pack unchanged: " + product.packSize + " for " + product.packCents + "¢");
     }
     const row = {
-        el, product, name, price, nameError, priceError,
-        edited: false, invalid: false, nameInvalid: false, priceInvalid: false, serverError: false,
+        el, product, name, price, nameError, priceError, rowError,
+        edited: false, invalid: false, nameInvalid: false, priceInvalid: false,
+        serverError: "", staleError: "",
         parsedCents: product.cents
     };
     rows.push(row);
     el.oninput = () => {
-        row.serverError = false;
+        row.serverError = "";
         validateRow(row);
         refresh();
     };
@@ -150,32 +192,53 @@ function findErrorRow(error) {
     return rows.find(r => message.includes("(" + r.product.key + ")")) || null;
 }
 function failure(error) {
+    const msg = error && error.message ? String(error.message) : "Reload and check before retrying.";
     statusLine.classList.add("error");
-    statusLine.textContent = error.message;
+    statusLine.textContent = msg;
     if (error && (error.status === 409 || error.key)) {
         const row = findErrorRow(error);
+        const reloadRequired = isReloadRequired(msg);
         if (row) {
-            row.serverError = true;
             row.invalid = true;
             row.el.classList.add("invalid");
-            const msg = String(error.message || "");
-            const isPrice = /price|cents/i.test(msg);
-            const isName = /name|distinct|product and size/i.test(msg);
-            if (isPrice && !isName) {
-                row.price.setAttribute("aria-invalid", "true");
-            } else if (isName && !isPrice) {
-                row.name.setAttribute("aria-invalid", "true");
+            if (reloadRequired) {
+                row.staleError = msg;
+                row.serverError = "";
+                row.el.classList.add("stale");
+                setFieldError(row.name, row.nameError, "");
+                setFieldError(row.price, row.priceError, "");
+                setRowError(row, msg, { markInputsInvalid: false });
             } else {
-                row.name.setAttribute("aria-invalid", "true");
-                row.price.setAttribute("aria-invalid", "true");
+                row.serverError = msg;
+                row.staleError = "";
+                row.el.classList.remove("stale");
+                const isPrice = /price|cents/i.test(msg);
+                const isName = /name|distinct|product and size/i.test(msg);
+                if (isPrice && !isName) {
+                    setFieldError(row.price, row.priceError, msg);
+                    setFieldError(row.name, row.nameError, "");
+                    setRowError(row, "");
+                } else if (isName && !isPrice) {
+                    setFieldError(row.name, row.nameError, msg);
+                    setFieldError(row.price, row.priceError, "");
+                    setRowError(row, "");
+                } else {
+                    setFieldError(row.name, row.nameError, "");
+                    setFieldError(row.price, row.priceError, "");
+                    setRowError(row, msg, { markInputsInvalid: true });
+                }
             }
             filter();
+            if (typeof row.el.scrollIntoView === "function") row.el.scrollIntoView({ block: "nearest" });
+        } else if (reloadRequired) {
+            staleCatalogue = msg;
         }
     }
     syncReviewButton();
 }
 async function load() {
     initial = await post("/catalogue");
+    staleCatalogue = "";
     find("#shop").value = initial.shop;
     find("#footer").value = initial.footer;
     rows = [];

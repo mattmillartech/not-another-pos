@@ -6,8 +6,10 @@ import json
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -21,12 +23,17 @@ WEB_DIR = Path(__file__).resolve().parent.parent / "src" / "napos" / "web"
 
 
 @pytest.fixture
-def editor():
+def editor() -> Iterator[Catalogue]:
     till = demo_till()
     try:
         yield Catalogue(till, demo.ADMIN)
     finally:
         till.close()
+
+
+def _products(editor: Catalogue) -> list[dict[str, object]]:
+    view = editor.snapshot()
+    return cast(list[dict[str, object]], view["products"])
 
 
 def _proposal(editor: Catalogue, products: list[dict[str, object]]) -> dict[str, object]:
@@ -40,8 +47,7 @@ def _proposal(editor: Catalogue, products: list[dict[str, object]]) -> dict[str,
 
 
 def _row(editor: Catalogue, key: str) -> dict[str, object]:
-    view = editor.snapshot()
-    return dict(next(row for row in view["products"] if row["key"] == key))
+    return dict(next(row for row in _products(editor) if row["key"] == key))
 
 
 @pytest.mark.parametrize(
@@ -100,7 +106,8 @@ def test_review_preserves_unchanged_long_imported_name_on_price_edit(editor: Cat
     assert len(long_name) > 40
     editor.till.put_product(replace(editor.till.products["bread"], name=long_name))
     row = _row(editor, "bread")
-    row["cents"] = int(row["cents"]) + 10
+    assert isinstance(row["cents"], int)
+    row["cents"] = row["cents"] + 10
     review = editor.review(_proposal(editor, [row]))
     editor.approve(review["token"])
     assert editor.till.products["bread"].name == long_name
@@ -120,12 +127,11 @@ def test_review_identifies_product_on_duplicate_display_name(editor: Catalogue) 
 
 def test_review_rejects_batches_exceeding_max_pending(editor: Catalogue) -> None:
     # Ensure at least MAX_PENDING + 1 visible products exist using synthetic fixtures.
-    existing = len(editor.snapshot()["products"])
+    existing = len(_products(editor))
     for index in range(existing, MAX_PENDING + 2):
         key = f"synthetic-{index}"
         editor.till.put_product(Product(key=key, name=f"Synthetic Item {index}", price=100 + index, category="Bakery"))
-    view = editor.snapshot()
-    rows = [dict(row, cents=int(row["cents"]) + 1) for row in view["products"][: MAX_PENDING + 1]]
+    rows = [dict(row, cents=cast(int, row["cents"]) + 1) for row in _products(editor)[: MAX_PENDING + 1]]
     assert len(rows) == MAX_PENDING + 1
     with pytest.raises(ValueError, match="16"):
         editor.review(_proposal(editor, rows))
@@ -141,6 +147,8 @@ def test_web_assets_enforce_validation_and_error_contracts() -> None:
     assert 'price.step = "1"' in app_js
     assert 'price.inputMode = "numeric"' in app_js
     assert 'setAttribute("aria-invalid", "true")' in app_js
+    assert 'setAttribute("aria-describedby"' in app_js
+    assert 'setAttribute("role", "alert")' in app_js
     assert 'classList.add("error")' in app_js
     assert "syncReviewButton()" in app_js
     # Never unconditionally re-enable review after a failed request
@@ -149,6 +157,7 @@ def test_web_assets_enforce_validation_and_error_contracts() -> None:
     # Accessible high-contrast error styles in style.css
     assert "#status.error" in style_css
     assert "tr.invalid" in style_css
+    assert "tr.stale" in style_css
     assert 'input[aria-invalid="true"]' in style_css
 
 
@@ -381,7 +390,236 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     await review.onclick();
     assert.strictEqual(rows[0].el.classList.contains("invalid"), true);
     assert.strictEqual(rows[0].price.getAttribute("aria-invalid"), "true");
+    assert.strictEqual(rows[0].price.getAttribute("aria-describedby"), rows[0].priceError.id);
+    assert.strictEqual(rows[0].priceError.getAttribute("role"), "alert");
+    assert.strictEqual(rows[0].priceError.textContent, "Enter a positive price in whole cents.");
     assert.strictEqual(review.disabled, true);
+
+    console.log(JSON.stringify({ ok: true }));
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+    result = subprocess.run(
+        [node, "-e", harness, app_js_path],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"Node harness failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload == {"ok": True}
+
+
+def test_app_js_hidden_row_409_discoverability_and_stale_vs_input_errors_with_node() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed in this environment")
+
+    app_js_path = str(WEB_DIR / "app.js")
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+class ClassList {
+    constructor() { this.set = new Set(); }
+    add(...names) { names.forEach(n => this.set.add(n)); }
+    remove(...names) { names.forEach(n => this.set.delete(n)); }
+    toggle(name, force) {
+        if (force === undefined) {
+            if (this.set.has(name)) this.set.delete(name); else this.set.add(name);
+            return this.set.has(name);
+        }
+        if (force) this.set.add(name); else this.set.delete(name);
+        return Boolean(force);
+    }
+    contains(name) { return this.set.has(name); }
+}
+
+class Element {
+    constructor(tag, id = "") {
+        this.tagName = tag.toUpperCase();
+        this.id = id;
+        this.children = [];
+        this.cells = [];
+        this.attributes = new Map();
+        this.classList = new ClassList();
+        this.value = "";
+        this.checked = false;
+        this.disabled = false;
+        this.hidden = false;
+        this.inert = false;
+        this.textContent = "";
+        this.validity = { badInput: false };
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+    removeAttribute(k) { this.attributes.delete(k); }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = [...nodes]; }
+    insertRow() {
+        const tr = new Element("tr");
+        this.children.push(tr);
+        return tr;
+    }
+    insertCell() {
+        const td = new Element("td");
+        this.cells.push(td);
+        this.children.push(td);
+        return td;
+    }
+    contains(target) { return target === this || this.children.includes(target); }
+    querySelectorAll() { return []; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+}
+
+const elements = {
+    "#status": new Element("p", "status"),
+    "#review": new Element("button", "review"),
+    "dialog": new Element("dialog"),
+    "#shop": new Element("input", "shop"),
+    "#footer": new Element("input", "footer"),
+    "#filter": new Element("input", "filter"),
+    "#changed": new Element("input", "changed"),
+    "tbody": new Element("tbody"),
+    "main": new Element("main"),
+    "ul": new Element("ul"),
+    "#cancel": new Element("button", "cancel"),
+    "#approve": new Element("button", "approve"),
+};
+elements["#review"].disabled = true;
+
+const products = [
+    { key: "alpha-1", name: "Alpha Loaf", category: "Bakery", variant: "", cents: 400, packSize: 0, packCents: 0, unit: "item", revision: "rev-a" },
+    { key: "bravo-2", name: "Bravo Bun", category: "Bakery", variant: "", cents: 250, packSize: 0, packCents: 0, unit: "item", revision: "rev-b" },
+];
+
+let nextReviewResponse = { ok: true, status: 200, body: { token: "tok", summary: ["ok"] } };
+
+const document = {
+    querySelector: sel => elements[sel] || null,
+    createElement: tag => new Element(tag),
+};
+
+const fetch = async (path) => {
+    if (path === "/catalogue") {
+        return { ok: true, status: 200, json: async () => ({ shop: "Test Shop", footer: "Thanks", products }) };
+    }
+    if (path === "/review") {
+        const resp = nextReviewResponse;
+        return { ok: resp.ok, status: resp.status, json: async () => resp.body };
+    }
+    throw new Error("Unexpected path: " + path);
+};
+
+const context = vm.createContext({ document, fetch, console, Error, Number, String, Boolean, RegExp, Object, Array });
+const source = fs.readFileSync(process.argv[1], "utf8");
+vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, filterInput: find('#filter'), load });", context);
+
+(async () => {
+    await new Promise(r => setImmediate(r));
+    const { rows, statusLine, review, filterInput, load } = context.__state();
+    assert.strictEqual(rows.length, 2);
+
+    // Edit both rows.
+    rows[0].price.value = "410";
+    rows[0].el.oninput();
+    rows[1].name.value = "Alpha Loaf";
+    rows[1].el.oninput();
+    assert.strictEqual(review.disabled, false);
+
+    // Apply an active search filter showing ONLY alpha-1, hiding bravo-2.
+    filterInput.value = "alpha-1";
+    filterInput.oninput();
+    assert.strictEqual(rows[0].el.hidden, false);
+    assert.strictEqual(rows[1].el.hidden, true);
+
+    // 1. Correctable 409 input error targeting the hidden row (bravo-2).
+    const inputErrMsg = "Alpha Loaf (bravo-2): Choose a distinct product and size.";
+    nextReviewResponse = { ok: false, status: 409, body: { error: inputErrMsg } };
+    await review.onclick();
+
+    // Hidden row becomes visible/discoverable despite active search filter.
+    assert.strictEqual(rows[1].el.hidden, false);
+    assert.strictEqual(rows[1].el.classList.contains("invalid"), true);
+    assert.strictEqual(rows[1].el.classList.contains("stale"), false);
+    assert.strictEqual(rows[1].name.getAttribute("aria-invalid"), "true");
+    assert.strictEqual(rows[1].name.getAttribute("aria-describedby"), rows[1].nameError.id);
+    assert.strictEqual(rows[1].nameError.getAttribute("role"), "alert");
+    assert.strictEqual(rows[1].nameError.textContent, inputErrMsg);
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.strictEqual(statusLine.textContent, inputErrMsg);
+    assert.strictEqual(review.disabled, true);
+
+    // Fixing the correctable input clears accessible error state and re-enables Review.
+    rows[1].name.value = "Bravo Roll";
+    rows[1].el.oninput();
+    assert.strictEqual(rows[1].el.classList.contains("invalid"), false);
+    assert.strictEqual(rows[1].name.getAttribute("aria-invalid"), null);
+    assert.strictEqual(rows[1].name.getAttribute("aria-describedby"), null);
+    assert.strictEqual(rows[1].nameError.textContent, "");
+    assert.strictEqual(statusLine.classList.contains("error"), false);
+    assert.strictEqual(review.disabled, false);
+
+    // Focus leaving the fixed row restores active search filtering (hides bravo-2 again).
+    rows[1].el.onfocusout({ relatedTarget: null });
+    assert.strictEqual(rows[0].el.hidden, false);
+    assert.strictEqual(rows[1].el.hidden, true);
+
+    // 2. Stale catalogue revision 409 targeting the hidden row (bravo-2).
+    const staleErrMsg = "Bravo Bun (bravo-2): Product changed. Reload first.";
+    nextReviewResponse = { ok: false, status: 409, body: { error: staleErrMsg } };
+    await review.onclick();
+
+    // Hidden stale row becomes visible/discoverable despite active search filter.
+    assert.strictEqual(rows[1].el.hidden, false);
+    assert.strictEqual(rows[1].el.classList.contains("invalid"), true);
+    assert.strictEqual(rows[1].el.classList.contains("stale"), true);
+    // Stale revision does NOT falsely mark inputs aria-invalid; it surfaces row-level alert feedback.
+    assert.strictEqual(rows[1].name.getAttribute("aria-invalid"), null);
+    assert.strictEqual(rows[1].price.getAttribute("aria-invalid"), null);
+    assert.strictEqual(rows[1].rowError.getAttribute("role"), "alert");
+    assert.strictEqual(rows[1].rowError.textContent, staleErrMsg);
+    assert.strictEqual(rows[1].name.getAttribute("aria-describedby"), rows[1].rowError.id);
+    assert.strictEqual(rows[1].price.getAttribute("aria-describedby"), rows[1].rowError.id);
+    assert.strictEqual(statusLine.textContent, staleErrMsg);
+    assert.strictEqual(review.disabled, true);
+
+    // Unlike a correctable input error, editing the stale row does NOT clear the reload requirement or re-enable Review.
+    rows[1].name.value = "Bravo Roll Updated";
+    rows[1].el.oninput();
+    assert.strictEqual(rows[1].el.classList.contains("stale"), true);
+    assert.strictEqual(rows[1].el.hidden, false);
+    assert.strictEqual(rows[1].rowError.textContent, staleErrMsg);
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.ok(statusLine.textContent.includes("Reload first."));
+    assert.strictEqual(review.disabled, true);
+
+    // Reverting the stale row back to unchanged removes it from the batch and re-enables Review for alpha-1.
+    rows[1].name.value = "Bravo Bun";
+    rows[1].el.oninput();
+    assert.strictEqual(rows[1].el.classList.contains("stale"), false);
+    assert.strictEqual(rows[1].rowError.textContent, "");
+    assert.strictEqual(review.disabled, false);
+
+    // 3. Catalogue-level stale revision 409 ("Settings changed. Reload first.") disables Review until reload.
+    nextReviewResponse = { ok: false, status: 409, body: { error: "Settings changed. Reload first." } };
+    await review.onclick();
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.strictEqual(statusLine.textContent, "Settings changed. Reload first.");
+    assert.strictEqual(review.disabled, true);
+    rows[0].price.value = "415";
+    rows[0].el.oninput();
+    assert.strictEqual(review.disabled, true);
+    assert.ok(statusLine.textContent.includes("Reload first."));
+
+    // Reloading via load() clears catalogue-level stale state.
+    await load();
+    assert.strictEqual(statusLine.classList.contains("error"), false);
 
     console.log(JSON.stringify({ ok: true }));
 })().catch(err => {
