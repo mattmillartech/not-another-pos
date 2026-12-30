@@ -52,6 +52,17 @@ Rectangle {
                     width: parent.width
                     spacing: 14
 
+                    Image {
+                        objectName: "modalReceiptLogo"
+                        visible: !!(modal.p.receiptLogoSource)
+                        width: Math.min(parent.width, 320)
+                        height: visible ? 96 : 0
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: modal.p.receiptLogoSource || ""
+                    }
+
                     Text {
                         id: receiptText
                         width: parent.width

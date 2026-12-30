@@ -16,6 +16,8 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, QStandardPaths
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
 from PySide6.QtQuick import QQuickImageProvider
 
+from ..devices.receipt_logo import read_logo
+from ..domain.branding import logo_token
 from ..domain.sale import MAX_PICTURE_BYTES
 from .drives import removable_roots
 
@@ -54,6 +56,24 @@ def picker_picture_url(batch_id: int, index: int, picture: bytes) -> str:
     if not picture:
         return ""
     return f"image://{PICTURE_PROVIDER}/picker/{batch_id}/{index}"
+
+
+def logo_picture_url(logo_png: bytes) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/logo/{logo_token(logo_png)}"
+
+
+def receipt_logo_preview_url(logo_png: bytes, columns: int) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/receipt_logo/{columns}/{logo_token(logo_png)}"
+
+
+def logo_picker_url(batch_id: int, index: int, logo_png: bytes) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/logo_picker/{batch_id}/{index}"
 
 
 class PictureProvider(QQuickImageProvider):
@@ -221,3 +241,17 @@ def find_pictures(roots: Iterable[Path]) -> list[tuple[str, bytes]]:
         except ValueError:
             continue
     return pictures
+
+
+def find_logos(roots: Iterable[Path]) -> list[tuple[str, bytes]]:
+    """Find candidate merchant logo images while preserving transparent PNG alpha."""
+    chosen = dict.fromkeys(islice(roots, MAX_ROOTS))
+    dated = [item for root in chosen for item in _candidates(root)]
+    dated.sort(key=lambda item: (-item[0], str(item[1])))
+    logos: list[tuple[str, bytes]] = []
+    for _, path in dated[:MAX_CANDIDATES]:
+        try:
+            logos.append((path.name, read_logo(path)))
+        except ValueError:
+            continue
+    return logos
