@@ -271,6 +271,7 @@ Module {
         }
         Method { name: "lockBack" }
         Method { name: "lockCancel" }
+        Method { name: "lockEscalate" }
         Method { name: "lockOk" }
         Method { name: "idle" }
         Method {

@@ -46,41 +46,51 @@ def _matches(stored: str, code: str) -> bool:
 
 
 def check(people: Sequence[Person], code: str, now: float) -> Attempt:
-    """Try a passcode against unlocked candidates, scoping failure counts by role.
+    """Try a passcode against unlocked role groups, scoping failure counts by role.
 
-    Admins share one count of wrong tries; each non-admin keeps their own.
+    Admins share one count of wrong tries and one lockout deadline; each non-admin keeps their own.
     Changes their `failures` and `locked_until`; the caller saves them.
     """
     if not people:
         return Attempt(wait=0)
+    groups: list[list[Person]] = []
+    admins = [person for person in people if person.admin]
+    if admins:
+        groups.append(admins)
     for person in people:
-        if person.locked_until - now > MAX_WAIT:  # the clock has been set back: never wait longer than the longest wait
-            person.locked_until = now + MAX_WAIT
-    unlocked = [person for person in people if now >= person.locked_until]
-    if not unlocked:
-        until = min(person.locked_until for person in people)
+        if not person.admin:
+            groups.append([person])
+    unlocked_groups: list[list[Person]] = []
+    locked_deadlines: list[float] = []
+    for group in groups:
+        until = max(person.locked_until for person in group)
+        if now < until:
+            if until - now > MAX_WAIT:  # the clock has been set back: never wait longer than the longest wait
+                until = now + MAX_WAIT
+                for person in group:
+                    person.locked_until = until
+            locked_deadlines.append(until)
+        else:
+            unlocked_groups.append(group)
+    if not unlocked_groups:
+        until = min(locked_deadlines)
         return Attempt(wait=int(until - now) + 1)
-    for person in unlocked:
+    unlocked_ids = {id(person) for group in unlocked_groups for person in group}
+    for person in people:
+        if id(person) not in unlocked_ids:
+            continue
         if _matches(person.passcode, code):
             if not length(person.passcode):
                 person.passcode = f"{person.passcode}#{len(code)}"
-            for other in people:
-                if other is person or (person.admin and other.admin):
-                    other.failures, other.locked_until = 0, 0.0
+            for other in admins if person.admin else (person,):
+                other.failures, other.locked_until = 0, 0.0
             return Attempt(person=person)
     wait = 0
-    admins = [person for person in unlocked if person.admin]
-    if admins:
-        failures = max(person.failures for person in admins) + 1
-        admin_wait = wait_after(failures)
-        locked_until = now + admin_wait if admin_wait else 0.0
-        for person in admins:
+    for group in unlocked_groups:
+        failures = max(person.failures for person in group) + 1
+        group_wait = wait_after(failures)
+        locked_until = now + group_wait if group_wait else 0.0
+        for person in group:
             person.failures, person.locked_until = failures, locked_until
-        wait = max(wait, admin_wait)
-    for person in unlocked:
-        if not person.admin:
-            person.failures += 1
-            person_wait = wait_after(person.failures)
-            person.locked_until = now + person_wait if person_wait else 0.0
-            wait = max(wait, person_wait)
+        wait = max(wait, group_wait)
     return Attempt(wait=wait)

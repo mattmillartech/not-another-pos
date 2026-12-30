@@ -1328,6 +1328,7 @@ class Controller(
         lock = self._lock
         if lock is None:
             return {}
+        escalate = ""
         if lock.kind == "set":
             title = f"Choose a passcode for {lock.name}" if not lock.first else "Type it again"
             hint = "4 to 8 digits."
@@ -1335,6 +1336,8 @@ class Controller(
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
             if lock.kind == "payout" and any(not person.admin for person in self._payout_approvers()):
                 title = f"{lock.name}'s passcode"
+                if self.till.admins():
+                    escalate = "Admin passcode"
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
@@ -1348,6 +1351,8 @@ class Controller(
             "canSubmit": digit_count > 0 and not lock.busy and not self._passcode_verifying,
             "message": lock.message,
             "cancel": lock.cancel or "Cancel",
+            "escalate": escalate,
+            "canEscalate": bool(escalate) and not lock.busy and not self._passcode_verifying,
         }
 
     def _full_length(self, lock: Lock) -> int:
@@ -1404,6 +1409,20 @@ class Controller(
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
+
+    @Slot()
+    def lockEscalate(self) -> None:
+        """Switch a clerk payout confirmation to a separate admin passcode prompt."""
+        lock = self._lock
+        if lock is None or lock.kind != "payout" or lock.busy or self._passcode_verifying:
+            return
+        if not any(not person.admin for person in self._payout_approvers()):
+            return
+        question = self._payouts.question()
+        if not question:
+            return
+        lock.token += 1
+        self._ask_admin("", question, record=self._record_payout)
 
     @Slot()
     def lockOk(self) -> None:
@@ -4250,6 +4269,8 @@ class Controller(
         if all(person.admin for person in self._payout_approvers()):
             over = self._payout_service.refusal(self._clerk, self._payouts.amount_due())
             question += f": {over}" if over else ": you have no passcode yet"
+            self._ask_admin("", question, record=self._record_payout)
+            return
         self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
         self._emit()
 

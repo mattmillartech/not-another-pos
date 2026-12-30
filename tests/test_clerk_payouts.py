@@ -412,3 +412,66 @@ def test_locked_admin_does_not_block_clerk_self_approved_payout(app) -> None:
         assert _db_lockout_state(controller, "Alex") == (0, 0.0)
     finally:
         controller.till.close()
+
+
+def test_within_limit_clerk_payout_supports_explicit_admin_escalation_in_separate_context(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        assert controller.view["lock"]["escalate"] == "Admin passcode"
+        assert controller.view["lock"]["canEscalate"] is True
+
+        # Clerk gets locked out after 5 wrong guesses; admin remains untouched.
+        for _ in range(5):
+            enter(controller, "9999")
+        clerk_failures, clerk_locked = _db_lockout_state(controller, "Alex")
+        assert clerk_failures == 5 and clerk_locked > 0.0
+        assert _db_lockout_state(controller, admin_name) == (0, 0.0)
+
+        # Escalate to a separate admin-scoped approval context.
+        controller.lockEscalate()
+        assert controller.view["lock"]["title"] == "Admin passcode"
+        assert controller.view["lock"]["escalate"] == ""
+        assert controller.view["lock"]["canEscalate"] is False
+
+        # Wrong attempt on the admin context increments only admin failures, not the clerk's.
+        enter(controller, "9999")
+        assert _db_lockout_state(controller, admin_name) == (1, 0.0)
+        assert _db_lockout_state(controller, "Alex") == (clerk_failures, clerk_locked)
+
+        # Valid admin passcode approves the payout and leaves the clerk's lockout intact.
+        enter(controller, demo.ADMIN_PASSCODE)
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+        assert controller.till.store.db.execute(
+            "SELECT clerk, authorised_by FROM payout ORDER BY id DESC"
+        ).fetchone() == ("Alex", admin_name)
+        assert _db_lockout_state(controller, admin_name) == (0, 0.0)
+        assert _db_lockout_state(controller, "Alex") == (clerk_failures, clerk_locked)
+    finally:
+        controller.till.close()
+
+
+def test_clerk_payout_lock_screen_escalation_button_fits_without_clipping(app, qt_messages: list[str]) -> None:
+    controller = _setup_clerk_payout_controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        _start_within_limit_payout(controller, "12")
+        QTest.qWait(50)
+        root = view.rootObject()
+        assert root is not None
+        shown = visible_labels(root)
+        assert any(text == "Admin passcode" and not cut for text, _, cut in shown), shown
+        assert any(text == "Cancel" and not cut for text, _, cut in shown), shown
+        for text, rect, cut in shown:
+            assert not cut, text
+            assert rect.left() >= 0 and rect.right() <= 1024, (text, rect)
+            assert rect.top() >= 0 and rect.bottom() <= 768, (text, rect)
+        shot(view, "payout-lock-escalate")
+    finally:
+        view.close()
+        controller.till.close()
+    assert not [message for message in qt_messages if ".qml" in message]
