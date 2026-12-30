@@ -271,6 +271,58 @@ def format_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
     return formatted
 
 
+def format_gift_receipt_line(line: ReceiptLine) -> str:
+    """Format one sale line for a price-hidden gift receipt (omits price, tax status, and gift card detail)."""
+    if line.unit:
+        weight = format_weight_breakdown(
+            line.quantity,
+            line.gross_weight or (line.quantity + line.tare_weight),
+            line.tare_weight,
+            line.tare_source,
+            line.unit,
+        )
+        typed = " \u00b7 Typed" if line.typed_weight else ""
+        return f"{line.name}  {weight}{typed}"
+    packs = pack_text(line.quantity, line.pack_name, line.pack_size)
+    packs = f" ({packs})" if packs else ""
+    return f"{line.name}  \u00d7 {quantity_text(line.quantity)}{packs}"
+
+
+def format_gift_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
+    """Format sale lines for gift receipts, placing any per-line note directly underneath its line."""
+    formatted: list[str] = []
+    for line in lines:
+        formatted.append(format_gift_receipt_line(line))
+        if line.note:
+            formatted.append(f" Note: {line.note}")
+    return formatted
+
+
+def format_gift_receipt(
+    shop: ShopProfile,
+    *,
+    number: int,
+    clerk: str,
+    when: str,
+    lines: Sequence[str],
+    sale_note: str = "",
+    prefix: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Format a price-hidden gift receipt with shop header, receipt number, items, optional note, and footer."""
+    clean = shop.normalized()
+    receipt: list[str] = [line for line in prefix if line]
+    if clean.name:
+        receipt.append(clean.name)
+    receipt.extend(clean.header_lines)
+    receipt.extend(("GIFT RECEIPT", f"Receipt #{number}  \u00b7  {clerk}", when))
+    receipt.extend(lines)
+    if sale_note:
+        receipt.append(f"Note: {sale_note}")
+    if clean.receipt_footer:
+        receipt.append(clean.receipt_footer)
+    return tuple(receipt)
+
+
 def format_receipt(
     shop: ShopProfile,
     *,
