@@ -15,7 +15,19 @@ from napos import demo
 from napos.data import database
 from napos.data.keys import create_key
 from napos.devices import DeviceStatus
-from napos.domain.payouts import CASH, MAX_CASH, OTHER, Order, Payee, PayeeKind, Payout, Rate, check_order, period
+from napos.domain.payouts import (
+    CASH,
+    MAX_CASH,
+    NOTE_LENGTH,
+    OTHER,
+    Order,
+    Payee,
+    PayeeKind,
+    Payout,
+    Rate,
+    check_order,
+    period,
+)
 from napos.services.access import hash_passcode
 from napos.services.day_close import DayCloseService
 from napos.services.payouts import PayoutDesk, PayoutService
@@ -637,3 +649,52 @@ def test_failed_payout_transaction_rolls_back_unpaid_stock_receipt_trigger_write
     with pytest.raises(SaveFailed, match="not paid for"):
         pay(service, Order(2, 2000, OTHER, received=(("jam", 1000),), receipts=(r1,)), "p3")
     assert [r.id for r in service.book.unpaid_receipts()] == [r2]
+
+
+def test_reversal_set_reason_validates_input_and_preserves_existing_reason(service: PayoutService) -> None:
+    made = pay(service, HOUR)
+    assert made is not None
+    desk = PayoutDesk(service, lambda: date(2026, 3, 14))
+
+    # Outside active reversal mode, set_reason is a safe no-op.
+    assert desk.set_reason("") == ""
+    assert desk.set_reason("a" * (NOTE_LENGTH + 1)) == ""
+    assert desk.set_reason("Valid custom reason") == ""
+    assert desk.reason == ""
+
+    desk.choose_tab("history")
+    desk.look_at(made.id)
+    desk.start_reversal()
+    assert desk.reversing
+
+    # Blank, whitespace-only, and over-length inputs are rejected without setting a reason.
+    assert desk.set_reason("") == "Type a reason."
+    assert desk.reason == ""
+    assert desk.set_reason("   \t\n  ") == "Type a reason."
+    assert desk.reason == ""
+    assert desk.set_reason("x" * (NOTE_LENGTH + 1)) == f"Use {NOTE_LENGTH} letters or fewer."
+    assert desk.reason == ""
+
+    # Valid custom reason is tidied and stored.
+    assert desk.set_reason("  Returned   petty cash  ") == ""
+    assert desk.reason == "Returned petty cash"
+
+    # Subsequent invalid submissions keep the prior valid reason intact.
+    assert desk.set_reason("") == "Type a reason."
+    assert desk.reason == "Returned petty cash"
+    assert desk.set_reason("   ") == "Type a reason."
+    assert desk.reason == "Returned petty cash"
+    assert desk.set_reason("y" * (NOTE_LENGTH + 1)) == f"Use {NOTE_LENGTH} letters or fewer."
+    assert desk.reason == "Returned petty cash"
+
+    # Exact NOTE_LENGTH boundary is accepted.
+    at_limit = "z" * NOTE_LENGTH
+    assert desk.set_reason(f"  {at_limit}  ") == ""
+    assert desk.reason == at_limit
+
+    # Once the reversal is completed (done is not None), set_reason is a no-op.
+    attempt, problem = desk.confirm("Alex", "1234", 0.0)
+    assert attempt.person is not None and problem == "" and desk.done is not None
+    assert desk.set_reason("") == ""
+    assert desk.set_reason("Another reason") == ""
+    assert desk.reason == at_limit
