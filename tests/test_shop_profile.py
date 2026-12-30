@@ -21,6 +21,7 @@ from napos.domain.receipt import (
     format_gift_receipt_lines,
     format_receipt,
     format_receipt_line,
+    format_receipt_lines,
     sample_receipt,
 )
 from napos.domain.sale import Sale
@@ -168,7 +169,7 @@ def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
         "",
         False,
         3200,
-        note="Gift wrap requested",
+        note="Agreed $19.50 price match for Morgan Ellis 555-0199",
         pack_name="box",
         pack_size=6,
     )
@@ -181,6 +182,7 @@ def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
         "preset",
         True,
         750,
+        note="Hold at counter",
         tax_exempt=True,
     )
     gift_card = ReceiptLine(
@@ -209,8 +211,14 @@ def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
     assert "$" not in weighed_line
     assert format_gift_receipt_line(gift_card) == "Gift card  \u00d7 1"
 
+    # Normal receipt lines keep per-line notes intact; gift receipt lines omit all ordinary line notes.
+    standard_lines = format_receipt_lines((piece, packed, weighed, gift_card))
+    assert " Note: Agreed $19.50 price match for Morgan Ellis 555-0199" in standard_lines
+    assert " Note: Hold at counter" in standard_lines
+
     formatted_lines = format_gift_receipt_lines((piece, packed, weighed, gift_card))
-    assert " Note: Gift wrap requested" in formatted_lines
+    assert len(formatted_lines) == 4
+    assert all("Note:" not in line for line in formatted_lines)
 
     receipt = format_gift_receipt(
         profile,
@@ -218,7 +226,6 @@ def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
         clerk="Alex",
         when="2026-12-27 14:20",
         lines=formatted_lines,
-        sale_note="Happy birthday!",
         prefix=("TRIAL: not a real sale",),
     )
     assert receipt[0] == "TRIAL: not a real sale"
@@ -228,11 +235,26 @@ def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
     assert receipt[4] == "GIFT RECEIPT"
     assert receipt[5] == "Receipt #104  \u00b7  Alex"
     assert receipt[6] == "2026-12-27 14:20"
-    assert "Note: Happy birthday!" in receipt
     assert receipt[-1] == "Thank you for shopping local."
 
     joined = "\n".join(receipt)
-    for forbidden in ("$", "Total", "Discount", "Tax", "Cash", "Change", "Customer", "Balance", "****1234"):
+    for forbidden in (
+        "$",
+        "Total",
+        "Discount",
+        "Tax",
+        "Cash",
+        "Change",
+        "Customer",
+        "Balance",
+        "****1234",
+        "Note:",
+        "Agreed",
+        "19.50",
+        "Morgan Ellis",
+        "555-0199",
+        "Hold at counter",
+    ):
         assert forbidden not in joined, f"Unexpected {forbidden!r} in gift receipt:\n{joined}"
 
 

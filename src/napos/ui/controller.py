@@ -6041,7 +6041,6 @@ class Controller(
             clerk=self._seller,
             when=when,
             lines=lines,
-            sale_note=self.sale.note,
             prefix=prefix,
         )
 
@@ -6055,7 +6054,6 @@ class Controller(
             clerk=saved.clerk,
             when=when,
             lines=format_gift_receipt_lines(saved.lines),
-            sale_note=saved.note,
             prefix=prefix,
         )
 

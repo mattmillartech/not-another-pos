@@ -289,13 +289,8 @@ def format_gift_receipt_line(line: ReceiptLine) -> str:
 
 
 def format_gift_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
-    """Format sale lines for gift receipts, placing any per-line note directly underneath its line."""
-    formatted: list[str] = []
-    for line in lines:
-        formatted.append(format_gift_receipt_line(line))
-        if line.note:
-            formatted.append(f" Note: {line.note}")
-    return formatted
+    """Format sale lines for price-hidden gift receipts, omitting ordinary checkout line notes."""
+    return [format_gift_receipt_line(line) for line in lines]
 
 
 def format_gift_receipt(
@@ -305,10 +300,9 @@ def format_gift_receipt(
     clerk: str,
     when: str,
     lines: Sequence[str],
-    sale_note: str = "",
     prefix: Sequence[str] = (),
 ) -> tuple[str, ...]:
-    """Format a price-hidden gift receipt with shop header, receipt number, items, optional note, and footer."""
+    """Format a price-hidden gift receipt with shop header, receipt number, items, and footer (omits checkout notes)."""
     clean = shop.normalized()
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
@@ -316,8 +310,6 @@ def format_gift_receipt(
     receipt.extend(clean.header_lines)
     receipt.extend(("GIFT RECEIPT", f"Receipt #{number}  \u00b7  {clerk}", when))
     receipt.extend(lines)
-    if sale_note:
-        receipt.append(f"Note: {sale_note}")
     if clean.receipt_footer:
         receipt.append(clean.receipt_footer)
     return tuple(receipt)

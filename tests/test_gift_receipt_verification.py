@@ -133,17 +133,19 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     _wait_until(lambda: len(sink.sent) == 1 and not app.view["saved"]["printing"])
     app.newSale()
 
-    # Build a rich sale with: taxed + rounded item, tax-exempt item with note,
-    # newly issued gift card, discount, customer name, sale note, and split gift-card + cash payment with change.
+    # Build a rich sale with: taxed + rounded item, tax-exempt item with price-bearing/contact note,
+    # newly issued gift card, discount, customer name, contact/price sale note, and split gift-card + cash payment.
     app.sale.cash_step = 5
     app.sale.add(candle)
     app.tap("bread")
-    app.sale.set_line_note(1, "No ribbon needed")
+    line_note = "Price matched to $5.50 (20% off) for Casey Morgan"
+    sale_note = "Hold for Casey Morgan 555-0199 / casey@example.test, paid 20 deposit"
+    app.sale.set_line_note(1, line_note)
     app.sale.set_line_tax_exempt(1, True, reason="Resale", ref="EX-77", by="Owner")
     issued_code = "GC-7788-9900"
     app.sale.add_gift_card(2500, issued_code)
     app.sale.set_discount(Discount("10% off", points=1000))
-    app.sale.set_note("Happy anniversary!")
+    app.sale.set_note(sale_note)
     customer = app.till.store.customers.create("Casey Morgan")
     app.sale.set_customer(customer.id, customer.name)
     app.sale.pay_gift_card(redeem_code, 1000, 5000)
@@ -160,7 +162,7 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     _wait_until(lambda: len(sink.sent) == 2 and not app.view["saved"]["printing"])
     sale_id = int(app.view["saved"]["receipt"])
 
-    # Sanity-check: the standard receipt contains prices, totals, tax, rounding, tenders, change, and balances.
+    # Sanity-check: the standard receipt contains prices, totals, tax, rounding, tenders, change, balances, and notes.
     standard_bytes = sink.sent[-1]
     assert b"$" in standard_bytes
     assert b"Total" in standard_bytes
@@ -171,6 +173,8 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     assert b"Balance" in standard_bytes
     assert b"Remaining" in standard_bytes
     assert b"Casey Morgan" in standard_bytes
+    assert b"Price matched to $5.50" in standard_bytes
+    assert b"casey@example.test" in standard_bytes
 
     # Print gift receipt from SavedScreen and inspect raw ESC/POS bytes.
     app.printGiftReceipt()
@@ -189,8 +193,6 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     assert f"Receipt #{sale_id}" in body_text
     assert "Beeswax Candle" in body_text
     assert "Bread loaf" in body_text
-    assert "Note: No ribbon needed" in body_text
-    assert "Note: Happy anniversary!" in body_text
     assert "Exchange within 30 days." in body_text
     for forbidden in (
         "$",
@@ -208,6 +210,13 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
         "Balance",
         "Remaining",
         "Casey Morgan",
+        "Note:",
+        "Price matched",
+        "5.50",
+        "20%",
+        "555-0199",
+        "casey@example.test",
+        "deposit",
         "12.37",
         "25.00",
         "40.00",
@@ -221,6 +230,8 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     _unlock(app, "refund")
     app.refundOpen(sale_id)
     app.refundViewReceipt()
+    assert line_note in app.view["receiptPreview"]["text"]
+    assert sale_note in app.view["receiptPreview"]["text"]
     app.setReceiptPreviewMode("gift")
     preview = app.view["receiptPreview"]
     assert preview["mode"] == "gift"
@@ -236,6 +247,12 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
         "Balance",
         "Remaining",
         "Casey Morgan",
+        "Note:",
+        "Price matched",
+        "5.50",
+        "555-0199",
+        "casey@example.test",
+        "deposit",
     ):
         assert forbidden not in preview["text"]
 
@@ -248,7 +265,8 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     hist_body = historical_gift_bytes.replace(expected_barcode_cmd, b"").decode("cp437", errors="replace")
     assert "$" not in hist_body
     assert "GIFT RECEIPT" in hist_body
-    assert "Casey Morgan" not in hist_body
+    for forbidden in ("Casey Morgan", "Note:", "Price matched", "555-0199", "casey@example.test"):
+        assert forbidden not in hist_body
     app.closeReceiptPreview()
 
     # Verify invoice sale gift preview/print from InvoiceScreen omits customer, unpaid amount, and PO note.
@@ -277,6 +295,115 @@ def test_gift_receipt_zero_prices_and_zero_payment_or_barcode_leakage(qt_app: QG
     assert b"$" not in inv_gift_bytes
     assert b"Harbour Catering" not in inv_gift_bytes
     app.closeReceiptPreview()
+
+
+def test_gift_receipt_omits_ordinary_checkout_notes_while_normal_receipt_keeps_them(qt_app: QGuiApplication) -> None:
+    """Ordinary checkout line and sale notes (price-bearing, contact-bearing, or plain) are omitted from gift receipts
+    structurally while remaining intact on normal receipts, standard reprints, and persisted sale records."""
+    assert qt_app
+    printer = ReceiptPrinterSimulator(connected=True)
+    app = Controller(printer=printer)
+    app.start("Alex")
+
+    price_line_note = "Agreed 25 percent off, 14.50 net"
+    contact_line_note = "Call Taylor Brooks 555-0188"
+    plain_line_note = "Back shelf box"
+    sale_note = "Invoice contact taylor.brooks@example.test — manager override $9.00"
+
+    app.tap("bread")
+    app.tap("coffee")
+    app.tap("tea")
+    app.sale.set_line_note(0, price_line_note)
+    app.sale.set_line_note(1, contact_line_note)
+    app.sale.set_line_note(2, plain_line_note)
+    app.sale.set_note(sale_note)
+
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    _wait_until(lambda: len(printer.printed) == 1 and not app.view["saved"]["printing"])
+    sale_id = int(app.view["saved"]["receipt"])
+
+    # 1. Normal post-sale receipt preserves all line and sale notes intact.
+    normal_receipt = printer.printed[0].text
+    for expected in (price_line_note, contact_line_note, plain_line_note, sale_note):
+        assert expected in normal_receipt
+
+    # 2. Post-sale gift receipt omits every ordinary checkout line and sale note (not just $-bearing text).
+    app.printGiftReceipt()
+    _wait_until(lambda: len(printer.printed) == 2 and not app.view["saved"]["printing"])
+    post_sale_gift = printer.printed[1].text
+    assert "GIFT RECEIPT" in post_sale_gift
+    assert "Bread loaf  \u00d7 1" in post_sale_gift
+    assert "Coffee  \u00d7 1" in post_sale_gift
+    assert "Tea tin  \u00d7 1" in post_sale_gift
+    for omitted in (
+        "Note:",
+        price_line_note,
+        contact_line_note,
+        plain_line_note,
+        sale_note,
+        "14.50",
+        "Taylor Brooks",
+        "555-0188",
+        "taylor.brooks@example.test",
+        "Back shelf",
+        "$",
+    ):
+        assert omitted not in post_sale_gift
+
+    # 3. Post-sale standard reprint still keeps all notes intact.
+    app.reprintReceipt()
+    _wait_until(lambda: len(printer.printed) == 3 and not app.view["saved"]["printing"])
+    post_sale_reprint = printer.printed[2].text
+    for expected in (price_line_note, contact_line_note, plain_line_note, sale_note):
+        assert expected in post_sale_reprint
+
+    # 4. Saved/historical RefundScreen preview and print: standard keeps notes, gift omits all ordinary notes.
+    app.newSale()
+    _unlock(app, "refund")
+    app.refundOpen(sale_id)
+    app.refundViewReceipt()
+    standard_preview = app.view["receiptPreview"]["text"]
+    for expected in (price_line_note, contact_line_note, plain_line_note, sale_note):
+        assert expected in standard_preview
+
+    app.setReceiptPreviewMode("gift")
+    gift_preview = app.view["receiptPreview"]["text"]
+    assert "GIFT RECEIPT" in gift_preview
+    for omitted in (
+        "Note:",
+        price_line_note,
+        contact_line_note,
+        plain_line_note,
+        sale_note,
+        "14.50",
+        "Taylor Brooks",
+        "555-0188",
+        "taylor.brooks@example.test",
+        "Back shelf",
+        "$",
+    ):
+        assert omitted not in gift_preview
+
+    app.reprintReceiptPreview()
+    _wait_until(lambda: len(printer.printed) == 4 and not app.view["receiptPreview"]["printing"])
+    saved_gift_print = printer.printed[3].text
+    for omitted in ("Note:", price_line_note, contact_line_note, plain_line_note, sale_note, "$"):
+        assert omitted not in saved_gift_print
+
+    app.setReceiptPreviewMode("standard")
+    app.reprintReceiptPreview()
+    _wait_until(lambda: len(printer.printed) == 5 and not app.view["receiptPreview"]["printing"])
+    saved_standard_reprint = printer.printed[4].text
+    for expected in (price_line_note, contact_line_note, plain_line_note, sale_note):
+        assert expected in saved_standard_reprint
+    app.closeReceiptPreview()
+
+    # 5. Persisted sale record retains the original notes untouched.
+    persisted = app.till.sale_receipt(sale_id)
+    assert persisted.note == sale_note
+    assert [line.note for line in persisted.lines] == [price_line_note, contact_line_note, plain_line_note]
 
 
 # 2. No cash drawer opening and no new payment or database mutation

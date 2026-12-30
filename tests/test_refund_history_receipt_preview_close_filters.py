@@ -320,8 +320,9 @@ def test_post_sale_gift_receipt_print_and_error_handling() -> None:
 
         app.tap("bread")
         app.tap("coffee")
+        app.sale.set_line_note(0, "Agreed $5.00 special price")
         app.sale.set_discount(Discount("10% off", points=1000))
-        app.sale.set_note("Gift wrap please")
+        app.sale.set_note("Call Jordan Lee at 555-0142 for pickup")
         customer = app.till.store.customers.create("Jordan Lee")
         app.sale.set_customer(customer.id, customer.name)
         app.go("pay")
@@ -329,6 +330,11 @@ def test_post_sale_gift_receipt_print_and_error_handling() -> None:
         app.acceptCash()
         _wait_until(lambda: len(printer.printed) == 1 and not app.view["saved"]["printing"])
         sale_id = int(app.view["saved"]["receipt"])
+
+        # Normal receipt preserves both line and sale notes intact
+        normal_job = printer.printed[0]
+        assert " Note: Agreed $5.00 special price" in normal_job.lines
+        assert "Note: Call Jordan Lee at 555-0142 for pickup" in normal_job.lines
 
         # SavedScreen shows Gift receipt alongside Reprint receipt and New sale without overlap
         shop.clear()
@@ -349,8 +355,18 @@ def test_post_sale_gift_receipt_print_and_error_handling() -> None:
         assert "GIFT RECEIPT" in gift_job.lines
         assert "Bread loaf  \u00d7 1" in gift_job.lines
         assert "Coffee  \u00d7 1" in gift_job.lines
-        assert "Note: Gift wrap please" in gift_job.lines
-        for forbidden in ("$", "Total", "Discounts", "Cash", "Change", "Jordan Lee"):
+        for forbidden in (
+            "$",
+            "Total",
+            "Discounts",
+            "Cash",
+            "Change",
+            "Jordan Lee",
+            "Note:",
+            "Agreed",
+            "5.00",
+            "555-0142",
+        ):
             assert forbidden not in gift_job.text
 
         assert app.view["saved"]["reprintStatus"] == "Gift receipt printed."
@@ -395,8 +411,9 @@ def test_receipt_preview_gift_mode_toggle_and_print() -> None:
 
         app.tap("bread")
         app.tap("coffee")
+        app.sale.set_line_note(0, "15% off agreed ($5.50)")
         app.sale.set_discount(Discount("10% off", points=1000))
-        app.sale.set_note("Birthday gift")
+        app.sale.set_note("Email jordan.lee@example.test about $8.00 credit")
         customer = app.till.store.customers.create("Jordan Lee")
         app.sale.set_customer(customer.id, customer.name)
         app.go("pay")
@@ -416,6 +433,8 @@ def test_receipt_preview_gift_mode_toggle_and_print() -> None:
         assert preview["canReprint"] is False
         assert "$" in preview["text"]
         assert "Discounts" in preview["text"]
+        assert "Note: 15% off agreed ($5.50)" in preview["text"]
+        assert "Note: Email jordan.lee@example.test about $8.00 credit" in preview["text"]
 
         # Invalid mode is ignored
         app.setReceiptPreviewMode("unknown")
@@ -426,14 +445,25 @@ def test_receipt_preview_gift_mode_toggle_and_print() -> None:
         assert gift_preview["mode"] == "gift"
         assert "GIFT RECEIPT" in gift_preview["text"]
         assert "Bread loaf  \u00d7 1" in gift_preview["text"]
-        assert "Note: Birthday gift" in gift_preview["text"]
         assert gift_preview["barcode"] == f"R-{sale_id}"
-        for forbidden in ("$", "Total", "Discounts", "Cash", "Jordan Lee"):
+        for forbidden in (
+            "$",
+            "Total",
+            "Discounts",
+            "Cash",
+            "Jordan Lee",
+            "Note:",
+            "15% off",
+            "5.50",
+            "jordan.lee@example.test",
+            "8.00",
+        ):
             assert forbidden not in gift_preview["text"]
 
         app.setReceiptPreviewMode("standard")
         assert app.view["receiptPreview"]["mode"] == "standard"
         assert "$" in app.view["receiptPreview"]["text"]
+        assert "Note: Email jordan.lee@example.test about $8.00 credit" in app.view["receiptPreview"]["text"]
 
         # 2. Connected printer prints gift receipt from preview without REPRINT banner or drawer pulse
         printer = ReceiptPrinterSimulator(connected=True)
