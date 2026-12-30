@@ -32,6 +32,7 @@ from napos.data.database import (
     backup,
     check_copy,
     connect,
+    maintain_database,
     open_encrypted,
 )
 from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
@@ -55,6 +56,7 @@ from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxRate, TaxSettings
 from napos.services import till as till_service
 from napos.services.access import hash_passcode
+from napos.services.day_close import DayCloseService
 from napos.services.till import SaveFailed, Till, open_trial
 
 VOUCHER = Method("Voucher", denomination=500, restricted=True, same_form=True)
@@ -2398,6 +2400,219 @@ def test_till_close_does_not_block_or_fail_when_reader_holds_wal_snapshot(
     assert any("WAL checkpoint did not complete" in record.message for record in caplog.records)
     # Folder lock was released cleanly despite the busy checkpoint.
     FolderLock(folder).release()
+
+
+def test_connect_runs_startup_optimize_and_creates_sqlite_stat1(tmp_path: Path, key: bytes) -> None:
+    db = connect(tmp_path / "till.db", key)
+    try:
+        row = db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'sqlite_stat1'").fetchone()
+        assert row == ("sqlite_stat1",)
+    finally:
+        db.close()
+
+
+def test_connect_falls_back_to_pragma_optimize_when_mask_fails(
+    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    real_open = database.open_encrypted
+    seen_sql: list[str] = []
+
+    class OptimizeMaskFailProxy:
+        def __init__(self, inner: Any) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            seen_sql.append(sql)
+            if sql == "PRAGMA optimize(0x10002)":
+                raise sqlcipher.OperationalError("near '0x10002': syntax error")
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def close(self) -> None:
+            self._inner.close()
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(self._inner, name)
+
+    monkeypatch.setattr(
+        database, "open_encrypted", lambda target, k, **kw: OptimizeMaskFailProxy(real_open(target, k, **kw))
+    )
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        db = connect(tmp_path / "till.db", key)
+    try:
+        assert "PRAGMA optimize(0x10002)" in seen_sql
+        assert "PRAGMA optimize" in seen_sql
+        assert any("PRAGMA optimize(0x10002) failed on connect" in record.message for record in caplog.records)
+    finally:
+        db.close()
+
+
+def test_maintain_database_passive_checkpoint_is_safe_under_active_read_snapshot(tmp_path: Path) -> None:
+    folder = tmp_path / "till"
+    till = open_trial(folder, [BREAD, SOAP], TaxSettings())
+    key = read_key(folder / "till.key")
+    till.store.move_stock("bread", "received", 8000)
+    till.store.save_sale("c1", "Alex", paid_sale())
+
+    reader = open_encrypted(folder / "till.db", key, mode="rw")
+    try:
+        reader.execute("BEGIN")
+        assert reader.execute("SELECT count(*) FROM sale").fetchone() == (1,)
+        till.store.save_sale("c2", "Alex", paid_sale())
+
+        maintain_database(till.store.db)
+
+        assert till.store.db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
+        assert reader.execute("SELECT count(*) FROM sale").fetchone() == (1,)
+        assert till.store.db.execute("SELECT count(*) FROM sale").fetchone() == (2,)
+    finally:
+        if reader.in_transaction:
+            reader.execute("ROLLBACK")
+        reader.close()
+        till.close()
+
+
+def test_maintain_database_logs_warnings_on_busy_checkpoint_and_pragma_errors(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class BusyCheckpointConn:
+        def execute(self, sql: str) -> Any:
+            if sql == "PRAGMA wal_checkpoint(PASSIVE)":
+
+                class FakeCursor:
+                    def fetchone(self) -> tuple[int, int, int]:
+                        return (1, 10, 4)
+
+                return FakeCursor()
+            return None
+
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        maintain_database(BusyCheckpointConn())
+    assert any(
+        "WAL checkpoint did not complete during database maintenance" in record.message for record in caplog.records
+    )
+
+    caplog.clear()
+    attempted: list[str] = []
+
+    class FailingMaintenanceConn:
+        def execute(self, sql: str) -> Any:
+            attempted.append(sql)
+            raise sqlcipher.OperationalError(f"{sql} failed")
+
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        maintain_database(FailingMaintenanceConn())
+    assert attempted == ["PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"]
+    assert any("PRAGMA optimize failed during database maintenance" in record.message for record in caplog.records)
+    assert any("WAL checkpoint failed during database maintenance" in record.message for record in caplog.records)
+
+
+def test_connect_and_maintain_database_succeed_for_in_memory_db(key: bytes, caplog: pytest.LogCaptureFixture) -> None:
+    db = connect(Path(":memory:"), key)
+    try:
+        with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+            maintain_database(db)
+        assert not caplog.records
+        assert db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
+    finally:
+        db.close()
+
+
+def test_store_close_day_runs_maintenance_after_commit_and_is_non_fatal(
+    tmp_path: Path, key: bytes, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = Store(connect(tmp_path / "till.db", key))
+    store.put_product(BREAD)
+    store.put_product(SOAP)
+    store.move_stock("bread", "received", 8000)
+    store.save_sale("c1", "Alex", paid_sale())
+
+    real_db = store.db
+    seen_maintenance: list[tuple[str, bool]] = []
+
+    class SpyConnection:
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            if sql in ("PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"):
+                seen_maintenance.append((sql, bool(real_db.in_transaction)))
+            return real_db.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_db, name)
+
+    store.db = SpyConnection()
+    totals = store.day_totals()
+    expected = totals.opening_float + totals.cash_sales
+    closed = store.close_day("Admin", totals, expected, expected)
+    assert closed.closed_by == "Admin"
+    assert seen_maintenance == [("PRAGMA optimize", False), ("PRAGMA wal_checkpoint(PASSIVE)", False)]
+    assert real_db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
+
+    # Maintenance failures must not fail or roll back a committed day close.
+    store.save_sale("c2", "Alex", paid_sale())
+    failing_sql: list[str] = []
+
+    class FailingMaintenanceProxy:
+        def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+            if sql in ("PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"):
+                failing_sql.append(sql)
+                raise sqlcipher.OperationalError("simulated maintenance failure")
+            return real_db.execute(sql, *args, **kwargs)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_db, name)
+
+    store.db = FailingMaintenanceProxy()
+    totals2 = store.day_totals()
+    expected2 = totals2.opening_float + totals2.cash_sales
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        closed2 = store.close_day("Admin", totals2, expected2, expected2)
+    assert closed2.closed_by == "Admin"
+    assert failing_sql == ["PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"]
+    assert real_db.execute("SELECT count(*) FROM day_close").fetchone() == (2,)
+    assert any("PRAGMA optimize failed during database maintenance" in record.message for record in caplog.records)
+    assert any("WAL checkpoint failed during database maintenance" in record.message for record in caplog.records)
+    real_db.close()
+
+
+def test_day_close_service_finish_runs_maintenance_non_fatally(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    folder = tmp_path / "till"
+    till = open_trial(folder, [BREAD, SOAP], TaxSettings())
+    try:
+        day_close = DayCloseService(till)
+        expected = day_close.summary().expected
+        day_close.save_count(expected, activity=0)
+
+        real_db = till.store.db
+        attempted: list[str] = []
+
+        class FailingMaintenanceProxy:
+            def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+                if sql in ("PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"):
+                    attempted.append(sql)
+                    raise sqlcipher.OperationalError("simulated maintenance failure")
+                return real_db.execute(sql, *args, **kwargs)
+
+            def close(self) -> None:
+                real_db.close()
+
+            def __getattr__(self, name: str) -> Any:
+                return getattr(real_db, name)
+
+        till.store.db = FailingMaintenanceProxy()
+        with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+            closed = day_close.finish("Admin", activity=0, unfinished=False)
+
+        assert closed.closed_by == "Admin"
+        assert day_close.counted is None
+        assert attempted == ["PRAGMA optimize", "PRAGMA wal_checkpoint(PASSIVE)"]
+        assert real_db.execute("SELECT count(*) FROM day_close").fetchone() == (1,)
+        assert real_db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
+        assert any("PRAGMA optimize failed during database maintenance" in record.message for record in caplog.records)
+        assert any("WAL checkpoint failed during database maintenance" in record.message for record in caplog.records)
+        till.store.db = real_db
+    finally:
+        till.close()
 
 
 def test_export_reads_metadata_and_rows_from_single_wal_snapshot(
