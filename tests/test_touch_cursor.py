@@ -9,14 +9,18 @@ from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
 
-def _mouse_move(
-    view: QQuickView, source: Qt.MouseEventSource, device: QPointingDevice | None = None
-) -> None:
+def _mouse_move(view: QQuickView, source: Qt.MouseEventSource, device: QPointingDevice | None = None) -> None:
     position = QPointF(30, 30)
     event = QMouseEvent(
-        QEvent.Type.MouseMove, position, position, position,
-        Qt.MouseButton.NoButton, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
-        source, device or QPointingDevice.primaryPointingDevice(),
+        QEvent.Type.MouseMove,
+        position,
+        position,
+        position,
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        source,
+        device or QPointingDevice.primaryPointingDevice(),
     )
     QCoreApplication.sendEvent(view, event)
 
