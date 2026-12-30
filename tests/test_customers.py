@@ -869,3 +869,62 @@ def test_customer_summary_counts_direct_and_historical_invoices_using_indexes() 
     assert any("invoice_by_customer" in line for line in plan_details), plan_details
     assert any("sale_by_customer" in line for line in plan_details), plan_details
     assert not any("SCAN v" in line or "SCAN invoice" in line for line in plan_details), plan_details
+
+
+def test_like_pattern_and_customer_like_predicate() -> None:
+    from napos.data.customers import customer_like_predicate
+    from napos.data.database import like_pattern
+
+    assert like_pattern("alice") == "%alice%"
+    assert like_pattern(r"50%_off\now") == r"%50\%\_off\\now%"
+
+    clause, params = customer_like_predicate("50%_x")
+    assert clause == "(name LIKE ? ESCAPE '\\' OR phone LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\')"
+    assert params == (r"%50\%\_x%", r"%50\%\_x%", r"%50\%\_x%")
+
+    aliased_clause, aliased_params = customer_like_predicate("50%_x", alias="c")
+    assert aliased_clause == "(c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\')"
+    assert aliased_params == params
+
+
+def test_invoice_store_delegates_active_customer_queries_to_customer_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    till = demo_till()
+    customers = till.store.customers
+    invoices = till.store.invoices
+
+    customers.create("Maple Hall", phone="0400 111 222", email="maple@example.com")
+    customers.create("Café Crème", phone="0400 333 444", email="cafe@example.com")
+    dormant = customers.create("Dormant Co")
+    customers.update(dormant.id, active=False)
+
+    assert invoices.customers() == customers.recent_active_names() == ["Café Crème", "Maple Hall"]
+    assert invoices.customer_page("CAFÉ", limit=4, offset=0) == customers.recent_active_page("CAFÉ", limit=4, offset=0)
+    assert invoices.canonical_customer("CAFÉ CRÈME") == customers.canonical_active_name("CAFÉ CRÈME") == "Café Crème"
+    assert invoices.canonical_customer("Dormant Co") is None
+
+    calls: list[tuple[str, tuple[object, ...]]] = []
+
+    def spy_names(query: str = "") -> list[str]:
+        calls.append(("recent_active_names", (query,)))
+        return ["Maple Hall"]
+
+    def spy_page(query: str = "", limit: int = 4, offset: int = 0) -> tuple[list[str], int]:
+        calls.append(("recent_active_page", (query, limit, offset)))
+        return ["Maple Hall"], 1
+
+    def spy_canonical(name: str) -> str | None:
+        calls.append(("canonical_active_name", (name,)))
+        return "Maple Hall"
+
+    monkeypatch.setattr(customers, "recent_active_names", spy_names)
+    monkeypatch.setattr(customers, "recent_active_page", spy_page)
+    monkeypatch.setattr(customers, "canonical_active_name", spy_canonical)
+
+    assert invoices.customers("map") == ["Maple Hall"]
+    assert invoices.customer_page("map", 2, 1) == (["Maple Hall"], 1)
+    assert invoices.canonical_customer("maple hall") == "Maple Hall"
+    assert calls == [
+        ("recent_active_names", ("map",)),
+        ("recent_active_page", ("map", 2, 1)),
+        ("canonical_active_name", ("maple hall",)),
+    ]

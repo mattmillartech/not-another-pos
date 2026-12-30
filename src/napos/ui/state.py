@@ -92,6 +92,7 @@ class Naming:
     purpose: str  # "new", "rename", or "drawer_reason"
     text: str = ""
     shift: bool = False
+    caps_lock: bool = False
     message: str = ""
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
