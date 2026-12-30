@@ -57,6 +57,7 @@ QtObject {
     readonly property color border: "#6b7580"
     readonly property color borderSubtle: "#c3cad1"
     readonly property color divider: "#d8dee4"
+    readonly property color scrollbarThumb: "#6b7580"
 
     // Overlay scrims
     readonly property color scrimModal: "#99000000"

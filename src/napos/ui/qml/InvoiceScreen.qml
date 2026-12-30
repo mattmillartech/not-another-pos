@@ -100,29 +100,33 @@ Item {
     readonly property int oneNumber: one.number || 0
     property bool showDetails: false
     property int paymentsPage: 0
-    onOneNumberChanged: { showDetails = false; paymentsPage = 0; detailArea.contentY = 0 }
-    onModeChanged: detailArea.contentY = 0
-    onShowDetailsChanged: detailArea.contentY = 0
-    onCustomKeysChanged: detailArea.contentY = 0
+    onOneNumberChanged: { showDetails = false; paymentsPage = 0; detailArea.resetScroll() }
+    onModeChanged: detailArea.resetScroll()
+    onShowDetailsChanged: detailArea.resetScroll()
+    onCustomKeysChanged: detailArea.resetScroll()
     readonly property bool hasPayments: (one.paymentCount || 0) > 0
     readonly property bool customKeys: mode === "pay" && !!i.customAmount
     readonly property real keypadY: Math.max(328, Math.min(400, 80 + detail.implicitHeight + 12))
-    Flickable {
+    TouchScrollArea {
         id: detailArea
-        objectName: "invoiceDetailFlickable"
+        flickableObjectName: "invoiceDetailFlickable"
+        thumbObjectName: "invoiceDetailScrollThumb"
         x: screen.mode === "list" ? 624 : 24
         y: screen.mode === "list" ? 136 : 80
         width: screen.mode === "list" ? 392 : 560
         height: screen.mode === "list" ? ((screen.one.canPay ? 544 : 616) - 136) : (screen.customKeys ? (screen.keypadY - 12 - 80) : (616 - 80))
-        contentWidth: width
+        showLocalControls: true
+        controlHeight: 48
+        controlTopMargin: 6
+        thumbWidth: 6
+        thumbRightMargin: 0
+        thumbTrackPadding: 4
+        viewportRightPadding: overflowing ? 10 : 0
         contentHeight: detail.implicitHeight
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        interactive: contentHeight > height
         visible: !!screen.one.title && screen.mode !== "done"
         Column {
             id: detail
-            width: detailArea.width
+            width: detailArea.viewport.width
             spacing: 6
             Label { width: parent.width; wrapMode: Text.Wrap; maximumLineCount: 2; font.pixelSize: Theme.fontTitle; font.bold: true; text: screen.one.title || "" }
             Label { width: parent.width; font.pixelSize: Theme.fontDisplaySm; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 18; font.bold: true; text: (screen.one.amount || "") + "  " + (screen.one.label || "") }
@@ -138,8 +142,8 @@ Item {
             Row {
                 spacing: 8
                 visible: screen.mode === "list" && screen.hasPayments
-                Btn { width: 192; height: 48; size: Theme.fontBodySm; selected: !screen.showDetails; text: "Payments (" + (screen.one.paymentCount || 0) + ")"; onTapped: screen.showDetails = false }
-                Btn { width: 192; height: 48; size: Theme.fontBodySm; selected: screen.showDetails; text: "Details"; onTapped: screen.showDetails = true }
+                Btn { width: (detail.width - 8) / 2; height: 48; size: Theme.fontBodySm; selected: !screen.showDetails; text: "Payments (" + (screen.one.paymentCount || 0) + ")"; onTapped: screen.showDetails = false }
+                Btn { width: (detail.width - 8) / 2; height: 48; size: Theme.fontBodySm; selected: screen.showDetails; text: "Details"; onTapped: screen.showDetails = true }
             }
             Repeater {
                 model: screen.mode === "list" && screen.hasPayments && !screen.showDetails ? [] : screen.one.rows || []
@@ -162,7 +166,7 @@ Item {
                 readonly property var all: screen.one.payments || []
                 readonly property int rowHeight: 72
                 readonly property int rowStep: rowHeight + spacing
-                readonly property real room: detailArea.height - y
+                readonly property real room: detailArea.viewport.height - y
                 readonly property int perPage: all.length * rowStep - spacing <= room ? Math.max(1, all.length) : Math.max(1, Math.floor((room - 48) / rowStep))
                 readonly property int pages: Math.max(1, Math.ceil(all.length / perPage))
                 readonly property int page: Math.min(screen.paymentsPage, pages - 1)
