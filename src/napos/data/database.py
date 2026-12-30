@@ -1489,6 +1489,12 @@ def transaction(connection: Connection) -> Iterator[None]:
         raise
 
 
+def like_pattern(text: str) -> str:
+    """Escape SQLite LIKE wildcards with `\\` and wrap `text` for substring matching."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _sales_in(connection: Connection) -> int:
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
         return 0
