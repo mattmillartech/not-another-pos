@@ -53,11 +53,25 @@ Rectangle {
     }
     Row {
         x: 16; y: 660; spacing: 10
-        Btn { width: 136; height: 80; text: "Cancel"; onTapped: screen.app.nameCancel() }
-        Btn { width: 136; height: 80; selected: !!screen.n.shift; text: "Shift"; onTapped: screen.app.nameShift() }
-        Btn { width: 246; height: 80; text: "Space"; onTapped: screen.app.nameKey(" ") }
-        Btn { width: 136; height: 80; text: "Clear"; onTapped: screen.app.nameClear() }
-        Btn { width: 136; height: 80; size: 26; text: "\u232b"; onTapped: screen.app.nameBack() }
-        Btn { width: 152; height: 80; primary: true; size: 24; text: "OK"; onTapped: screen.app.nameOk() }
+        Btn { width: 116; height: 80; text: "Cancel"; onTapped: screen.app.nameCancel() }
+        Btn {
+            objectName: "capsLockBtn"
+            width: 128; height: 80
+            selected: !!screen.n.capsLock
+            text: "Caps Lock"
+            note: screen.n.capsLock ? "ON" : "OFF"
+            onTapped: screen.app.nameCapsLock()
+        }
+        Btn {
+            objectName: "shiftBtn"
+            width: 108; height: 80
+            selected: !!screen.n.shift
+            text: "Shift"
+            onTapped: screen.app.nameShift()
+        }
+        Btn { width: 208; height: 80; text: "Space"; onTapped: screen.app.nameKey(" ") }
+        Btn { width: 116; height: 80; text: "Clear"; onTapped: screen.app.nameClear() }
+        Btn { width: 116; height: 80; size: 26; text: "\u232b"; onTapped: screen.app.nameBack() }
+        Btn { width: 140; height: 80; primary: true; size: 24; text: "OK"; onTapped: screen.app.nameOk() }
     }
 }
