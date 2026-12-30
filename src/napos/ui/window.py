@@ -10,7 +10,15 @@ from typing import Literal, Protocol
 
 from PySide6.QtCore import QEvent, QRect, Qt, QUrl
 from PySide6.QtGui import (
-    QCloseEvent, QCursor, QFont, QFontDatabase, QGuiApplication, QInputDevice, QKeyEvent, QMouseEvent, QScreen,
+    QCloseEvent,
+    QCursor,
+    QFont,
+    QFontDatabase,
+    QGuiApplication,
+    QInputDevice,
+    QKeyEvent,
+    QMouseEvent,
+    QScreen,
 )
 from PySide6.QtQuick import QQuickView
 
@@ -73,23 +81,27 @@ class TillView(QQuickView):
         """
         kind = event.type()
         touch = kind in (
-            QEvent.Type.TouchBegin, QEvent.Type.TouchUpdate,
-            QEvent.Type.TouchEnd, QEvent.Type.TouchCancel,
+            QEvent.Type.TouchBegin,
+            QEvent.Type.TouchUpdate,
+            QEvent.Type.TouchEnd,
+            QEvent.Type.TouchCancel,
         )
-        mouse = isinstance(event, QMouseEvent)
-        if touch or (mouse and event.pointingDevice().type() == QInputDevice.DeviceType.TouchScreen):
+        if touch:
             self._touch_cursor_hidden = True
-        elif (
-            mouse
-            and kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
-            and event.source() == Qt.MouseEventSource.MouseEventNotSynthesized
-            and event.pointingDevice().type() in (QInputDevice.DeviceType.Mouse, QInputDevice.DeviceType.TouchPad)
-            and getattr(self, "_touch_cursor_hidden", False)
-        ):
-            self._touch_cursor_hidden = False
-            self.unsetCursor()
+        elif isinstance(event, QMouseEvent):
+            device_type = event.pointingDevice().type()
+            if device_type == QInputDevice.DeviceType.TouchScreen:
+                self._touch_cursor_hidden = True
+            elif (
+                kind in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
+                and event.source() == Qt.MouseEventSource.MouseEventNotSynthesized
+                and device_type in (QInputDevice.DeviceType.Mouse, QInputDevice.DeviceType.TouchPad)
+                and getattr(self, "_touch_cursor_hidden", False)
+            ):
+                self._touch_cursor_hidden = False
+                self.unsetCursor()
         handled = super().event(event)
-        if (touch or mouse) and getattr(self, "_touch_cursor_hidden", False):
+        if (touch or isinstance(event, QMouseEvent)) and getattr(self, "_touch_cursor_hidden", False):
             if self.cursor().shape() != Qt.CursorShape.BlankCursor:
                 self.setCursor(QCursor(Qt.CursorShape.BlankCursor))
         return handled
