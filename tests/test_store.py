@@ -35,7 +35,7 @@ from napos.data.database import (
     maintain_database,
     open_encrypted,
 )
-from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
+from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key, validate_key, write_key
 from napos.data.lock import FolderLock, TillInUse
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
@@ -196,6 +196,56 @@ def test_read_key_rejects_wrong_length_files(tmp_path: Path, key: bytes, payload
     path.write_bytes(payload)
     with pytest.raises(ValueError, match="not a database key"):
         read_key(path)
+
+
+INVALID_KEYS: list[Any] = [
+    b"",
+    b"short",
+    b"x" * (keys.LENGTH - 1),
+    b"x" * (keys.LENGTH + 1),
+    bytearray(b"x" * keys.LENGTH),
+    "x" * keys.LENGTH,
+    None,
+]
+
+
+def test_validate_key_accepts_32_byte_bytes(key: bytes) -> None:
+    assert validate_key(key) == key
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_write_key_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.key"
+    with pytest.raises(ValueError, match="32 bytes"):
+        write_key(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_open_encrypted_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        open_encrypted(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_connect_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        connect(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_export_rejects_invalid_keys_without_creating_file(tmp_path: Path, key: bytes, bad_key: Any) -> None:
+    source = tmp_path / "source.db"
+    conn = connect(source, key)
+    conn.close()
+    local = tmp_path / "export.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        database._export(str(source), local, bad_key)
+    assert not local.exists()
 
 
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
