@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import math
 import threading
@@ -49,12 +50,17 @@ from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
+    code128b_bars,
     format_receipt,
     format_receipt_line,
     format_receipt_line_parts,
     format_receipt_lines,
     format_refund_receipt,
+    is_sample_receipt_barcode,
+    parse_receipt_barcode,
+    receipt_barcode,
     sample_receipt,
+    sample_receipt_barcode,
 )
 from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.reports import Corrected
@@ -84,7 +90,7 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
-from ..domain.stored_value import StoredValueSummary, mask_code, validate_code
+from ..domain.stored_value import StoredValueSummary, mask_code
 from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length
 from ..services.agent import AgentDesk
@@ -113,6 +119,7 @@ from .gift_cards import GiftCards
 from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
 from .invoicing import Invoicing
 from .methods import MethodsController
+from .models import CartListModel, CategoryListModel, TileListModel
 from .paying import PayingController, split_error
 from .paying_out import PayingOut, demo_payees
 from .picking import UNGROUPED, Choosing, Picking, counted
@@ -577,6 +584,7 @@ class Controller(
         self._entering_tare = False
         self._tare_admin_ok = False
         self._weight_admin_ok = False
+        self._weigh_session = 0
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
@@ -742,6 +750,11 @@ class Controller(
         self.pollAgent()
         if self._agent is not None and QCoreApplication.instance() is not None:
             self._agent_poll.start()
+        self._tile_model = TileListModel(self)
+        self._cart_model = CartListModel(self)
+        self._category_model = CategoryListModel(self)
+        self._sync_cart_model()
+        self._sync_sell_models()
         self._backups.start()
         self._last_nav = self._nav_state()
         self._last_status = (str(self._message), isinstance(self._message, Good))
@@ -760,6 +773,15 @@ class Controller(
 
         @property
         def paying(self) -> PayingController: ...
+
+        @property
+        def tileModel(self) -> TileListModel: ...
+
+        @property
+        def cartModel(self) -> CartListModel: ...
+
+        @property
+        def categoryModel(self) -> CategoryListModel: ...
     else:
 
         @Property(BackupController, constant=True)
@@ -777,6 +799,18 @@ class Controller(
         @Property(PayingController, constant=True)
         def paying(self) -> PayingController:
             return self._paying_ctrl
+
+        @Property(TileListModel, constant=True)
+        def tileModel(self) -> TileListModel:
+            return self._tile_model
+
+        @Property(CartListModel, constant=True)
+        def cartModel(self) -> CartListModel:
+            return self._cart_model
+
+        @Property(CategoryListModel, constant=True)
+        def categoryModel(self) -> CategoryListModel:
+            return self._category_model
 
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
@@ -814,19 +848,20 @@ class Controller(
             naming,
             naming.text if naming else "",
             naming.shift if naming else False,
+            naming.caps_lock if naming else False,
         )
 
     def field_restore(self, snapshot: tuple[object, ...]) -> None:
         """Put the fields back as they were: what came since was a barcode, not typing."""
         if snapshot == self.field_snapshot():
             return
-        entry, prefilled, setup, lock, code, naming, text, shift = snapshot
+        entry, prefilled, setup, lock, code, naming, text, shift, caps_lock = snapshot
         self._entry, self._setup_entry = str(entry), str(setup)
         self._threshold_prefilled = bool(prefilled)
         if self._lock is not None and self._lock is lock:
             self._lock.entry = str(code)
         if self._naming is not None and self._naming is naming:
-            self._naming.text, self._naming.shift = str(text), bool(shift)
+            self._naming.text, self._naming.shift, self._naming.caps_lock = str(text), bool(shift), bool(caps_lock)
         self._emit(self._message)
 
     @property
@@ -939,8 +974,10 @@ class Controller(
         if not cart_only:
             self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
+            self._sync_cart_model()
             self.cartChanged.emit()
         if not cart_only and (self._screen == "sell" or prev_screen == "sell"):
+            self._sync_sell_models()
             self.sellChanged.emit()
         if self._screen == "pay" or prev_screen == "pay":
             self.payChanged.emit()
@@ -991,12 +1028,7 @@ class Controller(
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
-            if (
-                self._elevated
-                or (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
-                or self._sell_panel == SellPanel.TAX_EXEMPT
-                or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-            ):
+            if self._elevated or self._admin_sell_panel_open():
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -1307,13 +1339,16 @@ class Controller(
         lock = self._lock
         if lock is None:
             return {}
+        escalate = ""
         if lock.kind == "set":
             title = f"Choose a passcode for {lock.name}" if not lock.first else "Type it again"
             hint = "4 to 8 digits."
         else:
             title = f"{lock.name}'s passcode" if lock.kind == "clerk" else "Admin passcode"
-            if lock.kind == "payout" and len(self._payout_approvers()) > len(self.till.admins()):
+            if lock.kind == "payout" and any(not person.admin for person in self._payout_approvers()):
                 title = f"{lock.name}'s passcode"
+                if self.till.admins():
+                    escalate = "Admin passcode"
             demo_hint = lock.kind == "admin" and self._demo_hint
             hint = f"Demo passcode: {demo.ADMIN_PASSCODE}" if demo_hint else ""
         # Only the number of digits typed ever reaches the screen.
@@ -1334,6 +1369,8 @@ class Controller(
             "canSubmit": digit_count > 0 and not busy and lockout_seconds == 0,
             "message": lock.message,
             "cancel": lock.cancel or "Cancel",
+            "escalate": escalate,
+            "canEscalate": bool(escalate) and not lock.busy and not self._passcode_verifying,
         }
 
     def _full_length(self, lock: Lock) -> int:
@@ -1402,6 +1439,20 @@ class Controller(
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
         self._emit()
+
+    @Slot()
+    def lockEscalate(self) -> None:
+        """Switch a clerk payout confirmation to a separate admin passcode prompt."""
+        lock = self._lock
+        if lock is None or lock.kind != "payout" or lock.busy or self._passcode_verifying:
+            return
+        if not any(not person.admin for person in self._payout_approvers()):
+            return
+        question = self._payouts.question()
+        if not question:
+            return
+        lock.token += 1
+        self._ask_admin("", question, record=self._record_payout)
 
     @Slot()
     def lockOk(self) -> None:
@@ -1541,9 +1592,13 @@ class Controller(
                 if current:
                     lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
                     self._emit()
+                elif self._lock is not None:
+                    self._emit()
                 return
             attempt, updated = outcome
             if not current and attempt.person is not None:
+                if self._lock is not None:
+                    self._emit()
                 return
             for person in updated:
                 mono_deadline = person.locked_until
@@ -1556,6 +1611,8 @@ class Controller(
                 _, warning = self.till.keep_attempt(updated, attempt)
                 if warning:
                     self._emit(warning)
+                elif self._lock is not None:
+                    self._emit()
                 return
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
@@ -1673,28 +1730,31 @@ class Controller(
             self._by_amount, self._discount_kind = False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
-        elif screen == "type_tare":
-            self._tare_admin_ok = True
-            self._entering_tare, self._entry = True, ""
-        elif screen == "type_weight":
-            self._weight_admin_ok = True
-            self._weigh_by("manual")
         elif screen:
             self._screen = screen
         self._emit(message)
         if screen == "devices":
             self._scan_devices(keep_message=True)
 
-    @Slot()
-    def idle(self) -> None:
-        """Lock an admin screen or panel nobody has touched for a while."""
-        if (
+    def _admin_sell_panel_open(self) -> bool:
+        """Whether the active Sell panel requires admin idle-timeout locking."""
+        return (
             (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
             or self._sell_panel == SellPanel.TAX_EXEMPT
             or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-        ):
+            or (self._sell_panel == SellPanel.WEIGH and (self._weight_admin_ok or self._tare_admin_ok))
+        )
+
+    @Slot()
+    def idle(self) -> None:
+        """Lock an admin screen or panel nobody has touched for a while."""
+        if self._admin_sell_panel_open():
             self._set_sell_panel(SellPanel.GRID)
             self._emit()
+        if self._sell_panel != SellPanel.WEIGH:
+            self._cancel_weigh_lock()
+        self._weight_admin_ok = False
+        self._tare_admin_ok = False
         if not self._elevated:
             return
         self._elevated = False
@@ -1769,17 +1829,22 @@ class Controller(
             title = "Name of the new product"
         else:
             title = "New name"
+        auto_upper = not naming.cursor and naming.purpose not in (
+            "search",
+            "admin_search",
+            "pick_search",
+            "barcode",
+            "unit",
+            "pack_name",
+        )
         return {
             "title": title,
             "text": naming.text,
             "cursor": naming.cursor,
-            # A capital starts each name; Shift gives one anywhere else.
-            "upper": naming.shift
-            or (
-                not naming.cursor
-                and naming.purpose not in ("search", "admin_search", "pick_search", "barcode", "unit", "pack_name")
-            ),
+            # A capital starts each name; Caps Lock holds uppercase, and one-shot Shift inverts it for one keystroke.
+            "upper": (naming.caps_lock != naming.shift) if (naming.caps_lock or naming.shift) else auto_upper,
             "shift": naming.shift,
+            "capsLock": naming.caps_lock,
             "hint": "Scan it, or type it here."
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
@@ -2254,6 +2319,20 @@ class Controller(
             "messageGood": isinstance(self._message, Good),
         }
 
+    def _visible_cart_rows(self) -> list[dict[str, Any]]:
+        count = len(self.sale.lines)
+        end = max(count - self._cart_back, min(ROWS, count))
+        first = max(end - ROWS, 0)
+        return [self._row(i) | {"lineIdentity": self.sale.lines[i]} for i in range(first, end)]
+
+    def _sync_cart_model(self) -> None:
+        self._cart_model.sync(self._visible_cart_rows())
+
+    def _sync_sell_models(self) -> None:
+        snapshot = self._cached_sell()
+        self._category_model.sync(snapshot["categories"])
+        self._tile_model.sync(snapshot["tiles"])
+
     def _cart_view(self) -> dict[str, Any]:
         sale = self.sale
         count = len(sale.lines)
@@ -2340,6 +2419,9 @@ class Controller(
 
     @Property(dict, notify=sellChanged)
     def sell(self) -> dict[str, Any]:
+        return self._cached_sell()
+
+    def _cached_sell(self) -> dict[str, Any]:
         if self._sell_cache is None or self._sell_cache_rev != self._sell_rev:
             self._sell_cache = self._sell_view()
             self._sell_cache_rev = self._sell_rev
@@ -2580,6 +2662,8 @@ class Controller(
                 "picture": self._product_picture_url(pictured) if pictured is not None else "",
                 "name": first.group_name,
                 "price": f"{choices} choices",
+                "unitPrice": "",
+                "packPrice": "",
                 "left": "",
                 "lowStock": False,
                 "grouped": True,
@@ -2818,7 +2902,21 @@ class Controller(
             return self.products[self._weigh]
         return None
 
+    def _weigh_binding(self) -> tuple[int, str | None, int | None]:
+        """Identity of the currently active weigh panel session and item."""
+        return (self._weigh_session, self._weigh, self._line)
+
+    def _cancel_weigh_lock(self) -> None:
+        """Dismiss and invalidate any pending manual weigh/tare approval lock."""
+        lock = self._lock
+        if lock is not None and lock.then in ("type_tare", "type_weight"):
+            self._lock = None
+            lock.busy = False
+            lock.token += 1
+
     def _reset_weighing(self) -> None:
+        self._weigh_session += 1
+        self._cancel_weigh_lock()
         self._weigh, self._line, self._entry = None, None, ""
         self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
         self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
@@ -4239,21 +4337,22 @@ class Controller(
 
     def _ask_payout(self, question: str) -> None:
         """A clerk confirms their own payout; over the limit, or with no passcode, an admin has to."""
-        if len(self._payout_approvers()) == len(self.till.admins()):
+        if all(person.admin for person in self._payout_approvers()):
             over = self._payout_service.refusal(self._clerk, self._payouts.amount_due())
             question += f": {over}" if over else ": you have no passcode yet"
+            self._ask_admin("", question, record=self._record_payout)
+            return
         self._lock = Lock("payout", self._clerk, message=question, record=self._record_payout)
         self._emit()
 
     def _payout_approvers(self) -> list[Person]:
-        """Admins, and the signed-in clerk if this payout is within the limit and they have a passcode."""
-        admins = self.till.admins()
+        """The signed-in clerk when this payout is within their limit and they have a passcode, else admins."""
         clerk = self.till.people.get(self._clerk)
         due = self._payouts.amount_due()
         within = due > 0 and not self._payout_service.refusal(self._clerk, due)
         if self._clerk_payouts and within and clerk and clerk.active and clerk.passcode and not clerk.admin:
-            return [*admins, clerk]
-        return admins
+            return [clerk]
+        return self.till.admins()
 
     def _can_edit(self) -> bool:
         """The basket changes only on the sale screen, before any money is involved."""
@@ -4541,7 +4640,14 @@ class Controller(
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_tare_admin and not self._tare_admin_ok:
-            self._ask_admin("type_tare")
+            binding = self._weigh_binding()
+
+            def allow_tare(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._tare_admin_ok = True
+                    self._entering_tare, self._entry = True, ""
+
+            self._ask_admin("type_tare", act=allow_tare)
             return
         self._entering_tare, self._entry = True, ""
         self._emit()
@@ -4580,7 +4686,14 @@ class Controller(
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
-            self._ask_admin("type_weight")
+            binding = self._weigh_binding()
+
+            def allow_weight(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._weight_admin_ok = True
+                    self._weigh_by("manual")
+
+            self._ask_admin("type_weight", act=allow_weight)
             return
         self._weigh_by("manual")
         self._emit()
@@ -5504,6 +5617,8 @@ class Controller(
     def _shop_view(self) -> dict[str, Any]:
         profile = self.till.shop_profile
         headers = profile.header_lines
+        barcode = sample_receipt_barcode()
+        bars, modules = code128b_bars(barcode)
         return {
             "name": profile.name,
             "headerLine1": headers[0] if len(headers) > 0 else "",
@@ -5514,6 +5629,9 @@ class Controller(
                 {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
             ],
             "preview": "\n".join(self._shop_preview_lines()),
+            "barcode": barcode,
+            "barcodeBars": bars,
+            "barcodeModules": modules,
             "hasPrinter": self.printer is not None,
             "printing": self._test_print is not None and self._screen == "shop",
         }
@@ -5623,8 +5741,9 @@ class Controller(
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
 
         gate = self._printer_gate()
+        barcode = sample_receipt_barcode()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode), done)
 
     # ----- scanner, receipt printer -----
 
@@ -5700,11 +5819,11 @@ class Controller(
 
     @property
     def field_takes_scan(self) -> bool:
-        """Whether the open field is one that a scan is meant for: a product search, or a discount code."""
+        """Whether the open field is one that a scan is meant for: a product search, refund search, or discount code."""
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search")
+            return self._naming.purpose in ("search", "admin_search", "refund_search")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -5717,6 +5836,15 @@ class Controller(
             if code is None:
                 naming.message = "Not read. Scan again."
                 self._emit()
+            elif naming.purpose == "refund_search" and is_sample_receipt_barcode(code):
+                naming.message = "That is a sample test receipt barcode, not a real sale."
+                self._emit()
+            elif (
+                naming.purpose == "refund_search"
+                and (sale_number := parse_receipt_barcode(code, allow_plain_number=True)) is not None
+            ):
+                self._naming = None
+                self.refundOpen(sale_number)
             else:
                 naming.text = code[:NAME_LENGTH]
                 self.nameOk()
@@ -5760,6 +5888,39 @@ class Controller(
             and self._admin_panel == AdminPanel.DETAIL
         )
 
+    def _refund_scan_active(self) -> bool:
+        """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is None
+            and self._lock is None
+            and self._naming is None
+            and self._drawer_action is None
+            and not self._receipt_preview
+        )
+
+    def _open_scanned_receipt_from_sell(self, number: int) -> None:
+        """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
+        if self._unsaved is not None:
+            self._emit("Save this sale first.")
+            return
+        if self.sale.pending:
+            self._emit("Settle the card payment first.")
+            return
+        if self._elevated:
+            self.go("refund")
+            self.refundOpen(number)
+            return
+
+        def open_sale(by: str) -> None:
+            self._unknown_code = ""
+            self._elevated, self._approver = True, by
+            self.go("refund")
+            self.refundOpen(number)
+
+        self._ask_admin("refund", f"To open receipt {receipt_barcode(number)} in Sales & refunds.", open_sale)
+
     def scan_not_read(self) -> None:
         """Say that a scan was lost, wherever one that was read would have said or done something."""
         message = "Not read. Scan again."
@@ -5769,7 +5930,9 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action):
+        elif self._refund_scan_active() or (
+            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        ):
             self._emit(message)
 
     def _on_scan(self, code: str) -> None:
@@ -5783,11 +5946,7 @@ class Controller(
             and not self._lock
             and not self._naming
         ):
-            try:
-                self._gc_sell_code = validate_code(code)
-                self._emit()
-            except ValueError as error:
-                self._emit(str(error))
+            self._emit(self._set_gc_sell_code(code))
             return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
@@ -5808,6 +5967,16 @@ class Controller(
             self._admin_notice = f"Found {product.name}."
             self._emit()
             return
+        if self._refund_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            sale_number = parse_receipt_barcode(code)
+            if sale_number is None:
+                self._emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
+                return
+            self.refundOpen(sale_number)
+            return
         if not self._scan_active():
             if self._screen == "sell":
                 first = "finish this first"
@@ -5820,6 +5989,13 @@ class Controller(
             return
         product = scanned(self.products.values(), code)
         if product is None:
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            receipt_number = parse_receipt_barcode(code)
+            if receipt_number is not None:
+                self._open_scanned_receipt_from_sell(receipt_number)
+                return
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
         else:
@@ -6044,7 +6220,11 @@ class Controller(
                 self._emit(message)
 
         gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _clear_past_reprint(self) -> None:
         if not self._past_reprint.get("printing"):
@@ -6061,11 +6241,16 @@ class Controller(
             self._emit(f"There is no sale {number}.")
             return
         lines = self._receipt_for_saved(saved)
+        barcode = receipt_barcode(number)
+        bars, modules = code128b_bars(barcode)
         self._receipt_preview = {
             "screen": screen,
             "number": number,
             "title": f"Receipt #{number}",
             "text": "\n".join(lines),
+            "barcode": barcode,
+            "barcodeBars": bars,
+            "barcodeModules": modules,
         }
         self._emit()
 
@@ -6079,6 +6264,9 @@ class Controller(
             "number": number,
             "title": str(self._receipt_preview["title"]),
             "text": str(self._receipt_preview["text"]),
+            "barcode": str(self._receipt_preview.get("barcode", "")),
+            "barcodeBars": self._receipt_preview.get("barcodeBars", []),
+            "barcodeModules": int(self._receipt_preview.get("barcodeModules", 0)),
             **self._past_reprint_view(screen, number),
         }
 
@@ -6151,8 +6339,9 @@ class Controller(
                 self._emit(message)
 
         gate = self._printer_gate()
+        barcode = receipt_barcode(number)
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=True, barcode=barcode), done)
 
     def _printer_gate(self) -> Patience:
         """The wait that belongs to the chosen printer. Take it along with the printer itself.
@@ -6162,15 +6351,35 @@ class Controller(
         """
         return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
 
+    @staticmethod
+    def _printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
+        try:
+            params = inspect.signature(printer.print_receipt).parameters
+        except (TypeError, ValueError):
+            return False
+        return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _send_receipt(
-        self, printer: ReceiptPrinter, gate: Patience, lines: tuple[str, ...], *, reprint: bool = False
+        self,
+        printer: ReceiptPrinter,
+        gate: Patience,
+        lines: tuple[str, ...],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
     ) -> None:
         if not isinstance(printer, EscposPrinter):
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            if barcode and self._printer_accepts_barcode(printer):
+                gate.call(lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode))
+            else:
+                gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
             return
         deadline = monotonic() + PRINTER_WAIT
         try:
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, deadline=deadline), deadline=deadline)
+            gate.call(
+                lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, deadline=deadline),
+                deadline=deadline,
+            )
         except DeviceError as error:
             if error.code == "timeout":
                 raise DeviceError(
@@ -6206,7 +6415,11 @@ class Controller(
                 else:
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, receipt, reprint=reprint), done)
+        barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            done,
+        )
 
     def _finish_or_stay(self, change: int) -> None:
         if not self.sale.complete:
@@ -6998,6 +7211,13 @@ class Controller(
     def nameShift(self) -> None:
         if self._naming:
             self._naming.shift = not self._naming.shift
+            self._emit()
+
+    @Slot()
+    def nameCapsLock(self) -> None:
+        if self._naming:
+            self._naming.caps_lock = not self._naming.caps_lock
+            self._naming.shift = False
             self._emit()
 
     @Slot()
@@ -7871,6 +8091,8 @@ class Controller(
             self._reset_gc_sell()
         if previous != panel:
             self._entry = ""
+        if panel == SellPanel.WEIGH:
+            self._weigh_session += 1
         self._sell_panel = panel
 
     def _set_admin_panel(self, panel: AdminPanel) -> None:

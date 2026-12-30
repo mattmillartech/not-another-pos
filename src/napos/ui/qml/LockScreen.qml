@@ -95,7 +95,7 @@ Rectangle {
         }
         Row {
             width: 328
-            spacing: 12
+            spacing: componentRoot.l.confirming ? 12 : 8
             Btn {
                 width: 158
                 height: 64
@@ -105,10 +105,18 @@ Rectangle {
                 onTapped: componentRoot.app.lockRestart()
             }
             Btn {
-                width: componentRoot.l.confirming ? 158 : 328
+                width: componentRoot.l.confirming ? 158 : (componentRoot.l.escalate ? 120 : 328)
                 height: 64
                 text: componentRoot.l.cancel || "Cancel"
                 onTapped: componentRoot.app.lockCancel()
+            }
+            Btn {
+                visible: !!componentRoot.l.escalate
+                enabled: !!componentRoot.l.canEscalate
+                width: 200
+                height: 64
+                text: componentRoot.l.escalate || ""
+                onTapped: componentRoot.app.lockEscalate()
             }
         }
         Label {

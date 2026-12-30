@@ -468,7 +468,9 @@ jobs:
 
   attest-deb:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: package-deb
+    needs:
+      - package-deb
+      - install-deb
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -487,7 +489,9 @@ jobs:
 
   attest-arch:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: package-arch
+    needs:
+      - package-arch
+      - install-arch
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -506,7 +510,9 @@ jobs:
 
   attest-rpm:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: package-rpm
+    needs:
+      - package-rpm
+      - install-rpm
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -525,7 +531,9 @@ jobs:
 
   attest-windows:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: package-windows
+    needs:
+      - package-windows
+      - install-windows
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
