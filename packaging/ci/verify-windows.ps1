@@ -28,6 +28,201 @@ function Assert-UserPathCount([int]$Expected, [string]$Context) {
     }
 }
 
+function Wait-FileUnlocked {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$Path,
+        [int]$TimeoutSeconds = 30
+    )
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ($true) {
+        $locked = @()
+        foreach ($item in $Path) {
+            if (-not (Test-Path -LiteralPath $item -PathType Leaf)) {
+                continue
+            }
+            $stream = $null
+            try {
+                # Match Inno Setup's FileInUse check (fmOpenReadWrite or fmShareDenyNone).
+                $stream = [System.IO.File]::Open(
+                    $item,
+                    [System.IO.FileMode]::Open,
+                    [System.IO.FileAccess]::ReadWrite,
+                    [System.IO.FileShare]::ReadWrite
+                )
+            }
+            catch [System.IO.IOException] {
+                $locked += $item
+            }
+            catch [System.UnauthorizedAccessException] {
+                $locked += $item
+            }
+            finally {
+                if ($null -ne $stream) {
+                    $stream.Dispose()
+                }
+            }
+        }
+        if ($locked.Count -eq 0) {
+            return
+        }
+        if ((Get-Date) -ge $deadline) {
+            throw "Timed out after ${TimeoutSeconds}s waiting for file lock release on: $($locked -join ', ')."
+        }
+        Start-Sleep -Milliseconds 250
+    }
+}
+
+function Invoke-SetupWithRetry {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $true)][string[]]$ArgumentList,
+        [Parameter(Mandatory = $true)][string[]]$WaitPaths,
+        [Parameter(Mandatory = $true)][string]$Context,
+        [int]$MaxAttempts = 3
+    )
+    for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
+        Wait-FileUnlocked -Path $WaitPaths
+        $proc = Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $ArgumentList
+        if ($proc.ExitCode -eq 0) {
+            return $proc
+        }
+        if ($proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts) {
+            Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts); waiting for file locks to clear before retrying."
+            Start-Sleep -Seconds 2
+            continue
+        }
+        throw "$Context exited with $($proc.ExitCode)."
+    }
+}
+
+function Write-TillDiagnostic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Reason,
+        [System.Diagnostics.Process]$Supervisor = $null,
+        [System.Diagnostics.Process]$Child = $null,
+        [string]$DataDir = $data
+    )
+    Write-Output "diag: $Reason"
+    $processEntries = @(
+        @{ Label = "supervisor"; Process = $Supervisor },
+        @{ Label = "till"; Process = $Child }
+    )
+    foreach ($entry in $processEntries) {
+        $label = $entry.Label
+        $proc = $entry.Process
+        if ($null -eq $proc) {
+            Write-Output "diag: $label process: <none>"
+            continue
+        }
+        try {
+            $proc.Refresh()
+            $state = if ($proc.HasExited) { "exited($($proc.ExitCode))" } else { "running" }
+            $cpu = try {
+                $proc.TotalProcessorTime.ToString()
+            }
+            catch {
+                "unavailable ($($_.Exception.Message))"
+            }
+            Write-Output "diag: $label process pid=$($proc.Id) state=$state title='$($proc.MainWindowTitle)' hwnd=$($proc.MainWindowHandle) cpu=$cpu"
+        }
+        catch {
+            Write-Warning "diag: failed to inspect $label process: $($_.Exception.Message)"
+        }
+    }
+    if ($null -ne $Supervisor) {
+        try {
+            $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($Supervisor.Id)")
+            if ($children.Count -eq 0) {
+                Write-Output "diag: supervisor child processes: none"
+            }
+            else {
+                foreach ($item in $children) {
+                    Write-Output "diag: supervisor child pid=$($item.ProcessId) name=$($item.Name) cmd=$($item.CommandLine)"
+                }
+            }
+        }
+        catch {
+            Write-Warning "diag: failed to list supervisor child processes: $($_.Exception.Message)"
+        }
+    }
+    try {
+        Add-Type -AssemblyName UIAutomationClient
+        Add-Type -AssemblyName UIAutomationTypes
+        foreach ($entry in $processEntries) {
+            $label = $entry.Label
+            $proc = $entry.Process
+            if ($null -eq $proc) {
+                continue
+            }
+            try {
+                $proc.Refresh()
+                if ($proc.HasExited -or $proc.MainWindowHandle -eq [IntPtr]::Zero) {
+                    continue
+                }
+                $root = [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
+                if ($null -eq $root) {
+                    continue
+                }
+                $texts = @()
+                if (-not [string]::IsNullOrWhiteSpace($root.Current.Name)) {
+                    $texts += $root.Current.Name.Trim()
+                }
+                $descendants = $root.FindAll(
+                    [System.Windows.Automation.TreeScope]::Descendants,
+                    [System.Windows.Automation.Condition]::TrueCondition
+                )
+                foreach ($element in $descendants) {
+                    $name = $element.Current.Name
+                    if (-not [string]::IsNullOrWhiteSpace($name)) {
+                        $texts += $name.Trim()
+                    }
+                }
+                $uniqueTexts = @($texts | Select-Object -Unique)
+                if ($uniqueTexts.Count -gt 0) {
+                    Write-Output "diag: $label dialog text: $($uniqueTexts -join ' | ')"
+                }
+            }
+            catch {
+                Write-Warning "diag: failed to read UI Automation text for ${label}: $($_.Exception.Message)"
+            }
+        }
+    }
+    catch {
+        Write-Warning "diag: UI Automation unavailable: $($_.Exception.Message)"
+    }
+    $logDirs = @(
+        (Join-Path $DataDir "logs"),
+        (Join-Path $env:LOCALAPPDATA "napos\logs")
+    ) | Select-Object -Unique
+    foreach ($dir in $logDirs) {
+        try {
+            if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
+                Write-Output "diag: log directory not found: $dir"
+                continue
+            }
+            $logFiles = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Sort-Object -Property LastWriteTime -Descending)
+            if ($logFiles.Count -eq 0) {
+                Write-Output "diag: log directory is empty: $dir"
+                continue
+            }
+            foreach ($file in $logFiles) {
+                Write-Output "diag: tail of $($file.FullName) ($($file.Length) bytes):"
+                try {
+                    Get-Content -LiteralPath $file.FullName -Tail 80 -ErrorAction Stop | ForEach-Object {
+                        Write-Output "  $_"
+                    }
+                }
+                catch {
+                    Write-Warning "diag: failed to read log file $($file.FullName): $($_.Exception.Message)"
+                }
+            }
+        }
+        catch {
+            Write-Warning "diag: failed to inspect log directory ${dir}: $($_.Exception.Message)"
+        }
+    }
+}
+
 function Wait-ChildTillWindow {
     param(
         [Parameter(Mandatory = $true)][System.Diagnostics.Process]$Supervisor,
@@ -38,7 +233,9 @@ function Wait-ChildTillWindow {
     while ($null -eq $child) {
         $Supervisor.Refresh()
         if ($Supervisor.HasExited) {
-            throw "The kiosk supervisor exited with $($Supervisor.ExitCode) before starting the till."
+            $message = "The kiosk supervisor exited with $($Supervisor.ExitCode) before starting the till."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
         }
         # Ignore short-lived helper subprocesses (e.g. whoami.exe / icacls.exe during crash logging).
         $children = @(
@@ -60,7 +257,9 @@ function Wait-ChildTillWindow {
             }
         }
         if ((Get-Date) -ge $deadline) {
-            throw "The kiosk supervisor did not start a till process within 30 seconds."
+            $message = "The kiosk supervisor did not start a till process within 30 seconds."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
         }
         Start-Sleep -Milliseconds 250
     }
@@ -71,16 +270,30 @@ function Wait-ChildTillWindow {
     while ($true) {
         $Supervisor.Refresh()
         if ($Supervisor.HasExited) {
-            throw "The kiosk supervisor exited with $($Supervisor.ExitCode) before the till opened its window."
+            $message = "The kiosk supervisor exited with $($Supervisor.ExitCode) before the till opened its window."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
         }
         $child.Refresh()
-        if ($child.HasExited) { throw "The till exited with $($child.ExitCode) before opening its window." }
+        if ($child.HasExited) {
+            $message = "The till exited with $($child.ExitCode) before opening its window."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
+        }
         if ($child.MainWindowTitle -eq "Not Another POS (trial)") {
             return [pscustomobject]@{ Process = $child; SpawnedAt = $spawnedAt }
         }
-        if ($child.MainWindowTitle -eq "Not Another POS") { throw "The till showed an error dialog." }
+        if ($child.MainWindowTitle -eq "Not Another POS") {
+            $message = "The till showed an error dialog."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
+        }
         $now = $child.TotalProcessorTime
-        if ($now -eq $used) { throw "The till stopped working without opening its window." }
+        if ($now -eq $used) {
+            $message = "The till stopped working without opening its window."
+            Write-TillDiagnostic -Reason $message -Supervisor $Supervisor -Child $child
+            throw $message
+        }
         $used = $now
         # Ten seconds: several times the whole start of the installed screens, measured at
         # about 2 s offscreen on Linux, so a till still loading has always used more CPU time.
@@ -208,19 +421,23 @@ finally {
 }
 & $python -I "$work\check_installed.py" $app till $data
 
+$runtimeBinaries = @(
+    "$app\napos-runtime\python.exe",
+    "$app\napos-runtime\pythonw.exe"
+)
+
 # Setting up again with the kiosk box unticked removes the Startup shortcut.
-$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/MERGETASKS=!kiosk")
-if ($again.ExitCode -ne 0) { throw "Setting up again exited with $($again.ExitCode)." }
+$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again"
 if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }
 Assert-UserPathCount 1 "after repeat install without kiosk"
 # Put it back, so that uninstalling is seen to remove it.
-$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/TASKS=kiosk")
-if ($again.ExitCode -ne 0) { throw "Setting up again with kiosk exited with $($again.ExitCode)." }
+$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk"
 if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }
 Assert-UserPathCount 1 "after repeat install with kiosk"
 
 # Uninstalling must leave the till's data alone. The uninstaller hands over to a copy of
 # itself, so wait for that copy too.
+Wait-FileUnlocked -Path $runtimeBinaries
 Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList $quiet
 if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
 if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }

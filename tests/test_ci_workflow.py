@@ -23,6 +23,7 @@ README_MD = ROOT / "README.md"
 DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
 ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
 FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
+VERIFY_WINDOWS_PS1 = ROOT / "packaging" / "ci" / "verify-windows.ps1"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -894,3 +895,94 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
 
     agents_text = AGENTS_MD.read_text(encoding="utf-8")
     assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"
+
+
+def test_install_windows_excludes_paths_from_windows_defender() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert "install-windows" in jobs, "Expected job 'install-windows' in .github/workflows/ci.yml"
+    steps = _iter_step_blocks(jobs["install-windows"])
+
+    defender_idx: int | None = None
+    defender_text = ""
+    download_idx: int | None = None
+    verify_idx: int | None = None
+
+    for idx, step in enumerate(steps):
+        text = _step_text(step)
+        if "Add-MpPreference" in text:
+            defender_idx = idx
+            defender_text = text
+        if "actions/download-artifact@" in text:
+            download_idx = idx
+        if "verify-windows.ps1" in text:
+            verify_idx = idx
+
+    assert defender_idx is not None, "install-windows is missing a Windows Defender exclusion step"
+    assert download_idx is not None, "install-windows is missing an actions/download-artifact step"
+    assert verify_idx is not None, "install-windows is missing a verify-windows.ps1 step"
+    assert defender_idx < download_idx < verify_idx, (
+        "install-windows must exclude paths from Windows Defender before downloading artifacts and running "
+        f"verify-windows.ps1 (defender={defender_idx}, download={download_idx}, verify={verify_idx})"
+    )
+    assert "shell: pwsh" in defender_text
+    assert "Add-MpPreference -ExclusionPath" in defender_text
+    for expected_path in (
+        "$env:GITHUB_WORKSPACE",
+        "$env:RUNNER_TEMP",
+        "$env:TEMP",
+        "$env:TMP",
+        r"$env:LOCALAPPDATA\Programs\Not Another POS",
+        r"$env:LOCALAPPDATA\napos",
+    ):
+        assert expected_path in defender_text, (
+            f"Expected install-windows Defender exclusions to include {expected_path!r}"
+        )
+
+
+def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -> None:
+    script = VERIFY_WINDOWS_PS1.read_text(encoding="utf-8")
+
+    # Wait-FileUnlocked matches Inno Setup's read-write share check on both runtime binaries.
+    assert "function Wait-FileUnlocked" in script
+    assert "[System.IO.FileAccess]::ReadWrite" in script
+    assert "[System.IO.FileShare]::ReadWrite" in script
+    assert r'"$app\napos-runtime\python.exe"' in script
+    assert r'"$app\napos-runtime\pythonw.exe"' in script
+
+    # Invoke-SetupWithRetry retries only exit code 7 up to 3 attempts on post-shutdown repeat installs.
+    assert "function Invoke-SetupWithRetry" in script
+    assert "[int]$MaxAttempts = 3" in script
+    assert "$proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts" in script
+    assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk")' in script
+    assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk")' in script
+    assert re.search(
+        r"Wait-FileUnlocked\s+-Path\s+\$runtimeBinaries\s+Start-Process\s+-FilePath\s+\"\$app\\unins000\.exe\"",
+        script,
+    ), "Expected Wait-FileUnlocked before unins000.exe"
+
+    # Active-till rejection check must remain direct (no retry helper).
+    assert "$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList $quiet" in script
+
+    # Write-TillDiagnostic captures UI Automation dialog text, process state, and log tails
+    # using PSScriptAnalyzer-safe cmdlets and non-empty catch blocks.
+    assert "function Write-TillDiagnostic" in script
+    assert "UIAutomationClient" in script
+    assert "AutomationElement]::FromHandle" in script
+    assert 'Join-Path $DataDir "logs"' in script
+    assert r'Join-Path $env:LOCALAPPDATA "napos\logs"' in script
+    assert "Write-Host" not in script, "verify-windows.ps1 must not use Write-Host (PSScriptAnalyzer)"
+    assert not re.search(r"\bcatch(?:\s*\[[^\]]+\])?\s*\{\s*\}", script), (
+        "verify-windows.ps1 must not contain empty catch blocks (PSScriptAnalyzer)"
+    )
+
+    # Every throw in Wait-ChildTillWindow must dump diagnostics first.
+    match = re.search(r"function Wait-ChildTillWindow\s*\{(?P<body>.*?)^\}", script, re.MULTILINE | re.DOTALL)
+    assert match is not None, "Could not locate Wait-ChildTillWindow in verify-windows.ps1"
+    wait_lines = match.group("body").splitlines()
+    throw_indices = [idx for idx, line in enumerate(wait_lines) if re.search(r"\bthrow\b", line)]
+    assert len(throw_indices) == 6, f"Expected 6 throw sites in Wait-ChildTillWindow, found {len(throw_indices)}"
+    for idx in throw_indices:
+        preceding = "\n".join(wait_lines[max(0, idx - 3) : idx])
+        assert "Write-TillDiagnostic" in preceding, (
+            f"Expected Write-TillDiagnostic before throw on Wait-ChildTillWindow line {idx + 1}: {wait_lines[idx]!r}"
+        )
