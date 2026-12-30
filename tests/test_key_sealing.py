@@ -31,6 +31,7 @@ from napos.data.keys import (
     pack_envelope,
     read_key,
     recovery_text,
+    replace_key_sealed,
     restore_key,
     unpack_envelope,
     write_key,
@@ -534,3 +535,42 @@ def test_rotate_restore_and_check_installed_with_sealed_keys(tmp_path: Path, mon
     assert inspect_key_protection(recreated) == "systemd-creds"
     conn = connect(restored_dir / "till.db", read_key(recreated))
     conn.close()
+
+
+_INVALID_KEYS: list[Any] = [
+    b"",
+    b"short",
+    b"x" * (LENGTH - 1),
+    b"x" * (LENGTH + 1),
+    bytearray(b"x" * LENGTH),
+    "x" * LENGTH,
+    None,
+]
+
+
+@pytest.mark.parametrize("bad_key", _INVALID_KEYS)
+def test_replace_key_sealed_rejects_invalid_keys(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "till.key"
+    with pytest.raises(ValueError, match="32 bytes"):
+        replace_key_sealed(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", _INVALID_KEYS)
+def test_recovery_text_rejects_invalid_keys(bad_key: Any) -> None:
+    with pytest.raises(ValueError, match="32 bytes"):
+        recovery_text(bad_key)
+
+
+@pytest.mark.parametrize("bad_key", _INVALID_KEYS)
+def test_pack_envelope_raw_rejects_invalid_keys(bad_key: Any) -> None:
+    with pytest.raises(ValueError, match="32 bytes"):
+        pack_envelope("raw", bad_key)
+
+
+@pytest.mark.parametrize("bad_payload", [bytearray(b"cipher"), "cipher", None])
+def test_pack_envelope_sealed_rejects_non_bytes_payload(bad_payload: Any) -> None:
+    with pytest.raises(ValueError, match="must be bytes"):
+        pack_envelope("dpapi", bad_payload)
+    with pytest.raises(ValueError, match="must be bytes"):
+        pack_envelope("systemd-creds", bad_payload)

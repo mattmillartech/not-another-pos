@@ -41,16 +41,25 @@ Rectangle {
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
     // A darker bottom edge gives the button depth; pressing it in shrinks the edge and drops the words.
-    Rectangle {
+    // Clip a full-height rounded rectangle to the bottom strip so the accent matches the button's exact corner arc.
+    Item {
         objectName: "btnEdge"
         visible: btn.enabled
+        clip: true
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: btn.down ? 1 : 3
-        bottomLeftRadius: btn.radius
-        bottomRightRadius: btn.radius
-        color: btn.edge
+
+        Rectangle {
+            objectName: "btnEdgeFill"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: btn.height
+            radius: btn.radius
+            color: btn.edge
+        }
     }
     Rectangle {
         id: checkBox

@@ -49,6 +49,13 @@ def _win32_last_error() -> int:
     return int(get_last_error()) if callable(get_last_error) else 0
 
 
+def validate_key(key: bytes) -> bytes:
+    """Ensure a database key is an exact 32-byte bytes object."""
+    if not isinstance(key, bytes) or len(key) != LENGTH:
+        raise ValueError(f"database key must be {LENGTH} bytes")
+    return key
+
+
 def sync_folder(folder: Path) -> None:
     """Flush directory entries to disk on POSIX so new or renamed files survive power loss."""
     if os.name == "nt":  # Windows cannot open a folder to sync it
@@ -68,10 +75,12 @@ def pack_envelope(backend: KeyBackend, payload: bytes) -> bytes:
     """Serialize a versioned `till.key` binary envelope."""
     if backend not in _VALID_BACKENDS:
         raise ValueError(f"unknown key sealing backend: {backend}")
-    if not payload:
+    if backend == "raw":
+        validate_key(payload)
+    elif not isinstance(payload, bytes):
+        raise ValueError("key envelope payload must be bytes")
+    elif not payload:
         raise ValueError("key envelope payload must not be empty")
-    if backend == "raw" and len(payload) != LENGTH:
-        raise ValueError("raw key envelope payload must be 32 bytes")
     backend_bytes = backend.encode("ascii")
     envelope = (
         ENVELOPE_MAGIC
@@ -305,8 +314,7 @@ def _seal_for_storage(key: bytes) -> tuple[KeyBackend, bytes]:
 
 def write_key(path: Path, key: bytes) -> bytes:
     """Write a new private key envelope, whole and on the disk, or none at all."""
-    if len(key) != LENGTH:
-        raise ValueError("database key must be 32 bytes")
+    validate_key(key)
     _, envelope = _seal_for_storage(key)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
@@ -325,8 +333,7 @@ def write_key(path: Path, key: bytes) -> bytes:
 
 def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
     """Atomically replace `path` with a natively sealed envelope for `key`, leaving no plaintext copy."""
-    if len(key) != LENGTH:
-        raise ValueError("database key must be 32 bytes")
+    validate_key(key)
     backend, envelope = _seal_native(key)
     temp_path = path.with_name(f"{path.name}.sealing-{secrets.token_hex(4)}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -444,6 +451,7 @@ def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
 
 def recovery_text(key: bytes) -> str:
     """The key as groups a person can copy by hand."""
+    validate_key(key)
     digits = key.hex().upper()
     return " ".join(digits[i : i + 4] for i in range(0, len(digits), 4))
 
