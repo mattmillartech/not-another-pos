@@ -586,6 +586,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "nameShift" }
+        Method { name: "nameCapsLock" }
         Method { name: "nameCancel" }
         Method { name: "nameOk" }
         Method { name: "toggleWeighed" }
