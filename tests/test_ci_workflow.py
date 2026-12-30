@@ -472,7 +472,7 @@ def _pre_commit_mypy_targets() -> list[str]:
 
 def _agents_md_mypy_target_lists() -> list[list[str]]:
     text = AGENTS_MD.read_text(encoding="utf-8")
-    commands = [match.group(0) for match in re.finditer(r"uv run --locked --extra agent mypy\s+[^`\n]+", text)]
+    commands = [match.group(0) for match in re.finditer(r"uv run --locked --all-extras mypy\s+[^`\n]+", text)]
     assert len(commands) >= 2, f"Expected at least two mypy commands in AGENTS.md, found: {commands}"
     return [_extract_mypy_targets(command) for command in commands]
 
@@ -894,3 +894,136 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
 
     agents_text = AGENTS_MD.read_text(encoding="utf-8")
     assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"
+
+
+def _declared_optional_extras() -> set[str]:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    optional_deps = pyproject.get("project", {}).get("optional-dependencies", {})
+    assert isinstance(optional_deps, dict) and optional_deps, (
+        "Expected non-empty [project.optional-dependencies] in pyproject.toml"
+    )
+    return set(optional_deps.keys())
+
+
+def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> list[str]:
+    """Return declared extras not covered by a `uv sync` or `uv run` command."""
+    tokens = shlex.split(command)
+    assert "uv" in tokens, f"Expected a `uv` command, got: {command!r}"
+    uv_index = tokens.index("uv")
+    assert uv_index + 1 < len(tokens), f"Expected a `uv` subcommand in: {command!r}"
+    subcommand = tokens[uv_index + 1]
+    assert subcommand in {"sync", "run"}, f"Unsupported `uv` subcommand {subcommand!r} in: {command!r}"
+
+    rest = tokens[uv_index + 2 :]
+    if subcommand == "run":
+        uv_options: list[str] = []
+        idx = 0
+        while idx < len(rest):
+            token = rest[idx]
+            if token == "--":
+                break
+            if token in {"mypy", "pytest"}:
+                break
+            uv_options.append(token)
+            idx += 1
+    else:
+        uv_options = rest
+
+    if "--all-extras" in uv_options:
+        return []
+
+    covered: set[str] = set()
+    idx = 0
+    while idx < len(uv_options):
+        token = uv_options[idx]
+        if token == "--extra" and idx + 1 < len(uv_options):
+            covered.add(uv_options[idx + 1])
+            idx += 2
+            continue
+        if token.startswith("--extra="):
+            covered.add(token.split("=", 1)[1])
+        idx += 1
+
+    return sorted(declared_extras - covered)
+
+
+def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
+    tokens = shlex.split(command)
+    if "uv" not in tokens:
+        return False
+    uv_index = tokens.index("uv")
+    if uv_index + 1 >= len(tokens):
+        return False
+    subcommand = tokens[uv_index + 1]
+    if subcommand == "sync":
+        return True
+    if subcommand == "run":
+        return any(token in {"mypy", "pytest"} for token in tokens[uv_index + 2 :])
+    return False
+
+
+def test_missing_extras_detector_catches_partial_extras() -> None:
+    declared = {"agent", "web"}
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras", declared) == []
+    assert _missing_extras_from_uv_command("uv run --locked --all-extras mypy src/napos", declared) == []
+    assert _missing_extras_from_uv_command("uv run --locked --extra agent --extra=web pytest", declared) == []
+    assert _missing_extras_from_uv_command("uv sync --locked --extra agent", declared) == ["web"]
+    assert _missing_extras_from_uv_command("uv run --locked pytest -n auto", declared) == ["agent", "web"]
+
+
+def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
+    declared_extras = _declared_optional_extras()
+
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    ci_commands: list[tuple[str, str]] = []
+    jobs_with_commands: set[str] = set()
+    for job_name, job_lines in jobs.items():
+        for line in job_lines:
+            match = re.match(r"^\s*(?:-\s+)?run:\s*(?P<cmd>.+?)\s*$", line)
+            if not match:
+                continue
+            cmd = _strip_yaml_comment(match.group("cmd"))
+            if _is_uv_sync_mypy_or_pytest_command(cmd):
+                ci_commands.append((job_name, cmd))
+                jobs_with_commands.add(job_name)
+
+    assert {"test", "arch", "fedora"} <= jobs_with_commands, (
+        f"Expected `uv sync`/`mypy`/`pytest` commands in test, arch, and fedora CI jobs, found: {jobs_with_commands}"
+    )
+    for job_name, cmd in ci_commands:
+        missing = _missing_extras_from_uv_command(cmd, declared_extras)
+        assert not missing, (
+            f"CI job {job_name!r} command {cmd!r} is missing declared optional extras: {missing} "
+            "(pass `--all-extras` or every declared `--extra`)"
+        )
+
+    pre_commit_lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    pre_commit_commands = [
+        _strip_yaml_comment(match.group("cmd"))
+        for line in pre_commit_lines
+        if (match := re.match(r"^\s*entry:\s*(?P<cmd>.+?)\s*$", line))
+        and _is_uv_sync_mypy_or_pytest_command(_strip_yaml_comment(match.group("cmd")))
+    ]
+    assert pre_commit_commands, "Expected at least one `mypy` or `pytest` hook entry in .pre-commit-config.yaml"
+    for cmd in pre_commit_commands:
+        missing = _missing_extras_from_uv_command(cmd, declared_extras)
+        assert not missing, (
+            f".pre-commit-config.yaml entry {cmd!r} is missing declared optional extras: {missing} "
+            "(pass `--all-extras` or every declared `--extra`)"
+        )
+
+    agents_text = AGENTS_MD.read_text(encoding="utf-8")
+    agents_commands = [
+        match.group(0).strip()
+        for match in re.finditer(r"uv (?:sync|run)\b[^`\n)]*", agents_text)
+        if _is_uv_sync_mypy_or_pytest_command(match.group(0).strip())
+    ]
+    assert len(agents_commands) >= 5, (
+        f"Expected `uv sync`, `mypy`, and `pytest` commands in AGENTS.md, found: {agents_commands}"
+    )
+    for cmd in agents_commands:
+        missing = _missing_extras_from_uv_command(cmd, declared_extras)
+        assert not missing, (
+            f"AGENTS.md command {cmd!r} is missing declared optional extras: {missing} "
+            "(pass `--all-extras` or every declared `--extra`)"
+        )
