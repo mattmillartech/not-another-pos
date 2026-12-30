@@ -18,6 +18,8 @@ Rectangle {
     default property alias content: contentItem.data
     signal tapped()
     signal pointerPressed()
+    signal pointerTapped()
+    signal keyTapped()
 
     radius: Theme.radiusMd
     color: card.down ? card.pressedColor : card.baseColor
@@ -38,24 +40,36 @@ Rectangle {
     Keys.onReturnPressed: function(event) {
         if (!card.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) card.tapped()
+        if (!event.isAutoRepeat) {
+            card.keyTapped()
+            card.tapped()
+        }
     }
     Keys.onEnterPressed: function(event) {
         if (!card.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) card.tapped()
+        if (!event.isAutoRepeat) {
+            card.keyTapped()
+            card.tapped()
+        }
     }
     Keys.onSpacePressed: function(event) {
         if (!card.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) card.tapped()
+        if (!event.isAutoRepeat) {
+            card.keyTapped()
+            card.tapped()
+        }
     }
 
     MouseArea {
         id: area
         anchors.fill: parent
         onPressed: card.pointerPressed()
-        onClicked: card.tapped()
+        onClicked: {
+            card.pointerTapped()
+            card.tapped()
+        }
     }
 
     Item {

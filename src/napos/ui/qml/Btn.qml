@@ -20,6 +20,8 @@ Rectangle {
     property int minimumLabelSize: Theme.fontSm
     signal tapped()
     signal pressed()
+    signal pointerTapped()
+    signal keyTapped()
     width: 120
     height: 56
     radius: Theme.radiusMd
@@ -44,17 +46,26 @@ Rectangle {
     Keys.onReturnPressed: function(event) {
         if (!btn.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) btn.tapped()
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
     }
     Keys.onEnterPressed: function(event) {
         if (!btn.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) btn.tapped()
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
     }
     Keys.onSpacePressed: function(event) {
         if (!btn.enabled) return
         event.accepted = true
-        if (!event.isAutoRepeat) btn.tapped()
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
     }
     color: !enabled ? Theme.surfaceDisabled
         : armed ? (down ? Theme.dangerPressed : Theme.danger)
@@ -210,7 +221,15 @@ Rectangle {
         font.bold: btn.primary
         color: label.color
     }
-    MouseArea { id: area; anchors.fill: parent; onPressed: btn.pressed(); onClicked: btn.tapped() }
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        onPressed: btn.pressed()
+        onClicked: {
+            btn.pointerTapped()
+            btn.tapped()
+        }
+    }
     Rectangle {
         objectName: "btnFocusRing"
         visible: btn.activeFocus

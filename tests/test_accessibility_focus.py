@@ -7,7 +7,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, Qt, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPoint, Qt, QUrl
 from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
@@ -17,7 +17,10 @@ from ui_helpers import admin
 
 from napos import demo
 from napos.devices import KeyboardScanner
-from napos.services.till import open_trial
+from napos.domain.money import ONE
+from napos.domain.sale import Product
+from napos.domain.shop import ShopProfile
+from napos.services.till import open_demo, open_trial
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -685,3 +688,244 @@ def test_till_view_forwards_focus_keys_outside_modal_modes(
         _send_key(view, key, text)
 
     assert forwarded == [k for k, _ in keys]
+
+
+# ----- Barcode modal forward/backward focus and scanner Enter/Tab regressions -----
+
+
+@pytest.mark.parametrize("end", ["\r", "\t"])
+def test_barcode_modal_forward_backward_focus_and_scanner_terminators(
+    mounted: tuple[Controller, QQuickView],
+    monkeypatch: pytest.MonkeyPatch,
+    end: str,
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    admin(controller, "admin")
+    controller.pick("coffee")
+    controller.editBarcode()
+    QTest.qWait(50)
+    assert controller.input_mode == "barcode"
+
+    root = view.rootObject()
+    modal_scope = root.findChild(QQuickItem, "modalFocusScope")
+    assert modal_scope is not None and modal_scope.isVisible()
+
+    name_ok_calls = 0
+    original_name_ok = controller.nameOk
+
+    def _counted_name_ok() -> None:
+        nonlocal name_ok_calls
+        name_ok_calls += 1
+        original_name_ok()
+
+    monkeypatch.setattr(controller, "nameOk", _counted_name_ok)
+
+    # Ordinary forward Tab reaches barcode modal controls and Shift+Tab traverses backward
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    first = view.activeFocusItem()
+    assert first is not None and _is_descendant(first, modal_scope)
+    _send_key(view, Qt.Key.Key_Tab, "\t")
+    second = view.activeFocusItem()
+    assert second is not None and second is not first and _is_descendant(second, modal_scope)
+    _send_key(view, Qt.Key.Key_Backtab, "", modifiers=Qt.KeyboardModifier.ShiftModifier)
+    assert view.activeFocusItem() is first
+
+    # Forward Tab reaches Cancel; scanner burst ending with Enter or Tab populates field without cancelling or saving
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=False)
+    ring = cancel_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ring is not None and ring.isVisible()
+
+    _send_scan(view, "5901234", end=end)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "5901234"
+    assert controller.products["coffee"].barcode == "0001005"
+    assert name_ok_calls == 0
+
+    # Forward Tab to Cancel and press Space -> cancels without saving
+    cancel_btn = _tab_to_btn(view, "Cancel", backwards=False)
+    assert view.activeFocusItem() is cancel_btn
+    _send_key(view, Qt.Key.Key_Space, " ")
+    QTest.qWait(40)
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].barcode == "0001005"
+
+    # Re-open, scan with terminator while entry has focus, then forward Tab to OK and press Enter -> saves once
+    controller.editBarcode()
+    QTest.qWait(50)
+    _send_scan(view, "5909876", end=end)
+    assert controller.view["naming"]
+    assert controller.view["naming"]["text"] == "5909876"
+    assert controller.products["coffee"].barcode == "0001005"
+
+    ok_btn = _tab_to_btn(view, "OK", backwards=False)
+    ok_ring = ok_btn.findChild(QQuickItem, "btnFocusRing")
+    assert ok_ring is not None and ok_ring.isVisible()
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    QTest.qWait(40)
+    assert name_ok_calls == 1
+    assert not controller.view["naming"]
+    assert controller.products["coffee"].barcode == "5909876"
+
+
+# ----- SellScreen retargeted pointer guard + independent keyboard activation -----
+
+
+def _sell_tile_delegates(view: QQuickView) -> list[QQuickItem]:
+    grid_container = view.rootObject().findChild(QQuickItem, "productGridContainer")
+    assert grid_container is not None
+    grid = next(c for c in grid_container.childItems() if c.metaObject().className() == "QQuickGrid")
+    return [c for c in grid.childItems() if c.metaObject().className().startswith("FocusableCard_")]
+
+
+def _sell_category_delegates(view: QQuickView) -> list[QQuickItem]:
+    return [
+        item
+        for item in _walk(view.rootObject())
+        if item.isVisible()
+        and item.metaObject().className().startswith("Btn_")
+        and int(item.width()) == 113
+        and int(item.height()) == 56
+        and not str(item.property("text")).startswith("More")
+    ]
+
+
+def _item_center(item: QQuickItem) -> QPoint:
+    pt = item.mapToScene(QPoint(int(item.width() // 2), int(item.height() // 2)))
+    return QPoint(int(pt.x()), int(pt.y()))
+
+
+def test_sell_screen_product_tile_retargeted_pointer_guard_and_keyboard_activation(
+    mounted: tuple[Controller, QQuickView],
+) -> None:
+    controller, view = mounted
+    controller.start("Alex")
+    QTest.qWait(40)
+
+    tiles = _sell_tile_delegates(view)
+    assert tiles
+    tile = tiles[0]
+    first_key = str(tile.property("key"))
+    other_category = next(
+        cat
+        for cat in controller.sell["categories"]
+        if cat != controller.sell["category"]
+        and any(p.category == cat and p.key != first_key for p in controller.products.values())
+        and next((p.key for p in controller.products.values() if p.category == cat), None) != first_key
+    )
+
+    # 1) Retargeted pointer press released inside delegate: pointer tap must be suppressed
+    center = _item_center(tile)
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(20)
+    assert bool(tile.property("down")) is True
+    assert bool(tile.property("retargeted")) is False
+
+    controller.category(other_category)
+    QTest.qWait(30)
+    retargeted_key = str(tile.property("key"))
+    assert retargeted_key != first_key
+    assert bool(tile.property("retargeted")) is True
+
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(20)
+    assert controller.sale.lines == []
+    assert bool(tile.property("retargeted")) is True
+
+    # Focused delegate must still activate on Return without needing another pointer press
+    tile.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    assert view.activeFocusItem() is tile
+    _send_key(view, Qt.Key.Key_Return, "\r")
+    assert [line.product.key for line in controller.sale.lines] == [retargeted_key]
+
+    # 2) Retargeted pointer press released outside (canceled) still allows Space activation
+    QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=center)
+    QTest.qWait(20)
+    controller.category("Favourites")
+    QTest.qWait(30)
+    fav_key = str(tile.property("key"))
+    assert fav_key == first_key
+    assert bool(tile.property("retargeted")) is True
+
+    QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+    QTest.qWait(20)
+    assert [line.product.key for line in controller.sale.lines] == [retargeted_key]
+
+    tile.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+    QTest.qWait(20)
+    _send_key(view, Qt.Key.Key_Space, " ")
+    assert [line.product.key for line in controller.sale.lines] == [retargeted_key, fav_key]
+
+
+def test_sell_screen_category_btn_retargeted_pointer_guard_and_keyboard_activation(
+    app: QGuiApplication,
+) -> None:
+    products = [
+        Product(
+            key=f"p{i}",
+            name=f"Item {i}",
+            price=250,
+            category=f"Cat{i}",
+            stock=10 * ONE,
+        )
+        for i in range(6)
+    ]
+    till = open_demo(products, demo.TAX, demo.METHODS, demo.people(), shop=ShopProfile(name="Shop"))
+    controller = Controller(till=till, scanner=KeyboardScanner())
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        QTest.qWait(40)
+
+        cat_btns = _sell_category_delegates(view)
+        assert len(cat_btns) >= 2
+        cat_btn = cat_btns[1]
+        initial_name = str(cat_btn.property("name"))
+        assert controller.sell["category"] != initial_name
+
+        # 1) Retargeted pointer press released inside category Btn: pointer tap must be suppressed
+        center = _item_center(cat_btn)
+        QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=center)
+        QTest.qWait(20)
+        assert bool(cat_btn.property("down")) is True
+        assert bool(cat_btn.property("retargeted")) is False
+
+        controller.turnCategories(1)
+        QTest.qWait(30)
+        retargeted_name = str(cat_btn.property("name"))
+        assert retargeted_name != initial_name
+        assert bool(cat_btn.property("retargeted")) is True
+
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=center)
+        QTest.qWait(20)
+        assert controller.sell["category"] != retargeted_name
+        assert bool(cat_btn.property("retargeted")) is True
+
+        # Focused category Btn must still activate on Return without another pointer press
+        cat_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.qWait(20)
+        assert view.activeFocusItem() is cat_btn
+        _send_key(view, Qt.Key.Key_Return, "\r")
+        assert controller.sell["category"] == retargeted_name
+
+        # 2) Retargeted pointer press released outside (canceled) still allows Space activation
+        QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=center)
+        QTest.qWait(20)
+        controller.turnCategories(1)
+        QTest.qWait(30)
+        next_name = str(cat_btn.property("name"))
+        assert next_name != retargeted_name
+        assert bool(cat_btn.property("retargeted")) is True
+
+        QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=QPoint(2, 2))
+        QTest.qWait(20)
+        assert controller.sell["category"] == retargeted_name
+
+        cat_btn.forceActiveFocus(Qt.FocusReason.TabFocusReason)
+        QTest.qWait(20)
+        _send_key(view, Qt.Key.Key_Space, " ")
+        assert controller.sell["category"] == next_name
+    finally:
+        _unmount(view)
+        controller.close()

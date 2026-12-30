@@ -160,7 +160,7 @@ class TillView(QQuickView):
             # The time of the press, not of its arrival: a busy till hands over many at once.
             at = event.timestamp() or int(monotonic() * 1000)
             editing = key in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace) or is_clear
-            if is_enter or text in ("\t", "\n", "\r"):
+            if is_enter or key == Qt.Key.Key_Tab or text in ("\t", "\n", "\r"):
                 # A scanner types wherever the keyboard does. Its code is taken back out of the field
                 # before the scan is delivered, and its Enter confirms nothing: a field
                 # that wants scans is given the code instead. Nor does the second of
@@ -234,7 +234,6 @@ def _handle_text_input(
     repeated: bool,
     is_enter: bool,
     is_clear: bool,
-    absorb_tab: bool = False,
 ) -> bool:
     if key == Qt.Key.Key_Escape:
         if not repeated:
@@ -256,42 +255,10 @@ def _handle_text_input(
         if not repeated:
             controller.nameOk()
         return True
-    if absorb_tab and text == "\t":
-        return True
     if not ctrl and len(text) == 1 and text.isprintable():
         controller.nameKey(text)
         return True
     return False
-
-
-def _handle_barcode_input(
-    controller: Controller,
-    key: int,
-    text: str,
-    *,
-    ctrl: bool,
-    repeated: bool,
-    is_enter: bool,
-    is_clear: bool,
-) -> bool:
-    return _handle_text_input(
-        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=True
-    )
-
-
-def _handle_name_input(
-    controller: Controller,
-    key: int,
-    text: str,
-    *,
-    ctrl: bool,
-    repeated: bool,
-    is_enter: bool,
-    is_clear: bool,
-) -> bool:
-    return _handle_text_input(
-        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=False
-    )
 
 
 def _handle_lock_input(
@@ -395,8 +362,8 @@ _MODAL_ACTIVATION_KEYS: frozenset[int] = frozenset(
 )
 
 _KEY_HANDLERS: dict[InputMode, _KeyHandler] = {
-    InputMode.BARCODE: _handle_barcode_input,
-    InputMode.NAME: _handle_name_input,
+    InputMode.BARCODE: _handle_text_input,
+    InputMode.NAME: _handle_text_input,
     InputMode.LOCK: _handle_lock_input,
     InputMode.SETUP: _handle_setup_input,
     InputMode.KEYPAD: _handle_keypad_input,

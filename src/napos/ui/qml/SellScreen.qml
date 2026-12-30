@@ -100,7 +100,8 @@ Item {
                     property bool retargeted: false
                     onPressed: retargeted = false
                     onNameChanged: if (down) retargeted = true
-                    onTapped: if (!retargeted) componentRoot.app.category(catTab.name)
+                    onPointerTapped: if (!retargeted) componentRoot.app.category(catTab.name)
+                    onKeyTapped: componentRoot.app.category(catTab.name)
                 }
             }
             Btn { visible: componentRoot.v.moreCategories !== ""; width: 113; height: 56; size: 17; text: componentRoot.v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
@@ -134,7 +135,8 @@ Item {
                             + (delegateItem.stockLeft ? ", " + delegateItem.stockLeft : "")
                         onPointerPressed: delegateItem.retargeted = false
                         onKeyChanged: if (delegateItem.down) delegateItem.retargeted = true
-                        onTapped: if (!delegateItem.retargeted) componentRoot.app.tap(delegateItem.key)
+                        onPointerTapped: if (!delegateItem.retargeted) componentRoot.app.tap(delegateItem.key)
+                        onKeyTapped: componentRoot.app.tap(delegateItem.key)
                         // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
                             x: 4; y: 4; width: 136; height: delegateItem.hasPack ? 42 : 60
