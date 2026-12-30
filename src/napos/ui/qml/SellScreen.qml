@@ -1346,7 +1346,7 @@ Item {
                 Label {
                     x: 14; y: 82; width: 236; elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm; color: Theme.primary
-                    text: gcSellPanel.card.existing ? ("Current: " + gcSellPanel.card.existingBalance + (gcSellPanel.card.newBalance ? " \u2192 " + gcSellPanel.card.newBalance : "")) : "Tax-exempt at purchase"
+                    text: gcSellPanel.card.existingBalance ? ("Current: " + gcSellPanel.card.existingBalance + (gcSellPanel.card.newBalance ? " \u2192 " + gcSellPanel.card.newBalance : "")) : "Tax-exempt at purchase"
                 }
             }
             Grid {

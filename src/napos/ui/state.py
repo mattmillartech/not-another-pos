@@ -99,6 +99,7 @@ class ControllerHost:
         till: Till
         sale: Sale
         now: Callable[[], float]
+        monotonic: Callable[[], float]
         _screen: str
         _elevated: bool
         _clerk_payouts: bool
