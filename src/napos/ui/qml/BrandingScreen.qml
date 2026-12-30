@@ -45,17 +45,24 @@ Item {
 
         Repeater {
             model: screen.b.presets || []
-            Rectangle {
+            FocusableCard {
                 id: presetCard
                 required property var modelData
                 width: 500
                 height: 98
                 radius: Theme.radiusLg
-                color: cardArea.pressed
-                    ? (presetCard.modelData.active ? Theme.surfaceSelectedPressed : Theme.surfacePressed)
-                    : (presetCard.modelData.active ? Theme.surfaceSelected : Theme.surface)
+                baseColor: presetCard.modelData.active ? Theme.surfaceSelected : Theme.surface
+                pressedColor: presetCard.modelData.active ? Theme.surfaceSelectedPressed : Theme.surfacePressed
+                borderColor: presetCard.modelData.active ? Theme.selected : Theme.border
                 border.width: presetCard.modelData.active ? 2 : 1
-                border.color: presetCard.modelData.active ? Theme.selected : Theme.border
+                checkable: true
+                checked: !!presetCard.modelData.active
+                accessibleName: (presetCard.modelData.name || "Theme")
+                    + (presetCard.modelData.active && !presetCard.modelData.saved
+                        ? ", Preview"
+                        : (presetCard.modelData.saved ? ", Saved" : ""))
+                accessibleDescription: presetCard.modelData.description || ""
+                onTapped: screen.app.previewTheme(presetCard.modelData.key)
 
                 Row {
                     id: swatchRow
@@ -121,12 +128,6 @@ Item {
                             ? "Preview"
                             : (presetCard.modelData.saved ? "Saved" : "")
                     }
-                }
-
-                MouseArea {
-                    id: cardArea
-                    anchors.fill: parent
-                    onClicked: screen.app.previewTheme(presetCard.modelData.key)
                 }
             }
         }
@@ -337,14 +338,14 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.b.pickerOpen ? (screen.picker.choices || []) : []
-                Rectangle {
+                FocusableCard {
                     id: logoTile
                     required property var modelData
                     width: 242
                     height: 166
                     radius: Theme.radiusMd
-                    color: logoArea.pressed ? Theme.surfacePressed : Theme.surface
-                    border.color: Theme.border
+                    accessibleName: logoTile.modelData.name || "Logo"
+                    onTapped: screen.app.chooseLogo(logoTile.modelData.index)
                     Image {
                         x: 8
                         y: 8
@@ -363,11 +364,6 @@ Item {
                         elide: Text.ElideRight
                         horizontalAlignment: Text.AlignHCenter
                         text: logoTile.modelData.name
-                    }
-                    MouseArea {
-                        id: logoArea
-                        anchors.fill: parent
-                        onClicked: screen.app.chooseLogo(logoTile.modelData.index)
                     }
                 }
             }

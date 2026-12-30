@@ -68,6 +68,8 @@ Item {
                 width: 496
                 height: 68
                 selected: !!modelData.on
+                accessibleName: (delegateItem.modelData.name || "")
+                    + (delegateItem.modelData.detail ? ", " + delegateItem.modelData.detail : "")
                 onTapped: screen.app.customerPick(modelData.id)
                 Label {
                     x: 16
