@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
@@ -9,6 +10,7 @@ import pytest
 from PySide6.QtCore import QObject
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from trial import wait_for_background
 from ui_helpers import ScreenHarness
 
 from napos import demo
@@ -171,10 +173,12 @@ def test_a_part_goes_on_an_invoice_and_it_is_paid_in_cash_later(shop: Shop) -> N
     shop.tap((396, 724))
     assert not app.view["lock"]
     shop.tap((720, 160))  # Cash
+    wait_for_background(app)
     pulses = shop.drawer.pulses  # type: ignore[attr-defined]
     shop.tap((396, 724))
     assert app.view["lock"]["message"] == "$20.00 paid by Maple hall"
     shop.enter()
+    wait_for_background(app)
     assert "Put $20.00 in the drawer" in app.view["invoices"]["done"]["do"]
     assert shop.drawer.pulses == pulses + 1  # type: ignore[attr-defined]
     ScreenHarness.tap(shop, "Done")
@@ -335,6 +339,7 @@ def test_change_for_a_certificate_opens_the_drawer_and_is_in_the_count(shop: Sho
     other = shop.see()["other"]
     assert (other["typed"], other["change"], other["remaining"]) == ("$20.00", "$3.50", "$0.00")
     shop.tap(START)
+    wait_for_background(app)
     assert app.view["saved"]["change"] == "$3.50" and shop.drawer.pulses == 1  # type: ignore[attr-defined]
     app.newSale()
     close = shop.admin("close")
@@ -812,3 +817,51 @@ def test_pending_debit_blocks_rounded_zero_cash(shop: Shop) -> None:
     assert not app.pay["canAccept"]
     app.acceptCash()
     assert app.sale.pending is pending and not app.sale.payments
+
+
+def test_delayed_drawer_pulse_is_awaited_for_invoice_cash_payment_and_checkout(
+    app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    class DelayedCashDrawer(CashDrawerSimulator):
+        def __init__(self, delay: float = 0.08) -> None:
+            super().__init__()
+            self._delay = delay
+
+        def open(self) -> None:
+            time.sleep(self._delay)
+            super().open()
+
+    drawer = DelayedCashDrawer()
+    shop = Shop(Controller(demo_till(drawer), printer=ReceiptPrinterSimulator()), messages=qt_messages)
+    try:
+        ctrl = shop.app
+        ctrl.start("Alex")
+
+        # 1. Checkout drawer kick with a delayed CashDrawerSimulator pulses exactly once.
+        shop.pay("pie", "tea")  # $26.49
+        shop.press("20")
+        shop.twice(INVOICE)
+        ctrl.paying.invoiceTypeCustomer()
+        shop.write("maple hall")
+        ctrl.paying.acceptInvoice()
+        pulses_before_checkout = drawer.pulses
+        ctrl.quickCash(0)
+        ctrl.acceptCash()
+        wait_for_background(ctrl)
+        assert drawer.pulses == pulses_before_checkout + 1
+        ctrl.newSale()
+
+        # 2. Invoice cash payment waits deterministically after passcode confirmation for exactly one pulse.
+        shop.admin("invoices")
+        ctrl.invoiceLook(1)
+        ctrl.invoicePay()
+        ctrl.invoiceWay("Cash")
+        wait_for_background(ctrl)
+        pulses = drawer.pulses
+        ctrl.invoiceConfirm()
+        shop.enter()
+        wait_for_background(ctrl)
+        assert "Put $20.00 in the drawer" in ctrl.view["invoices"]["done"]["do"]
+        assert drawer.pulses == pulses + 1
+    finally:
+        shop.close()
