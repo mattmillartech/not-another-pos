@@ -256,6 +256,7 @@ def test_custom_amounts_from_before_tares_get_no_weight(tmp_path: Path, monkeypa
         db.close()
     assert Store(connect(tmp_path / "till.db", key)).past_sale(1).gross_weights == [0]
 
+
 @pytest.mark.parametrize(
     "source,target,expected",
     [
@@ -323,9 +324,7 @@ def test_converted_weight_persists_in_pricing_unit(tmp_path: Path, tare_source: 
     past = store.past_sale(number)
     assert past.lines[0].quantity == 500
     assert (past.gross_weights, past.tare_weights, past.tare_sources) == ([525], [25], [tare_source])
-    assert "Net 0.5 kg" in format_receipt_line(
-        ReceiptLine("Strawberries", "kg", 500, 525, 25, tare_source, False, 600)
-    )
+    assert "Net 0.5 kg" in format_receipt_line(ReceiptLine("Strawberries", "kg", 500, 525, 25, tare_source, False, 600))
     quote = store.quotes(number, [250])[0]
     assert quote.choice.money == 300
     store.save_refund("converted-refund", number, "Alex", "Half returned", quote)
