@@ -608,13 +608,17 @@ def test_main_stops_portal_in_finally_before_closing_controller_and_till(tmp_pat
 
     class _FakePortal:
         def __init__(self, controller, administrator: str) -> None:
+            self.state = "idle"
             events.append(f"portal.init:{administrator}")
 
         def start(self, folder) -> None:
+            self.state = "running"
             events.append("portal.start")
 
-        def stop(self) -> None:
+        def stop(self) -> bool:
+            self.state = "stopped"
             events.append("portal.stop")
+            return True
 
     fake_diagnostics = SimpleNamespace(
         attach_file_logging=lambda **kwargs: None,
@@ -639,3 +643,466 @@ def test_main_stops_portal_in_finally_before_closing_controller_and_till(tmp_pat
     assert "controller.close" in events
     assert "till.close" in events
     assert events.index("portal.stop") < events.index("controller.close") < events.index("till.close")
+
+
+def test_portal_dispatch_bounds_turn_under_replenishing_producer(app) -> None:
+    import asyncio
+    import threading
+    import time
+    from concurrent.futures import Future
+
+    from PySide6.QtCore import QTimer
+
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    from napos.web.server import DISPATCH_MAX_OPS, Portal
+
+    till = demo_till()
+    try:
+        host = _FakePortalHost(till)
+        portal = Portal(host, demo.ADMIN)
+
+        # 1. Deterministic replenishing producer: refill the queue on every consumed item and
+        #    schedule a Qt main-thread callback during turn 1. Bounded dispatch must yield back to
+        #    the Qt event loop after at most DISPATCH_MAX_OPS items so the callback runs between
+        #    turns, while every queued request still settles cleanly.
+        total = DISPATCH_MAX_OPS * 3
+        replies: list[Future] = [Future() for _ in range(total)]
+        next_to_enqueue = 0
+        events: list[str] = []
+
+        def enqueue_available() -> None:
+            nonlocal next_to_enqueue
+            while next_to_enqueue < total and not portal.requests.full():
+                portal.requests.put_nowait(("/catalogue", {}, replies[next_to_enqueue]))
+                next_to_enqueue += 1
+
+        real_snapshot = portal.catalogue.snapshot
+        consumed = 0
+
+        def replenishing_snapshot():
+            nonlocal consumed
+            consumed += 1
+            events.append(f"op:{consumed}")
+            if consumed == 1:
+                QTimer.singleShot(0, lambda: events.append("qt_turn"))
+            enqueue_available()
+            return real_snapshot()
+
+        portal.catalogue.snapshot = replenishing_snapshot  # type: ignore[method-assign]
+        enqueue_available()
+        portal._dispatcher.requested.emit()
+
+        deadline = time.monotonic() + 5.0
+        while not all(reply.done() for reply in replies) and time.monotonic() < deadline:
+            app.processEvents()
+            time.sleep(0.002)
+
+        assert all(reply.done() for reply in replies)
+        assert all("products" in reply.result() for reply in replies)
+        assert "qt_turn" in events
+        qt_turn_index = events.index("qt_turn")
+        assert 1 <= qt_turn_index <= DISPATCH_MAX_OPS
+        assert len([item for item in events if item.startswith("op:")]) == total
+
+        # 2. Concurrent cross-thread replenishing requests via handle() never lose a wakeup.
+        portal.catalogue.snapshot = real_snapshot  # type: ignore[method-assign]
+        burst_count = 12
+        responses: list[object] = []
+        done = threading.Event()
+
+        def worker() -> None:
+            async def run_burst():
+                sem = asyncio.Semaphore(6)
+
+                async def send_one():
+                    async with sem:
+                        return await portal.handle(_make_request("/catalogue", b"{}"))
+
+                return await asyncio.gather(*(send_one() for _ in range(burst_count)))
+
+            responses.extend(asyncio.run(run_burst()))
+            done.set()
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        deadline = time.monotonic() + 5.0
+        while not done.is_set() and time.monotonic() < deadline:
+            app.processEvents()
+            done.wait(0.005)
+        thread.join(timeout=2.0)
+
+        assert done.is_set()
+        assert len(responses) == burst_count
+        assert all(resp.status_code == 200 for resp in responses)
+        assert portal.stop() is True
+        assert portal.state == "stopped"
+    finally:
+        till.close()
+
+
+def test_portal_held_server_stop_reports_timeout_closes_listener_and_blocks_dispatch(
+    app, tmp_path, monkeypatch
+) -> None:
+    import asyncio
+    import json
+    import socket
+    import threading
+    import time
+    from concurrent.futures import Future
+
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    from napos.web import server as web_server
+
+    started = threading.Event()
+    release = threading.Event()
+    created_sockets: list[object] = []
+
+    class _TrackingSocket:
+        def __init__(self, family, socktype) -> None:
+            self.closed = False
+            created_sockets.append(self)
+
+        def setsockopt(self, level, optname, value) -> None:
+            pass
+
+        def bind(self, addr) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("127.0.0.1", 8443)
+
+        def listen(self, backlog) -> None:
+            pass
+
+        def setblocking(self, flag) -> None:
+            pass
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeConfig:
+        def __init__(self, asgi_app, **kwargs) -> None:
+            self.host = kwargs["host"]
+            self.port = kwargs["port"]
+            self.backlog = 128
+
+        def load(self) -> None:
+            pass
+
+    class _HeldServer:
+        def __init__(self, config) -> None:
+            self.should_exit = False
+            self.force_exit = False
+
+        def run(self, sockets=None) -> None:
+            started.set()
+            # Simulate a hung graceful shutdown that ignores should_exit until released.
+            release.wait(timeout=5.0)
+
+    till = demo_till()
+    worker: threading.Thread | None = None
+    try:
+        host = _FakePortalHost(till)
+        portal = web_server.Portal(host, demo.ADMIN)
+        assert portal.state == "idle"
+        with monkeypatch.context() as mp:
+            mp.setattr(socket, "socket", _TrackingSocket)
+            mp.setattr(web_server.uvicorn, "Config", _FakeConfig)
+            mp.setattr(web_server.uvicorn, "Server", _HeldServer)
+            portal.start(tmp_path)
+        assert started.wait(timeout=2.0)
+        assert portal.state == "running"
+        worker = portal.thread
+        assert worker is not None and worker.is_alive()
+
+        # Queue a pending request via handle() on a worker thread before stopping.
+        pending_response_box: list[object] = []
+        pending_done = threading.Event()
+
+        def pending_client() -> None:
+            pending_response_box.append(asyncio.run(portal.handle(_make_request("/catalogue", b"{}"))))
+            pending_done.set()
+
+        client_thread = threading.Thread(target=pending_client, daemon=True)
+        client_thread.start()
+        wait_deadline = time.monotonic() + 2.0
+        while portal.requests.empty() and time.monotonic() < wait_deadline:
+            time.sleep(0.005)
+        assert not portal.requests.empty()
+
+        # Bounded stop times out cleanly: observable False return, terminal stop_timed_out state,
+        # force_exit requested, listener socket closed, pending request unblocked with 503.
+        assert portal.stop(timeout=0.05) is False
+        assert portal.state == "stop_timed_out"
+        assert portal.server is not None and portal.server.should_exit is True
+        assert portal.server.force_exit is True
+        assert len(created_sockets) == 1 and created_sockets[0].closed is True
+        assert worker.is_alive()
+        assert portal.requests.empty()
+
+        client_thread.join(timeout=2.0)
+        assert pending_done.is_set()
+        pending_response = pending_response_box[0]
+        assert pending_response.status_code == 503
+        assert "Till unavailable" in json.loads(pending_response.body)["error"]
+
+        # Repeated default stop() while still held does not block for STOP_JOIN_TIMEOUT.
+        t0 = time.monotonic()
+        assert portal.stop() is False
+        assert time.monotonic() - t0 < 0.5
+        assert portal.state == "stop_timed_out"
+
+        # No further dispatch or controller/till access is permitted once stopping/stopped.
+        canary: Future = Future()
+        portal.requests.put_nowait(("/approve", {"token": "synthetic"}, canary))
+        portal.dispatch()
+        assert canary.cancelled()
+        assert host.apply_threads == []
+        assert host.applied_count == 0
+
+        after_stop = asyncio.run(portal.handle(_make_request("/catalogue", b"{}")))
+        assert after_stop.status_code == 503
+
+        with pytest.raises(RuntimeError, match="stopped"):
+            portal.start(tmp_path)
+
+        # Once the held server finally exits, a subsequent stop() observes terminal "stopped".
+        release.set()
+        worker.join(timeout=2.0)
+        assert not worker.is_alive()
+        assert portal.stop() is True
+        assert portal.state == "stopped"
+        assert portal.thread is None
+    finally:
+        release.set()
+        if worker is not None:
+            worker.join(timeout=2.0)
+        till.close()
+
+
+def _write_synthetic_mtls_certs(folder) -> tuple[object, object]:
+    """Generate synthetic self-signed CA, server, and client certificates for localhost testing."""
+    import datetime
+    import ipaddress
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+    now = datetime.datetime.now(datetime.UTC)
+    ca_key = ec.generate_private_key(ec.SECP256R1())
+    ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic Test Admin CA")])
+    ca_cert = (
+        x509.CertificateBuilder()
+        .subject_name(ca_name)
+        .issuer_name(ca_name)
+        .public_key(ca_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(
+                digital_signature=True,
+                content_commitment=False,
+                key_encipherment=False,
+                data_encipherment=False,
+                key_agreement=False,
+                key_cert_sign=True,
+                crl_sign=True,
+                encipher_only=False,
+                decipher_only=False,
+            ),
+            critical=True,
+        )
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    server_key = ec.generate_private_key(ec.SECP256R1())
+    server_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "localhost")]))
+        .issuer_name(ca_name)
+        .public_key(server_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(
+            x509.SubjectAlternativeName(
+                [x509.DNSName("localhost"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]
+            ),
+            critical=False,
+        )
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    client_key = ec.generate_private_key(ec.SECP256R1())
+    client_cert = (
+        x509.CertificateBuilder()
+        .subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic Admin Client")]))
+        .issuer_name(ca_name)
+        .public_key(client_key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(minutes=5))
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
+        .sign(ca_key, hashes.SHA256())
+    )
+
+    ca_path = folder / "admin-ca.pem"
+    server_cert_path = folder / "server.pem"
+    server_key_path = folder / "server.key"
+    client_cert_path = folder / "client.pem"
+    client_key_path = folder / "client.key"
+
+    ca_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
+    server_cert_path.write_bytes(server_cert.public_bytes(serialization.Encoding.PEM))
+    server_key_path.write_bytes(
+        server_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    client_cert_path.write_bytes(client_cert.public_bytes(serialization.Encoding.PEM))
+    client_key_path.write_bytes(
+        client_key.private_bytes(
+            serialization.Encoding.PEM,
+            serialization.PrivateFormat.PKCS8,
+            serialization.NoEncryption(),
+        )
+    )
+    return client_cert_path, client_key_path
+
+
+def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None:
+    import http.client
+    import json
+    import os
+    import socket
+    import ssl
+    import threading
+    import time
+
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    pytest.importorskip("cryptography")
+    from napos.web.server import HEADERS, Portal
+
+    client_cert_path, client_key_path = _write_synthetic_mtls_certs(tmp_path)
+    ssl_ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(tmp_path / "admin-ca.pem"))
+    ssl_ctx.load_cert_chain(certfile=str(client_cert_path), keyfile=str(client_key_path))
+
+    till = demo_till()
+    host = _FakePortalHost(till)
+    portal = Portal(host, demo.ADMIN)
+    main_thread_id = threading.get_ident()
+    try:
+        portal.start(tmp_path, port=0)
+        assert portal.state == "running"
+        bound_port = portal.port
+        assert bound_port > 0
+
+        # Wait for uvicorn to finish startup on the background thread.
+        ready_deadline = time.monotonic() + 5.0
+        while (portal.server is None or not portal.server.started) and time.monotonic() < ready_deadline:
+            app.processEvents()
+            time.sleep(0.01)
+        assert portal.server is not None and portal.server.started
+
+        def https_request(
+            method: str, path: str, payload: dict[str, object] | None = None
+        ) -> tuple[int, dict[str, str], bytes]:
+            box: list[tuple[int, dict[str, str], bytes]] = []
+            err: list[BaseException] = []
+            done = threading.Event()
+
+            def call() -> None:
+                try:
+                    conn = http.client.HTTPSConnection("127.0.0.1", bound_port, context=ssl_ctx, timeout=5.0)
+                    try:
+                        req_headers = {"Host": f"localhost:{bound_port}"}
+                        body_bytes: bytes | None = None
+                        if payload is not None:
+                            req_headers["Origin"] = f"https://localhost:{bound_port}"
+                            req_headers["Content-Type"] = "application/json"
+                            body_bytes = json.dumps(payload).encode("utf-8")
+                        conn.request(method, path, body=body_bytes, headers=req_headers)
+                        resp = conn.getresponse()
+                        resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+                        box.append((resp.status, resp_headers, resp.read()))
+                    finally:
+                        conn.close()
+                except BaseException as exc:  # noqa: BLE001
+                    err.append(exc)
+                finally:
+                    done.set()
+
+            thread = threading.Thread(target=call, daemon=True)
+            thread.start()
+            deadline = time.monotonic() + 5.0
+            while not done.is_set() and time.monotonic() < deadline:
+                app.processEvents()
+                done.wait(0.005)
+            thread.join(timeout=2.0)
+            if err:
+                raise err[0]
+            assert done.is_set()
+            return box[0]
+
+        # 1. Static asset over real localhost mTLS.
+        status, resp_headers, body = https_request("GET", "/")
+        assert status == 200
+        assert b"<html" in body.lower()
+        for key, value in HEADERS.items():
+            assert resp_headers[key.lower()] == value
+
+        # 2. Live /catalogue -> /review -> /approve round-trip through real uvicorn + Qt dispatch.
+        status, _, body = https_request("POST", "/catalogue", {})
+        assert status == 200
+        catalogue_view = json.loads(body)
+        bread = next(row for row in catalogue_view["products"] if row["key"] == "bread")
+
+        proposal = {
+            "shop": "Synthetic Test Shop",
+            "footer": "Thank you",
+            "previous": [catalogue_view["shop"], catalogue_view["footer"]],
+            "products": [dict(bread, cents=787)],
+        }
+        status, _, body = https_request("POST", "/review", proposal)
+        assert status == 200
+        review = json.loads(body)
+        assert review["token"]
+
+        status, _, body = https_request("POST", "/approve", {"token": review["token"]})
+        assert status == 200
+        assert json.loads(body)["saved"] is True
+        assert till.products["bread"].price == 787
+        assert host.applied_count == 1
+        assert host.apply_threads == [main_thread_id, main_thread_id]
+
+        # 3. Clean stop releases server thread and listening socket.
+        assert portal.stop() is True
+        assert portal.state == "stopped"
+        assert portal.thread is None
+
+        with pytest.raises(OSError), socket.create_connection(("127.0.0.1", bound_port), timeout=1.0):
+            pass
+
+        # Ephemeral port can be rebound immediately after stop().
+        rebind = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name == "posix":
+                rebind.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            rebind.bind(("127.0.0.1", bound_port))
+        finally:
+            rebind.close()
+    finally:
+        portal.stop()
+        till.close()
