@@ -29,8 +29,8 @@ from ..domain.refunds import CASH as CASH_KEY
 from ..domain.sale import Line, ParkedCart, Payment, PendingCheckout, Product, Sale, part_of_a_piece
 from ..domain.stored_value import KIND_GIFT_CARD, mask_code, validate_code
 from .catalog import CatalogStore, _marked, _marks
-from .customers import CustomerStore
-from .database import Connection, transaction
+from .customers import CustomerStore, customer_like_predicate
+from .database import Connection, like_pattern, transaction
 from .invoices import STANDING, InvoiceStore
 from .staff import StaffStore
 from .stored_value import StoredValueStore
@@ -442,11 +442,6 @@ class SaleStore:
                         at=at,
                     )
 
-    @staticmethod
-    def _like(text: str) -> str:
-        escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        return f"%{escaped}%"
-
     def _sales_where(
         self,
         bounds: tuple[int, int] | None = None,
@@ -460,20 +455,18 @@ class SaleStore:
             params.extend(bounds)
         cleaned = query.strip()
         if cleaned:
-            pattern = self._like(cleaned)
+            pattern = like_pattern(cleaned)
+            customer_clause, customer_params = customer_like_predicate(cleaned, alias="c")
             or_parts = [
                 "s.clerk LIKE ? ESCAPE '\\'",
                 "CAST(s.id AS TEXT) LIKE ? ESCAPE '\\'",
                 "s.customer_name LIKE ? ESCAPE '\\'",
-                (
-                    "EXISTS (SELECT 1 FROM customer c WHERE c.id = s.customer_id"
-                    " AND (c.name LIKE ? ESCAPE '\\' OR c.phone LIKE ? ESCAPE '\\' OR c.email LIKE ? ESCAPE '\\'))"
-                ),
+                f"EXISTS (SELECT 1 FROM customer c WHERE c.id = s.customer_id AND {customer_clause})",
                 "EXISTS (SELECT 1 FROM invoice v WHERE v.sale_id = s.id AND v.customer LIKE ? ESCAPE '\\')",
                 "EXISTS (SELECT 1 FROM sale_line l WHERE l.sale_id = s.id AND l.name LIKE ? ESCAPE '\\')",
                 "EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method LIKE ? ESCAPE '\\')",
             ]
-            params.extend([pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern])
+            params.extend([pattern, pattern, pattern, *customer_params, pattern, pattern, pattern])
             if method_keys:
                 marks = ", ".join("?" for _ in method_keys)
                 or_parts.append(
@@ -487,7 +480,7 @@ class SaleStore:
                     or_parts.append("CAST(s.total AS TEXT) LIKE ? ESCAPE '\\'")
                 else:
                     or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
-                params.append(self._like(amount_text))
+                params.append(like_pattern(amount_text))
             clauses.append("(" + " OR ".join(or_parts) + ")")
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         return where, params
