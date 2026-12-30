@@ -895,6 +895,7 @@ def _write_synthetic_mtls_certs(folder) -> tuple[object, object]:
     now = datetime.datetime.now(datetime.UTC)
     ca_key = ec.generate_private_key(ec.SECP256R1())
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Synthetic Test Admin CA")])
+    ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
     ca_cert = (
         x509.CertificateBuilder()
         .subject_name(ca_name)
@@ -918,7 +919,21 @@ def _write_synthetic_mtls_certs(folder) -> tuple[object, object]:
             ),
             critical=True,
         )
+        .add_extension(ca_ski, critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
         .sign(ca_key, hashes.SHA256())
+    )
+
+    leaf_key_usage = x509.KeyUsage(
+        digital_signature=True,
+        content_commitment=False,
+        key_encipherment=False,
+        data_encipherment=False,
+        key_agreement=False,
+        key_cert_sign=False,
+        crl_sign=False,
+        encipher_only=False,
+        decipher_only=False,
     )
 
     server_key = ec.generate_private_key(ec.SECP256R1())
@@ -931,6 +946,9 @@ def _write_synthetic_mtls_certs(folder) -> tuple[object, object]:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(leaf_key_usage, critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(server_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
         .add_extension(
             x509.SubjectAlternativeName(
                 [x509.DNSName("localhost"), x509.IPAddress(ipaddress.IPv4Address("127.0.0.1"))]
@@ -951,6 +969,9 @@ def _write_synthetic_mtls_certs(folder) -> tuple[object, object]:
         .not_valid_before(now - datetime.timedelta(minutes=5))
         .not_valid_after(now + datetime.timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(leaf_key_usage, critical=True)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(client_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
@@ -997,6 +1018,8 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
 
     client_cert_path, client_key_path = _write_synthetic_mtls_certs(tmp_path)
     ssl_ctx = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(tmp_path / "admin-ca.pem"))
+    if hasattr(ssl, "VERIFY_X509_STRICT"):
+        ssl_ctx.verify_flags |= ssl.VERIFY_X509_STRICT
     ssl_ctx.load_cert_chain(certfile=str(client_cert_path), keyfile=str(client_key_path))
 
     till = demo_till()
