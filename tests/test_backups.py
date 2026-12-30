@@ -222,6 +222,48 @@ def test_a_junction_backup_subfolder_is_refused(till: Till, tmp_path: Path, monk
         assert stat.S_IMODE(subfolder.stat().st_mode) == 0o755
 
 
+@pytest.mark.skipif(os.name == "nt", reason="links need extra rights on Windows")
+def test_snapshot_refuses_a_symlinked_backup_folder(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    left = outside / f"{backups.name_for(START - 7200)}.partial-0123abcd"
+    left.write_bytes(b"keep")
+
+    shutil.rmtree(folder)
+    folder.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert left.exists()
+    assert copies(outside) == []
+
+    folder.unlink()
+    folder.symlink_to(tmp_path / "missing-target", target_is_directory=True)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+
+def test_snapshot_refuses_a_junction_backup_folder(till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+    left = folder / f"{backups.name_for(START - 7200)}.partial-0123abcd"
+    left.write_bytes(b"keep")
+
+    monkeypatch.setattr(Path, "is_junction", lambda self: self == folder)
+    with pytest.raises(ValueError, match="cannot be a link"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert left.exists()
+    assert copies(folder) == []
+
+
 def test_a_half_copy_left_by_a_power_cut_is_removed(till: Till, tmp_path: Path) -> None:
     assert till.backups is not None
     folder = backups.prepare(tmp_path, till.backups.till_folder, "abc123")
@@ -473,19 +515,23 @@ def test_copies_dated_ahead_do_not_take_the_recent_places() -> None:
 # ----- closing the till -----
 
 
-def held_back(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[str]]:
-    """The first copy from now waits until the event is set."""
-    real, released = backups.backup, threading.Event()
+def held_back(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, threading.Event, list[str]]:
+    """The first copy from now signals `entered`, then waits until `released` is set."""
+    real, released, entered = backups.backup, threading.Event(), threading.Event()
+    guard = threading.Lock()
     started: list[str] = []
 
     def slow(source: Any, destination: Path, key: bytes, **options: Any) -> None:
-        started.append(destination.name)
-        if len(started) == 1:
+        with guard:
+            started.append(destination.name)
+            first = len(started) == 1
+        if first:
+            entered.set()
             released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
         real(source, destination, key, **options)
 
     monkeypatch.setattr(backups, "backup", slow)
-    return released, started
+    return released, entered, started
 
 
 def sales_in(copy: Path, till: Till) -> int:
@@ -512,11 +558,12 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
 ) -> None:
     screens.choose(tmp_path)
     folder = Path(screens.view["backups"]["folder"])
-    released, started = held_back(monkeypatch)
+    released, entered, started = held_back(monkeypatch)
     screens.clock += backups.SNAPSHOT_EVERY
     later = threading.Timer(PUMP, released.set)  # rule20-signal: the event is also set in the finally block
     try:
         screens.app.backups.tick()
+        assert entered.wait(timeout=5)
         sell(screens.app.till, 1)
         screens.clock += 60
         later.start()
@@ -531,7 +578,7 @@ def test_a_stuck_drive_does_not_keep_the_till_from_closing(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     screens.choose(tmp_path)
-    released, started = held_back(monkeypatch)
+    released, _, started = held_back(monkeypatch)
     monkeypatch.setattr(backing_up, "CLOSE_WAIT", PUMP)
     screens.clock += 60
     try:
@@ -655,10 +702,11 @@ def test_a_copy_that_hangs_does_not_stop_copies_to_another_folder(
     first.mkdir()
     second.mkdir()
     screens.choose(first)
-    released, _ = held_back(monkeypatch)
+    released, entered, _ = held_back(monkeypatch)
     screens.clock += backups.SNAPSHOT_EVERY
     try:
         screens.app.backups.tick()
+        assert entered.wait(timeout=5)
         screens.clock += 60
         choose_past_a_hung_one(screens, second)
         assert screens.app.till.backups is not None and screens.app.till.backups.folder is not None
@@ -965,14 +1013,14 @@ def test_a_till_id_that_cannot_be_saved_is_said_on_the_chooser(screens: Screens,
 def test_the_first_copy_is_not_called_overdue_while_it_is_being_made(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    released, started = held_back(monkeypatch)
+    released, entered, _ = held_back(monkeypatch)
     admin(screens.app, "backups")
     screens.app.backups.choose()
     screens.app.backups.browse(str(tmp_path))
     try:
         screens.app.backups.useHere()
         # rule20-signal: ends when the first copy starts; fails if nothing is left running to start it
-        while not started:
+        while not entered.is_set():
             assert screens.app.backups.running, "the folder was never chosen"
             QCoreApplication.processEvents()
             time.sleep(PUMP)

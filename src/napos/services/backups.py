@@ -158,6 +158,8 @@ def _make_room(made: Path, size: int) -> bool:
 
 def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
     """Write one checked copy of the open till's database, then remove the copies no longer kept."""
+    if is_link(folder):
+        raise ValueError(f"The backup folder cannot be a link: {folder}")
     if not folder.is_dir():
         raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.")
     clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name

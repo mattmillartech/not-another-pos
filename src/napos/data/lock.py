@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import errno
 import os
+import stat
 import sys
 import time
 from pathlib import Path
+
+from .permissions import is_link
 
 LOCK = "till.lock"
 OPEN = "till.open"  # held by a running till, once it has checked the log beside its database
@@ -26,7 +29,23 @@ class FolderLock:
     def __init__(self, folder: Path, name: str = LOCK) -> None:
         self._folder = folder
         self._marks: list[FolderLock] = []
-        handle = os.open(folder / name, os.O_RDWR | os.O_CREAT, 0o600)
+        path = folder / name
+        no_follow = getattr(os, "O_NOFOLLOW", 0)
+        if not no_follow and is_link(path):
+            raise OSError(f"{folder} cannot be locked: {path} is a link")
+        flags = os.O_RDWR | os.O_CREAT | no_follow | getattr(os, "O_NONBLOCK", 0)
+        try:
+            handle = os.open(path, flags, 0o600)
+        except OSError as error:
+            if error.errno == errno.ELOOP:
+                raise OSError(errno.ELOOP, f"{folder} cannot be locked: {path} is a link") from error
+            raise
+        try:
+            if not stat.S_ISREG(os.fstat(handle).st_mode):
+                raise OSError(f"{folder} cannot be locked: {path} is not a regular file")
+        except BaseException:
+            os.close(handle)
+            raise
         self._file = os.fdopen(handle, "r+b")
         try:
             _lock(self._file.fileno())
