@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import textwrap
 import unicodedata
 from collections.abc import Mapping, Sequence
 
-from ..domain.money import CurrencySpec, currency_spec
+from ..domain.money import CURRENCIES, CurrencySpec, currency_spec
 
 ESC = b"\x1b"
 GS = b"\x1d"
@@ -40,6 +41,32 @@ CODEPAGE_TABLES: dict[str, bytes] = {
     "cp858": TABLE_858,
 }
 
+_PREFIX_TOKENS = sorted(
+    {
+        *(spec.symbol for spec in CURRENCIES.values() if spec.placement == "prefix"),
+        *(spec.escpos_fallback.strip() for spec in CURRENCIES.values()),
+        *(token.strip() for token in CURRENCY_FALLBACKS.values()),
+        *CURRENCIES.keys(),
+    },
+    key=len,
+    reverse=True,
+)
+_SUFFIX_TOKENS = sorted(
+    {
+        *(spec.symbol for spec in CURRENCIES.values() if spec.placement == "suffix"),
+        *(spec.escpos_fallback.strip() for spec in CURRENCIES.values() if spec.placement == "suffix"),
+        *(spec.code for spec in CURRENCIES.values() if spec.placement == "suffix"),
+    },
+    key=len,
+    reverse=True,
+)
+_NUMBER_RE = r"\d[\d,]*(?:\.\d+)?"
+_PREFIX_RE = "|".join(re.escape(token) for token in _PREFIX_TOKENS)
+_SUFFIX_RE = "|".join(re.escape(token) for token in _SUFFIX_TOKENS)
+_AMOUNT_RE = re.compile(
+    rf"^(?:Ref\s+)?[+-]?(?:(?:{_PREFIX_RE})\s*{_NUMBER_RE}|{_NUMBER_RE}\s*(?:{_SUFFIX_RE}))(?:\s+(?:over|short))?$"
+)
+
 
 def plain(
     text: str,
@@ -72,7 +99,7 @@ def _looks_like_amount(left: str, amount: str) -> bool:
         return False
     if stripped_left.endswith("\u00b7"):
         return False
-    return any(ch.isdigit() for ch in amount)
+    return _AMOUNT_RE.fullmatch(amount.strip()) is not None
 
 
 def lay_out(

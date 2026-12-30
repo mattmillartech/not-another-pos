@@ -8,9 +8,35 @@ from uuid import uuid4
 
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
 from ..data.database import transaction
+from ..domain.money import CurrencySpec, currency_spec, money
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
 from ..services.till import Till
+
+
+def _web_amount(minor_units: int, spec: CurrencySpec) -> str:
+    if spec.decimals == 0 or not spec.minor_unit:
+        return money(minor_units, spec)
+    gap = " " if spec.minor_space else ""
+    return f"{minor_units}{gap}{spec.minor_unit}"
+
+
+def _currency_meta(spec: CurrencySpec) -> dict[str, object]:
+    if spec.decimals == 0:
+        return {
+            "code": spec.code,
+            "symbol": spec.symbol,
+            "decimals": spec.decimals,
+            "priceColumn": f"Price ({spec.code})",
+            "priceAria": f"Price in {spec.code}",
+        }
+    return {
+        "code": spec.code,
+        "symbol": spec.symbol,
+        "decimals": spec.decimals,
+        "priceColumn": f"Price ({spec.code} {spec.minor_unit})",
+        "priceAria": f"Price in {spec.code} minor units ({spec.minor_unit})",
+    }
 
 
 def _edited(value: object, original: str, label: str, *, optional: bool = False) -> str:
@@ -41,9 +67,11 @@ class Catalogue:
 
     def snapshot(self) -> dict[str, object]:
         self._authorize()
+        spec = currency_spec(self.till.shop_profile.currency_code)
         return {
             "shop": self.till.shop_profile.name,
             "footer": self.till.shop_profile.receipt_footer,
+            "currency": _currency_meta(spec),
             "products": [
                 {
                     "key": p.key,
@@ -53,6 +81,7 @@ class Catalogue:
                     "cents": p.price,
                     "packSize": p.pack_size,
                     "packCents": p.pack_price,
+                    "packLabel": _web_amount(p.pack_price, spec) if p.pack_size else "",
                     "unit": p.unit if p.weighed else "item",
                     "revision": self.till.catalog_revisions[p.key],
                 }
@@ -84,6 +113,7 @@ class Catalogue:
         ):
             if before != after:
                 summary.append(f"{label} · {before} → {after}")
+        spec = currency_spec(current.currency_code)
         seen: set[str] = set()
         for row in rows:
             record = mapping(row)
@@ -95,16 +125,21 @@ class Catalogue:
             if old.hidden or record.get("revision") != self.till.catalog_revisions[key]:
                 raise ValueError("Product changed. Reload first.")
             if type(cents) is not int or not (1 <= cents <= MAX_PRICE or cents == old.price):
-                raise ValueError("Enter a positive price in whole cents.")
+                unit_desc = f"whole {spec.code}" if spec.decimals == 0 else f"whole {spec.code} minor units"
+                raise ValueError(f"Enter a positive price in {unit_desc}.")
             name = _edited(record.get("name"), old.name, "name")
             changed = replace(old, name=name, price=cents)
             if changed != old:
                 updates[key] = changed
                 unit = old.unit if old.weighed else "item"
-                pack = f" · Unchanged pack: {old.pack_size} for {old.pack_price}¢" if old.pack_size else ""
+                pack = (
+                    f" · Unchanged pack: {old.pack_size} for {_web_amount(old.pack_price, spec)}"
+                    if old.pack_size
+                    else ""
+                )
                 summary.append(
                     f"{key} · Size {old.size_label or '—'} · {old.name!r} "
-                    f"({old.price}¢ per {unit}) → {name!r} ({cents}¢ per {unit}){pack}"
+                    f"({_web_amount(old.price, spec)} per {unit}) → {name!r} ({_web_amount(cents, spec)} per {unit}){pack}"
                 )
         for key, updated in updates.items():
             if updated.name.casefold() == self.till.products[key].name.casefold():

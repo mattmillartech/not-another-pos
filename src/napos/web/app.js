@@ -31,15 +31,17 @@ function add(product) {
     name.value = product.name;
     name.maxLength = 40;
     name.setAttribute("aria-label", "Name of " + label);
+    const priceAria = initial && initial.currency && initial.currency.priceAria ? initial.currency.priceAria : "Price";
     price.type = "number";
     price.min = product.cents === 0 ? "0" : "1";
     price.value = product.cents;
-    price.setAttribute("aria-label", "Price in cents per " + product.unit + " for " + label);
+    price.setAttribute("aria-label", priceAria + " per " + product.unit + " for " + label);
     el.insertCell().append(name);
     el.insertCell().textContent = [product.category, product.variant, product.key].filter(Boolean).join(" · ");
     el.insertCell().append(price, " per " + product.unit);
     if (product.packSize) {
-        el.cells[2].append(document.createElement("br"), "Pack unchanged: " + product.packSize + " for " + product.packCents + "¢");
+        const packText = product.packLabel || String(product.packCents);
+        el.cells[2].append(document.createElement("br"), "Pack unchanged: " + product.packSize + " for " + packText);
     }
     const row = {el, product, name, price, edited:false};
     rows.push(row);
@@ -57,6 +59,10 @@ function failure(error) {
 }
 async function load() {
     initial = await post("/catalogue");
+    const priceHeader = find("#price-header");
+    if (priceHeader && initial.currency && initial.currency.priceColumn) {
+        priceHeader.textContent = initial.currency.priceColumn;
+    }
     find("#shop").value = initial.shop;
     find("#footer").value = initial.footer;
     rows = [];

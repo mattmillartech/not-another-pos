@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from PySide6.QtGui import QGuiApplication
 from trial import wait_for_passcode
 
 from napos import demo
@@ -360,3 +361,144 @@ def test_shop_screen_currency_switching_and_jpy_zero_decimal_keypad(tmp_path: Pa
     assert controller.view["shopSettings"]["currencyCode"] == "JPY"
     assert "decimal" in controller.view["message"].lower()
     till.close()
+
+
+def test_escpos_gift_receipt_lines_not_right_aligned_across_currencies() -> None:
+    """Gift receipt quantity/weight lines must stay left-aligned while monetary lines right-align."""
+    gift_lines = (
+        "Bread loaf  \u00d7 2",
+        "Bread loaf  \u00d7 2 (1 dozen)",
+        "Apples  1.500 kg",
+        "Loose tea  500 g",
+        "Apples  1.5 kg \u00b7 Typed",
+        "Tax-exempt  Resale (EX-77)",
+    )
+    for code in ("USD", "EUR", "GBP", "JPY"):
+        spec = currency_spec(code)
+        for line in gift_lines:
+            laid = escpos.lay_out(line, 40, encoding=spec.escpos_codepage)
+            assert laid == [escpos.plain(line, encoding=spec.escpos_codepage)], (code, line, laid)
+            assert len(laid[0]) < 40, (code, line, laid)
+
+        # Genuine monetary lines still right-align cleanly to column 40.
+        for label, amount in (
+            ("Total", money(1250, spec)),
+            ("Cash", money(2000, spec)),
+            ("Cash rounding", money(-5, spec)),
+            ("Card  Sales " + money(1250, spec), "Ref " + money(0, spec)),
+            ("Difference", f"{money(50, spec)} over"),
+        ):
+            laid = escpos.lay_out(f"{label}  {amount}", 40, encoding=spec.escpos_codepage)
+            assert laid[-1].endswith(escpos.plain(amount, encoding=spec.escpos_codepage))
+            assert len(laid[-1]) == 40
+
+
+def test_worker_thread_receipt_print_uses_captured_currency(
+    qt_app: QGuiApplication, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Mutating global active currency after dispatch must not alter an in-flight ESC/POS print job."""
+    import threading
+
+    from PySide6.QtTest import QTest
+
+    from napos.devices.printer import EscposPrinter
+
+    assert qt_app
+    entered = threading.Event()
+    release = threading.Event()
+    sent: list[bytes] = []
+
+    class SinkTransport:
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            sent.append(data)
+
+    real_receipt = escpos.receipt
+
+    def gated_receipt(*args: object, **kwargs: object) -> bytes:
+        entered.set()
+        assert release.wait(timeout=5.0)
+        return real_receipt(*args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(escpos, "receipt", gated_receipt)
+
+    printer = EscposPrinter(SinkTransport(), 42)
+    controller = Controller(printer=printer)
+    try:
+        controller.till.set_shop_profile(ShopProfile(name="Euro Cafe", currency_code="EUR"))
+        assert active_currency().code == "EUR"
+
+        # Capture EUR on the main thread when dispatching _print_receipt.
+        controller._print_receipt(
+            printer,
+            controller._printer_gate(),
+            ("Euro Cafe", f"Total  {money(1250, 'EUR')}"),
+            "42",
+            reprint=False,
+        )
+        assert entered.wait(timeout=3.0)
+
+        # Flip global active currency to USD BEFORE escpos.receipt() executes on the worker thread.
+        set_active_currency("USD")
+        assert active_currency().code == "USD"
+        release.set()
+
+        elapsed = 0
+        while not sent and elapsed < 3000:
+            QTest.qWait(20)
+            elapsed += 20
+        assert len(sent) == 1
+        # Must have encoded with EUR's PC858 table and Euro sign (0xD5), not USD's PC437.
+        assert sent[0].startswith(escpos.RESET + escpos.TABLE_858)
+        assert "\u20ac12.50".encode("cp858") in sent[0]
+    finally:
+        release.set()
+        controller.close()
+
+
+def test_currency_switch_reconciles_persisted_drawer_count(qt_app: QGuiApplication, tmp_path: Path) -> None:
+    """Switching currency clears persisted open-day drawer_count and resets denomination maps cleanly."""
+    assert qt_app
+    till = open_trial(tmp_path / "till", [], demo.TAX, demo.people())
+    till.complete_setup("4821", shop=ShopProfile(name="Corner Shop", currency_code="USD"))
+    controller = Controller(till)
+    try:
+        # Unlock and save a USD denomination count including 25c quarters.
+        controller.go("close")
+        _type_lock(controller, "4821")
+        assert controller.view["screen"] == "close"
+        controller.setCloseMode("denominations")
+        controller.stepDenomination(10000, 1)
+        controller.stepDenomination(25, 4)
+        controller.saveCount()
+
+        saved_before = till.drawer_count()
+        assert saved_before is not None
+        assert saved_before.counted == 10100
+        assert saved_before.denominations == {10000: 1, 25: 4}
+
+        # Switch currency from USD -> EUR in Shop & receipts.
+        controller.go("shop")
+        controller.chooseCurrency("EUR")
+        assert till.shop_profile.currency_code == "EUR"
+
+        # Persisted drawer_count and in-memory day_close/denomination state are reconciled.
+        assert till.drawer_count() is None
+        assert controller._day_close.counted is None
+        assert controller._day_close.denominations is None
+        assert tuple(controller._close_denominations) == denominations_for("EUR")
+        assert 25 not in controller._close_denominations
+        assert all(qty == 0 for qty in controller._close_denominations.values())
+        assert controller._close_saved_counts == controller._close_denominations
+
+        # Restarting a fresh Controller against the same database sees no stale USD count.
+        restarted = Controller(till)
+        try:
+            assert restarted._day_close.counted is None
+            assert restarted._day_close.denominations is None
+            assert tuple(restarted._close_denominations) == denominations_for("EUR")
+            assert all(qty == 0 for qty in restarted._close_denominations.values())
+        finally:
+            restarted.close()
+    finally:
+        controller.close()
+        till.close()

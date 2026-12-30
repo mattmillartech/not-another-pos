@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Protocol, runtime_checkable
 
+from ..domain.money import CurrencySpec
 from . import escpos
 from .base import DeviceError, DeviceStatus, _SimulatedDevice
 from .transport import Transport
@@ -83,12 +84,16 @@ class EscposPrinter:
         reprint: bool = False,
         barcode: str = "",
         deadline: float | None = None,
+        currency: CurrencySpec | str | None = None,
     ) -> None:
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
         try:
-            self._transport.send(escpos.receipt(output, self._columns, barcode=barcode), deadline=deadline)
+            self._transport.send(
+                escpos.receipt(output, self._columns, currency=currency, barcode=barcode),
+                deadline=deadline,
+            )
         except DeviceError as error:
             self._problem = str(error)
             raise

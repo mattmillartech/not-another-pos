@@ -461,7 +461,7 @@ Item {
                             objectName: "bulkPriceFixedBtn"
                             width: 148; height: 48; size: 15
                             selected: componentRoot.a.bulkPriceMode === "fixed"
-                            text: "Fixed $"
+                            text: componentRoot.a.bulkPriceFixedLabel || ("Fixed " + componentRoot.a.currency.symbol)
                             onTapped: componentRoot.app.editBulkPrice("fixed", 0)
                         }
                     }
@@ -477,7 +477,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             font.pixelSize: Theme.fontSm
                             color: Theme.textMuted
-                            text: "Choose Percent % or Fixed $ to adjust prices"
+                            text: componentRoot.a.bulkPricePrompt || ("Choose Percent % or Fixed " + componentRoot.a.currency.symbol + " to adjust prices")
                         }
                         Row {
                             x: 8; y: 8; spacing: 6
@@ -485,14 +485,14 @@ Item {
                             Btn {
                                 objectName: "bulkPriceStepBigDown"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "-5%" : "-$1.00"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -5 : -100)
+                                text: componentRoot.a.bulkPriceStepBigDownLabel || "-5%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepBigDown || 0)
                             }
                             Btn {
                                 objectName: "bulkPriceStepSmallDown"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "-1%" : "-$0.25"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -1 : -25)
+                                text: componentRoot.a.bulkPriceStepSmallDownLabel || "-1%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepSmallDown || 0)
                             }
                         }
                         Label {
@@ -511,23 +511,24 @@ Item {
                             Btn {
                                 objectName: "bulkPriceStepSmallUp"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "+1%" : "+$0.25"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 1 : 25)
+                                text: componentRoot.a.bulkPriceStepSmallUpLabel || "+1%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepSmallUp || 0)
                             }
                             Btn {
                                 objectName: "bulkPriceStepBigUp"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "+5%" : "+$1.00"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 5 : 100)
+                                text: componentRoot.a.bulkPriceStepBigUpLabel || "+5%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepBigUp || 0)
                             }
                         }
                     }
                     Label {
+                        objectName: "bulkPriceHint"
                         x: 10; y: 162; width: 460; height: 24
                         verticalAlignment: Text.AlignVCenter
                         font.pixelSize: Theme.fontSm
                         color: Theme.textMuted
-                        text: "Prices round to nearest cent and stay above $0.00"
+                        text: componentRoot.a.bulkPriceHint || ""
                     }
                 }
 

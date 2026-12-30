@@ -176,8 +176,33 @@ def _slugify(text: str) -> str:
 
 
 def _format_price(cents: int) -> str:
-    whole, part = divmod(cents, 100)
-    return f"{whole}.{part:02d}"
+    decimals = active_currency().decimals
+    if decimals == 0:
+        return str(cents)
+    whole, part = divmod(cents, 10**decimals)
+    return f"{whole}.{part:0{decimals}d}"
+
+
+def _price_fix(error: ValueError, *, kind: str, example_minor: int) -> str:
+    decimals = active_currency().decimals
+    example = _format_price(example_minor)
+    decimal_err = "decimal" in str(error)
+    if decimals == 0:
+        if kind == "pack_price":
+            return "Enter a whole-number price without decimal places."
+        if decimal_err:
+            return f"Use a whole number without decimal places, such as {example}."
+        if kind == "cost":
+            return "Enter 0 or a positive whole number, or leave blank."
+        return f"Enter 0 or a positive whole number, such as {example}."
+    places_word = "two" if decimals == 2 else str(decimals)
+    if kind == "pack_price":
+        return f"Enter a price with at most {places_word} decimal places."
+    if decimal_err:
+        return f"Use at most {places_word} decimal places, such as {example}."
+    if kind == "cost":
+        return "Enter 0 or a positive unit cost, or leave blank."
+    return f"Enter 0 or a positive price, such as {example}."
 
 
 def starter_template_csv() -> str:
@@ -729,25 +754,13 @@ def _read_row(
     try:
         values["price"] = _parse_price(cell("price"))
     except ValueError as error:
-        row.fail(
-            "price",
-            f"{error}.",
-            "Use at most two decimal places, such as 6.50."
-            if "decimal" in str(error)
-            else "Enter 0 or a positive price, such as 6.50.",
-        )
+        row.fail("price", f"{error}.", _price_fix(error, kind="price", example_minor=650))
     if mapping.get("cost"):  # a file without the column leaves each product's cost alone
         try:
             # Shopify keeps costs to more places than money has, such as 3.255.
             values["cost"] = _parse_cost(cell("cost"), rounded=source == "shopify")
         except ValueError as error:
-            row.fail(
-                "cost",
-                f"{error}.",
-                "Use at most two decimal places, such as 3.25."
-                if "decimal" in str(error)
-                else "Enter 0 or a positive unit cost, or leave blank.",
-            )
+            row.fail("cost", f"{error}.", _price_fix(error, kind="cost", example_minor=325))
     if cell("category").casefold() == "favourites" and not (base and base.category.casefold() == "favourites"):
         row.fail("category", "Favourites is the till's own tab.", "Give the product another category.")
     elif cell("category"):
@@ -892,7 +905,7 @@ def _read_selling(
             price = _parse_price(cell("pack_price")) if cell("pack_price") else 0
         except ValueError as error:
             bad = True
-            row.fail("pack_price", f"{error}.", "Enter a price with at most two decimal places.")
+            row.fail("pack_price", f"{error}.", _price_fix(error, kind="pack_price", example_minor=650))
     asked_pack = any(cell(column) for column in mapped)
     decimals = said_decimals if said_decimals is not None else bool(base and base.decimals)
     if weighed:

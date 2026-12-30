@@ -872,6 +872,11 @@ class Store:
                 (DRAWER_COUNT_SETTING, payload),
             )
 
+    def clear_drawer_count(self) -> None:
+        """Remove any saved open-day drawer count."""
+        with transaction(self.db):
+            self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
+
     def close_day(
         self,
         closed_by: str,

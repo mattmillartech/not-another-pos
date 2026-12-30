@@ -320,3 +320,73 @@ def test_bulk_price_limit_is_atomic(tmp_path: Path) -> None:
         assert till.products["bread"].price == 650
     finally:
         till.close()
+
+
+def test_bulk_price_editing_currency_labels_steps_and_validation_jpy_and_eur(
+    qt_app: QGuiApplication, tmp_path: Path
+) -> None:
+    from napos.domain.shop import ShopProfile
+    from napos.ui.controller import Controller
+
+    assert qt_app
+
+    # 1. JPY (0-decimal): steps are ±¥10 / ±¥100 and validation references ¥0 (never $0.00).
+    jpy_store = Store(connect(tmp_path / "jpy.db", key=b"\x02" * 32))
+    jpy_till = Till(jpy_store)
+    jpy_till.set_shop_profile(ShopProfile(name="Tokyo Tea", currency_code="JPY"))
+    jpy_till.put_product(Product("matcha", "Matcha", 500, "Drinks"))
+    with pytest.raises(ValueError, match="Prices must stay above ¥0\\."):
+        jpy_till.bulk_update_products(["matcha"], price_delta_cents=-500, actor="Admin")
+
+    jpy_ctrl = Controller(jpy_till)
+    try:
+        jpy_ctrl._elevated = True
+        jpy_ctrl._screen = "admin"
+        jpy_ctrl.toggleBulkMode()
+        jpy_ctrl.toggleBulkProduct("matcha")
+        jpy_ctrl.editBulkPrice("fixed", 0)
+        admin = jpy_ctrl.view["admin"]
+        assert admin["bulkPriceFixedLabel"] == "Fixed ¥"
+        assert "Fixed ¥" in admin["bulkPricePrompt"]
+        assert admin["bulkPriceStepBigDownLabel"] == "-¥100"
+        assert admin["bulkPriceStepSmallDownLabel"] == "-¥10"
+        assert admin["bulkPriceStepSmallUpLabel"] == "+¥10"
+        assert admin["bulkPriceStepBigUpLabel"] == "+¥100"
+        assert admin["bulkPriceStepSmallUp"] == 10
+        assert admin["bulkPriceStepBigUp"] == 100
+        assert admin["bulkPriceHint"] == "Prices round to nearest ¥1 and stay above ¥0"
+
+        jpy_ctrl.editBulkPrice("fixed", admin["bulkPriceStepSmallUp"])
+        assert jpy_ctrl.view["admin"]["bulkPriceText"] == "+¥10"
+        jpy_ctrl.editBulkPrice("fixed", -600)
+        assert "Prices must stay above ¥0." in jpy_ctrl._bulk_price_problem(["matcha"])
+    finally:
+        jpy_ctrl.close()
+        jpy_till.close()
+
+    # 2. EUR (2-decimal): steps are ±€0.25 / ±€1.00 and validation references €0.00.
+    eur_store = Store(connect(tmp_path / "eur.db", key=b"\x03" * 32))
+    eur_till = Till(eur_store)
+    eur_till.set_shop_profile(ShopProfile(name="Paris Bakery", currency_code="EUR"))
+    eur_till.put_product(Product("croissant", "Croissant", 250, "Bakery"))
+    with pytest.raises(ValueError, match="Prices must stay above €0\\.00\\."):
+        eur_till.bulk_update_products(["croissant"], price_delta_cents=-250, actor="Admin")
+
+    eur_ctrl = Controller(eur_till)
+    try:
+        eur_ctrl._elevated = True
+        eur_ctrl._screen = "admin"
+        eur_ctrl.toggleBulkMode()
+        eur_ctrl.toggleBulkProduct("croissant")
+        eur_ctrl.editBulkPrice("fixed", 0)
+        admin = eur_ctrl.view["admin"]
+        assert admin["bulkPriceFixedLabel"] == "Fixed €"
+        assert admin["bulkPriceStepBigDownLabel"] == "-€1.00"
+        assert admin["bulkPriceStepSmallDownLabel"] == "-€0.25"
+        assert admin["bulkPriceStepSmallUpLabel"] == "+€0.25"
+        assert admin["bulkPriceStepBigUpLabel"] == "+€1.00"
+        assert admin["bulkPriceStepSmallUp"] == 25
+        assert admin["bulkPriceHint"] == "Prices round to nearest €0.01 and stay above €0.00"
+    finally:
+        eur_ctrl.close()
+        eur_till.close()

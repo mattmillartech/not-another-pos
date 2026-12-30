@@ -600,7 +600,7 @@ class Till:
                 raise ValueError(f"{product.display_name} would exceed {money(MAX_PRICE)}.")
             if (percent_factor is not None or price_delta_cents is not None) and new_price <= 0:
                 raise ValueError(
-                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above {money(0)}."
                 )
             updated = replace(
                 product,
@@ -909,6 +909,11 @@ class Till:
         """Persist a drawer count and its ledger position."""
         with writing():
             self.store.put_drawer_count(count)
+
+    def clear_drawer_count(self) -> None:
+        """Remove any persisted open-day drawer count."""
+        with writing():
+            self.store.clear_drawer_count()
 
     def close_day(
         self,

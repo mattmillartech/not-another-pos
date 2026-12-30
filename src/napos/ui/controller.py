@@ -53,6 +53,7 @@ from ..domain.money import (
     CURRENCIES,
     ONE,
     QUICK_CURRENCIES,
+    CurrencySpec,
     active_currency,
     cash_step_label,
     currency_spec,
@@ -5815,8 +5816,9 @@ class Controller(
                 self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
 
         gate = self._printer_gate()
+        currency = active_currency()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, test_slip()), done)
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, test_slip(), currency=currency), done)
 
     # ----- shop & receipts -----
 
@@ -5828,6 +5830,14 @@ class Controller(
     def _reset_close_denominations(self) -> None:
         self._close_denominations = dict.fromkeys(denominations_for(), 0)
         self._close_saved_counts = dict(self._close_denominations)
+
+    def _reconcile_close_after_currency_change(self) -> None:
+        """Clear any persisted open-day drawer count and reset denomination state after a currency switch."""
+        if self._day_close.counted is not None or self.till.drawer_count() is not None:
+            self._day_close.clear_count()
+        self._reset_close_denominations()
+        self._reset_close_typing()
+        self._confirming_close = False
 
     def _shop_view(self) -> dict[str, Any]:
         profile = self.till.shop_profile
@@ -5890,7 +5900,13 @@ class Controller(
         if self.till.shop_profile.cash_step != before_step:
             self._apply_cash_step()
         if self.till.shop_profile.currency_code != before_currency:
-            self._reset_close_denominations()
+            try:
+                self._reconcile_close_after_currency_change()
+            except SaveFailed as error:
+                self._reset_close_denominations()
+                self._reset_close_typing()
+                self._confirming_close = False
+                return f"Currency saved, but old drawer count could not be cleared: {error}"
         return ""
 
     def _edit_shop_profile_field(
@@ -5989,8 +6005,12 @@ class Controller(
 
         gate = self._printer_gate()
         barcode = sample_receipt_barcode()
+        currency = active_currency()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode), done)
+        self._run_off_thread(
+            lambda: self._send_receipt(printer, gate, lines, barcode=barcode, currency=currency),
+            done,
+        )
 
     # ----- scanner, receipt printer -----
 
@@ -6494,8 +6514,9 @@ class Controller(
 
         gate = self._printer_gate()
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
+        currency = active_currency()
         self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode, currency=currency),
             done,
         )
 
@@ -6621,9 +6642,12 @@ class Controller(
 
         gate = self._printer_gate()
         barcode = receipt_barcode(number)
+        currency = active_currency()
         self._emit()
         self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint_flag, barcode=barcode),
+            lambda: self._send_receipt(
+                printer, gate, receipt, reprint=reprint_flag, barcode=barcode, currency=currency
+            ),
             done,
         )
 
@@ -6651,6 +6675,7 @@ class Controller(
         *,
         reprint: bool = False,
         barcode: str = "",
+        currency: CurrencySpec | str | None = None,
     ) -> None:
         if not isinstance(printer, EscposPrinter):
             if barcode and self._printer_accepts_barcode(printer):
@@ -6661,7 +6686,9 @@ class Controller(
         deadline = monotonic() + PRINTER_WAIT
         try:
             gate.call(
-                lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, deadline=deadline),
+                lambda: printer.print_receipt(
+                    lines, reprint=reprint, barcode=barcode, deadline=deadline, currency=currency
+                ),
                 deadline=deadline,
             )
         except DeviceError as error:
@@ -6707,8 +6734,9 @@ class Controller(
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
         barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
+        currency = active_currency()
         self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode),
+            lambda: self._send_receipt(printer, gate, receipt, reprint=reprint, barcode=barcode, currency=currency),
             done,
         )
 
@@ -7025,7 +7053,7 @@ class Controller(
             if new_price > MAX_PRICE:
                 return f"{product.display_name} would exceed {money(MAX_PRICE)}."
             if new_price <= 0:
-                return f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                return f"{product.display_name} would drop to {money(new_price)}. Prices must stay above {money(0)}."
         return ""
 
     def _bulk_change_parts(self) -> list[str]:
@@ -7077,6 +7105,19 @@ class Controller(
         disabled_reason = (
             "Select at least one product" if count == 0 else "Choose a field to change" if not has_changes else ""
         )
+        spec = active_currency()
+        fixed_small = 10 if spec.decimals == 0 else 25
+        fixed_big = 100
+        is_percent = self._bulk_price_mode == "percent"
+        step_big_down = -5 if is_percent else -fixed_big
+        step_small_down = -1 if is_percent else -fixed_small
+        step_small_up = 1 if is_percent else fixed_small
+        step_big_up = 5 if is_percent else fixed_big
+        step_big_down_label = "-5%" if is_percent else f"-{money(fixed_big, spec)}"
+        step_small_down_label = "-1%" if is_percent else f"-{money(fixed_small, spec)}"
+        step_small_up_label = "+1%" if is_percent else f"+{money(fixed_small, spec)}"
+        step_big_up_label = "+5%" if is_percent else f"+{money(fixed_big, spec)}"
+        price_hint = f"Prices round to nearest {money(1, spec)} and stay above {money(0, spec)}"
         visibility = "unchanged" if self._bulk_hidden is None else "hide" if self._bulk_hidden else "show"
         return {
             "bulkMode": self._bulk_mode,
@@ -7094,6 +7135,17 @@ class Controller(
             "bulkVisibility": visibility,
             "bulkPriceMode": self._bulk_price_mode,
             "bulkPriceText": price_text,
+            "bulkPriceFixedLabel": f"Fixed {spec.symbol}",
+            "bulkPricePrompt": f"Choose Percent % or Fixed {spec.symbol} to adjust prices",
+            "bulkPriceStepBigDown": step_big_down,
+            "bulkPriceStepSmallDown": step_small_down,
+            "bulkPriceStepSmallUp": step_small_up,
+            "bulkPriceStepBigUp": step_big_up,
+            "bulkPriceStepBigDownLabel": step_big_down_label,
+            "bulkPriceStepSmallDownLabel": step_small_down_label,
+            "bulkPriceStepSmallUpLabel": step_small_up_label,
+            "bulkPriceStepBigUpLabel": step_big_up_label,
+            "bulkPriceHint": price_hint,
             "bulkSummary": summary,
             "bulkDetails": "\n".join(parts),
             "bulkConfirming": self._bulk_confirming,
@@ -9290,7 +9342,8 @@ class Controller(
                 self._emit(Good(status))
 
         gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines), done)
+        currency = active_currency()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, currency=currency), done)
 
     @Slot()
     def printZReport(self) -> None:
@@ -9339,7 +9392,8 @@ class Controller(
                 self._emit(self._message)
 
         gate = self._printer_gate()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint), done)
+        currency = active_currency()
+        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, reprint=reprint, currency=currency), done)
 
     @Slot(int)
     def closeDoneTurnMethods(self, by: int) -> None:
