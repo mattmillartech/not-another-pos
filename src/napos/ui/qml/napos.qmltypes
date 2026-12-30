@@ -258,6 +258,7 @@ Module {
             name: "setupCashStep"
             Parameter { name: "a1"; type: "int" }
         }
+        Method { name: "setupRestart" }
         Method { name: "setupToggleConfirm" }
         Method {
             name: "setupTap"
@@ -270,7 +271,9 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "lockBack" }
+        Method { name: "lockRestart" }
         Method { name: "lockCancel" }
+        Method { name: "lockEscalate" }
         Method { name: "lockOk" }
         Method { name: "idle" }
         Method {
@@ -503,6 +506,7 @@ Module {
         }
         Method { name: "printTestReceipt" }
         Method { name: "reprintReceipt" }
+        Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
         Method { name: "newSale" }
         Method { name: "pollAgent" }
@@ -675,6 +679,10 @@ Module {
         }
         Method { name: "refundViewReceipt" }
         Method { name: "closeReceiptPreview" }
+        Method {
+            name: "setReceiptPreviewMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "reprintReceiptPreview" }
         Method {
             name: "refundReprintSlip"

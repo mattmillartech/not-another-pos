@@ -21,6 +21,27 @@ def wait_for_passcode(controller: Controller, timeout: float = 5.0) -> None:
         time.sleep(0.005)
 
 
+def _has_pending_background(controller: Controller) -> bool:
+    with controller._drawer_executor._lock:
+        drawer_pending = controller._drawer_executor._pending > 0
+    return (
+        controller._setup_busy
+        or (controller._lock is not None and controller._lock.busy)
+        or bool(controller._bg_callbacks)
+        or bool(controller._bg_jobs)
+        or drawer_pending
+    )
+
+
+def wait_for_background(controller: Controller, timeout: float = 5.0) -> None:
+    """Process Qt events until all pending off-thread background work on ``controller`` finishes."""
+    deadline = time.monotonic() + timeout
+    while _has_pending_background(controller):
+        assert time.monotonic() < deadline, "off-thread background work did not finish in time"
+        QCoreApplication.processEvents()
+        time.sleep(0.005)
+
+
 def add_demo_voucher(till: Till) -> None:
     """Set up the demo's voucher and mark its products, as an owner would in Settings and Products."""
     till.put_method(demo.VOUCHER)

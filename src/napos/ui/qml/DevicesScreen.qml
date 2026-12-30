@@ -60,7 +60,7 @@ Item {
         Item { width: 1; height: 16 }
         Label { text: "Items sold by weight" }
         Btn { width: 480; height: 56; text: "New weighed items are priced per " + (componentRoot.d.unit || ""); onTapped: componentRoot.app.toggleWeightUnit() }
-        Label { width: 480; wrapMode: Text.WordWrap; text: "The scale has to weigh in the unit an item is priced in." }
+        Label { width: 480; wrapMode: Text.WordWrap; text: "Scale readings convert automatically to each item's pricing unit." }
     }
     Btn {
         x: 772
