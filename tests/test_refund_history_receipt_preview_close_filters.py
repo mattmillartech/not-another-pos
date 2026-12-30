@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from test_screen_fit import Shop
-from trial import wait_for_passcode
+from trial import wait_for_background, wait_for_passcode
 
 from napos.__main__ import till_for
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
@@ -110,6 +110,7 @@ def test_receipt_preview_modal_printerless_and_with_printer() -> None:
         app.quickCash(0)
         app.acceptCash()
         _wait_until(lambda: not app.view["saved"].get("printing"))
+        wait_for_background(app)
         sale_id = int(app.view["saved"]["receipt"])
         app.newSale()
 
@@ -420,6 +421,7 @@ def test_receipt_preview_gift_mode_toggle_and_print() -> None:
         app.quickCash(0)
         app.acceptCash()
         _wait_until(lambda: not app.view["saved"].get("printing"))
+        wait_for_background(app)
         sale_id = int(app.view["saved"]["receipt"])
         app.newSale()
 

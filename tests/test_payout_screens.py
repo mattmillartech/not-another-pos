@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtTest import QTest
-from trial import open_past_setup, wait_for_passcode
+from trial import open_past_setup, wait_for_background, wait_for_passcode
 from ui_helpers import enter
 from ui_helpers import tap as click_view
 
@@ -97,6 +97,7 @@ def test_hours_are_paid_by_touch_and_only_once(app, qt_messages: list[str]) -> N
     wait_for_passcode(controller)
     tap(220, 724)
     controller.payoutConfirm()
+    wait_for_background(controller)
     assert rows(controller) == [("Sam", 12940, "cash", None)] and drawer.pulses == 1
     done = payouts(controller)["done"]
     assert "$129.40" in done["do"] and "simulated" in done["drawer"]
