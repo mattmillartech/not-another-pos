@@ -451,17 +451,131 @@ def test_deliver_post_replace_identity_mismatch_fails_closed(
     folder = backups.prepare(usb, till.backups.till_folder, "abc123")
     key = read_key(till.backups.till_folder / "till.key")
 
+    sell(till, 1)
+    earlier_time = START - backups.SNAPSHOT_EVERY
+    backups.snapshot(till.backups.database, key, folder, earlier_time)
+    earlier = folder / backups.name_for(earlier_time)
+    earlier_bytes = earlier.read_bytes()
+    assert check_copy(earlier, key)[1] == 1
+
+    sell(till, 2)
     real_replace = permissions.PinnedDirectory.replace
+    swapped = False
 
     def swapped_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal swapped
         real_replace(self, src_name, dst_name)
-        replacement = self.folder / f"{dst_name}.other"
-        replacement.write_bytes(b"different-inode")
-        replacement.replace(self.folder / dst_name)
+        if not swapped:
+            swapped = True
+            replacement = self.folder / f"{dst_name}.other"
+            replacement.write_bytes(b"different-inode")
+            replacement.replace(self.folder / dst_name)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", swapped_replace)
     with pytest.raises(OSError, match="changed while writing"):
         backups.snapshot(till.backups.database, key, folder, START)
+
+    assert swapped
+    # Final-path state: no unverified final-named copy or stray partial may remain for rotation or recovery.
+    assert not (folder / backups.name_for(START)).exists()
+    assert list(folder.glob("*.partial-*")) == []
+    # Previous-good-copy state: the earlier verified backup remains intact and recoverable.
+    assert copies(folder) == [earlier]
+    assert earlier.read_bytes() == earlier_bytes
+    assert check_copy(earlier, key)[1] == 1
+
+
+@pytest.mark.parametrize("allow_hardlinks", [True, False])
+def test_deliver_post_replace_mismatch_restores_existing_verified_destination(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_hardlinks: bool
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    if not allow_hardlinks:
+
+        def no_hardlinks(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError(errno.ENOTSUP, "hard links unsupported on synthetic filesystem")
+
+        monkeypatch.setattr(os, "link", no_hardlinks)
+
+    real_replace = permissions.PinnedDirectory.replace
+    swapped = False
+
+    def swapped_publish_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal swapped
+        real_replace(self, src_name, dst_name)
+        if not swapped:
+            swapped = True
+            replacement = self.folder / f"{dst_name}.other"
+            replacement.write_bytes(b"unverified-synthetic-copy")
+            replacement.replace(self.folder / dst_name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", swapped_publish_replace)
+    with pytest.raises(OSError, match="changed while writing"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert swapped
+    # Final-path and previous-good-copy state: previous verified backup is restored, not destroyed or unverified.
+    assert destination.exists()
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert copies(folder) == [destination]
+    assert list(folder.glob("*.partial-*")) == []
+
+
+def test_deliver_fails_closed_before_publication_on_unsupported_platform(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    monkeypatch.setattr(permissions, "_supports_posix_dir_fd", lambda: False)
+    monkeypatch.setattr(sys, "platform", "unsupported-synthetic-os")
+    replace_calls: list[tuple[str, str]] = []
+    real_replace = permissions.PinnedDirectory.replace
+
+    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        replace_calls.append((src_name, dst_name))
+        real_replace(self, src_name, dst_name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+
+    next_time = START + backups.SNAPSHOT_EVERY
+    with pytest.raises(OSError, match="cannot publish backup transactionally"):
+        backups.snapshot(till.backups.database, key, folder, next_time)
+    assert not (folder / backups.name_for(next_time)).exists()
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert list(folder.glob("*.partial-*")) == []
+
+    with pytest.raises(OSError, match="cannot publish backup transactionally"):
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert copies(folder) == [destination]
+    assert list(folder.glob("*.partial-*")) == []
+    assert replace_calls == []
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX fstat st_ino test")

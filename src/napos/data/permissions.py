@@ -13,6 +13,8 @@ import logging
 import ntpath
 import os
 import re
+import secrets
+import shutil
 import stat
 import subprocess
 import sys
@@ -630,6 +632,11 @@ class PinnedDirectory:
         """Whether a file opened inside this directory can stay open across `replace`."""
         return self._fd is not None
 
+    @property
+    def supports_transactional_publish(self) -> bool:
+        """Whether this platform provides pinned-directory guarantees required for transactional publication."""
+        return self._fd is not None or (self._win_handle is not None and self._kernel32 is not None)
+
     def open_new_file(self, name: str) -> tuple[int, FileIdentity]:
         """Create and open a brand-new private regular file inside the pinned directory."""
         _validate_entry_name(name)
@@ -719,6 +726,165 @@ class PinnedDirectory:
             raise OSError(f"{self.folder / name} is not a regular file")
         if entry.st_ino == 0 or (entry.st_dev, entry.st_ino) != expected.posix:
             raise OSError(f"{self.folder / name} changed while writing")
+
+    def _probe_existing_regular_file(self, name: str) -> FileIdentity | None:
+        """Return `FileIdentity` for existing regular file `name`, `None` if absent, or raise if link/non-regular."""
+        _validate_entry_name(name)
+        self.verify()
+        if self._win_handle is not None and self._kernel32 is not None:
+            try:
+                identity = _windows_probe_regular_file(self._kernel32, self.folder, name, self._win_final)
+            except FileNotFoundError:
+                return None
+            if identity[1] == 0 and identity[2] == 0:
+                raise OSError(f"{self.folder / name} has no verifiable file identity")
+            return FileIdentity(windows=identity)
+        if self._fd is not None:
+            try:
+                entry = os.stat(name, dir_fd=self._fd, follow_symlinks=False)
+            except FileNotFoundError:
+                return None
+            if not stat.S_ISREG(entry.st_mode):
+                raise OSError(f"{self.folder / name} is not a regular file")
+            if entry.st_ino == 0:
+                raise OSError(f"{self.folder / name} has no verifiable file identity")
+            return FileIdentity(posix=(entry.st_dev, entry.st_ino))
+        raise OSError(f"cannot verify {self.folder / name} without a pinned directory handle")
+
+    def _stage_rollback_copy(self, dst_name: str, dst_id: FileIdentity) -> tuple[str, FileIdentity]:
+        """Preserve existing regular file `dst_name` into a sibling rollback entry before replacement."""
+        rollback_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
+        linked = False
+        try:
+            if self._fd is not None and os.link in os.supports_dir_fd:
+                os.link(dst_name, rollback_name, src_dir_fd=self._fd, dst_dir_fd=self._fd, follow_symlinks=False)
+                linked = True
+            elif self._win_handle is not None and self._kernel32 is not None:
+                self.verify()
+                os.link(self.folder / dst_name, self.folder / rollback_name)
+                linked = True
+        except OSError as error:
+            unsupported_errnos = (
+                errno.EPERM,
+                errno.ENOTSUP,
+                getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                errno.EXDEV,
+                errno.EMLINK,
+                errno.ENOSYS,
+                errno.EINVAL,
+                errno.EACCES,
+            )
+            if error.errno not in unsupported_errnos and getattr(error, "winerror", None) not in (1, 50, 1142):
+                raise
+        if linked:
+            try:
+                self.verify_file(rollback_name, dst_id)
+                return rollback_name, dst_id
+            except BaseException:
+                self.unlink(rollback_name, missing_ok=True, verify=False)
+                raise
+
+        rb_fd, rb_id = self.open_new_file(rollback_name)
+        try:
+            try:
+                rb_file = os.fdopen(rb_fd, "r+b")
+            except BaseException:
+                os.close(rb_fd)
+                raise
+            with rb_file:
+                if self._fd is not None:
+                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                    src_fd = os.open(dst_name, flags, dir_fd=self._fd)
+                    try:
+                        src_info = os.fstat(src_fd)
+                        if not stat.S_ISREG(src_info.st_mode) or (src_info.st_dev, src_info.st_ino) != dst_id.posix:
+                            raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                        src_file = os.fdopen(src_fd, "rb")
+                    except BaseException:
+                        os.close(src_fd)
+                        raise
+                    with src_file:
+                        shutil.copyfileobj(src_file, rb_file)
+                else:
+                    self.verify_file(dst_name, dst_id)
+                    with (self.folder / dst_name).open("rb") as src_file:
+                        shutil.copyfileobj(src_file, rb_file)
+                    self.verify_file(dst_name, dst_id)
+                rb_file.flush()
+                os.fsync(rb_file.fileno())
+            self.verify_file(rollback_name, rb_id)
+            return rollback_name, rb_id
+        except BaseException:
+            self.unlink(rollback_name, missing_ok=True, verify=False)
+            raise
+
+    def _rollback_failed_publish(
+        self,
+        dst_name: str,
+        rollback_name: str | None,
+        rollback_id: FileIdentity | None,
+        cause: BaseException,
+    ) -> None:
+        """Undo a failed publication so no unverified final-named copy remains and any previous good copy is restored."""
+        log = logging.getLogger(__name__)
+        try:
+            if rollback_name is not None and rollback_id is not None:
+                self.replace(rollback_name, dst_name)
+                self.verify_file(dst_name, rollback_id)
+                self.sync()
+            else:
+                self.unlink(dst_name, missing_ok=True)
+                self.sync()
+        except (OSError, ValueError) as rollback_error:
+            log.warning(
+                "could not roll back failed publication of %s (%s): %s",
+                self.folder / dst_name,
+                cause,
+                rollback_error,
+            )
+
+    def publish_verified(self, src_name: str, dst_name: str, expected: FileIdentity) -> None:
+        """Transactionally publish `src_name` (verified as `expected`) to `dst_name`.
+
+        Takes ownership of `src_name` and unlinks it if publication fails before `replace`.
+        Fails closed before publication if the platform lacks pinned-directory guarantees.
+        If `dst_name` already exists as a regular file, preserves a rollback entry before
+        replacing; if post-replace verification fails, restores the previous good file (or
+        removes any unverified entry when no previous file existed) before raising.
+        """
+        _validate_entry_name(src_name)
+        _validate_entry_name(dst_name)
+        if not self.supports_transactional_publish:
+            self.unlink(src_name, missing_ok=True, verify=False)
+            raise OSError(f"cannot publish backup transactionally in {self.folder}")
+
+        replaced = False
+        rollback_name: str | None = None
+        rollback_id: FileIdentity | None = None
+        rollback_consumed = False
+        try:
+            self.verify_file(src_name, expected)
+            prev_id = self._probe_existing_regular_file(dst_name)
+            if prev_id is not None:
+                rollback_name, rollback_id = self._stage_rollback_copy(dst_name, prev_id)
+            self.verify_file(src_name, expected)
+            self.replace(src_name, dst_name)
+            replaced = True
+            try:
+                self.verify_file(dst_name, expected)
+            except BaseException as verify_error:
+                self._rollback_failed_publish(dst_name, rollback_name, rollback_id, verify_error)
+                rollback_consumed = True
+                raise
+            if rollback_name is not None:
+                self.unlink(rollback_name, missing_ok=True)
+                rollback_consumed = True
+            self.sync()
+        finally:
+            if not replaced:
+                self.unlink(src_name, missing_ok=True, verify=False)
+            if rollback_name is not None and not rollback_consumed:
+                self.unlink(rollback_name, missing_ok=True, verify=False)
 
     def replace(self, src_name: str, dst_name: str) -> None:
         """Atomically rename `src_name` over `dst_name` within the pinned directory."""

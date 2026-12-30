@@ -1602,21 +1602,26 @@ def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
 def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
     """Copy the finished export to `destination`, read it back there, and only then give it that name.
 
-    End-to-end verified-to-published identity invariant:
+    Transactional verified-to-published identity invariant:
+    - Fails closed *before* publication if the platform lacks pinned-directory guarantees
+      (POSIX `dir_fd` + `O_NOFOLLOW`, or Windows non-following handle pinning).
     - Exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on POSIX `dir_fd`, `CREATE_NEW` without
       `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE` on Windows) yields a non-zero `FileIdentity` (or fails
       closed if the filesystem cannot provide one).
-    - On Linux, `copy` stays open across readback (`/proc/self/fd/{fd}` verified against `partial_id`),
-      atomic `replace(..., src_dir_fd, dst_dir_fd)`, and post-replace `verify_file(destination.name)`,
-      preventing inode reuse while proving the published entry is the exact verified inode.
+    - On Linux, `copy` stays open across readback (`/proc/self/fd/{fd}` verified against `partial_id`)
+      and transactional publication (`publish_verified`), preventing inode reuse while verifying the
+      published entry matches the exact verified inode.
     - On Windows, `copy` stays open (forbidding concurrent writes, deletes, or renames) through
-      `verify_file` and `check_copy`, then closes immediately before `replace` and post-replace
-      `verify_file(destination.name, partial_id)` via Win32 file-index/final-path probing (failing
-      closed if identity cannot be verified or changes).
+      `verify_file` and `check_copy`, then closes immediately before `publish_verified`.
+    - `publish_verified` preserves any pre-existing verified regular file at `destination` before
+      replacing; if post-replace identity verification fails, it restores the previous good backup
+      (or removes any unverified final-named entry when none existed) before raising.
     """
     # Written beside the destination and renamed, so a half copy never takes its name.
     partial_name = f"{destination.name}.partial-{secrets.token_hex(4)}"
     with pin_directory(destination.parent) as pinned:
+        if not pinned.supports_transactional_publish:
+            raise OSError(f"cannot publish backup transactionally in {destination.parent}")
         created = False
         try:
             handle, partial_id = pinned.open_new_file(partial_name)
@@ -1636,14 +1641,11 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                     raise RuntimeError("the backup does not read back")
                 pinned.verify_file(partial_name, partial_id)
                 if pinned.keeps_open_across_replace:
-                    pinned.replace(partial_name, destination.name)
                     created = False
-                    pinned.verify_file(destination.name, partial_id)
+                    pinned.publish_verified(partial_name, destination.name, partial_id)
             if not pinned.keeps_open_across_replace:
-                pinned.replace(partial_name, destination.name)
                 created = False
-                pinned.verify_file(destination.name, partial_id)
-            pinned.sync()
+                pinned.publish_verified(partial_name, destination.name, partial_id)
         finally:
             if created:
                 pinned.unlink(partial_name, missing_ok=True, verify=False)
