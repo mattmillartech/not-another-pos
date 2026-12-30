@@ -34,6 +34,8 @@ if TYPE_CHECKING:
 
     from PySide6.QtQuick import QQuickView
 
+    from .web.server import Portal
+
 from . import demo
 from .data.lock import TillInUse
 from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
@@ -413,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
             show_problem(str(error))
             return COULD_NOT_START
         controller: Controller | None = None
+        portal: Portal | None = None
         view: QQuickView | None = None
         customer: QQuickView | None = None
         try:
@@ -453,6 +456,10 @@ def main(argv: list[str] | None = None) -> int:
             log.exception("till failed during startup or execution")
             raise
         finally:
+            if portal is not None and not portal.stop():
+                log.warning(
+                    "Web administration server did not stop cleanly (state=%s); continuing shutdown.", portal.state
+                )
             if customer is not None:
                 customer.close()
                 if not customer.source().isEmpty():

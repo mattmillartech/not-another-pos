@@ -2253,6 +2253,12 @@ class Controller(
             and not self.sale.lines
         )
 
+    def note_web_changes_applied(self) -> None:
+        """Drop stale basket undo state and refresh views after a web catalogue batch."""
+        # Undo can restore a removed line at its previous catalogue price.
+        self._undo = None
+        self._emit()
+
     def _navigation_view(self) -> dict[str, Any]:
         return {
             "screen": self._screen,
