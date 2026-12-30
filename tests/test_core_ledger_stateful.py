@@ -5,6 +5,15 @@ cash rounding step changes, partial and full refunds (with restocking and cash, 
 or store-credit destinations), and all stored-value card lifecycle operations against
 an in-memory SQLCipher Store.
 
+Scope and oracle boundary:
+This suite verifies persistence parity—that persisted SQLCipher rows, triggers, stock
+movements, stored-value summaries, receipt identity sets, idempotent retries, and
+single-day totals faithfully mirror committed operations. `Sale.priced()`, the
+production refund plan (`Store.plan()`), and the refund `Handover` (`Store.quotes()` /
+`Store.save_refund()`) are treated as the inputs/oracle for persistence parity, not an
+independent proof of pricing or refund arithmetic (which are covered separately by
+domain unit and property tests).
+
 Invoices, payment corrections, stock payouts, and multi-day close_day transitions are
 intentionally out of scope for this focused phase; helper types and store setup are
 structured so later phases can extend them cleanly.
@@ -93,6 +102,7 @@ def make_in_memory_store(
 class ShadowSaleLine:
     """Shadow state for one persisted sale line."""
 
+    position: int
     product_key: str
     quantity: int  # thousandths
     net: int  # cents
@@ -109,6 +119,15 @@ class ShadowSaleLine:
     @property
     def remaining_pieces(self) -> int:
         return self.remaining_qty // ONE
+
+
+@dataclass
+class ShadowRefund:
+    """Shadow identity record for one persisted refund."""
+
+    refund_id: int
+    request: str
+    sale_id: int
 
 
 @dataclass
@@ -134,7 +153,12 @@ class ShadowSale:
 
 @dataclass
 class ShadowLedger:
-    """Independent Python shadow model of single-day sales, refunds, stock, and stored value."""
+    """Python shadow model of expected persisted state for single-day ledger operations.
+
+    Uses `Sale.priced()`, the production refund plan (`Store.plan()`), and refund
+    `Handover` values as inputs/oracle for persistence parity rather than an
+    independent proof of pricing or refund arithmetic.
+    """
 
     cash_step: int = 1
     stock: dict[str, int] = field(default_factory=dict)
@@ -142,7 +166,7 @@ class ShadowLedger:
     card_kinds: dict[str, str] = field(default_factory=dict)
     checkout_holds: dict[tuple[str, str], int] = field(default_factory=dict)
     sales: dict[int, ShadowSale] = field(default_factory=dict)
-    refund_ids: list[int] = field(default_factory=list)
+    refunds: dict[int, ShadowRefund] = field(default_factory=dict)
     sales_by_method: dict[str, int] = field(default_factory=dict)
     refunds_by_method: dict[str, int] = field(default_factory=dict)
     sv_issued: int = 0
@@ -255,7 +279,11 @@ _product_items_st = st.lists(
 
 
 class CoreLedgerStateMachine(RuleBasedStateMachine):
-    """Stateful invariant checks for sales, refunds, cash rounding, and stored value."""
+    """Stateful persistence-parity checks for sales, refunds, cash rounding, and stored value.
+
+    `Sale.priced()`, `Store.plan()`, and `Handover` serve as the inputs/oracle for
+    verifying SQLCipher persistence parity rather than proving pricing or refund math.
+    """
 
     sales = Bundle("sales")
     cards = Bundle("cards")
@@ -282,24 +310,44 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         row = self.store.db.execute("SELECT count(*) FROM stored_value_entry").fetchone()
         return int(row[0])
 
+    def _ledger_row_counts(self) -> dict[str, int]:
+        tables = (
+            "sale",
+            "sale_line",
+            "payment",
+            "refund",
+            "refund_line",
+            "refund_method",
+            "stock_movement",
+            "stored_value_card",
+            "stored_value_entry",
+        )
+        return {table: int(self.store.db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]) for table in tables}
+
     def _new_sale(self) -> Sale:
         return Sale(cash_step=self.store.cash_step(), tax=SEEDED_TAX)
 
     def _commit_sale(self, sale: Sale) -> int:
-        """Persist `sale`, verify idempotent retry, and mirror every effect into `self.shadow`."""
+        """Persist `sale`, verify idempotent retry row counts, and mirror into `self.shadow`."""
         checkout = self._next_id("chk")
+        # Sale.priced() is the persistence-parity input/oracle for expected sale_line rows.
         priced = sale.priced()
-        entries_before = self._sv_entry_count()
+        counts_before = self._ledger_row_counts()
 
         sale_id = self.store.save_sale(checkout, CLERK, sale)
-        # Idempotent retry with the same checkout must return the same receipt number and write nothing.
+        counts_after_first = self._ledger_row_counts()
+
+        # Idempotent retry with the same checkout must return the same receipt ID and write no rows.
         retry_id = self.store.save_sale(checkout, CLERK, sale)
         assert retry_id == sale_id
+        assert self._ledger_row_counts() == counts_after_first
 
         shadow_lines: list[ShadowSaleLine] = []
-        for line in priced:
+        expected_stock_movements = 0
+        for position, line in enumerate(priced):
             shadow_lines.append(
                 ShadowSaleLine(
+                    position=position,
                     product_key=line.product.key,
                     quantity=line.quantity,
                     net=line.gross,
@@ -315,6 +363,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
                     self.shadow.record_card_issue(line.gift_card_code, line.gross, KIND_GIFT_CARD)
             elif line.product.key in self.shadow.stock:
                 self.shadow.stock[line.product.key] -= line.quantity
+                expected_stock_movements += 1
 
         collected = 0
         for payment in sale.payments:
@@ -325,12 +374,6 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             if payment.method == GIFT_CARD:
                 self.shadow.record_card_redeem(payment.gift_card_code, payment.applied, checkout=checkout)
 
-        # Verify retry did not duplicate stored-value entries.
-        expected_new_entries = sum(1 for line in priced if line.is_gift_card) + len(
-            {p.gift_card_code for p in sale.payments if p.method == GIFT_CARD}
-        )
-        assert self._sv_entry_count() == entries_before + expected_new_entries
-
         self.shadow.sales[sale_id] = ShadowSale(
             sale_id=sale_id,
             checkout=checkout,
@@ -339,6 +382,19 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             collected=collected,
         )
         self.shadow.last_sale_id = max(self.shadow.last_sale_id, sale_id)
+
+        # Verify persisted row counts across all core ledger tables match the shadow exactly.
+        expected_new_entries = sum(1 for line in priced if line.is_gift_card) + len(
+            {p.gift_card_code for p in sale.payments if p.method == GIFT_CARD}
+        )
+        assert counts_after_first["sale"] == counts_before["sale"] + 1 == len(self.shadow.sales)
+        assert counts_after_first["sale_line"] == counts_before["sale_line"] + len(priced)
+        assert counts_after_first["payment"] == counts_before["payment"] + len(sale.payments)
+        assert counts_after_first["stock_movement"] == counts_before["stock_movement"] + expected_stock_movements
+        assert counts_after_first["stored_value_entry"] == counts_before["stored_value_entry"] + expected_new_entries
+        assert counts_after_first["refund"] == counts_before["refund"] == len(self.shadow.refunds)
+        assert counts_after_first["refund_line"] == counts_before["refund_line"]
+        assert counts_after_first["refund_method"] == counts_before["refund_method"]
         return sale_id
 
     # ----- initialization -----
@@ -562,7 +618,8 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         chosen = quotes[0]
 
         request = self._next_id("ref")
-        entries_before = self._sv_entry_count()
+        counts_before = self._ledger_row_counts()
+        # Production refund plan and handover serve as inputs/oracle for persistence parity.
         plan = self.store.plan(sale_id, quantities)
 
         handover = self.store.save_refund(
@@ -577,9 +634,9 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             store_credit_code=store_credit_code,
         )
         assert handover == chosen.handover
+        counts_after_first = self._ledger_row_counts()
 
-        # Idempotent retry with the same request must return the exact same handover and write nothing.
-        entries_after = self._sv_entry_count()
+        # Idempotent retry with the same request must return the exact same handover and write no rows.
         retry_handover = self.store.save_refund(
             request,
             sale_id,
@@ -592,16 +649,19 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             store_credit_code=store_credit_code,
         )
         assert retry_handover == handover
-        assert self._sv_entry_count() == entries_after
+        assert self._ledger_row_counts() == counts_after_first
 
         refund_id = self.store.refund_id_for_request(request)
         assert refund_id is not None
 
         # Mirror line returns, tax reversals, stock restocking, and gift-card line debits.
         expected_sv_entries = 0
+        expected_refund_lines = 0
+        expected_restock_movements = 0
         for idx, (qty, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
             if not qty:
                 continue
+            expected_refund_lines += 1
             line = shadow_sale.lines[idx]
             tax_back = _tax_back_for_piece_line(line, qty)
             line.returned_qty += qty
@@ -611,6 +671,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
             if idx in restock and line.product_key in self.shadow.stock:
                 self.shadow.stock[line.product_key] += qty
+                expected_restock_movements += 1
             if line.gift_card_code:
                 self.shadow.record_card_refund_debit(line.gift_card_code, amount)
                 expected_sv_entries += 1
@@ -629,9 +690,16 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
                 self.shadow.record_card_refund_credit(back.gift_card_code, back.amount)
                 expected_sv_entries += 1
 
-        assert entries_after == entries_before + expected_sv_entries
-        self.shadow.refund_ids.append(refund_id)
+        self.shadow.refunds[refund_id] = ShadowRefund(refund_id=refund_id, request=request, sale_id=sale_id)
         self.shadow.last_refund_id = max(self.shadow.last_refund_id, refund_id)
+
+        assert counts_after_first["refund"] == counts_before["refund"] + 1 == len(self.shadow.refunds)
+        assert counts_after_first["refund_line"] == counts_before["refund_line"] + expected_refund_lines
+        assert counts_after_first["stock_movement"] == counts_before["stock_movement"] + expected_restock_movements
+        assert counts_after_first["stored_value_entry"] == counts_before["stored_value_entry"] + expected_sv_entries
+        assert counts_after_first["sale"] == counts_before["sale"] == len(self.shadow.sales)
+        assert counts_after_first["sale_line"] == counts_before["sale_line"]
+        assert counts_after_first["payment"] == counts_before["payment"]
         return multiple(refund_id)
 
     # ----- stored-value lifecycle rules + idempotent retry checks -----
@@ -938,6 +1006,25 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
     @invariant()
     def check_refund_bounds(self) -> None:
         db = self.store.db
+
+        # Complete persisted sale and refund identity sets must match the shadow exactly.
+        persisted_sales = {
+            (int(sale_id), str(checkout))
+            for sale_id, checkout in db.execute("SELECT id, checkout FROM sale").fetchall()
+        }
+        expected_sales = {(sale.sale_id, sale.checkout) for sale in self.shadow.sales.values()}
+        assert persisted_sales == expected_sales
+
+        persisted_refunds = {
+            (int(refund_id), str(request), int(sale_id))
+            for refund_id, request, sale_id in db.execute("SELECT id, request, sale_id FROM refund").fetchall()
+        }
+        expected_refunds = {(ref.refund_id, ref.request, ref.sale_id) for ref in self.shadow.refunds.values()}
+        assert persisted_refunds == expected_refunds
+
+        total_sale_lines = int(db.execute("SELECT count(*) FROM sale_line").fetchone()[0])
+        assert total_sale_lines == sum(len(sale.lines) for sale in self.shadow.sales.values())
+
         for sale_id, shadow_sale in self.shadow.sales.items():
             sold_rows = db.execute(
                 "SELECT position, quantity, net, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
@@ -954,11 +1041,18 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
                 ).fetchall()
             }
             assert len(sold_rows) == len(shadow_sale.lines)
+            assert set(refunded_by_pos) <= {line.position for line in shadow_sale.lines}
             for (pos, sold_qty, sold_net, sold_tax), shadow_line in zip(sold_rows, shadow_sale.lines, strict=True):
-                ref_qty, ref_amt, ref_tax = refunded_by_pos.get(int(pos), (0, 0, 0))
-                assert 0 <= ref_qty <= int(sold_qty)
-                assert 0 <= ref_amt <= int(sold_net)
-                assert 0 <= ref_tax <= int(sold_tax)
+                assert (int(pos), int(sold_qty), int(sold_net), int(sold_tax)) == (
+                    shadow_line.position,
+                    shadow_line.quantity,
+                    shadow_line.net,
+                    shadow_line.tax,
+                )
+                ref_qty, ref_amt, ref_tax = refunded_by_pos.get(shadow_line.position, (0, 0, 0))
+                assert 0 <= ref_qty <= shadow_line.quantity
+                assert 0 <= ref_amt <= shadow_line.net
+                assert 0 <= ref_tax <= shadow_line.tax
                 assert ref_qty == shadow_line.returned_qty
                 assert ref_amt == shadow_line.returned_amount
                 assert ref_tax == shadow_line.returned_tax
@@ -1020,5 +1114,74 @@ def test_empty_store_satisfies_all_invariants() -> None:
         machine.check_stock_conservation()
         machine.check_refund_bounds()
         machine.check_day_totals_parity()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize(
+    ("column", "delta"),
+    [
+        ("position", 1),
+        ("quantity", ONE),
+        ("net", 1),
+        ("tax", 1),
+    ],
+)
+def test_negative_control_corrupted_sale_line_trips_invariant(column: str, delta: int) -> None:
+    """Deterministic negative control: mutating any persisted sale_line field trips check_refund_bounds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        sale_id = machine.save_product_sale([("mug", 2)], "cash", 50, 0)
+        assert isinstance(sale_id, int)
+        machine.check_refund_bounds()
+
+        # Drop the append-only guard on the test DB to simulate a persistence bug in sale_line.
+        machine.store.db.execute("DROP TRIGGER sale_line_no_update")
+        machine.store.db.execute(
+            f"UPDATE sale_line SET {column} = {column} + ? WHERE sale_id = ? AND position = 0",
+            (delta, sale_id),
+        )
+        machine.store.db.commit()
+
+        with pytest.raises(AssertionError):
+            machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+def test_negative_control_extra_sale_receipt_trips_invariant() -> None:
+    """Deterministic negative control: an unshadowed extra sale row trips check_refund_bounds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        machine.save_product_sale([("apple", 1)], "cash", 50, 0)
+        machine.check_refund_bounds()
+
+        # Persist an extra sale directly to the store without recording it in the shadow model.
+        extra_sale = machine._new_sale()
+        extra_sale.add(PRODUCT_BY_KEY["loaf"], ONE)
+        _settle_cash(extra_sale, 0)
+        machine.store.save_sale("chk-extra-unshadowed", CLERK, extra_sale)
+
+        with pytest.raises(AssertionError):
+            machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+def test_negative_control_extra_refund_receipt_trips_invariant() -> None:
+    """Deterministic negative control: an unshadowed extra refund row trips check_refund_bounds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        sale_id = machine.save_product_sale([("mug", 2)], "cash", 50, 0)
+        assert isinstance(sale_id, int)
+        machine.check_refund_bounds()
+
+        # Persist an extra refund directly to the store without recording it in the shadow model.
+        quotes = machine.store.quotes(sale_id, [ONE])
+        assert quotes
+        machine.store.save_refund("ref-extra-unshadowed", sale_id, CLERK, "Extra return", quotes[0])
+
+        with pytest.raises(AssertionError):
+            machine.check_refund_bounds()
     finally:
         machine.teardown()
