@@ -584,6 +584,7 @@ class Controller(
         self._entering_tare = False
         self._tare_admin_ok = False
         self._weight_admin_ok = False
+        self._weigh_session = 0
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
@@ -1027,12 +1028,7 @@ class Controller(
         if message:
             self._admin_notice = ""
         if QCoreApplication.instance() is not None:
-            if (
-                self._elevated
-                or (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
-                or self._sell_panel == SellPanel.TAX_EXEMPT
-                or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-            ):
+            if self._elevated or self._admin_sell_panel_open():
                 self._idle.start()  # every action puts the lock off again
             else:
                 self._idle.stop()
@@ -1531,9 +1527,13 @@ class Controller(
                 if current:
                     lock.message = f"Not saved: {error}" if error else "Passcode settings changed. Try again."
                     self._emit()
+                elif self._lock is not None:
+                    self._emit()
                 return
             attempt, updated = outcome
             if not current and attempt.person is not None:
+                if self._lock is not None:
+                    self._emit()
                 return
             for person in updated:
                 mono_deadline = person.locked_until
@@ -1546,6 +1546,8 @@ class Controller(
                 _, warning = self.till.keep_attempt(updated, attempt)
                 if warning:
                     self._emit(warning)
+                elif self._lock is not None:
+                    self._emit()
                 return
             verified = self.till.keep_attempt(updated, attempt)
             self._finish_verified(lock, verified)
@@ -1663,28 +1665,31 @@ class Controller(
             self._by_amount, self._discount_kind = False, "percent"
         elif screen == "custom":  # the admin allows one custom amount without opening the admin screens
             self._start_custom()
-        elif screen == "type_tare":
-            self._tare_admin_ok = True
-            self._entering_tare, self._entry = True, ""
-        elif screen == "type_weight":
-            self._weight_admin_ok = True
-            self._weigh_by("manual")
         elif screen:
             self._screen = screen
         self._emit(message)
         if screen == "devices":
             self._scan_devices(keep_message=True)
 
-    @Slot()
-    def idle(self) -> None:
-        """Lock an admin screen or panel nobody has touched for a while."""
-        if (
+    def _admin_sell_panel_open(self) -> bool:
+        """Whether the active Sell panel requires admin idle-timeout locking."""
+        return (
             (self._sell_panel == SellPanel.DISCOUNT and self._discounting == "admin")
             or self._sell_panel == SellPanel.TAX_EXEMPT
             or (self._sell_panel == SellPanel.CUSTOM and self.till.custom_passcode)
-        ):
+            or (self._sell_panel == SellPanel.WEIGH and (self._weight_admin_ok or self._tare_admin_ok))
+        )
+
+    @Slot()
+    def idle(self) -> None:
+        """Lock an admin screen or panel nobody has touched for a while."""
+        if self._admin_sell_panel_open():
             self._set_sell_panel(SellPanel.GRID)
             self._emit()
+        if self._sell_panel != SellPanel.WEIGH:
+            self._cancel_weigh_lock()
+        self._weight_admin_ok = False
+        self._tare_admin_ok = False
         if not self._elevated:
             return
         self._elevated = False
@@ -2832,7 +2837,21 @@ class Controller(
             return self.products[self._weigh]
         return None
 
+    def _weigh_binding(self) -> tuple[int, str | None, int | None]:
+        """Identity of the currently active weigh panel session and item."""
+        return (self._weigh_session, self._weigh, self._line)
+
+    def _cancel_weigh_lock(self) -> None:
+        """Dismiss and invalidate any pending manual weigh/tare approval lock."""
+        lock = self._lock
+        if lock is not None and lock.then in ("type_tare", "type_weight"):
+            self._lock = None
+            lock.busy = False
+            lock.token += 1
+
     def _reset_weighing(self) -> None:
+        self._weigh_session += 1
+        self._cancel_weigh_lock()
         self._weigh, self._line, self._entry = None, None, ""
         self._weigh_mode, self._tare_weight, self._tare_source = "manual", 0, TARE_NONE
         self._entering_tare, self._tare_admin_ok, self._weight_admin_ok = False, False, False
@@ -4555,7 +4574,14 @@ class Controller(
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_tare_admin and not self._tare_admin_ok:
-            self._ask_admin("type_tare")
+            binding = self._weigh_binding()
+
+            def allow_tare(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._tare_admin_ok = True
+                    self._entering_tare, self._entry = True, ""
+
+            self._ask_admin("type_tare", act=allow_tare)
             return
         self._entering_tare, self._entry = True, ""
         self._emit()
@@ -4594,7 +4620,14 @@ class Controller(
         if product is None or not product.weighed or not self._can_edit():
             return
         if self._scale_connected() and self.till.weigh.manual_weight_admin and not self._weight_admin_ok:
-            self._ask_admin("type_weight")
+            binding = self._weigh_binding()
+
+            def allow_weight(_by: str) -> None:
+                if self._sell_panel == SellPanel.WEIGH and self._weigh_binding() == binding:
+                    self._weight_admin_ok = True
+                    self._weigh_by("manual")
+
+            self._ask_admin("type_weight", act=allow_weight)
             return
         self._weigh_by("manual")
         self._emit()
@@ -7996,6 +8029,8 @@ class Controller(
             self._reset_gc_sell()
         if previous != panel:
             self._entry = ""
+        if panel == SellPanel.WEIGH:
+            self._weigh_session += 1
         self._sell_panel = panel
 
     def _set_admin_panel(self, panel: AdminPanel) -> None:
