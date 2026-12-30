@@ -6,6 +6,7 @@ import csv
 import io
 import logging
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -1464,6 +1465,86 @@ def test_print_z_report_device_error_and_generic_exception_paths(
             record.name == "napos.ui.controller" and record.getMessage() == "the Z-report did not print: RuntimeError"
             for record in caplog.records
         )
+    finally:
+        app.close()
+        app.till.close()
+
+
+def test_x_and_z_reports_keep_printer_and_gate_paired_on_reentrant_device_change(
+    qt_app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    assert qt_app
+    printer_a = ReceiptPrinterSimulator(connected=True)
+    printer_b = ReceiptPrinterSimulator(connected=True)
+    printer_c = ReceiptPrinterSimulator(connected=True)
+    app, _ = _trial_controller(tmp_path, printer=printer_a)
+    try:
+        app.till.set_devices(replace(app.till.devices, printer="Printer A"))
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_bg(lambda: not app.view["saved"].get("printing"))
+        app.newSale()
+
+        dispatched: list[tuple[object, object]] = []
+        original_send = app._send_receipt
+
+        def record_send(printer, gate, lines, *, reprint=False, barcode=""):
+            dispatched.append((printer, gate))
+            return original_send(printer, gate, lines, reprint=reprint, barcode=barcode)
+
+        monkeypatch.setattr(app, "_send_receipt", record_send)
+
+        _admin(app, "close")
+        gate_a = app._printer_gate()
+        switched_x = False
+
+        def switch_on_x_emit() -> None:
+            nonlocal switched_x
+            if not switched_x and app._x_report_printing:
+                switched_x = True
+                app.till.set_devices(replace(app.till.devices, printer="Printer B"))
+                app.printer = printer_b
+
+        app.changed.connect(switch_on_x_emit)
+        try:
+            app.printXReport()
+            _wait_bg(lambda: not app._x_report_printing)
+        finally:
+            app.changed.disconnect(switch_on_x_emit)
+
+        assert switched_x is True
+        gate_b = app._printer_gate()
+        assert gate_b is not gate_a
+        assert dispatched == [(printer_a, gate_a)]
+
+        dispatched.clear()
+        _type_and_save_count(app, "2.75")
+        app.finishDay()
+        assert app.view["screen"] == "close_done"
+
+        switched_z = False
+
+        def switch_on_z_emit() -> None:
+            nonlocal switched_z
+            if not switched_z and app._close_done.get("printing"):
+                switched_z = True
+                app.till.set_devices(replace(app.till.devices, printer="Printer C"))
+                app.printer = printer_c
+
+        app.changed.connect(switch_on_z_emit)
+        try:
+            app.printZReport()
+            _wait_bg(lambda: not app.view["closeDone"]["printing"])
+        finally:
+            app.changed.disconnect(switch_on_z_emit)
+
+        assert switched_z is True
+        assert app._printer_gate() is not gate_b
+        assert dispatched == [(printer_b, gate_b)]
     finally:
         app.close()
         app.till.close()

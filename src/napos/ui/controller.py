@@ -6246,6 +6246,7 @@ class Controller(
     def _print_refund_receipt(
         self,
         printer: ReceiptPrinter,
+        gate: Patience,
         receipt: tuple[str, ...],
         refund_id: int,
         sale_number: int,
@@ -6288,6 +6289,7 @@ class Controller(
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
         self._dispatch_print(
             printer=printer,
+            gate=gate,
             lines=receipt,
             log_label="the refund receipt",
             fallback_problem=REFUND_PRINTER_FAILED,
@@ -6412,10 +6414,12 @@ class Controller(
                     message = f"{message} {note}".strip()
                 self._emit(message)
 
+        gate = self._printer_gate()
         barcode = receipt_barcode(number)
         self._emit()
         self._dispatch_print(
             printer=printer,
+            gate=gate,
             lines=receipt,
             log_label="the past receipt",
             fallback_problem=PRINTER_FAILED,
@@ -6474,12 +6478,12 @@ class Controller(
         self,
         *,
         printer: ReceiptPrinter,
+        gate: Patience,
         lines: tuple[str, ...],
         log_label: str,
         fallback_problem: str,
         on_done: Callable[[str, bool], None],
         device_error_suffix: str = "",
-        gate: Patience | None = None,
         reprint: bool = False,
         barcode: str | None = None,
     ) -> None:
@@ -6493,9 +6497,8 @@ class Controller(
                 unconfirmed = code in _UNCONFIRMED_PRINT_CODES
             on_done(problem, unconfirmed)
 
-        resolved_gate = self._printer_gate() if gate is None else gate
         self._run_off_thread(
-            lambda: self._send_receipt(printer, resolved_gate, lines, reprint=reprint, barcode=barcode or ""),
+            lambda: self._send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode or ""),
             done,
         )
 
@@ -8402,8 +8405,9 @@ class Controller(
             "printerAlert": "",
             "reprintStatus": "",
         }
+        gate = self._printer_gate()
         self._emit()
-        self._print_refund_receipt(printer, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+        self._print_refund_receipt(printer, gate, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -8529,7 +8533,7 @@ class Controller(
         start_print: Callable[[], None] | None = None
         if just_saved and self.printer is not None:
             refund_id, sale_number = just_saved[0]
-            printer = self.printer
+            printer, gate = self.printer, self._printer_gate()
             token = object()
             self._refund_print = {
                 "token": token,
@@ -8552,7 +8556,7 @@ class Controller(
                     self._emit(self._message)
                     return
                 self._print_refund_receipt(
-                    printer, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                    printer, gate, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
                 )
 
             start_print = _start
@@ -9091,6 +9095,7 @@ class Controller(
             parked_count=len(self.till.parked),
             trial=self.hardware is not None,
         )
+        gate = self._printer_gate()
         self._x_report_printing = True
         self._emit()
 
@@ -9107,6 +9112,7 @@ class Controller(
 
         self._dispatch_print(
             printer=printer,
+            gate=gate,
             lines=lines,
             log_label="the X-report",
             fallback_problem="The X-report did not print.",
@@ -9124,6 +9130,7 @@ class Controller(
         ):
             return
         printer = self.printer
+        gate = self._printer_gate()
         lines = self._last_z_report
         reprint = bool(self._close_done.get("reprint"))
         token = self._close_done.get("token")
@@ -9156,6 +9163,7 @@ class Controller(
 
         self._dispatch_print(
             printer=printer,
+            gate=gate,
             lines=lines,
             log_label="the Z-report",
             fallback_problem="The Z-report did not print.",
