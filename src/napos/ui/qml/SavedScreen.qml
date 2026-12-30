@@ -215,7 +215,7 @@ Item {
             spacing: 16
             Btn {
                 visible: !!componentRoot.v.saved.canReprint
-                width: 240
+                width: 220
                 height: 80
                 size: 22
                 text: componentRoot.v.saved.printing ? "Printing" : "Reprint receipt"
@@ -223,7 +223,16 @@ Item {
                 onTapped: componentRoot.app.reprintReceipt()
             }
             Btn {
-                width: 320
+                visible: !!componentRoot.v.saved.canReprint
+                width: 220
+                height: 80
+                size: 22
+                text: componentRoot.v.saved.printing ? "Printing" : "Gift receipt"
+                enabled: !componentRoot.v.saved.printing
+                onTapped: componentRoot.app.printGiftReceipt()
+            }
+            Btn {
+                width: 280
                 height: 80
                 primary: true
                 size: 26
