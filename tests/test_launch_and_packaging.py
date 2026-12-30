@@ -3,28 +3,36 @@
 from __future__ import annotations
 
 import configparser
+import gc
 import importlib.machinery
 import importlib.util
 import json
+import logging
 import os
 import re
 import shutil
+import signal
 import site
 import stat
 import subprocess
 import sys
+import time
 import tomllib
+import warnings
 from pathlib import Path
 from types import ModuleType
 
 import pytest
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup
 
 from napos import __main__ as start
+from napos import demo
+from napos.data import database
+from napos.services.till import open_trial
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
@@ -878,3 +886,131 @@ def test_source_install_and_ci_include_qt_runtime_dependencies() -> None:
         ):
             command = next(line for line in lines if tool in line and "libxkbcommon" in line)
             assert packages <= set(command.split())
+
+
+def test_qt_signal_shutdown_wakes_event_loop_ignores_duplicates_and_restores_state(
+    qt_app: QGuiApplication,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    logger = logging.getLogger("tests.signal_shutdown")
+    prior_handlers = {
+        signum: signal.getsignal(signum)
+        for name in start._TERMINATION_SIGNALS
+        if isinstance((signum := getattr(signal, name, None)), int)
+    }
+    prior_wakeup_fd = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(prior_wakeup_fd)
+
+    quit_calls = 0
+    real_quit = qt_app.quit
+
+    def counting_quit() -> None:
+        nonlocal quit_calls
+        quit_calls += 1
+        real_quit()
+
+    about_to_quit_calls: list[bool] = []
+
+    def on_about_to_quit() -> None:
+        about_to_quit_calls.append(True)
+
+    monkeypatch.setattr(qt_app, "quit", counting_quit)
+    qt_app.aboutToQuit.connect(on_about_to_quit)
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger=logger.name),
+            warnings.catch_warnings(record=True) as caught,
+        ):
+            warnings.simplefilter("always", ResourceWarning)
+            with start._qt_signal_shutdown(qt_app, logger):
+                # Deliver duplicate termination signals while the event loop is active.
+                def trigger_signals() -> None:
+                    signal.raise_signal(signal.SIGINT)
+                    signal.raise_signal(signal.SIGINT)
+
+                QTimer.singleShot(0, trigger_signals)
+                code = qt_app.exec()
+            gc.collect()
+    finally:
+        qt_app.aboutToQuit.disconnect(on_about_to_quit)
+
+    assert code == 0
+    assert quit_calls == 1
+    assert about_to_quit_calls == [True]
+    assert "SIGINT" in caplog.text
+    for signum, handler in prior_handlers.items():
+        assert signal.getsignal(signum) == handler
+    restored_wakeup_fd = signal.set_wakeup_fd(-1)
+    signal.set_wakeup_fd(restored_wakeup_fd)
+    assert restored_wakeup_fd == prior_wakeup_fd
+    assert [w for w in caught if issubclass(w.category, ResourceWarning)] == []
+
+
+def _signal_handler_installed(pid: int, signum: int) -> bool | None:
+    status_path = Path(f"/proc/{pid}/status")
+    try:
+        text = status_path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if line.startswith("SigCgt:"):
+            mask = int(line.split(":", 1)[1].strip(), 16)
+            return bool(mask & (1 << (signum - 1)))
+    return None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signal delivery")
+@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+def test_trial_process_exits_cleanly_on_posix_signal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    sig: signal.Signals,
+) -> None:
+    trial_dir = tmp_path / f"trial-{sig.name.lower()}"
+    wal_path = trial_dir / "till.db-wal"
+    log_path = trial_dir / "logs" / "napos.log"
+    env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+
+    child = subprocess.Popen(
+        [sys.executable, "-m", "napos", "--trial", str(trial_dir)],
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        ready = False
+        while time.monotonic() < deadline:
+            if child.poll() is not None:
+                stdout, stderr = child.communicate(timeout=5.0)
+                pytest.fail(f"napos --trial exited early ({child.returncode}): stdout={stdout!r} stderr={stderr!r}")
+            wal_ready = wal_path.is_file() and wal_path.stat().st_size > 0
+            caught = _signal_handler_installed(child.pid, signal.SIGTERM)
+            if wal_ready and (caught is True or (caught is None and log_path.is_file())):
+                if caught is None:
+                    time.sleep(0.5)
+                ready = True
+                break
+            time.sleep(0.05)
+        assert ready, "timed out waiting for napos --trial to arm signal shutdown"
+
+        child.send_signal(sig)
+        stdout, stderr = child.communicate(timeout=10.0)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=5.0)
+
+    assert child.returncode == 0, f"expected clean exit on {sig.name}, got {child.returncode}: {stderr or stdout}"
+    assert not wal_path.exists() or wal_path.stat().st_size == 0
+    assert log_path.is_file()
+    assert sig.name in log_path.read_text(encoding="utf-8")
+
+    def fail_if_wal_check_runs(*_args: object, **_kwargs: object) -> str:
+        pytest.fail("unexpected WAL verification copy after clean signal shutdown")
+
+    monkeypatch.setattr(database, "_read_copy", fail_if_wal_check_runs)
+    reopened = open_trial(trial_dir, demo.PRODUCTS, demo.TAX, demo.people())
+    reopened.close()

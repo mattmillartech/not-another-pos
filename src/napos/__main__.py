@@ -15,17 +15,23 @@ import getpass
 import json
 import logging
 import os
+import signal
+import socket
 import sys
-from contextlib import suppress
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TextIO
+from typing import TYPE_CHECKING, Any, Literal, TextIO
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QCoreApplication, QSocketNotifier, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from PySide6.QtQuick import QQuickView
 
 from . import demo
@@ -46,6 +52,84 @@ RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
 
 
 COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
+_TERMINATION_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+
+def _ignore_signal(_signum: int, _frame: FrameType | None) -> None:
+    """Keep termination signals from killing the process or raising before Qt wakes."""
+
+
+def _format_signal_names(raw: bytes) -> str:
+    names: list[str] = []
+    for signum in raw:
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = f"signal {signum}"
+        if name not in names:
+            names.append(name)
+    return ", ".join(names) if names else "termination signal"
+
+
+@contextmanager
+def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[None]:
+    """Bridge OS termination signals into the Qt event loop via a wakeup socket."""
+    if not isinstance(app, QCoreApplication) or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    reader, writer = socket.socketpair()
+    reader.setblocking(False)
+    writer.setblocking(False)
+    previous_wakeup_fd: int | None = None
+    previous_handlers: list[tuple[int, Any]] = []
+    notifier: QSocketNotifier | None = None
+    shutting_down = False
+
+    def _on_signal(*_args: object) -> None:
+        nonlocal shutting_down
+        received = bytearray()
+        while True:
+            try:
+                chunk = reader.recv(64)
+            except (BlockingIOError, OSError):
+                break
+            if not chunk:
+                break
+            received.extend(chunk)
+        if shutting_down:
+            return
+        shutting_down = True
+        if notifier is not None:
+            notifier.setEnabled(False)
+        log.info("received %s; shutting down cleanly", _format_signal_names(bytes(received)))
+        app.quit()
+
+    try:
+        previous_wakeup_fd = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        for name in _TERMINATION_SIGNALS:
+            signum = getattr(signal, name, None)
+            if not isinstance(signum, int):
+                continue
+            with suppress(OSError, ValueError):
+                previous_handlers.append((signum, signal.signal(signum, _ignore_signal)))
+        notifier = QSocketNotifier(reader.fileno(), QSocketNotifier.Type.Read, app)
+        notifier.activated.connect(_on_signal)
+        yield
+    finally:
+        if notifier is not None:
+            notifier.setEnabled(False)
+            notifier.setParent(None)
+        if previous_wakeup_fd is not None:
+            with suppress(OSError, ValueError):
+                signal.set_wakeup_fd(previous_wakeup_fd)
+        for signum, handler in reversed(previous_handlers):
+            with suppress(OSError, ValueError):
+                signal.signal(signum, handler)
+        with suppress(OSError):
+            writer.close()
+        with suppress(OSError):
+            reader.close()
 
 
 @dataclass(frozen=True)
@@ -303,7 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
     diagnostics = bootstrap_diagnostics(defer_file_logging=True)
-    log = logging.getLogger(__name__)
+    log = logging.getLogger("napos.__main__")
     try:
         try:
             till = open_till(options)
@@ -358,7 +442,8 @@ def main(argv: list[str] | None = None) -> int:
                 customer.showFullScreen()
                 view.requestActivate()
                 view.visibleChanged.connect(lambda shown: None if shown else app.quit())  # it must not outlive the till
-            return app.exec()
+            with _qt_signal_shutdown(app, log):
+                return app.exec()
         except Exception:
             log.exception("till failed during startup or execution")
             raise
