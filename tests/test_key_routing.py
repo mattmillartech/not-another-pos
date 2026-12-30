@@ -281,7 +281,7 @@ def test_naming_modal_cursor_navigation_and_auto_repeat(
 
 
 @pytest.mark.parametrize("mode", ["name", "barcode"])
-def test_naming_modal_tab_handling_differs_between_barcode_and_name(
+def test_naming_modal_ordinary_tab_forwards_and_scanner_tab_is_consumed(
     mounted: tuple[Controller, QQuickView],
     monkeypatch: pytest.MonkeyPatch,
     mode: str,
@@ -300,14 +300,23 @@ def test_naming_modal_tab_handling_differs_between_barcode_and_name(
 
     monkeypatch.setattr(QQuickView, "keyPressEvent", _spy_super)
 
+    # Ordinary non-burst Tab forwards to QML focus navigation in both modes
     _send_key(view, Qt.Key.Key_Tab, "\t", gap=120)
 
     assert controller.view["naming"]
     assert controller.view["naming"]["text"] == "1234"
+    assert super_calls == [(Qt.Key.Key_Tab, "\t")]
+
+    # Fast scanner burst ending with Tab is consumed by TillView (never forwarded to QML)
+    super_calls.clear()
+    _type_text(view, "5901234\t", gap=10)
+
+    assert super_calls == []
+    assert controller.view["naming"]
     if mode == "barcode":
-        assert super_calls == []
+        assert controller.view["naming"]["text"] == "5901234"
     else:
-        assert super_calls == [(Qt.Key.Key_Tab, "\t")]
+        assert controller.view["naming"]["text"] == "1234"
 
 
 # ----- LockScreen and SetupScreen physical keyboard routing -----

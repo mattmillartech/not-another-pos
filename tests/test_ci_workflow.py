@@ -751,8 +751,15 @@ def test_ci_package_jobs_generate_and_upload_sha256sums_and_attest_main() -> Non
         steps = _iter_step_blocks(jobs[job_name])
 
         checksum_idx: int | None = None
-        attestation = "\n".join(jobs[job_name.replace("package-", "attest-")])
-        assert f"needs: {job_name}" in attestation
+        attest_job_name = job_name.replace("package-", "attest-")
+        install_job_name = job_name.replace("package-", "install-")
+        assert attest_job_name in jobs, f"Expected job {attest_job_name!r} in .github/workflows/ci.yml"
+        attest_job_lines = jobs[attest_job_name]
+        attest_needs = _parse_job_needs(attest_job_lines)
+        assert set(attest_needs) == {job_name, install_job_name}, (
+            f"{attest_job_name} must require both {job_name!r} and {install_job_name!r}, got: {attest_needs}"
+        )
+        attestation = "\n".join(attest_job_lines)
         assert f"name: {job_name}" in attestation
         assert "actions/attest-build-provenance@" in attestation
         assert f"subject-path: {artifact_glob}" in attestation

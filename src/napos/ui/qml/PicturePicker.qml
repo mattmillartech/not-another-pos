@@ -22,13 +22,13 @@ Item {
         x: 16; y: 64; columns: 4; spacing: 8
         Repeater {
             model: picker.visible ? (picker.pic.choices || []) : []
-            Rectangle {
+            FocusableCard {
                 id: delegateItem
                 required property var modelData
                 required property int index
                 width: 242; height: 166; radius: Theme.radiusMd
-                color: area.pressed ? Theme.surfacePressed : Theme.surface
-                border.color: Theme.border
+                accessibleName: delegateItem.modelData.name || "Picture"
+                onTapped: picker.app.choosePicture(delegateItem.modelData.index)
                 Image {
                     x: 8; y: 8; width: 226; height: 120
                     source: delegateItem.modelData.source
@@ -42,7 +42,6 @@ Item {
                     horizontalAlignment: Text.AlignHCenter
                     text: delegateItem.modelData.name
                 }
-                MouseArea { id: area; anchors.fill: parent; onClicked: picker.app.choosePicture(delegateItem.modelData.index) }
             }
         }
     }

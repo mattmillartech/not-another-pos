@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from trial import open_past_setup, wait_for_passcode
+from trial import open_past_setup, wait_for_background, wait_for_passcode
 
 from napos import demo
 from napos.__main__ import till_for
@@ -745,23 +745,12 @@ def test_only_the_admin_counts_and_closes(shop) -> None:
 
 
 def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop, qt_app) -> None:
-    import time
-
-    from PySide6.QtCore import QCoreApplication
-
     assert qt_app
-
-    def drain() -> None:
-        deadline = time.monotonic() + 5
-        while controller._bg_callbacks:
-            assert time.monotonic() < deadline
-            QCoreApplication.processEvents()
-            time.sleep(0.01)
 
     controller, drawer, _ = shop
     db = controller.till.store.db
     _sell(controller, "bread")
-    drain()
+    wait_for_background(controller)
     controller.newSale()
     assert drawer.pulses == 1
     _admin(controller, "refund")
@@ -771,12 +760,12 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop, qt_ap
     controller.refundReview()
     db.execute("CREATE TRIGGER fail BEFORE INSERT ON refund BEGIN SELECT RAISE(ABORT, 'disk full'); END")
     controller.refundConfirm()
-    drain()
+    wait_for_background(controller)
     assert drawer.pulses == 1 and "The disk is full." in controller.view["message"]
     db.execute("DROP TRIGGER fail")
     controller.refundConfirm()
     controller.refundConfirm()
-    drain()
+    wait_for_background(controller)
     assert drawer.pulses == 2 and db.execute("SELECT count(*) FROM refund").fetchone() == (1,)
 
     # Payments reversed on an unfinished sale: cash opens it, and a fault is said beside the result.
@@ -786,7 +775,7 @@ def test_money_given_back_opens_the_drawer_once_after_it_is_recorded(shop, qt_ap
     controller.startReverse()
     controller.confirmReverse()
     _enter_lock(controller, "1234")
-    drain()
+    wait_for_background(controller)
     message = controller.view["message"]
     assert "Payments reversed" in message and "did not open" in message
     assert db.execute("SELECT count(*) FROM payment_reversal").fetchone() == (1,)
