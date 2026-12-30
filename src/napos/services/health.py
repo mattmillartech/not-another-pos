@@ -6,16 +6,25 @@ import stat
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import NamedTuple
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import MIGRATIONS, WrongKey, check_copy, open_encrypted
-from ..data.keys import read_key
+from ..data.keys import KeyProtection, inspect_key_protection, read_key
 from ..data.lock import LOCK, FolderLock, TillInUse
 from ..data.permissions import is_link
 from ..diagnostics import APP_LOG_NAME, LOG_DIR_NAME, MAX_LOG_BYTES
 from .restore import RestoreError, _copy_private, check_backup_times, has_till_schema
 from .till import DATABASE, KEY, RESTORING
+
+
+class HealthReport(NamedTuple):
+    """Read-only diagnostic summary for a closed till."""
+
+    status: str
+    log_counts: dict[str, int] | None
+    key_protection: KeyProtection | None = None
 
 
 def log_counts(folder: Path) -> dict[str, int] | None:
@@ -40,44 +49,46 @@ def log_counts(folder: Path) -> dict[str, int] | None:
     return counts
 
 
-def check_health(folder: Path) -> tuple[str, dict[str, int] | None]:
+def check_health(folder: Path) -> HealthReport:
     """Do not start the application, create a till, repair permissions or migrate data."""
+    protection: KeyProtection | None = None
     try:
         if is_link(folder) or not folder.is_dir():
-            return "folder unavailable", None
+            return HealthReport("folder unavailable", None, None)
         if is_link(folder / RESTORING) or (folder / RESTORING).exists():
-            return "restore incomplete", None
+            return HealthReport("restore incomplete", None, None)
         for name in (LOCK, DATABASE, KEY):
             path = folder / name
             if is_link(path) or not path.is_file():
-                return "missing or linked till file", None
+                return HealthReport("missing or linked till file", None, None)
         lock = FolderLock(folder)
         try:
             if is_link(folder / RESTORING) or (folder / RESTORING).exists():
-                return "restore incomplete", None
+                return HealthReport("restore incomplete", None, None)
             source = folder / DATABASE
             for suffix in ("-wal", "-journal"):
                 sidecar = folder / (DATABASE + suffix)
                 if is_link(sidecar) or (sidecar.exists() and sidecar.stat().st_size):
-                    return "recovery required", None
+                    return HealthReport("recovery required", None, None)
+            protection = inspect_key_protection(folder / KEY)
             key = read_key(folder / KEY, repair_permissions=False)
             with TemporaryDirectory() as work:
                 staged = Path(work) / DATABASE
                 _copy_private(source, staged)
                 version, _ = check_copy(staged, key)
                 if version != len(MIGRATIONS):
-                    return "schema version differs", None
+                    return HealthReport("schema version differs", None, protection)
                 if not has_till_schema(staged, key, version):
-                    return "incomplete till schema", None
+                    return HealthReport("incomplete till schema", None, protection)
                 with closing(open_encrypted(staged, key, mode="ro")) as db:
                     check_backup_times(db)
             try:
-                return "ok", log_counts(folder)
+                return HealthReport("ok", log_counts(folder), protection)
             except OSError:
-                return "ok", None
+                return HealthReport("ok", None, protection)
         finally:
             lock.release()
     except TillInUse:
-        return "till in use", None
+        return HealthReport("till in use", None, None)
     except (RestoreError, WrongKey, ValueError, OSError, RuntimeError, sqlcipher.DatabaseError):
-        return "database or key check failed", None
+        return HealthReport("database or key check failed", None, protection)

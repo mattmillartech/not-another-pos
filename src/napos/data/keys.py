@@ -1,20 +1,52 @@
-"""The database key: 32 random bytes in a file only the till's account can read.
+"""The database key: 32 random bytes stored in a versioned private `till.key` envelope.
 
-Sealing the key to a TPM is not built yet. With only a key file, backups and a
-removed copy of the database are protected; a stolen whole computer is not.
+On Windows, the key is sealed to the till's account with DPAPI (`dpapi`). On Linux
+hosts with `systemd-creds`, the key is sealed to the host and TPM 2.0 when available
+(`systemd-creds`). Where no native sealer is available (for example, minimal containers
+or CI environments), the key is stored in a versioned unsealed `raw` envelope in an
+account-only file and a warning is logged. Existing legacy 32-byte raw `till.key` files
+continue to open and can be upgraded offline with `napos --seal-key DIR`.
 """
 
 from __future__ import annotations
 
+import ctypes
 import errno
+import logging
 import os
 import secrets
 import stat
+import struct
+import subprocess
+import sys
+from ctypes import wintypes
 from pathlib import Path
+from typing import Literal
 
 from .permissions import restrict_file
 
 LENGTH = 32
+ENVELOPE_MAGIC = b"NAPOSKEY"
+ENVELOPE_VERSION = 1
+MAX_KEY_FILE_BYTES = 64 * 1024
+
+KeyBackend = Literal["dpapi", "systemd-creds", "raw"]
+KeyProtection = Literal["dpapi", "systemd-creds", "raw", "legacy-raw"]
+
+_VALID_BACKENDS: tuple[KeyBackend, ...] = ("dpapi", "systemd-creds", "raw")
+_SYSTEMD_CREDS_PATHS = ("/usr/bin/systemd-creds", "/bin/systemd-creds")
+_SYSTEMD_CREDENTIAL_NAME = "napos-till-key"
+_CRYPTPROTECT_UI_FORBIDDEN = 0x1
+_RECOVERY_HINT = "recreate till.key from the written 64-hex recovery key"
+
+
+class _DataBlob(ctypes.Structure):
+    _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.c_void_p)]
+
+
+def _win32_last_error() -> int:
+    get_last_error = getattr(ctypes, "get_last_error", None)
+    return int(get_last_error()) if callable(get_last_error) else 0
 
 
 def sync_folder(folder: Path) -> None:
@@ -32,14 +64,256 @@ def sync_folder(folder: Path) -> None:
         os.close(handle)
 
 
+def pack_envelope(backend: KeyBackend, payload: bytes) -> bytes:
+    """Serialize a versioned `till.key` binary envelope."""
+    if backend not in _VALID_BACKENDS:
+        raise ValueError(f"unknown key sealing backend: {backend}")
+    if not payload:
+        raise ValueError("key envelope payload must not be empty")
+    if backend == "raw" and len(payload) != LENGTH:
+        raise ValueError("raw key envelope payload must be 32 bytes")
+    backend_bytes = backend.encode("ascii")
+    envelope = (
+        ENVELOPE_MAGIC
+        + struct.pack(">BB", ENVELOPE_VERSION, len(backend_bytes))
+        + backend_bytes
+        + struct.pack(">I", len(payload))
+        + payload
+    )
+    if len(envelope) > MAX_KEY_FILE_BYTES:
+        raise ValueError("sealed key envelope exceeds the maximum allowed size")
+    return envelope
+
+
+def unpack_envelope(data: bytes, path: Path | None = None) -> tuple[KeyBackend, bytes]:
+    """Parse and validate a versioned `till.key` binary envelope."""
+    label = f"{path} is not a database key" if path is not None else "data is not a database key"
+    header_prefix = len(ENVELOPE_MAGIC) + 2
+    if len(data) < header_prefix or not data.startswith(ENVELOPE_MAGIC):
+        raise ValueError(label)
+    version, backend_len = struct.unpack_from(">BB", data, len(ENVELOPE_MAGIC))
+    if version != ENVELOPE_VERSION or backend_len == 0:
+        raise ValueError(label)
+    backend_end = header_prefix + backend_len
+    if len(data) < backend_end + 4:
+        raise ValueError(label)
+    try:
+        backend_raw = data[header_prefix:backend_end].decode("ascii")
+    except UnicodeDecodeError as error:
+        raise ValueError(label) from error
+    if backend_raw == "dpapi":
+        backend: KeyBackend = "dpapi"
+    elif backend_raw == "systemd-creds":
+        backend = "systemd-creds"
+    elif backend_raw == "raw":
+        backend = "raw"
+    else:
+        raise ValueError(label)
+    (payload_len,) = struct.unpack_from(">I", data, backend_end)
+    payload_start = backend_end + 4
+    if payload_len == 0 or len(data) != payload_start + payload_len:
+        raise ValueError(label)
+    payload = data[payload_start:]
+    if backend == "raw" and len(payload) != LENGTH:
+        raise ValueError(label)
+    return backend, payload
+
+
+def _dpapi_protect(crypt32: ctypes.CDLL, kernel32: ctypes.CDLL, data: bytes) -> bytes:
+    """Seal bytes to the current Windows user with DPAPI (`CryptProtectData`)."""
+    protect = crypt32.CryptProtectData
+    protect.argtypes = (
+        ctypes.POINTER(_DataBlob),
+        wintypes.LPCWSTR,
+        ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DataBlob),
+    )
+    protect.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = (ctypes.c_void_p,)
+    local_free.restype = ctypes.c_void_p
+
+    source = ctypes.create_string_buffer(data, len(data))
+    in_blob = _DataBlob(len(data), ctypes.addressof(source))
+    out_blob = _DataBlob()
+    try:
+        if not protect(
+            ctypes.byref(in_blob),
+            None,
+            None,
+            None,
+            None,
+            _CRYPTPROTECT_UI_FORBIDDEN,
+            ctypes.byref(out_blob),
+        ):
+            error_code = _win32_last_error()
+            raise OSError(f"could not seal database key with Windows DPAPI (error {error_code})")
+        if not out_blob.pbData or out_blob.cbData == 0:
+            raise OSError("Windows DPAPI returned an empty sealed payload")
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        ctypes.memset(ctypes.addressof(source), 0, len(data))
+        if out_blob.pbData:
+            local_free(out_blob.pbData)
+
+
+def _dpapi_unprotect(crypt32: ctypes.CDLL, kernel32: ctypes.CDLL, data: bytes) -> bytes:
+    """Unseal bytes for the current Windows user with DPAPI (`CryptUnprotectData`)."""
+    unprotect = crypt32.CryptUnprotectData
+    unprotect.argtypes = (
+        ctypes.POINTER(_DataBlob),
+        ctypes.POINTER(wintypes.LPWSTR),
+        ctypes.POINTER(_DataBlob),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(_DataBlob),
+    )
+    unprotect.restype = wintypes.BOOL
+    local_free = kernel32.LocalFree
+    local_free.argtypes = (ctypes.c_void_p,)
+    local_free.restype = ctypes.c_void_p
+
+    source = ctypes.create_string_buffer(data, len(data))
+    in_blob = _DataBlob(len(data), ctypes.addressof(source))
+    out_blob = _DataBlob()
+    try:
+        if not unprotect(
+            ctypes.byref(in_blob),
+            None,
+            None,
+            None,
+            None,
+            _CRYPTPROTECT_UI_FORBIDDEN,
+            ctypes.byref(out_blob),
+        ):
+            error_code = _win32_last_error()
+            raise OSError(f"could not unseal database key with Windows DPAPI (error {error_code}); {_RECOVERY_HINT}")
+        if not out_blob.pbData or out_blob.cbData == 0:
+            raise OSError(f"Windows DPAPI returned an empty database key; {_RECOVERY_HINT}")
+        return ctypes.string_at(out_blob.pbData, out_blob.cbData)
+    finally:
+        if out_blob.pbData:
+            if out_blob.cbData:
+                ctypes.memset(out_blob.pbData, 0, out_blob.cbData)
+            local_free(out_blob.pbData)
+
+
+def _windows_dpapi_dlls() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+    win_dll = getattr(ctypes, "WinDLL", None)
+    if sys.platform != "win32" or not callable(win_dll):
+        raise OSError(f"Windows DPAPI is unavailable on this platform; {_RECOVERY_HINT}")
+    return (
+        win_dll("crypt32", use_last_error=True),
+        win_dll("kernel32", use_last_error=True),
+    )
+
+
+def _find_systemd_creds() -> str | None:
+    """Return an absolute trusted path to `systemd-creds`, or None if unavailable."""
+    for candidate in _SYSTEMD_CREDS_PATHS:
+        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def _systemd_creds_has_tpm2(executable: str) -> bool:
+    """Check whether `systemd-creds` reports a usable TPM 2.0 device."""
+    try:
+        done = subprocess.run(
+            [executable, "has-tpm2", "-q"],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+def _systemd_creds_encrypt(executable: str, data: bytes) -> bytes:
+    """Seal key bytes with `systemd-creds` strictly over stdin/stdout pipes."""
+    key_modes = ("host+tpm2", "host") if _systemd_creds_has_tpm2(executable) else ("host",)
+    last_code: int | None = None
+    for mode in key_modes:
+        try:
+            done = subprocess.run(
+                [executable, "encrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", f"--with-key={mode}", "-", "-"],
+                input=data,
+                check=False,
+                capture_output=True,
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise OSError("systemd-creds timed out while sealing the database key") from error
+        except OSError as error:
+            raise OSError("could not execute systemd-creds to seal the database key") from error
+        if done.returncode == 0 and done.stdout:
+            return done.stdout
+        last_code = done.returncode
+    raise OSError(f"systemd-creds could not seal the database key (exit {last_code})")
+
+
+def _systemd_creds_decrypt(executable: str, payload: bytes) -> bytes:
+    """Unseal key bytes with `systemd-creds` strictly over stdin/stdout pipes."""
+    try:
+        done = subprocess.run(
+            [executable, "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"],
+            input=payload,
+            check=False,
+            capture_output=True,
+            timeout=15,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise OSError(f"systemd-creds timed out while unsealing the database key; {_RECOVERY_HINT}") from error
+    except OSError as error:
+        raise OSError(f"could not execute systemd-creds to unseal the database key; {_RECOVERY_HINT}") from error
+    if done.returncode != 0 or not done.stdout:
+        raise OSError(f"could not unseal database key with systemd-creds (exit {done.returncode}); {_RECOVERY_HINT}")
+    return done.stdout
+
+
+def _seal_native(key: bytes) -> tuple[KeyBackend, bytes]:
+    """Seal `key` with the host's native OS sealer, or raise OSError if none is available."""
+    if sys.platform == "win32":
+        crypt32, kernel32 = _windows_dpapi_dlls()
+        return "dpapi", pack_envelope("dpapi", _dpapi_protect(crypt32, kernel32, key))
+    if sys.platform.startswith("linux") and os.name != "nt":
+        executable = _find_systemd_creds()
+        if executable is None:
+            raise OSError("systemd-creds is not installed on this host")
+        return "systemd-creds", pack_envelope("systemd-creds", _systemd_creds_encrypt(executable, key))
+    raise OSError(f"no native OS key sealer is available on platform {sys.platform}")
+
+
+def _seal_for_storage(key: bytes) -> tuple[KeyBackend, bytes]:
+    """Seal `key` with a native OS backend, or fall back to a versioned `raw` envelope with a warning."""
+    if sys.platform == "win32" and callable(getattr(ctypes, "WinDLL", None)):
+        return _seal_native(key)
+    try:
+        return _seal_native(key)
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "OS key sealing unavailable (%s); storing till.key in an unsealed raw envelope",
+            error,
+        )
+        return "raw", pack_envelope("raw", key)
+
+
 def write_key(path: Path, key: bytes) -> bytes:
-    """Write a new private file, whole and on the disk, or none at all."""
+    """Write a new private key envelope, whole and on the disk, or none at all."""
+    if len(key) != LENGTH:
+        raise ValueError("database key must be 32 bytes")
+    _, envelope = _seal_for_storage(key)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
         with os.fdopen(handle, "wb") as file:
             restrict_file(path)  # before the key is in it
-            file.write(key)
+            file.write(envelope)
             file.flush()
             os.fsync(file.fileno())
     except BaseException:
@@ -47,6 +321,30 @@ def write_key(path: Path, key: bytes) -> bytes:
         raise
     sync_folder(path.parent)
     return key
+
+
+def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
+    """Atomically replace `path` with a natively sealed envelope for `key`, leaving no plaintext copy."""
+    if len(key) != LENGTH:
+        raise ValueError("database key must be 32 bytes")
+    backend, envelope = _seal_native(key)
+    temp_path = path.with_name(f"{path.name}.sealing-{secrets.token_hex(4)}")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    handle = os.open(temp_path, flags, 0o600)
+    try:
+        with os.fdopen(handle, "wb") as file:
+            restrict_file(temp_path)
+            file.write(envelope)
+            file.flush()
+            os.fsync(file.fileno())
+        if not secrets.compare_digest(read_key(temp_path, repair_permissions=False), key):
+            raise OSError("sealed key failed round-trip verification")
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    sync_folder(path.parent)
+    return backend
 
 
 def create_key(path: Path) -> bytes:
@@ -80,8 +378,8 @@ def _tighten_key_permissions(path: Path, handle: int, info: os.stat_result) -> N
     raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
 
 
-def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
-    """Read a private database key file without following links or reading unbounded data."""
+def _read_key_file_bytes(path: Path, *, repair_permissions: bool) -> bytes:
+    """Safely read bounded bytes from `path` without following links or relaxing permissions."""
     if os.name == "nt" and path.is_symlink():
         raise OSError(f"{path} is a link; its target is left alone")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -92,7 +390,7 @@ def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
         info = os.fstat(handle)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError(f"{path} is not a regular file")
-        if info.st_size != LENGTH:
+        if info.st_size == 0 or info.st_size > MAX_KEY_FILE_BYTES:
             raise ValueError(f"{path} is not a database key")
         if os.name != "nt":
             if not repair_permissions and info.st_mode & 0o077:
@@ -102,10 +400,46 @@ def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
         os.close(handle)
         raise
     with os.fdopen(handle, "rb") as file:
-        key = file.read(LENGTH + 1)
+        data = file.read(MAX_KEY_FILE_BYTES + 1)
+    if len(data) == 0 or len(data) > MAX_KEY_FILE_BYTES:
+        raise ValueError(f"{path} is not a database key")
+    return data
+
+
+def inspect_key_protection(path: Path) -> KeyProtection:
+    """Read-only inspection of `till.key` protection mode without unsealing or mutating permissions."""
+    data = _read_key_file_bytes(path, repair_permissions=False)
+    if data.startswith(ENVELOPE_MAGIC):
+        backend, _ = unpack_envelope(data, path)
+        return backend
+    if len(data) == LENGTH:
+        return "legacy-raw"
+    raise ValueError(f"{path} is not a database key")
+
+
+def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
+    """Read and unseal a private database key file without following links or reading unbounded data."""
+    data = _read_key_file_bytes(path, repair_permissions=repair_permissions)
+    if data.startswith(ENVELOPE_MAGIC):
+        backend, payload = unpack_envelope(data, path)
+        if backend == "raw":
+            return payload
+        if backend == "dpapi":
+            crypt32, kernel32 = _windows_dpapi_dlls()
+            key = _dpapi_unprotect(crypt32, kernel32, payload)
+        else:
+            if not sys.platform.startswith("linux") or os.name == "nt":
+                raise OSError(f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}")
+            executable = _find_systemd_creds()
+            if executable is None:
+                raise OSError(f"systemd-creds is not installed to unseal {path}; {_RECOVERY_HINT}")
+            key = _systemd_creds_decrypt(executable, payload)
         if len(key) != LENGTH:
             raise ValueError(f"{path} is not a database key")
         return key
+    if len(data) != LENGTH:
+        raise ValueError(f"{path} is not a database key")
+    return data
 
 
 def recovery_text(key: bytes) -> str:

@@ -25,7 +25,17 @@ from tempfile import TemporaryDirectory
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import MIGRATIONS, WrongKey, _statements, check_copy, open_encrypted, transaction
-from ..data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key, sync_folder
+from ..data.keys import (
+    KeyBackend,
+    create_key,
+    inspect_key_protection,
+    key_from_recovery,
+    read_key,
+    recovery_text,
+    replace_key_sealed,
+    restore_key,
+    sync_folder,
+)
 from ..data.lock import FolderLock
 from ..data.permissions import owned_by_another_windows_user, try_to_restrict, windows_is_admin
 from ..data.store import CHANGE
@@ -683,3 +693,43 @@ def _resume(folder: Path) -> Restored:
             ) from error
         raise _finished(folder, kept, error) from error
     return Restored(*figures, kept, resumed=True, rotated=rotated)
+
+
+def seal_till_key(folder: Path) -> KeyBackend:
+    """Upgrade a closed till's `till.key` to the host's native sealed envelope atomically."""
+    _reject_working_path(folder / DATABASE)
+    _refuse_another_account(folder)
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        raise RestoreError("Choose the existing till folder.")
+    files = (folder / DATABASE, folder / KEY)
+    if not (folder / RESTORING).exists() and not all(path.is_file() for path in files):
+        raise RestoreError("Choose an existing till with a database and key.")
+    lock = FolderLock(folder)
+    try:
+        if _pending_switch(folder):
+            raise Unfinished("Run napos --resume DIR. Keep all staged files in place.")
+        if any(path.is_symlink() or not path.is_file() for path in files):
+            raise RestoreError("Choose an existing till with a database and key.")
+        source = folder / DATABASE
+        _refuse_unfinished_backup(source)
+        for suffix in ("-wal", "-journal"):
+            sidecar = folder / (DATABASE + suffix)
+            if sidecar.is_symlink() or (sidecar.exists() and sidecar.stat().st_size):
+                raise RestoreError("Close the till cleanly first.")
+        key_file = folder / KEY
+        key = read_key(key_file)
+        protection = inspect_key_protection(key_file)
+        with TemporaryDirectory() as work:
+            staged = Path(work) / DATABASE
+            _copy_private(source, staged)
+            try:
+                version, _ = check_copy(staged, key)
+            except (WrongKey, RuntimeError, sqlcipher.DatabaseError) as error:
+                raise RestoreError("The current till.key does not open till.db.") from error
+            if not has_till_schema(staged, key, version):
+                raise RestoreError("Incomplete or inconsistent till schema.")
+        if protection in ("dpapi", "systemd-creds"):
+            return protection
+        return replace_key_sealed(key_file, key)
+    finally:
+        lock.release()
