@@ -41,14 +41,21 @@ _STATUS_FIXED_VALUE = 0x12
 
 @dataclass(frozen=True)
 class RealtimeStatus:
-    """Decoded ESC/POS DLE EOT 1..4 status bits."""
+    """Decoded ESC/POS DLE EOT 1..4 status bits.
+
+    Fields for unreceived query bytes remain ``None``. ``drawer_open`` is only
+    populated when ``drawer_sensor_open_high`` explicitly specifies the sensor
+    polarity; raw pin 3 level is always exposed as ``drawer_pin_high``.
+    """
 
     offline: bool = False
+    drawer_pin_high: bool | None = None
     drawer_open: bool | None = None
-    cover_open: bool = False
-    paper_end: bool = False
-    paper_near_end: bool = False
-    error: bool = False
+    cover_open: bool | None = None
+    paper_end: bool | None = None
+    paper_near_end: bool | None = None
+    error: bool | None = None
+    complete: bool = False
 
 
 def is_valid_status_byte(byte: int) -> bool:
@@ -81,29 +88,39 @@ def parse_realtime_status(
     offline_byte: int | None = None,
     error_byte: int | None = None,
     paper_byte: int | None = None,
+    *,
+    drawer_sensor_open_high: bool | None = None,
 ) -> RealtimeStatus:
     """Combine DLE EOT 1..4 response bytes into a structured RealtimeStatus."""
-    offline, drawer_open = parse_printer_status(printer_byte)
-    cover_open = False
-    paper_end = False
-    paper_near_end = False
-    error = False
+    offline, drawer_pin_high = parse_printer_status(printer_byte)
+    drawer_open: bool | None = None
+    if drawer_sensor_open_high is not None:
+        drawer_open = drawer_pin_high if drawer_sensor_open_high else not drawer_pin_high
+
+    cover_open: bool | None = None
+    paper_end: bool | None = None
+    paper_near_end: bool | None = None
+    error: bool | None = None
     if offline_byte is not None:
         cover_open, offline_paper_end, offline_error = parse_offline_status(offline_byte)
-        paper_end = paper_end or offline_paper_end
-        error = error or offline_error
+        paper_end = offline_paper_end
+        error = offline_error
     if error_byte is not None:
-        error = error or parse_error_status(error_byte)
+        error_flag = parse_error_status(error_byte)
+        error = error_flag if error is None else (error or error_flag)
     if paper_byte is not None:
         sensor_paper_end, paper_near_end = parse_paper_status(paper_byte)
-        paper_end = paper_end or sensor_paper_end
+        paper_end = sensor_paper_end if paper_end is None else (paper_end or sensor_paper_end)
+    complete = offline_byte is not None and error_byte is not None and paper_byte is not None
     return RealtimeStatus(
         offline=offline,
+        drawer_pin_high=drawer_pin_high,
         drawer_open=drawer_open,
         cover_open=cover_open,
         paper_end=paper_end,
         paper_near_end=paper_near_end,
         error=error,
+        complete=complete,
     )
 
 
@@ -112,9 +129,22 @@ def readiness_from_escpos(
     offline_byte: int | None = None,
     error_byte: int | None = None,
     paper_byte: int | None = None,
+    *,
+    drawer_sensor_open_high: bool | None = None,
 ) -> PrinterReadiness:
-    """Convert DLE EOT 1..4 response bytes into a PrinterReadiness."""
-    status = parse_realtime_status(printer_byte, offline_byte, error_byte, paper_byte)
+    """Convert DLE EOT 1..4 response bytes into a PrinterReadiness.
+
+    Known faults in any received byte are preserved immediately. Affirmative
+    ``ready`` requires all four DLE EOT bytes; partial responses without a fault
+    return ``unknown`` instead of fabricating readiness.
+    """
+    status = parse_realtime_status(
+        printer_byte,
+        offline_byte,
+        error_byte,
+        paper_byte,
+        drawer_sensor_open_high=drawer_sensor_open_high,
+    )
     if status.cover_open:
         return PrinterReadiness("cover_open", "The printer cover is open.", drawer_open=status.drawer_open)
     if status.paper_end:
@@ -123,6 +153,8 @@ def readiness_from_escpos(
         return PrinterReadiness("offline", "The printer reported a hardware error.", drawer_open=status.drawer_open)
     if status.offline:
         return PrinterReadiness("offline", "The printer is offline.", drawer_open=status.drawer_open)
+    if not status.complete:
+        return PrinterReadiness("unknown", drawer_open=status.drawer_open)
     return PrinterReadiness("ready", drawer_open=status.drawer_open)
 
 

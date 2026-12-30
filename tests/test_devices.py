@@ -380,8 +380,39 @@ def test_escpos_dle_eot_constants_and_parsers() -> None:
     for invalid in (0x00, 0x13, 0x92, 0xFF):
         assert not escpos.is_valid_status_byte(invalid)
 
-    assert escpos.readiness_from_escpos(0x12, 0x12, 0x12, 0x12) == PrinterReadiness("ready", drawer_open=False)
-    assert escpos.readiness_from_escpos(0x16, 0x12, 0x12, 0x12) == PrinterReadiness("ready", drawer_open=True)
+    # Without an explicitly configured drawer sensor, raw pin level never claims drawer_open.
+    assert escpos.readiness_from_escpos(0x12, 0x12, 0x12, 0x12) == PrinterReadiness("ready", drawer_open=None)
+    assert escpos.readiness_from_escpos(0x16, 0x12, 0x12, 0x12) == PrinterReadiness("ready", drawer_open=None)
+    raw_high = escpos.parse_realtime_status(0x16, 0x12, 0x12, 0x12)
+    assert raw_high.drawer_pin_high is True and raw_high.drawer_open is None and raw_high.complete is True
+
+    # With explicit drawer sensor polarity, drawer_open is decoded accordingly.
+    assert escpos.readiness_from_escpos(0x12, 0x12, 0x12, 0x12, drawer_sensor_open_high=True) == PrinterReadiness(
+        "ready", drawer_open=False
+    )
+    assert escpos.readiness_from_escpos(0x16, 0x12, 0x12, 0x12, drawer_sensor_open_high=True) == PrinterReadiness(
+        "ready", drawer_open=True
+    )
+    assert escpos.readiness_from_escpos(0x16, 0x12, 0x12, 0x12, drawer_sensor_open_high=False) == PrinterReadiness(
+        "ready", drawer_open=False
+    )
+    assert escpos.readiness_from_escpos(0x12, 0x12, 0x12, 0x12, drawer_sensor_open_high=False) == PrinterReadiness(
+        "ready", drawer_open=True
+    )
+
+    # Partial responses without a fault return unknown (never affirmative ready), with missing fields as None.
+    partial = escpos.parse_realtime_status(0x12)
+    assert partial.complete is False
+    assert partial.cover_open is None and partial.paper_end is None and partial.error is None
+    assert escpos.readiness_from_escpos(0x12) == PrinterReadiness("unknown", drawer_open=None)
+    assert escpos.readiness_from_escpos(0x12, 0x12) == PrinterReadiness("unknown", drawer_open=None)
+    assert escpos.readiness_from_escpos(0x12, 0x12, 0x12) == PrinterReadiness("unknown", drawer_open=None)
+
+    # Partial responses with a known fault preserve that fault immediately.
+    assert escpos.readiness_from_escpos(0x1A).state == "offline"
+    assert escpos.readiness_from_escpos(0x1A, 0x16).state == "cover_open"
+    assert escpos.readiness_from_escpos(0x12, 0x32).state == "paper_out"
+    assert escpos.readiness_from_escpos(0x12, 0x12, 0x1A).state == "offline"
 
     cover = escpos.readiness_from_escpos(0x1A, 0x16, 0x12, 0x12)
     assert cover.state == "cover_open" and "cover" in cover.message.lower()
@@ -492,7 +523,7 @@ def test_device_file_dle_eot_enrichment_and_timeout_fallback(tmp_path: Path, mon
         patch.setattr(transport.os, "read", fake_read)
         readiness = DeviceFile(str(path)).probe()
         assert readiness.state == "cover_open"
-        assert readiness.drawer_open is False
+        assert readiness.drawer_open is None
 
         replies = iter([b"\x1a", b"\x16", b"\x12", b"\x12"])
         written_chunks.clear()
@@ -501,7 +532,7 @@ def test_device_file_dle_eot_enrichment_and_timeout_fallback(tmp_path: Path, mon
         assert exc_info.value.code == "printer_cover_open"
         assert b"RECEIPT_DATA" not in written_chunks
 
-    # 2. DLE EOT reports ready + drawer_open=True
+    # 2. Without a verified/configured drawer sensor, raw pin 3 high does not claim drawer_open
     replies = iter([b"\x16", b"\x12", b"\x12", b"\x12"])
     with monkeypatch.context() as patch:
         patch.setattr(transport.select, "select", fake_select_ok)
@@ -509,7 +540,18 @@ def test_device_file_dle_eot_enrichment_and_timeout_fallback(tmp_path: Path, mon
         patch.setattr(transport.os, "read", fake_read)
         readiness = DeviceFile(str(path)).probe()
         assert readiness.state == "ready"
-        assert readiness.drawer_open is True
+        assert readiness.drawer_open is None
+
+        # Explicitly configured drawer sensor polarity reports drawer_open accurately
+        replies = iter([b"\x16", b"\x12", b"\x12", b"\x12"])
+        configured_high = DeviceFile(str(path), drawer_sensor_open_high=True).probe()
+        assert configured_high.state == "ready"
+        assert configured_high.drawer_open is True
+
+        replies = iter([b"\x16", b"\x12", b"\x12", b"\x12"])
+        configured_low = DeviceFile(str(path), drawer_sensor_open_high=False).probe()
+        assert configured_low.state == "ready"
+        assert configured_low.drawer_open is False
 
     # 3. Clone printer ignores DLE EOT reads: times out within DLE_EOT_TIMEOUT and falls back to LPGETSTATUS
     read_timeouts: list[float] = []
@@ -533,6 +575,115 @@ def test_device_file_dle_eot_enrichment_and_timeout_fallback(tmp_path: Path, mon
         written_chunks.clear()
         DeviceFile(str(path)).send(b"RECEIPT_OK")
         assert b"RECEIPT_OK" in written_chunks
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux partial DLE EOT and unsupported LPGETSTATUS probe")
+def test_device_file_partial_dle_eot_and_unsupported_lpgetstatus(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+    import fcntl
+
+    from napos.devices import transport
+    from napos.devices.transport import DeviceFile
+
+    path = tmp_path / "lp0"
+    path.write_bytes(b"")
+
+    def lp_unsupported(number: int, operation: int, buf: object, mutate: bool) -> int:
+        raise OSError(errno.ENOTTY, "Inappropriate ioctl for device")
+
+    monkeypatch.setattr(fcntl, "ioctl", lp_unsupported)
+    monkeypatch.setattr(transport, "_is_bidirectional", lambda _fd: True)
+
+    written_chunks: list[bytes] = []
+
+    def fake_write(fd: int, data: bytes) -> int:
+        written_chunks.append(data)
+        return len(data)
+
+    # 1. LPGETSTATUS unsupported + first good DLE EOT 1 byte followed by timeout -> unknown, send still allowed
+    read_calls = 0
+
+    def select_first_ok_then_timeout(read: list[int], write: list[int], err: list[int], timeout: float) -> tuple:
+        nonlocal read_calls
+        if read:
+            read_calls += 1
+            return (list(read), [], []) if read_calls == 1 else ([], [], [])
+        return ([], list(write), [])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(transport.select, "select", select_first_ok_then_timeout)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "read", lambda _fd, _size: b"\x12")
+        readiness = DeviceFile(str(path)).probe()
+        assert readiness.state == "unknown"
+        assert readiness.drawer_open is None
+
+        read_calls = 0
+        written_chunks.clear()
+        DeviceFile(str(path)).send(b"RECEIPT_PARTIAL_TIMEOUT")
+        assert b"RECEIPT_PARTIAL_TIMEOUT" in written_chunks
+
+    # 2. LPGETSTATUS unsupported + first good DLE EOT 1 byte followed by invalid framing byte -> unknown, send allowed
+    def select_ok(read: list[int], write: list[int], err: list[int], timeout: float) -> tuple:
+        return (list(read), list(write), [])
+
+    replies = iter([b"\x12", b"\xff"])
+    with monkeypatch.context() as patch:
+        patch.setattr(transport.select, "select", select_ok)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "read", lambda _fd, _size: next(replies, b""))
+        readiness = DeviceFile(str(path)).probe()
+        assert readiness.state == "unknown"
+        assert readiness.drawer_open is None
+
+        replies = iter([b"\x12", b"\x00"])
+        written_chunks.clear()
+        DeviceFile(str(path)).send(b"RECEIPT_PARTIAL_INVALID")
+        assert b"RECEIPT_PARTIAL_INVALID" in written_chunks
+
+    # 3. Partial DLE EOT that reports a known fault (offline on byte 1, then timeout) preserves fault & fails fast
+    read_calls = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(transport.select, "select", select_first_ok_then_timeout)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "read", lambda _fd, _size: b"\x1a")
+        readiness = DeviceFile(str(path)).probe()
+        assert readiness.state == "offline"
+        assert readiness.drawer_open is None
+
+        read_calls = 0
+        written_chunks.clear()
+        with pytest.raises(DeviceError) as off_exc:
+            DeviceFile(str(path)).send(b"SHOULD_NOT_PRINT")
+        assert off_exc.value.code == "printer_offline"
+        assert b"SHOULD_NOT_PRINT" not in written_chunks
+
+    # 4. LPGETSTATUS paper_out is preserved when DLE EOT returns a partial non-fault byte
+    def lp_paper_out(number: int, operation: int, buf: object, mutate: bool) -> int:
+        buf[0] = 0x38  # type: ignore[index]
+        return 0
+
+    read_calls = 0
+    with monkeypatch.context() as patch:
+        patch.setattr(fcntl, "ioctl", lp_paper_out)
+        patch.setattr(transport.select, "select", select_first_ok_then_timeout)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "read", lambda _fd, _size: b"\x12")
+        readiness = DeviceFile(str(path)).probe()
+        assert readiness.state == "paper_out"
+        assert readiness.drawer_open is None
+
+    # 5. LPGETSTATUS unsupported + complete DLE EOT 1..4 confirms ready without claiming drawer state
+    replies = iter([b"\x12", b"\x12", b"\x12", b"\x12"])
+    with monkeypatch.context() as patch:
+        patch.setattr(transport.select, "select", select_ok)
+        patch.setattr(transport.os, "write", fake_write)
+        patch.setattr(transport.os, "read", lambda _fd, _size: next(replies, b""))
+        readiness = DeviceFile(str(path)).probe()
+        assert readiness.state == "ready"
+        assert readiness.drawer_open is None
 
 
 def test_windows_queue_probe_and_send_getprinterw_status_flags(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -633,3 +784,39 @@ def test_escpos_printer_and_drawer_cache_readiness_and_clear_errors_on_ready_pro
     assert drawer.connected and drawer.status().message == ""
     assert drawer.drawer_open is False
     assert transport.sent == []
+
+    # Transport with unknown readiness retains permission to send without fabricating green readiness
+    transport.readiness = PrinterReadiness("unknown")
+    assert printer.refresh_status() == PrinterReadiness("unknown")
+    assert drawer.refresh_status() == PrinterReadiness("unknown")
+
+    class UnknownTransport:
+        def __init__(self) -> None:
+            self.sent: list[bytes] = []
+
+        def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+            return PrinterReadiness("unknown")
+
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            self.sent.append(data)
+
+    unknown_transport = UnknownTransport()
+    unknown_printer = EscposPrinter(unknown_transport, 48)
+    unknown_drawer = PrinterDrawer(unknown_transport)
+    assert unknown_printer.refresh_status() == PrinterReadiness("unknown")
+    assert unknown_drawer.refresh_status() == PrinterReadiness("unknown")
+    unknown_printer.print_receipt(["Test"])
+    unknown_drawer.open()
+    assert len(unknown_transport.sent) == 2
+    assert unknown_printer.connected and unknown_printer.readiness == PrinterReadiness("unknown")
+    assert unknown_drawer.connected and unknown_drawer.readiness == PrinterReadiness("unknown")
+
+    # Accepted send after a latched fault clears the fault without fabricating ready
+    unknown_printer.update_readiness(PrinterReadiness("cover_open", "The printer cover is open."))
+    unknown_drawer.update_readiness(PrinterReadiness("cover_open", "The printer cover is open."))
+    unknown_printer.print_receipt(["Recovered"])
+    unknown_drawer.open()
+    assert unknown_printer.connected and unknown_printer.status().message == ""
+    assert unknown_printer.readiness is None
+    assert unknown_drawer.connected and unknown_drawer.status().message == ""
+    assert unknown_drawer.readiness is None

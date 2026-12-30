@@ -98,6 +98,14 @@ class EscposPrinter:
         self._readiness = readiness
         return readiness
 
+    def _clear_fault(self) -> None:
+        readiness = self._readiness
+        if readiness is None or readiness.state == "ready":
+            return
+        if readiness.state == "unknown" and not readiness.message:
+            return
+        self._readiness = None
+
     def print_receipt(
         self,
         lines: Sequence[str],
@@ -114,4 +122,4 @@ class EscposPrinter:
         except DeviceError as error:
             self._readiness = readiness_from_error(error)
             raise
-        self._readiness = PrinterReadiness("ready")
+        self._clear_fault()

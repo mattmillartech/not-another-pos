@@ -81,10 +81,18 @@ class PrinterDrawer:
         self._readiness = readiness
         return readiness
 
+    def _clear_fault(self) -> None:
+        readiness = self._readiness
+        if readiness is None or readiness.state == "ready":
+            return
+        if readiness.state == "unknown" and not readiness.message:
+            return
+        self._readiness = None
+
     def open(self, *, deadline: float | None = None) -> None:
         try:
             self._transport.send(KICK_DRAWER, deadline=deadline)
         except DeviceError as error:
             self._readiness = readiness_from_error(error)
             raise
-        self._readiness = PrinterReadiness("ready")
+        self._clear_fault()

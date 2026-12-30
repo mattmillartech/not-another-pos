@@ -29,7 +29,7 @@ def after[T](current: T, choices: Sequence[T]) -> T:
 
 
 def printer_readiness_line(
-    readiness: PrinterReadiness | None, *, has_printer: bool, probing: bool = False
+    readiness: PrinterReadiness | None, *, has_printer: bool, has_drawer: bool = True, probing: bool = False
 ) -> tuple[str, str]:
     """Return (text, tone) for Admin > Devices printer readiness, where tone is 'good', 'bad', or 'muted'."""
     if not has_printer:
@@ -39,9 +39,9 @@ def printer_readiness_line(
     if readiness is None:
         return "Printer status not checked yet.", "muted"
     if readiness.state == "ready":
-        if readiness.drawer_open is True:
+        if has_drawer and readiness.drawer_open is True:
             return "Printer ready (drawer open).", "good"
-        if readiness.drawer_open is False:
+        if has_drawer and readiness.drawer_open is False:
             return "Printer ready (drawer closed).", "good"
         return "Printer ready.", "good"
     if readiness.state == "unknown":
@@ -62,7 +62,10 @@ def devices_view(
     readiness: PrinterReadiness | None = None,
 ) -> dict[str, Any]:
     has_printer = bool(settings.printer)
-    status_text, status_tone = printer_readiness_line(readiness, has_printer=has_printer, probing=probing)
+    has_drawer = settings.drawer and has_printer
+    status_text, status_tone = printer_readiness_line(
+        readiness, has_printer=has_printer, has_drawer=has_drawer, probing=probing
+    )
     return {
         "printer": settings.printer or "No printer",
         "hasPrinter": has_printer,
@@ -72,7 +75,7 @@ def devices_view(
         "printerStatusBad": status_tone == "bad",
         "probing": probing,
         "paper": "80 mm" if settings.columns == PAPER_COLUMNS[0] else "58 mm",
-        "drawer": settings.drawer and has_printer,
+        "drawer": has_drawer,
         "port": settings.scale_port or "No scale",
         "speed": str(settings.scale_baud),
         "unit": unit,

@@ -5695,6 +5695,20 @@ class Controller(
         drawer = self._devices.drawer if self._devices is not None else None
         request = self._test_print = object()
 
+        def work() -> None:
+            self._send_receipt(printer, gate, TEST_SLIP)
+            if isinstance(printer, EscposPrinter):
+                deadline = monotonic() + PRINTER_WAIT
+
+                def run_probe() -> None:
+                    readiness = printer.refresh_status(deadline=deadline)
+                    if drawer is not None:
+                        drawer.update_readiness(readiness)
+
+                # Print was already accepted; leave readiness unconfirmed if post-print probe fails.
+                with suppress(DeviceError):
+                    gate.call(run_probe, deadline=deadline)
+
         def done(_result: Any, error: Exception | None) -> None:
             if self._test_print is not request:
                 return
@@ -5708,7 +5722,7 @@ class Controller(
 
         gate = self._printer_gate()
         self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
+        self._run_off_thread(work, done)
 
     # ----- shop & receipts -----
 

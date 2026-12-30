@@ -109,7 +109,9 @@ def _is_bidirectional(number: int) -> bool:
         return False
 
 
-def _query_dle_eot(number: int, *, deadline: float) -> PrinterReadiness | None:
+def _query_dle_eot(
+    number: int, *, deadline: float, drawer_sensor_open_high: bool | None = None
+) -> PrinterReadiness | None:
     """Send DLE EOT 1..4 with a short bounded timeout; return None when unsupported or silent."""
     if sys.platform == "win32":
         return None
@@ -142,13 +144,25 @@ def _query_dle_eot(number: int, *, deadline: float) -> PrinterReadiness | None:
     offline_byte = replies[1] if len(replies) > 1 else None
     error_byte = replies[2] if len(replies) > 2 else None
     paper_byte = replies[3] if len(replies) > 3 else None
-    return escpos.readiness_from_escpos(printer_byte, offline_byte, error_byte, paper_byte)
+    return escpos.readiness_from_escpos(
+        printer_byte,
+        offline_byte,
+        error_byte,
+        paper_byte,
+        drawer_sensor_open_high=drawer_sensor_open_high,
+    )
 
 
 def _merge_readiness(usb: PrinterReadiness, escpos_status: PrinterReadiness | None) -> PrinterReadiness:
     if escpos_status is None:
         return usb
+    if escpos_status.state == "unknown":
+        if usb.state in ("paper_out", "offline", "ready"):
+            return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
+        return escpos_status
     if escpos_status.state != "ready":
+        if usb.state == "paper_out" and escpos_status.state == "offline":
+            return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
         return escpos_status
     if usb.state in ("paper_out", "offline"):
         return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
@@ -158,9 +172,16 @@ def _merge_readiness(usb: PrinterReadiness, escpos_status: PrinterReadiness | No
 class DeviceFile:
     """A printer that Linux shows as a file, such as /dev/usb/lp0. The user needs the right to write to it."""
 
-    def __init__(self, path: str, wait: float = SEND_WAIT) -> None:
+    def __init__(
+        self,
+        path: str,
+        wait: float = SEND_WAIT,
+        *,
+        drawer_sensor_open_high: bool | None = None,
+    ) -> None:
         self.path = path
         self._wait = wait
+        self._drawer_sensor_open_high = drawer_sensor_open_high
         self._one_at_a_time = threading.Lock()
 
     def _open_device(self, *, append: bool) -> tuple[int, bool]:
@@ -175,7 +196,11 @@ class DeviceFile:
 
     def _probe_fd(self, number: int, *, can_read: bool, deadline: float) -> PrinterReadiness:
         usb = _read_usb_status(number)
-        escpos_status = _query_dle_eot(number, deadline=deadline) if can_read and _is_bidirectional(number) else None
+        escpos_status = (
+            _query_dle_eot(number, deadline=deadline, drawer_sensor_open_high=self._drawer_sensor_open_high)
+            if can_read and _is_bidirectional(number)
+            else None
+        )
         return _merge_readiness(usb, escpos_status)
 
     def probe(self, *, deadline: float | None = None) -> PrinterReadiness:

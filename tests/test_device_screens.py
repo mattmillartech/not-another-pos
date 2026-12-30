@@ -1397,10 +1397,11 @@ def test_devices_screen_renders_live_printer_readiness_on_scan_selection_and_tes
 
     first = ProbingTransport(PrinterReadiness("paper_out", "The printer is out of paper."))
     second = ProbingTransport(PrinterReadiness("ready", drawer_open=False))
+    third = ProbingTransport(PrinterReadiness("unknown"))
 
     class ProbingHardware(Hardware):
         def printers(self) -> list[str]:
-            return ["Front printer", "Back printer"]
+            return ["Front printer", "Back printer", "Write-only printer"]
 
         def ports(self) -> list[str]:
             return []
@@ -1410,6 +1411,8 @@ def test_devices_screen_renders_live_printer_readiness_on_scan_selection_and_tes
                 return Devices(EscposPrinter(first, settings.columns), PrinterDrawer(first), None)
             if settings.printer == "Back printer":
                 return Devices(EscposPrinter(second, settings.columns), PrinterDrawer(second), None)
+            if settings.printer == "Write-only printer":
+                return Devices(EscposPrinter(third, settings.columns), PrinterDrawer(third), None)
             return Devices(None, None, None)
 
     till, _ = open_past_setup(tmp_path)
@@ -1450,6 +1453,22 @@ def test_devices_screen_renders_live_printer_readiness_on_scan_selection_and_tes
         assert controller.view["devices"]["printerStatus"] == "Printer ready."
         assert controller.view["devices"]["printerStatusGood"] is True
         assert _named(view, "printerReadinessLabel").property("text") == "Printer ready."
+
+        # 4. A write-only / unsupported-probe transport accepts test print without fabricating green readiness.
+        controller.nextPrinter()
+        settled(controller)
+        assert controller.view["devices"]["printer"] == "Write-only printer"
+        assert controller.view["devices"]["printerStatus"] == "Printer status unavailable."
+        assert controller.view["devices"]["printerStatusGood"] is False
+        assert controller.view["devices"]["printerStatusBad"] is False
+
+        controller.testPrinter()
+        settled(controller)
+        assert len(third.sent) == 1
+        assert controller.view["devices"]["printerStatus"] == "Printer status unavailable."
+        assert controller.view["devices"]["printerStatusGood"] is False
+        assert controller.view["devices"]["printerStatusBad"] is False
+        assert _named(view, "printerReadinessLabel").property("text") == "Printer status unavailable."
     finally:
         _unmount(view)
         controller.close()
