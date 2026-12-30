@@ -258,6 +258,7 @@ Module {
             name: "setupCashStep"
             Parameter { name: "a1"; type: "int" }
         }
+        Method { name: "setupRestart" }
         Method { name: "setupToggleConfirm" }
         Method {
             name: "setupTap"
@@ -270,7 +271,9 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "lockBack" }
+        Method { name: "lockRestart" }
         Method { name: "lockCancel" }
+        Method { name: "lockEscalate" }
         Method { name: "lockOk" }
         Method { name: "idle" }
         Method {

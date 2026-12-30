@@ -468,3 +468,118 @@ def test_inline_time_errors_clear_on_next_valid_key_and_hint_single_minute_digit
     finally:
         view.close()
         assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_payout_reversal_custom_reason_prefills_validates_and_keeps_reverse_enabled(
+    app, qt_messages: list[str]
+) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    from napos.domain.payouts import NOTE_LENGTH
+
+    controller = Controller()
+    view, _ = shown(controller, qt_messages)
+    try:
+        controller.start("Alex")
+        controller.go("payouts")
+        enter(controller)
+        QTest.qWait(30)
+
+        pay(controller, "Kit", "33.33")
+        enter(controller)
+        controller.payoutDone()
+        controller.payoutTab("history")
+        controller.payoutLook(1)
+        QTest.qWait(30)
+
+        # Outside active reversal mode, payoutTypeReason is a safe no-op.
+        controller.payoutTypeReason()
+        assert not controller.view["naming"]
+
+        controller.payoutReverse()
+        QTest.qWait(30)
+        assert payouts(controller)["mode"] == "reverse"
+
+        def reverse_button() -> QQuickItem:
+            for item in view.rootObject().findChildren(QQuickItem):
+                if item.isVisible() and str(item.property("text") or "").startswith(("Reverse $", "Choose a reason")):
+                    return item
+            raise AssertionError("Reverse button not found")
+
+        assert not reverse_button().isEnabled()
+
+        # Opening custom reason starts blank; blank and whitespace-only submissions show inline error.
+        controller.payoutTypeReason()
+        QTest.qWait(20)
+        assert controller.view["naming"]["title"] == "Reason for the reversal"
+        assert controller.view["naming"]["text"] == ""
+        controller.nameOk()
+        QTest.qWait(20)
+        assert controller.view["naming"]["message"] == "Type a reason."
+        assert payouts(controller)["reason"] == ""
+        write(controller, "   ")
+        QTest.qWait(20)
+        assert controller.view["naming"]["message"] == "Type a reason."
+        assert payouts(controller)["reason"] == ""
+
+        # Valid custom reason closes the keyboard and enables the Reverse button.
+        controller.nameClear()
+        write(controller, "returned surplus petty cash")
+        QTest.qWait(20)
+        assert not controller.view["naming"]
+        assert payouts(controller)["reason"] == "Returned surplus petty cash"
+        assert reverse_button().isEnabled()
+
+        # Reopening custom reason pre-fills the prior custom reason on NameScreen.qml.
+        controller.payoutTypeReason()
+        QTest.qWait(20)
+        assert controller.view["naming"]["text"] == "Returned surplus petty cash"
+        typed = view.rootObject().findChild(QQuickItem, "typedText")
+        assert typed is not None and typed.property("text") == "Returned surplus petty cash"
+
+        # Submitting blank or over-80-character text stays on NameScreen.qml with inline errors
+        # and keeps the prior valid reason intact.
+        controller.nameClear()
+        controller.nameOk()
+        QTest.qWait(20)
+        assert controller.view["naming"]["message"] == "Type a reason."
+        assert payouts(controller)["reason"] == "Returned surplus petty cash"
+
+        over_limit = "a" * (NOTE_LENGTH + 1)
+        assert controller._naming is not None
+        controller._naming.text = over_limit
+        controller.nameOk()
+        QTest.qWait(20)
+        assert controller.view["naming"]["message"] == f"Use {NOTE_LENGTH} letters or fewer."
+        assert payouts(controller)["reason"] == "Returned surplus petty cash"
+        name_screen = view.rootObject().findChild(QQuickItem, "nameScreen")
+        assert name_screen is not None
+        assert any(
+            item.property("text") == f"Use {NOTE_LENGTH} letters or fewer."
+            for item in name_screen.findChildren(QQuickItem)
+        )
+
+        # Canceling the failed edit preserves the prior reason and keeps the Reverse button enabled.
+        controller.nameCancel()
+        QTest.qWait(20)
+        assert not controller.view["naming"]
+        assert payouts(controller)["reason"] == "Returned surplus petty cash"
+        assert reverse_button().isEnabled()
+
+        # Selecting a preset in REASONS makes reopening custom reason start blank.
+        controller.payoutReason("Wrong amount")
+        controller.payoutTypeReason()
+        QTest.qWait(20)
+        assert controller.view["naming"]["text"] == ""
+        controller.nameCancel()
+
+        # After confirming the reversal (done is not None), payoutTypeReason is a safe no-op.
+        controller.payoutConfirm()
+        enter(controller)
+        QTest.qWait(20)
+        assert payouts(controller)["done"]
+        controller.payoutTypeReason()
+        assert not controller.view["naming"]
+    finally:
+        view.close()
+        assert not [m for m in qt_messages if ".qml" in m]
