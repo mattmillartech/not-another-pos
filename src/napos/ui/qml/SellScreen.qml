@@ -132,7 +132,7 @@ Item {
                         accessibleName: delegateItem.name
                             + (delegateItem.unitPrice || delegateItem.price ? ", " + (delegateItem.unitPrice || delegateItem.price) : "")
                             + (delegateItem.stockLeft ? ", " + delegateItem.stockLeft : "")
-                        onPressed: delegateItem.retargeted = false
+                        onPointerPressed: delegateItem.retargeted = false
                         onKeyChanged: if (delegateItem.down) delegateItem.retargeted = true
                         onTapped: if (!delegateItem.retargeted) componentRoot.app.tap(delegateItem.key)
                         // With a picture the stock sits on its corner, so the picture stays large.

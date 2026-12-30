@@ -14,9 +14,10 @@ Rectangle {
     property color focusRingColor: Theme.focusRing
     property bool bordered: true
     readonly property bool down: card.enabled && area.pressed
+    readonly property bool pressed: card.down
     default property alias content: contentItem.data
     signal tapped()
-    signal pressed()
+    signal pointerPressed()
 
     radius: Theme.radiusMd
     color: card.down ? card.pressedColor : card.baseColor
@@ -53,7 +54,7 @@ Rectangle {
     MouseArea {
         id: area
         anchors.fill: parent
-        onPressed: card.pressed()
+        onPressed: card.pointerPressed()
         onClicked: card.tapped()
     }
 
