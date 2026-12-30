@@ -39,77 +39,32 @@ Item {
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
 
-        FocusableCard {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            accessibleName: "Shop name, " + (screen.s.name || "Not set")
-            onTapped: screen.app.editShopName()
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                font.bold: !!screen.s.name
-                color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.name || "Not set"
-            }
+        SettingRow {
+            label: "Shop name"
+            value: screen.s.name || ""
+            boldWhenSet: true
+            onClicked: screen.app.editShopName()
         }
 
-        FocusableCard {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            accessibleName: "Receipt header, " + (screen.s.headerLine1 || "Not set")
-            onTapped: screen.app.editReceiptHeader(0)
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine1 || "Not set"
-            }
+        SettingRow {
+            label: "Receipt header"
+            value: screen.s.headerLine1 || ""
+            onClicked: screen.app.editReceiptHeader(0)
         }
 
-        FocusableCard {
-            width: 556
+        SettingRow {
             height: 56
-            radius: Theme.radiusLg
-            accessibleName: "Receipt header (line 2), " + (screen.s.headerLine2 || "Optional")
-            onTapped: screen.app.editReceiptHeader(1)
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
-            Label {
-                x: 236
-                width: 302
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine2 || "Optional"
-            }
+            labelWidth: 210
+            label: "Receipt header (line 2)"
+            value: screen.s.headerLine2 || ""
+            placeholder: "Optional"
+            onClicked: screen.app.editReceiptHeader(1)
         }
 
-        FocusableCard {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            accessibleName: "Receipt footer, " + (screen.s.footer || "Not set")
-            onTapped: screen.app.editReceiptFooter()
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.footer || "Not set"
-            }
+        SettingRow {
+            label: "Receipt footer"
+            value: screen.s.footer || ""
+            onClicked: screen.app.editReceiptFooter()
         }
 
         Item { width: 1; height: 14 }

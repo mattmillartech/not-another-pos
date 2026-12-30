@@ -51,27 +51,18 @@ Item {
             width: 556
             spacing: 10
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name & cash rounding" }
-            FocusableCard {
+            SettingRow {
                 objectName: "setupShopNameTile"
-                width: 556
                 height: 56
                 radius: Theme.radiusMd
+                padX: 16
+                labelWidth: 140
+                boldWhenSet: true
                 enabled: !setup.s.busy
-                baseColor: setup.s.busy ? Theme.surfaceDisabled : Theme.surface
-                borderColor: setup.s.busy ? Theme.disabledBorder : Theme.border
-                accessibleName: "Shop name, " + (setup.s.shopName || "Tap to set")
-                onTapped: setup.app.setupEditShopName()
-                Label { x: 16; width: 140; anchors.verticalCenter: parent.verticalCenter; color: setup.s.busy ? Theme.textDisabled : Theme.textMuted; text: "Shop name" }
-                Label {
-                    x: 164
-                    width: 376
-                    anchors.verticalCenter: parent.verticalCenter
-                    horizontalAlignment: Text.AlignRight
-                    elide: Text.ElideRight
-                    font.bold: !!setup.s.shopName
-                    color: setup.s.busy ? Theme.textDisabled : setup.s.shopName ? Theme.textPrimary : Theme.textDisabled
-                    text: setup.s.shopName || "Tap to set"
-                }
+                label: "Shop name"
+                value: setup.s.shopName || ""
+                placeholder: "Tap to set"
+                onClicked: setup.app.setupEditShopName()
             }
             Row {
                 spacing: 11
