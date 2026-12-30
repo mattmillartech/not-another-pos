@@ -97,13 +97,7 @@ ALLOWED_EXCEPTIONS: tuple[AllowlistedImport, ...] = (
         rel_path="web/server.py",
         target="PySide6.QtCore",
         scope="module",
-        reason="Existing Qt main-thread timer marshaling in web Portal.",
-    ),
-    AllowlistedImport(
-        rel_path="web/server.py",
-        target="napos.ui.controller",
-        scope="module",
-        reason="Existing Controller coupling in web Portal; no new napos.ui imports allowed in web.",
+        reason="Existing Qt main-thread queued-signal marshaling in web Portal.",
     ),
 )
 

@@ -114,6 +114,7 @@ from .staff import StaffController
 from .state import (
     ADMIN_KEYPAD_PANELS,
     ADMIN_QUANTITY_PANELS,
+    ADMIN_SCREENS,
     SELL_KEYPAD_PANELS,
     AdminPanel,
     Good,
@@ -155,29 +156,6 @@ _MOVEMENT_LABELS = {
     "corrected": "Corrected",
     "thrown out": "Thrown out",
 }
-# Those that need the admin passcode.
-ADMIN_SCREENS = (
-    "admin_home",
-    "admin",
-    "agent",
-    "settings",
-    "tax",
-    "shop",
-    "devices",
-    "methods",
-    "staff",
-    "refund",
-    "customers",
-    "correction",
-    "invoices",
-    "close",
-    "close_done",
-    "import",
-    "payouts",
-    "reports",
-    "backups",
-    "gift_cards",
-)
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
@@ -2745,6 +2723,12 @@ class Controller(QObject):
             and not self.till.pending
             and not self.sale.lines
         )
+
+    def note_web_changes_applied(self) -> None:
+        """Drop stale basket undo state and refresh views after a web catalogue batch."""
+        # Undo can restore a removed line at its previous catalogue price.
+        self._undo = None
+        self._emit()
 
     def _navigation_view(self) -> dict[str, Any]:
         return {

@@ -15,7 +15,7 @@ from ..domain.money import money
 from ..domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate, check_order, pay_for
 from ..services.access import Attempt
 from ..services.day_close import DaySummary
-from ..services.payouts import PayoutDesk, PayoutService
+from ..services.payouts import REASONS, PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
 from .importing import FolderPicker, write_report_file
 from .state import Good, ShellHost
@@ -396,7 +396,10 @@ class PayoutController(QObject):
 
     @Slot()
     def payoutTypeReason(self) -> None:
-        self._payout_types("Reason for the reversal", "", self._payouts.set_reason)
+        if not self._payouts.reversing or self._payouts.done is not None:
+            return
+        current = "" if self._payouts.reason in REASONS else self._payouts.reason
+        self._payout_types("Reason for the reversal", current, self._payouts.set_reason)
 
     # ----- payees, kinds and rates -----
 

@@ -60,6 +60,29 @@ ADMIN_QUANTITY_PANELS = frozenset(
         AdminPanel.THRESHOLD,
     }
 )
+# Those that need the admin passcode.
+ADMIN_SCREENS = (
+    "admin_home",
+    "admin",
+    "agent",
+    "settings",
+    "tax",
+    "shop",
+    "devices",
+    "methods",
+    "staff",
+    "refund",
+    "customers",
+    "correction",
+    "invoices",
+    "close",
+    "close_done",
+    "import",
+    "payouts",
+    "reports",
+    "backups",
+    "gift_cards",
+)
 
 
 class InputMode(StrEnum):
