@@ -11,6 +11,7 @@ import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from time import monotonic
 from uuid import uuid4
@@ -39,15 +40,18 @@ from ..data.store import (
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
+from ..domain.branding import BrandingSettings
+from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.money import money
 from ..domain.refunds import CARDS, Method
-from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
+from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import CardSummary, StoredValueCard, StoredValueEntry
-from ..domain.tax import TaxSettings
+from ..domain.tax import NO_TAX, TaxSettings
 from .access import Attempt, check, hash_passcode
 from .backups import Backups
 
@@ -138,6 +142,8 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        self.branding = store.branding()
+        self._sync_local_logo(self.branding.logo_png)
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
@@ -545,6 +551,82 @@ class Till:
             self.products[product.key] = product  # still right if the read below fails
         self._reload(tuple(product.key for product in changed))
 
+    def bulk_update_products(
+        self,
+        keys: Iterable[str],
+        *,
+        category: str | None = None,
+        tax: str | None = None,
+        supplier: str | None = None,
+        hidden: bool | None = None,
+        price_percent: float | Decimal | None = None,
+        price_delta_cents: int | None = None,
+        actor: str = "",
+    ) -> int:
+        """Update selected products atomically, validating every field and price before writing."""
+        if price_percent is not None and price_delta_cents is not None:
+            raise ValueError("Choose either a percentage or a fixed price adjustment.")
+        clean_category: str | None = None
+        if category is not None:
+            clean_category = " ".join(category.split())
+            if not clean_category:
+                raise ValueError("Category cannot be blank.")
+            if clean_category.casefold() == "favourites":
+                raise ValueError("Favourites is the till's own tab. Choose another name.")
+        if tax is not None:
+            valid_tax = {"", NO_TAX, *(rate.key for rate in self.tax.rates)}
+            if tax not in valid_tax:
+                raise ValueError(f"There is no tax rate called {tax!r}.")
+        clean_supplier: str | None = None
+        if supplier is not None:
+            clean_supplier = " ".join(supplier.split())
+            if problem := supplier_problem(clean_supplier):
+                raise ValueError(problem)
+        percent_factor: Decimal | None = None
+        if price_percent is not None:
+            percent_factor = (Decimal(100) + Decimal(str(price_percent))) / Decimal(100)
+
+        selected = [product for key in dict.fromkeys(keys) if (product := self.products.get(key)) is not None]
+        if not selected:
+            return 0
+
+        changed: list[Product] = []
+        for product in selected:
+            new_price = product.price
+            if percent_factor is not None:
+                new_price = int((Decimal(product.price) * percent_factor).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+            elif price_delta_cents is not None:
+                new_price = product.price + price_delta_cents
+            if new_price > MAX_PRICE and (percent_factor is not None or price_delta_cents is not None):
+                raise ValueError(f"{product.display_name} would exceed {money(MAX_PRICE)}.")
+            if (percent_factor is not None or price_delta_cents is not None) and new_price <= 0:
+                raise ValueError(
+                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                )
+            updated = replace(
+                product,
+                category=product.category if clean_category is None else clean_category,
+                tax=product.tax if tax is None else tax,
+                supplier=product.supplier if clean_supplier is None else clean_supplier,
+                hidden=product.hidden if hidden is None else bool(hidden),
+                price=new_price,
+            )
+            if updated != product:
+                changed.append(updated)
+
+        if not changed:
+            return 0
+
+        before = self._marked_methods()
+        with writing():
+            self.store.bulk_update_products(changed, actor=actor)
+        for product in changed:
+            self.catalog_revisions[product.key] = uuid4().hex
+            self.products[product.key] = product  # still right if the read below fails
+        self._reload(tuple(product.key for product in changed))
+        self._switch_off_unmarked(before)
+        return len(changed)
+
     def import_products(
         self, products: Iterable[Product], counts: Mapping[str, int] | None = None, *, add_only: bool = False
     ) -> tuple[int, int]:
@@ -651,6 +733,42 @@ class Till:
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean
+
+    @property
+    def branding_logo_path(self) -> Path | None:
+        """Local path under the till's data directory where the merchant logo PNG is stored."""
+        if self.backups is None:
+            return None
+        return self.backups.till_folder / "branding" / "logo.png"
+
+    def _sync_local_logo(self, logo_png: bytes) -> None:
+        """Keep `<till_folder>/branding/logo.png` aligned with the persisted branding configuration."""
+        target = self.branding_logo_path
+        if target is None:
+            return
+        try:
+            if not logo_png:
+                target.unlink(missing_ok=True)
+                return
+            folder = target.parent
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try_to_restrict(folder)
+            if target.is_file() and not target.is_symlink() and target.read_bytes() == logo_png:
+                return
+            temp = target.with_name(f".logo-{uuid4().hex}.tmp")
+            temp.write_bytes(logo_png)
+            try_to_restrict(temp)
+            temp.replace(target)
+        except OSError:
+            logging.getLogger(__name__).warning("could not mirror branding logo to %s", target)
+
+    def set_branding(self, settings: BrandingSettings) -> None:
+        settings.check()
+        clean = settings.normalized()
+        with writing():
+            self.store.put_branding(clean)
+        self.branding = clean
+        self._sync_local_logo(clean.logo_png)
 
     # ----- cash drawer -----
 

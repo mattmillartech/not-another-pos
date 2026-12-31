@@ -77,6 +77,7 @@ class Naming:
     purpose: str  # "new", "rename", or "drawer_reason"
     text: str = ""
     shift: bool = False
+    caps_lock: bool = False
     message: str = ""
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
@@ -99,6 +100,7 @@ class ControllerHost:
         till: Till
         sale: Sale
         now: Callable[[], float]
+        monotonic: Callable[[], float]
         _screen: str
         _elevated: bool
         _clerk_payouts: bool
@@ -121,6 +123,11 @@ class ControllerHost:
         _admin_page: int
         _known_categories: list[str]
         _choosing: Picking | None
+        _bulk_mode: bool
+        _bulk_keys: set[str]
+        _bulk_category: str | None
+        _bulk_supplier: str | None
+        _bulk_confirming: bool
         _bg_executor: DaemonPool
         _passcode_executor: DaemonPool
         _backup_executor: DaemonPool
