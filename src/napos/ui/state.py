@@ -1,4 +1,4 @@
-"""Shared UI state types used by the controller and its screen mixins."""
+"""Shared UI state types used by the controller and its composed sub-controllers."""
 
 from __future__ import annotations
 
@@ -40,6 +40,53 @@ class AdminPanel(StrEnum):
     PICTURES = "pictures"
 
 
+SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
+ADMIN_KEYPAD_PANELS = frozenset(
+    {
+        AdminPanel.PRICING,
+        AdminPanel.COST,
+        AdminPanel.RECEIVING,
+        AdminPanel.CORRECTING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+        AdminPanel.SELLING,
+    }
+)
+ADMIN_QUANTITY_PANELS = frozenset(
+    {
+        AdminPanel.CORRECTING,
+        AdminPanel.RECEIVING,
+        AdminPanel.TARE,
+        AdminPanel.THRESHOLD,
+    }
+)
+# Those that need the admin passcode.
+ADMIN_SCREENS = (
+    "admin_home",
+    "admin",
+    "agent",
+    "settings",
+    "tax",
+    "shop",
+    "branding",
+    "devices",
+    "methods",
+    "staff",
+    "refund",
+    "customers",
+    "correction",
+    "invoices",
+    "close",
+    "close_done",
+    "import",
+    "payouts",
+    "reports",
+    "backups",
+    "config",
+    "gift_cards",
+)
+
+
 class InputMode(StrEnum):
     """Physical keyboard input routing mode for the active screen."""
 
@@ -56,18 +103,33 @@ if TYPE_CHECKING:
     import threading
     from typing import Any
 
-    from ..domain.sale import Product, Sale
     from ..services.access import Attempt
-    from ..services.day_close import DaySummary
-    from ..services.refunds import RefundDesk
     from ..services.till import Till
-    from .importing import CatalogImportDesk
-    from .picking import Picking
     from .workers import DaemonPool
 
 
 class Good(str):
     """A message that says something went as asked, so it is not shown as an error."""
+
+
+@dataclass
+class Lock:
+    """A passcode being asked for or set."""
+
+    kind: str  # "clerk", "admin", "payout" or "set"
+    name: str = ""
+    then: str = ""  # the screen to open once it is right
+    entry: str = ""
+    first: str = ""  # when setting: the first typing, to compare the second with
+    message: str = ""
+    act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
+    instead: Callable[[], None] | None = None  # done when it is cancelled
+    cancel: str = ""  # what the Cancel button says when it does that
+    record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = (
+        None  # the till checks the passcode as it does this
+    )
+    busy: bool = False  # Argon2id hashing or verification is running off the UI thread
+    token: int = 0  # identifies the active background job so stale callbacks are ignored
 
 
 @dataclass
@@ -93,116 +155,6 @@ class Naming:
         self.after = len(self.text) - min(max(position, 0), len(self.text))
 
 
-class ControllerHost:
-    """Type-checking base for UI screen mixins; empty at runtime so QObject's metaclass is unaffected."""
-
-    if TYPE_CHECKING:
-        till: Till
-        sale: Sale
-        now: Callable[[], float]
-        monotonic: Callable[[], float]
-        _screen: str
-        _elevated: bool
-        _clerk_payouts: bool
-        _clerk: str
-        _drawer_activity: int
-        _message: str
-        _entry: str
-        _sell_panel: SellPanel
-        _admin_panel: AdminPanel
-        _attaching: str
-        _attach_picked: bool
-        _active: int | None
-        _checkout: str
-        _gc_adjust_open: bool
-        _importer: CatalogImportDesk
-        _desk: RefundDesk
-        _admin: str
-        _admin_category: str
-        _admin_group: str
-        _admin_page: int
-        _known_categories: list[str]
-        _choosing: Picking | None
-        _bulk_mode: bool
-        _bulk_keys: set[str]
-        _bulk_category: str | None
-        _bulk_supplier: str | None
-        _bulk_confirming: bool
-        _bg_executor: DaemonPool
-        _passcode_executor: DaemonPool
-        _backup_executor: DaemonPool
-
-        @property
-        def products(self) -> dict[str, Product]: ...
-
-        def _emit(self, message: str = "") -> None: ...
-        def _ask_payout(self, question: str) -> None: ...
-        def _open_naming(
-            self,
-            purpose: str,
-            text: str = "",
-            *,
-            title: str = "",
-            hint: str = "",
-            done: Callable[[str], str] | None = None,
-        ) -> None: ...
-        def _run_action(
-            self,
-            screen: str,
-            act: Callable[[], str | None],
-            *,
-            allow: bool = True,
-            save_prefix: str = "Not saved: ",
-            before: Callable[[], None] | None = None,
-            after: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _emit_drawer_fallback(self, problem: str) -> None: ...
-        def _dispatch_drawer(
-            self,
-            pulses: list[Callable[[], str]],
-            on_problem: Callable[[str], None],
-            *,
-            then: Callable[[], None] | None = None,
-        ) -> None: ...
-        def _ask_admin(
-            self,
-            then: str,
-            message: str = "",
-            act: Callable[[str], None] | None = None,
-            record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = None,
-        ) -> None: ...
-        def _rotate_backup_executor(self) -> None: ...
-        def _run_off_thread(
-            self,
-            work: Callable[[], Any],
-            on_done: Callable[[Any, Exception | None], None],
-            *,
-            executor: DaemonPool | None = None,
-            cancel: threading.Event | None = None,
-        ) -> threading.Event | None: ...
-        def _clear_past_reprint(self) -> None: ...
-        def _clear_receipt_preview(self) -> None: ...
-        def _open_receipt_preview(self, number: int, screen: str) -> None: ...
-        def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]: ...
-        def _reprint_past(self, number: int, screen: str) -> None: ...
-        def _take_marks(self) -> list[str]: ...
-        def _typed_cents(self) -> int | None: ...
-        def _gc_guess(self, code: str) -> str: ...
-        def _day(self) -> DaySummary: ...
-        def _unfinished(self) -> bool: ...
-        def _method_name(self, method: str) -> str: ...
-        def _open_close_history(self, close_id: int) -> str: ...
-        def _change_product(self, *, audit: bool = False, **changes: object) -> bool: ...
-        def _supplier_names(self) -> list[str]: ...
-        def _save(self, write: Callable[[], None]) -> bool: ...
-        def newCategory(self) -> None: ...
-        def editSupplier(self, new: bool = False) -> None: ...
-        def _set_sell_panel(self, panel: SellPanel) -> None: ...
-        def _set_admin_panel(self, panel: AdminPanel) -> None: ...
-        def _close_sell_panels(self) -> None: ...
-        def _open_sale_from_customers(self, number: int) -> None: ...
-
-
 class ShellHost(Protocol):
     """Shared shell capabilities exposed by Controller to composed QObject sub-controllers."""
 
@@ -210,6 +162,7 @@ class ShellHost(Protocol):
     def till(self) -> Till: ...
 
     def now(self) -> float: ...
+    def monotonic(self) -> float: ...
     def screen(self) -> str: ...
     def elevated(self) -> bool: ...
     def admin_actor(self) -> str: ...

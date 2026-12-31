@@ -4,8 +4,10 @@ import QtQuick
 // Paged touch-friendly currency preset picker overlay used by SetupScreen and ShopScreen.
 Rectangle {
     id: picker
-    required property Controller app
     property var p: ({})
+    signal cancelled()
+    signal chosen(string code)
+    signal turned(int delta)
     y: 56
     width: 1024
     height: 712
@@ -28,7 +30,7 @@ Rectangle {
         width: 168
         height: 52
         text: "Cancel"
-        onTapped: picker.app.closeCurrencyPicker()
+        onTapped: picker.cancelled()
     }
 
     Label {
@@ -60,7 +62,7 @@ Rectangle {
                 enabled: !!modelData.enabled
                 text: modelData.label || ""
                 note: modelData.note || ""
-                onTapped: picker.app.chooseCurrency(modelData.code)
+                onTapped: picker.chosen(modelData.code)
             }
         }
     }
@@ -71,6 +73,6 @@ Rectangle {
         visible: (picker.p.pages || 1) > 1
         page: picker.p.page || 0
         pages: picker.p.pages || 1
-        onTurned: function(delta) { picker.app.turnCurrencyPicker(delta) }
+        onTurned: function(delta) { picker.turned(delta) }
     }
 }

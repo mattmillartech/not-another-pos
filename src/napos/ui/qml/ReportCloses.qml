@@ -5,8 +5,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var r: v.reports || ({})
+    property var r: screen.app.reports.view
+    property var st: screen.app.status
 
     // Filter bar
     DateFilterBar {
@@ -19,9 +19,9 @@ Item {
         actionWidth: 148
         filtered: !!(screen.r.filtered)
         resetWidth: 88
-        onPresetSelected: function(key) { screen.app.reportClosesDatePreset(key) }
-        onActionTapped: screen.app.reportClosesVarianceOnly()
-        onResetTapped: screen.app.reportClosesResetFilters()
+        onPresetSelected: function(key) { screen.app.reports.reportClosesDatePreset(key) }
+        onActionTapped: screen.app.reports.reportClosesVarianceOnly()
+        onResetTapped: screen.app.reports.reportClosesResetFilters()
     }
 
     // Column headers
@@ -65,7 +65,7 @@ Item {
                 accessibleName: (delegateItem.modelData.when || "")
                     + (delegateItem.modelData.admin ? ", " + delegateItem.modelData.admin : "")
                     + (delegateItem.modelData.counted ? ", counted " + delegateItem.modelData.counted : "")
-                onTapped: screen.app.reportOpenClose(modelData.id)
+                onTapped: screen.app.reports.reportOpenClose(delegateItem.modelData.id)
                 Label { x: 8; width: 224; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.when }
                 Label { x: 240; width: 150; height: 54; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.admin }
                 Label { x: 398; width: 136; height: 54; horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; text: delegateItem.modelData.expected }
@@ -81,7 +81,7 @@ Item {
                     x: 876; y: 3; width: 124; height: 48
                     size: 16
                     text: "Z-report"
-                    onTapped: screen.app.reportOpenClose(delegateItem.modelData.id)
+                    onTapped: screen.app.reports.reportOpenClose(delegateItem.modelData.id)
                 }
             }
         }
@@ -101,7 +101,7 @@ Item {
             horizontalAlignment: Text.AlignRight; verticalAlignment: Text.AlignVCenter
             font.pixelSize: Theme.fontBody; font.bold: true
             color: screen.r.hasTotalVariance ? Theme.danger : Theme.textPrimary
-            text: screen.r.totalDifference || (screen.v.currency && screen.v.currency.zero) || ""
+            text: screen.r.totalDifference || (screen.app.currency && screen.app.currency.zero) || ""
         }
     }
     Label {
@@ -111,16 +111,16 @@ Item {
         height: 36
         verticalAlignment: Text.AlignVCenter
         font.pixelSize: Theme.fontMd
-        font.bold: !!screen.v.message
-        color: screen.v.message ? (screen.v.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
-        text: screen.v.message || screen.r.unfinished || "Tap any close row to view or reprint its Z-report."
+        font.bold: !!screen.st.message
+        color: screen.st.message ? (screen.st.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
+        text: screen.st.message || screen.r.unfinished || "Tap any close row to view or reprint its Z-report."
     }
 
     Pager {
         x: 8; y: 696; barHeight: 64; buttonWidth: 144; labelWidth: 168
         page: screen.r.page || 0
         pages: screen.r.pages || 1
-        onTurned: function(delta) { screen.app.reportTurn(delta) }
+        onTurned: function(delta) { screen.app.reports.reportTurn(delta) }
     }
-    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reportExport() }
+    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reports.reportExport() }
 }

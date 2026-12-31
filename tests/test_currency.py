@@ -489,7 +489,7 @@ def test_currency_switch_reconciles_persisted_drawer_count(qt_app: QGuiApplicati
         assert tuple(controller._close_denominations) == denominations_for("EUR")
         assert 25 not in controller._close_denominations
         assert all(qty == 0 for qty in controller._close_denominations.values())
-        assert controller._close_saved_counts == controller._close_denominations
+        assert controller._closing_ctrl.close_saved_counts == controller._close_denominations
 
         # Restarting a fresh Controller against the same database sees no stale USD count.
         restarted = Controller(till)

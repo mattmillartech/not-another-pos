@@ -4,8 +4,7 @@ import QtQuick
 Item {
     required property Controller app
     id: setup
-    property var v: setup.app.view
-    property var s: v.setup
+    property var s: setup.app.setup.view
     Header { app: setup.app; title: setup.s.shopName ? setup.s.shopName + "  \u00b7  Setup" : "Setup" }
 
     Column {
@@ -48,7 +47,7 @@ Item {
             selected: !!setup.s.confirmed
             enabled: !setup.s.busy
             text: setup.s.confirmed ? "\u2713 I have recorded the recovery key" : "I have recorded the recovery key"
-            onTapped: setup.app.setupToggleConfirm()
+            onTapped: setup.app.setup.setupToggleConfirm()
         }
         Column {
             width: 556
@@ -65,7 +64,7 @@ Item {
                 label: "Shop name"
                 value: setup.s.shopName || ""
                 placeholder: "Tap to set"
-                onClicked: setup.app.setupEditShopName()
+                onClicked: setup.app.setup.setupEditShopName()
             }
             SettingRow {
                 objectName: "setupCurrencyRow"
@@ -78,7 +77,7 @@ Item {
                 label: "Currency"
                 value: setup.s.currencySummary || ""
                 placeholder: ""
-                onClicked: setup.app.openCurrencyPicker()
+                onClicked: setup.app.setup.openCurrencyPicker()
             }
             Row {
                 spacing: 11
@@ -91,7 +90,7 @@ Item {
                         selected: setup.s.cashStep === modelData.step
                         enabled: !setup.s.busy
                         text: modelData.label
-                        onTapped: setup.app.setupCashStep(modelData.step)
+                        onTapped: setup.app.setup.setupCashStep(modelData.step)
                     }
                 }
             }
@@ -168,7 +167,7 @@ Item {
             bottomRightPrimary: true
             keysEnabled: !setup.s.busy
             bottomRightEnabled: !!setup.s.canSubmit
-            keyHandler: function(k) { k === "back" ? setup.app.setupBack() : k === "OK" ? setup.app.setupOk() : setup.app.setupTap(k) }
+            keyHandler: function(k) { k === "back" ? setup.app.setup.setupBack() : k === "OK" ? setup.app.setup.setupOk() : setup.app.setup.setupTap(k) }
         }
         Btn {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -177,7 +176,7 @@ Item {
             visible: !!setup.s.confirming
             enabled: !setup.s.busy
             text: "Start over"
-            onTapped: setup.app.setupRestart()
+            onTapped: setup.app.setup.setupRestart()
         }
         Label {
             width: 360
@@ -191,8 +190,10 @@ Item {
     }
 
     CurrencyPicker {
-        app: setup.app
         visible: !!(setup.s.currencyPicker && setup.s.currencyPicker.open)
         p: setup.s.currencyPicker || ({})
+        onCancelled: setup.app.setup.closeCurrencyPicker()
+        onChosen: function(code) { setup.app.setup.chooseCurrency(code) }
+        onTurned: function(delta) { setup.app.setup.turnCurrencyPicker(delta) }
     }
 }
