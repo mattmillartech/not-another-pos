@@ -371,7 +371,7 @@ jobs:
           actual=$(sha256sum -- *.rpm)
           test "$actual" = "$(cat SHA256SUMS)"
       - name: Install the package
-        run: dnf install -y --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
+        run: sh packaging/ci/install-rpm.sh --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
       - name: Verify the installed till
         run: sh packaging/ci/verify-linux.sh fedora
 
