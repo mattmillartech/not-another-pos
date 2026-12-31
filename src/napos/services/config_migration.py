@@ -8,14 +8,19 @@ certificates, and permission grants.
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import errno
 import hashlib
 import json
+import logging
 import os
 import stat
+import sys
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from ..data.database import transaction
@@ -52,6 +57,14 @@ from .till import SaveFailed, Till, writing
 _EXPORT_STAMP = "%Y%m%d-%H%M%SZ"
 _READ_CHUNK_BYTES = 64 * 1024
 _FILE_ATTRIBUTE_REPARSE_POINT = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
+_AT_FDCWD = -100
+_RENAME_NOREPLACE = 1
+_RENAMEAT2_UNSUPPORTED_ERRNOS = frozenset({errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP})
+_UNSUPPORTED_ATOMIC_PUBLISH_ERRNOS = frozenset(
+    {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP, errno.EXDEV, errno.EMLINK}
+)
+_RENAMEAT2_FN: Any | None = None
+_RENAMEAT2_LOADED = False
 _UNSAFE_EXPORT_SUFFIXES = frozenset(
     {".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".wal", ".shm", ".key", ".pem", ".crt"}
 )
@@ -122,27 +135,15 @@ def _validate_explicit_export_target(target: Path) -> None:
         raise ValueError("Configuration export file path must end with .json.")
 
 
-def _claim_export_target(destination: Path) -> Path:
-    """Atomically reserve a non-existing export file path via O_CREAT | O_EXCL."""
+def _resolve_export_destination(destination: Path) -> tuple[Path, Path | None]:
+    """Validate `destination` without touching or creating any file at the target path.
+
+    Returns `(folder, explicit_target)` where `explicit_target` is `None` for a folder destination.
+    """
     if _is_reparse_or_link(destination):
         raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
     if destination.is_dir():
-        folder = destination
-        if _is_reparse_or_link(folder):
-            raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
-        now = datetime.now(UTC)
-        for index in range(1000):
-            candidate = folder / default_export_filename(now, collision_index=0 if index == 0 else index + 1)
-            try:
-                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            except FileExistsError:
-                continue
-            os.close(fd)
-            return candidate
-        fallback = folder / f"napos-config-{now.strftime(_EXPORT_STAMP)}-{uuid4().hex[:8]}{CONFIG_FILE_SUFFIX}"
-        fd = os.open(fallback, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        os.close(fd)
-        return fallback
+        return destination, None
 
     target = destination
     _validate_explicit_export_target(target)
@@ -150,12 +151,109 @@ def _claim_export_target(destination: Path) -> Path:
         raise ValueError("Configuration export target cannot be a symbolic link or junction.")
     if not target.parent.is_dir():
         raise FileNotFoundError("Export folder does not exist.")
+    return target.parent, target
+
+
+def _get_linux_renameat2() -> Any | None:
+    """Resolve glibc/libc `renameat2` on Linux, returning None if unavailable."""
+    global _RENAMEAT2_FN, _RENAMEAT2_LOADED
+    if not _RENAMEAT2_LOADED:
+        _RENAMEAT2_LOADED = True
+        try:
+            libc = ctypes.CDLL(None, use_errno=True)
+            fn = getattr(libc, "renameat2", None)
+        except OSError:
+            fn = None
+        if fn is not None:
+            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+            _RENAMEAT2_FN = fn
+    return _RENAMEAT2_FN
+
+
+def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
+    """Atomically publish `staged` to `target` via hard-link + unlink without clobbering `target`."""
     try:
-        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    except FileExistsError as error:
-        raise FileExistsError(f"Export file already exists and will not be overwritten: {target.name}") from error
-    os.close(fd)
-    return target
+        os.link(staged, target)
+    except FileExistsError:
+        raise
+    except OSError as error:
+        if error.errno in _UNSUPPORTED_ATOMIC_PUBLISH_ERRNOS:
+            raise OSError(
+                errno.EOPNOTSUPP,
+                "Destination filesystem does not support atomic non-overwriting file publication",
+            ) from error
+        raise
+    try:
+        staged.unlink(missing_ok=True)
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "Could not remove staged configuration export temp file (%s, errno=%s): %s",
+            type(error).__name__,
+            error.errno,
+            error,
+        )
+
+
+def _publish_staged_file(staged: Path, target: Path) -> None:
+    """Atomically publish `staged` to `target` without overwriting or deleting any existing file at `target`."""
+    if sys.platform == "win32":
+        # On Windows, os.rename calls MoveFileExW(src, dst, 0) without MOVEFILE_REPLACE_EXISTING,
+        # failing atomically with FileExistsError if target already exists.
+        os.rename(staged, target)
+        return
+    if sys.platform == "linux":
+        renameat2 = _get_linux_renameat2()
+        if renameat2 is not None:
+            ctypes.set_errno(0)
+            rc = int(renameat2(_AT_FDCWD, os.fsencode(staged), _AT_FDCWD, os.fsencode(target), _RENAME_NOREPLACE))
+            if rc == 0:
+                return
+            err = ctypes.get_errno()
+            if err == errno.EEXIST:
+                raise FileExistsError(err, os.strerror(err))
+            if err not in _RENAMEAT2_UNSUPPORTED_ERRNOS:
+                raise OSError(err, os.strerror(err))
+    _link_and_unlink_noreplace(staged, target)
+
+
+def _stage_export_file(folder: Path, content: bytes) -> Path:
+    """Create, restrict, write, and fsync an exclusively owned temporary export file in `folder`."""
+    staged = folder / f".napos-config-{uuid4().hex[:12]}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_BINARY", 0))
+    fd = os.open(staged, flags, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            try_to_restrict(staged)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        with contextlib.suppress(OSError):
+            staged.unlink(missing_ok=True)
+        raise
+    return staged
+
+
+def _sanitize_export_os_error(error: OSError) -> OSError:
+    """Log raw OS export failure locally and return a user-safe OSError without host OS paths."""
+    logging.getLogger(__name__).warning(
+        "Configuration export failed (%s, errno=%s): %s",
+        type(error).__name__,
+        error.errno,
+        error,
+    )
+    if isinstance(error, PermissionError):
+        return PermissionError(f"Could not save configuration file: {_safe_os_reason(error)}.")
+    if isinstance(error, FileNotFoundError):
+        return FileNotFoundError("Export folder does not exist.")
+    if isinstance(error, FileExistsError):
+        return FileExistsError("Export file already exists and will not be overwritten.")
+    if error.errno in _UNSUPPORTED_ATOMIC_PUBLISH_ERRNOS:
+        return OSError(
+            "Could not save configuration file: destination filesystem does not support atomic non-overwriting export."
+        )
+    return OSError(f"Could not save configuration file: {_safe_os_reason(error)}.")
 
 
 def build_config_bundle(store: Store, *, exported_at: str | None = None) -> ProfileConfigBundle:
@@ -222,30 +320,67 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
     if len(content) > MAX_CONFIG_BUNDLE_BYTES:
         raise ConfigValidationError("Serialized configuration bundle exceeds maximum allowed size.")
 
-    target = _claim_export_target(destination)
-    temp = target.with_name(f".{target.name}.{uuid4().hex[:8]}.tmp")
-    replaced = False
+    staged: Path | None = None
+    published = False
+    target: Path | None = None
     try:
-        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        try:
-            try_to_restrict(temp)
-            with os.fdopen(fd, "wb") as handle:
-                handle.write(content)
-                handle.flush()
-                os.fsync(handle.fileno())
-        except BaseException:
-            temp.unlink(missing_ok=True)
-            raise
-        temp.replace(target)
-        replaced = True
+        folder, explicit_target = _resolve_export_destination(destination)
+        staged = _stage_export_file(folder, content)
+
+        if explicit_target is not None:
+            if _is_reparse_or_link(explicit_target):
+                raise ValueError("Configuration export target cannot be a symbolic link or junction.")
+            try:
+                _publish_staged_file(staged, explicit_target)
+            except FileExistsError as error:
+                raise FileExistsError(
+                    f"Export file already exists and will not be overwritten: {explicit_target.name}"
+                ) from error
+            target = explicit_target
+            published = True
+        else:
+            now = datetime.now(UTC)
+            for index in range(1000):
+                candidate = folder / default_export_filename(now, collision_index=0 if index == 0 else index + 1)
+                try:
+                    _publish_staged_file(staged, candidate)
+                except FileExistsError:
+                    continue
+                target = candidate
+                published = True
+                break
+            if not published:
+                for _ in range(16):
+                    fallback = (
+                        folder / f"napos-config-{now.strftime(_EXPORT_STAMP)}-{uuid4().hex[:8]}{CONFIG_FILE_SUFFIX}"
+                    )
+                    try:
+                        _publish_staged_file(staged, fallback)
+                    except FileExistsError:
+                        continue
+                    target = fallback
+                    published = True
+                    break
+            if not published or target is None:
+                raise FileExistsError("Could not allocate a unique export filename without overwriting existing files.")
+
         try_to_restrict(target)
-        sync_folder(target.parent)
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        if not replaced:
-            target.unlink(missing_ok=True)
+        sync_folder(folder)
+        return target
+    except BaseException as error:
+        if staged is not None and not published:
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
+        if isinstance(error, OSError):
+            if (
+                isinstance(error, (FileExistsError, FileNotFoundError))
+                and error.errno is None
+                and error.filename is None
+                and error.filename2 is None
+            ):
+                raise
+            raise _sanitize_export_os_error(error) from error
         raise
-    return target
 
 
 def export_config(

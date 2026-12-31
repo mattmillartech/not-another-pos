@@ -6,6 +6,7 @@ I/O, read-only preview/diff pagination, and explicit admin confirmation.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,24 @@ QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
 
 PREVIEW_ROWS = 5  # diff rows shown per page on 1024x768 ConfigScreen
+
+
+def _format_ui_error(error: Exception, *, fallback: str) -> str:
+    """Return a user-safe message without leaking host-specific OS paths, logging raw OSError locally."""
+    if (
+        isinstance(error, OSError)
+        and not isinstance(error, AdminRequiredError)
+        and (error.errno is not None or error.filename is not None or error.filename2 is not None)
+    ):
+        logging.getLogger(__name__).warning(
+            "Configuration UI I/O error (%s, errno=%s): %s",
+            type(error).__name__,
+            error.errno,
+            error,
+        )
+        reason = error.strerror or "I/O error"
+        return f"{fallback}: {reason}."
+    return str(error)
 
 
 @QmlElement
@@ -317,8 +336,9 @@ class ConfigController(QObject):
                 self._busy_text = ""
                 picker.busy = False
                 if error is not None:
-                    picker.error = str(error)
-                    self._host.emit(str(error))
+                    message = _format_ui_error(error, fallback="Could not save configuration file")
+                    picker.error = message
+                    self._host.emit(message)
                     return
                 self._last_export_path = str(written)
                 self._reset_state()
@@ -364,8 +384,9 @@ class ConfigController(QObject):
                 self._busy_text = ""
                 picker.busy = False
                 if error is not None:
-                    picker.error = str(error)
-                    self._host.emit(str(error))
+                    message = _format_ui_error(error, fallback="Could not read configuration file")
+                    picker.error = message
+                    self._host.emit(message)
                     return
                 assert isinstance(loaded, tuple) and len(loaded) == 2
                 bundle_obj, file_fingerprint = loaded

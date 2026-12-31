@@ -18,10 +18,16 @@ Uses strictly generic invented names and synthetic assets. Covers:
 from __future__ import annotations
 
 import base64
+import ctypes
+import errno
 import json
+import logging
 import os
 import struct
+import sys
+import threading
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -70,6 +76,7 @@ from napos.services.config_migration import (
     write_config_bundle,
 )
 from napos.services.till import Till, open_demo, open_trial
+from napos.ui import configuring as configuring_mod
 from napos.ui.controller import ADMIN_SCREENS, Controller
 from napos.ui.window import make_view
 
@@ -1598,3 +1605,247 @@ def test_admin_expiry_deactivation_and_demotion_block_apply_without_mutation(tmp
         ctrl_demote._poll.stop()
         ctrl_demote.close()
         till_demote.close()
+
+
+def test_export_atomic_publish_races_preserve_unrelated_files_and_clean_only_owned_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Deterministic pre-publish races never clobber or delete unrelated files and clean only owned temps."""
+    till = _open_clean_trial(tmp_path / "till", with_products=False)
+    try:
+        bundle, _ = export_config(till, actor="Owner")
+        real_publish = config_migration_mod._publish_staged_file
+
+        # Race (a1): explicit target populated by another writer immediately before atomic publish
+        explicit_dir = tmp_path / "race_explicit"
+        explicit_dir.mkdir()
+        explicit_target = explicit_dir / "merchant.napos-config.json"
+        unrelated_bytes = b'{"unrelated": "keep-explicit"}'
+        injected_a1 = False
+
+        def race_create_before_explicit(staged: Path, target: Path) -> None:
+            nonlocal injected_a1
+            if not injected_a1:
+                injected_a1 = True
+                target.write_bytes(unrelated_bytes)
+            real_publish(staged, target)
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", race_create_before_explicit)
+        with pytest.raises(FileExistsError, match="already exists") as exc_a1:
+            write_config_bundle(bundle, explicit_target)
+        assert str(tmp_path) not in str(exc_a1.value)
+        assert explicit_target.read_bytes() == unrelated_bytes
+        assert list(explicit_dir.glob("*.tmp")) == []
+
+        # Race (a2): folder export candidate #1 populated right before publish -> advances to -2 without clobbering
+        folder_dir = tmp_path / "race_folder"
+        folder_dir.mkdir()
+        fixed_now = datetime(2026, 12, 31, 13, 30, 0, tzinfo=UTC)
+
+        class _FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+        monkeypatch.setattr(config_migration_mod, "datetime", _FrozenDateTime)
+        candidate_1 = folder_dir / "napos-config-20261231-133000Z.napos-config.json"
+        unrelated_folder_bytes = b'{"unrelated": "keep-folder-slot"}'
+        injected_a2 = False
+
+        def race_create_before_folder_publish(staged: Path, target: Path) -> None:
+            nonlocal injected_a2
+            if not injected_a2 and target == candidate_1:
+                injected_a2 = True
+                target.write_bytes(unrelated_folder_bytes)
+            real_publish(staged, target)
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", race_create_before_folder_publish)
+        published = write_config_bundle(bundle, folder_dir)
+        assert published.name == "napos-config-20261231-133000Z-2.napos-config.json"
+        assert candidate_1.read_bytes() == unrelated_folder_bytes
+        assert load_config_bundle(published).shop == bundle.shop
+        assert list(folder_dir.glob("*.tmp")) == []
+
+        # Race (b): another writer creates unrelated JSON at target AND publish raises PermissionError with full path
+        denied_dir = tmp_path / "race_denied_secret_dir"
+        denied_dir.mkdir()
+        denied_target = denied_dir / "export.napos-config.json"
+        unrelated_denied_bytes = b'{"unrelated": "must-not-be-unlinked"}'
+
+        def race_unrelated_and_deny(staged: Path, target: Path) -> None:
+            target.write_bytes(unrelated_denied_bytes)
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", race_unrelated_and_deny)
+        with (
+            caplog.at_level(logging.WARNING, logger="napos.services.config_migration"),
+            pytest.raises(PermissionError) as exc_b,
+        ):
+            write_config_bundle(bundle, denied_target)
+
+        assert "Permission denied" in str(exc_b.value)
+        assert str(tmp_path) not in str(exc_b.value)
+        assert "race_denied_secret_dir" not in str(exc_b.value)
+        assert denied_target.read_bytes() == unrelated_denied_bytes
+        assert list(denied_dir.glob("*.tmp")) == []
+        assert any("Configuration export failed" in rec.message for rec in caplog.records)
+
+        # Fallback & fail-closed behavior when filesystem lacks RENAME_NOREPLACE / hard-link support
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", real_publish)
+        if sys.platform == "linux":
+
+            def unsupported_renameat2(*_args: Any) -> int:
+                ctypes.set_errno(errno.EOPNOTSUPP)
+                return -1
+
+            monkeypatch.setattr(config_migration_mod, "_get_linux_renameat2", lambda: unsupported_renameat2)
+            fallback_dir = tmp_path / "link_fallback"
+            fallback_dir.mkdir()
+            fallback_target = fallback_dir / "via-link.napos-config.json"
+            written_via_link = write_config_bundle(bundle, fallback_target)
+            assert written_via_link == fallback_target
+            assert load_config_bundle(written_via_link).shop == bundle.shop
+            assert list(fallback_dir.glob("*.tmp")) == []
+
+            # Hard-link fallback also refuses to overwrite an existing file
+            with pytest.raises(FileExistsError, match="already exists"):
+                write_config_bundle(bundle, fallback_target)
+            assert list(fallback_dir.glob("*.tmp")) == []
+
+            # When both renameat2 and os.link are unsupported, export fails closed without clobbering or leaking temps
+            def fail_link(_src: Any, _dst: Any) -> None:
+                raise OSError(errno.EOPNOTSUPP, "Operation not supported", str(fallback_dir))
+
+            monkeypatch.setattr(os, "link", fail_link)
+            existing_guard = fallback_dir / "existing_guard.napos-config.json"
+            existing_guard.write_bytes(b'{"keep": 1}')
+            with pytest.raises(OSError, match="atomic non-overwriting export") as exc_unsup:
+                write_config_bundle(bundle, fallback_dir / "new-unsupported.napos-config.json")
+            assert str(tmp_path) not in str(exc_unsup.value)
+            assert existing_guard.read_bytes() == b'{"keep": 1}'
+            assert not (fallback_dir / "new-unsupported.napos-config.json").exists()
+            assert list(fallback_dir.glob("*.tmp")) == []
+    finally:
+        till.close()
+
+
+def test_concurrent_exports_never_clobber_or_leave_temp_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent same-second folder exports and explicit-target exports never overwrite or leak temp files."""
+    till = _open_clean_trial(tmp_path / "till", with_products=False)
+    try:
+        bundle, _ = export_config(till, actor="Owner")
+        fixed_now = datetime(2026, 12, 31, 14, 0, 0, tzinfo=UTC)
+
+        class _FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+        monkeypatch.setattr(config_migration_mod, "datetime", _FrozenDateTime)
+
+        # 1. 8 concurrent folder exports in the same second all succeed with distinct valid files
+        folder_dir = tmp_path / "concurrent_folder"
+        folder_dir.mkdir()
+        worker_count = 8
+        barrier = threading.Barrier(worker_count)
+
+        def export_to_folder() -> Path:
+            barrier.wait(timeout=5.0)
+            return write_config_bundle(bundle, folder_dir)
+
+        with ThreadPoolExecutor(max_workers=worker_count) as pool:
+            futures = [pool.submit(export_to_folder) for _ in range(worker_count)]
+            results = [f.result(timeout=10.0) for f in futures]
+
+        assert len(results) == worker_count
+        assert len(set(results)) == worker_count
+        for path in results:
+            assert path.is_file()
+            assert load_config_bundle(path).shop == bundle.shop
+        assert list(folder_dir.glob("*.tmp")) == []
+
+        # 2. 6 concurrent exports to the SAME explicit target: exactly one wins, others get FileExistsError
+        explicit_dir = tmp_path / "concurrent_explicit"
+        explicit_dir.mkdir()
+        shared_target = explicit_dir / "shared.napos-config.json"
+        contenders = 6
+        barrier2 = threading.Barrier(contenders)
+
+        def export_to_shared() -> Path | FileExistsError:
+            barrier2.wait(timeout=5.0)
+            try:
+                return write_config_bundle(bundle, shared_target)
+            except FileExistsError as exc:
+                return exc
+
+        with ThreadPoolExecutor(max_workers=contenders) as pool:
+            futures2 = [pool.submit(export_to_shared) for _ in range(contenders)]
+            outcomes = [f.result(timeout=10.0) for f in futures2]
+
+        winners = [o for o in outcomes if isinstance(o, Path)]
+        exists_errors = [o for o in outcomes if isinstance(o, FileExistsError)]
+        assert winners == [shared_target]
+        assert len(exists_errors) == contenders - 1
+        assert load_config_bundle(shared_target).shop == bundle.shop
+        assert list(explicit_dir.glob("*.tmp")) == []
+    finally:
+        till.close()
+
+
+def test_export_ui_sanitizes_permission_error_without_exposing_host_path(
+    qt_app: QGuiApplication, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Denied export publish errors are sanitized at both service and UI boundaries without exposing host paths."""
+    _ = qt_app
+    till, _ = open_past_setup(tmp_path / "till")
+    export_dir = tmp_path / "private_host_export_folder"
+    export_dir.mkdir()
+    controller = Controller(till=till)
+    try:
+        controller._importer.default_folder = export_dir
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config.startExport()
+        assert controller.config._picker is not None
+
+        # 1. Service-layer denied publish carrying absolute target path
+        def deny_publish(_staged: Path, target: Path) -> None:
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", deny_publish)
+        with caplog.at_level(logging.WARNING, logger="napos.services.config_migration"):
+            controller.config.exportHere()
+            wait_for_background(controller)
+
+        assert controller.config._picker is not None
+        assert "Permission denied" in controller._message
+        assert "Permission denied" in controller.config._picker.error
+        assert str(tmp_path) not in controller._message
+        assert str(tmp_path) not in controller.config._picker.error
+        assert "private_host_export_folder" not in controller._message
+        assert "private_host_export_folder" not in controller.config._picker.error
+        assert list(export_dir.glob("*.tmp")) == []
+        assert any("Configuration export failed" in rec.message for rec in caplog.records)
+
+        # 2. UI-boundary defense-in-depth if an unsanitized OSError ever escapes write_config_bundle
+        def raw_denied_write(_bundle: Any, dest: Path) -> Path:
+            raise PermissionError(errno.EACCES, "Permission denied", str(dest / "raw_secret_path.json"))
+
+        monkeypatch.setattr(configuring_mod, "write_config_bundle", raw_denied_write)
+        with caplog.at_level(logging.WARNING, logger="napos.ui.configuring"):
+            controller.config.exportHere()
+            wait_for_background(controller)
+
+        assert controller.config._picker is not None
+        assert "Permission denied" in controller._message
+        assert str(tmp_path) not in controller._message
+        assert "raw_secret_path" not in controller._message
+        assert "private_host_export_folder" not in controller._message
+        assert str(tmp_path) not in controller.config._picker.error
+        assert "raw_secret_path" not in controller.config._picker.error
+        assert any("Configuration UI I/O error" in rec.message for rec in caplog.records)
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
