@@ -479,6 +479,51 @@ def test_bulk_marking_syncs_open_cart_and_voucher_can_less_guard(shop: Shop) -> 
     assert (other["count"], other["canLess"]) == (1, False)
 
 
+def test_voucher_count_can_be_typed_instead_of_tapping_plus(shop: Shop) -> None:
+    app = shop.app
+    app.till.put_method(OtherMethod("harvest", "Harvest Bucks", 100))
+    app.sale.methods = app.till.methods
+    app.sale.add(Product("basket", "Basket", 2000, "Food"))
+    app.go("pay")
+    app.paying.payOther("harvest")
+    other = shop.see()["other"]
+    assert (other["count"], other["most"], other["applied"]) == (1, 20, "$1.00")
+    shop.read("Type how many, up to 20")
+    shop.clear()
+
+    shop.tap((332, 488))  # keypad 1 replaces the count
+    shop.tap((444, 488))  # keypad 2 makes it 12, with no tapping + eleven times
+    other = shop.see()["other"]
+    assert (other["count"], other["applied"], other["ready"]) == (12, "$12.00", True)
+
+    shop.press("9")  # 129 is more than can pay for this sale, so the count stands
+    assert shop.see()["other"]["count"] == 12
+    app.key("back")
+    assert shop.see()["other"]["count"] == 1
+    shop.press("0")
+    assert shop.see()["other"]["count"] == 10
+
+    app.paying.voucherStep(1)
+    assert shop.see()["other"]["count"] == 11
+    shop.press("3")  # after stepping, the next digit typed replaces the count again
+    assert shop.see()["other"]["count"] == 3
+    shop.press(".")
+    assert shop.see()["other"]["count"] == 3
+
+    app.key("back")
+    app.key("back")
+    other = shop.see()["other"]
+    assert (other["count"], other["ready"], other["problem"]) == (0, False, "Type how many vouchers to take.")
+    shop.press("12")
+    other = shop.see()["other"]
+    assert (other["count"], other["applied"], other["ready"]) == (12, "$12.00", True)
+    app.paying.acceptOther()
+    assert app.sale.due == 800
+    assert [(payment.method, payment.applied, payment.received) for payment in app.sale.payments] == [
+        ("harvest", 1200, 1200)
+    ]
+
+
 def test_payment_action_bars_amber_pending_and_rounded_totals(shop: Shop) -> None:
     from PySide6.QtCore import QRectF
     from PySide6.QtGui import QColor

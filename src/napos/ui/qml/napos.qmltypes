@@ -1255,6 +1255,10 @@ Module {
             name: "voucherStep"
             Parameter { name: "a1"; type: "int" }
         }
+        Method {
+            name: "voucherKey"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "acceptOther" }
         Method { name: "payGiftCard" }
         Method { name: "giftCardPayEnterCode" }

@@ -4613,6 +4613,9 @@ class Controller(
             return
         if self._drawer_action is not None and self._drawer_action.kind == "no_sale":
             return
+        if self._screen == "pay" and self._pay == "voucher" and self._drawer_action is None:
+            self._paying_ctrl.voucherKey(pressed)
+            return
         if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
             p = self.products.get(self._admin)
             if p is not None and p.decimals:
@@ -5812,7 +5815,7 @@ class Controller(
                 return True
             return self._entering_tare or not (self._live[0] and self._weigh_mode == "scale")
         if screen == "pay":
-            return not self._reversing and self._pay in ("cash", "others", "amount")
+            return not self._reversing and self._pay in ("cash", "others", "amount", "voucher")
         if screen == "close":
             return True
         if screen == "admin":
