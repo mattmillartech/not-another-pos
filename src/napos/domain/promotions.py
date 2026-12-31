@@ -8,7 +8,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from .discount import AUTO, PERCENT_POINTS, admin_discount_label, shares
@@ -144,26 +144,32 @@ class Promotion:
         return self.reward_value if self.reward_kind else self.target_value
 
     def is_scheduled_at(self, when: datetime) -> bool:
-        """Whether this promotion is active and inside its local date, day, and time window."""
+        """Whether this promotion is active and inside its local date, day, and time window.
+
+        Time windows are half-open ``[start_time, end_time)`` in local till time.
+        Overnight windows (``start_time > end_time``, e.g. ``22:00`` to ``02:00``) are
+        anchored to the start day: times before ``end_time`` belong to the previous
+        calendar day for ``start_date``, ``end_date``, and ``days`` checks.
+        """
         if not self.active:
             return False
-        day_iso = when.date().isoformat()
-        if self.start_date and day_iso < self.start_date:
-            return False
-        if self.end_date and day_iso > self.end_date:
-            return False
-        if self.days and when.weekday() not in self.days:
-            return False
+        anchor_date = when.date()
         if self.start_time and self.end_time:
             hhmm = f"{when.hour:02d}:{when.minute:02d}"
             if self.start_time < self.end_time:
                 if not (self.start_time <= hhmm < self.end_time):
                     return False
-            else:
-                # Overnight window (e.g., 22:00 to 02:00)
-                if not (hhmm >= self.start_time or hhmm < self.end_time):
-                    return False
-        return True
+            elif hhmm < self.end_time:
+                # Overnight tail after midnight belongs to the day the window started.
+                anchor_date -= timedelta(days=1)
+            elif hhmm < self.start_time:
+                return False
+        day_iso = anchor_date.isoformat()
+        if self.start_date and day_iso < self.start_date:
+            return False
+        if self.end_date and day_iso > self.end_date:
+            return False
+        return not (self.days and anchor_date.weekday() not in self.days)
 
     def discount_text(self) -> str:
         if self.discount_points:

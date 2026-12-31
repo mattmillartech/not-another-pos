@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from pathlib import Path
 
+import pytest
 from trial import open_past_setup
 
 from napos.data.reports import Reach, ReportStore
@@ -12,6 +13,7 @@ from napos.domain.discount import AUTO, Discount
 from napos.domain.money import ONE
 from napos.domain.promotions import Promotion, evaluate_promotions
 from napos.domain.receipt import format_receipt, format_receipt_lines
+from napos.domain.refunds import CARDS
 from napos.domain.reports import sales_table
 from napos.domain.sale import Line, Product, Sale
 from napos.domain.shop import ShopProfile
@@ -472,3 +474,246 @@ def test_receipt_and_sales_report_display_automatic_promotions(tmp_path: Path) -
     summary_labels = [label for label, _ in table.lines]
     assert any("Auto: Afternoon 20% (1 sale)" in lbl for lbl in summary_labels)
     till.close()
+
+
+def _sequence_clock(*instants: datetime):
+    """Deterministic clock that advances one instant per call and holds the final instant."""
+    index = 0
+
+    def _now() -> datetime:
+        nonlocal index
+        current = instants[index]
+        if index < len(instants) - 1:
+            index += 1
+        return current
+
+    return _now
+
+
+def test_pricing_snapshot_uses_one_coherent_instant_across_start_and_end_boundaries() -> None:
+    bread = _product("bread", "Sourdough", 1000)
+    promo = Promotion(
+        id=1,
+        name="Happy Hour 50%",
+        active=True,
+        rule_type="percent",
+        discount_points=5000,
+        start_time="14:00",
+        end_time="17:00",
+    )
+
+    # End crossing: evaluated at 16:59:59.999999 must NOT be cached under 17:00:00.
+    end_sale = Sale(
+        promotions=(promo,),
+        promo_clock=_sequence_clock(
+            datetime(2026, 6, 10, 16, 59, 59, 999999),
+            datetime(2026, 6, 10, 17, 0, 0),
+        ),
+    )
+    end_sale.add(bread)
+    assert end_sale.total == 500
+    assert end_sale.total == 1000
+    assert end_sale.applied_promotion is None
+
+    # Start crossing: evaluated at 13:59:59.999999 must NOT be cached under 14:00:00.
+    start_sale = Sale(
+        promotions=(promo,),
+        promo_clock=_sequence_clock(
+            datetime(2026, 6, 10, 13, 59, 59, 999999),
+            datetime(2026, 6, 10, 14, 0, 0),
+        ),
+    )
+    start_sale.add(bread)
+    assert start_sale.total == 1000
+    assert start_sale.total == 500
+    assert start_sale.applied_promotion is not None
+    assert start_sale.applied_promotion.discount_cents == 500
+
+    # Direct _compute_pricing() call also uses one captured instant for both evaluation and cache key.
+    direct_sale = Sale(
+        promotions=(promo,),
+        promo_clock=_sequence_clock(
+            datetime(2026, 6, 10, 16, 59, 59, 999999),
+            datetime(2026, 6, 10, 17, 0, 0),
+        ),
+    )
+    direct_sale.add(bread)
+    direct_snapshot = direct_sale._compute_pricing()
+    assert direct_snapshot.total == 500
+    assert direct_snapshot.applied_promo is not None
+    direct_sale._snapshot = direct_snapshot
+    # Next read at 17:00:00 must miss the 16:59 snapshot and recompute without the expired promo.
+    assert direct_sale.total == 1000
+    assert direct_sale.applied_promotion is None
+
+
+@pytest.mark.parametrize("tender", ["cash", "exact", "pending_card"])
+@pytest.mark.parametrize(
+    ("first_instant", "next_instant", "expected_total", "expected_discount", "expect_promo"),
+    [
+        # End crossing during first tender: captured before 17:00 -> promo stays frozen.
+        (datetime(2026, 6, 10, 16, 59, 59, 999999), datetime(2026, 6, 10, 17, 0, 0), 500, 500, True),
+        # Start crossing during first tender: captured before 14:00 -> no promo frozen, never overpaid.
+        (datetime(2026, 6, 10, 13, 59, 59, 999999), datetime(2026, 6, 10, 14, 0, 0), 1000, 0, False),
+    ],
+)
+def test_first_tender_calculation_and_freeze_are_coherent_across_clock_boundaries(
+    tender: str,
+    first_instant: datetime,
+    next_instant: datetime,
+    expected_total: int,
+    expected_discount: int,
+    expect_promo: bool,
+) -> None:
+    bread = _product("bread", "Sourdough", 1000)
+    promo = Promotion(
+        id=1,
+        name="Happy Hour 50%",
+        active=True,
+        rule_type="percent",
+        discount_points=5000,
+        start_time="14:00",
+        end_time="17:00",
+    )
+    sale = Sale(
+        promotions=(promo,),
+        promo_clock=_sequence_clock(first_instant, next_instant),
+    )
+    sale.add(bread)
+
+    if tender == "cash":
+        payment = sale.pay_cash(expected_total)
+        assert payment.applied == expected_total
+        assert sale.rounding == 0
+    elif tender == "exact":
+        payment = sale.pay_exact(CARDS[0], expected_total)
+        assert payment.applied == expected_total
+    else:
+        sale.start_card(CARDS[0], expected_total)
+        assert sale.pending is not None
+        assert sale.pending.applied == expected_total
+        # Subsequent read while pending must remain coherent with the frozen promotion.
+        assert sale.total == expected_total
+        assert sale.discount_total == expected_discount
+        assert (sale.applied_promotion is not None) is expect_promo
+        sale.settle_card(True)
+
+    # Subsequent reads after freeze must match the exact tender amount and frozen promotion.
+    assert sale.frozen
+    assert sale.total == expected_total
+    assert sale.discount_total == expected_discount
+    assert sale.due == 0
+    assert sale.complete
+    assert (sale.applied_promotion is not None) is expect_promo
+
+
+def test_declined_pending_card_unfreezes_and_re_evaluates_after_boundary() -> None:
+    bread = _product("bread", "Sourdough", 1000)
+    promo = Promotion(
+        id=1,
+        name="Happy Hour 50%",
+        active=True,
+        rule_type="percent",
+        discount_points=5000,
+        start_time="14:00",
+        end_time="17:00",
+    )
+    sale = Sale(
+        promotions=(promo,),
+        promo_clock=_sequence_clock(
+            datetime(2026, 6, 10, 16, 59, 59, 999999),
+            datetime(2026, 6, 10, 17, 0, 0),
+        ),
+    )
+    sale.add(bread)
+    sale.start_card(CARDS[0], 500)
+    assert sale.total == 500
+    assert sale.applied_promotion is not None
+
+    sale.settle_card(False)
+    assert not sale.frozen
+    assert sale.total == 1000
+    assert sale.discount_total == 0
+    assert sale.applied_promotion is None
+
+
+def test_schedule_equal_bounds_and_overnight_start_day_anchoring() -> None:
+    # Equal start_time == end_time is rejected explicitly.
+    with pytest.raises(ValueError, match="cannot be the same"):
+        Promotion(
+            id=1, name="Zero-width", rule_type="percent", discount_points=1000, start_time="14:00", end_time="14:00"
+        )
+
+    # Same-day window with equal start_date == end_date and half-open [start_time, end_time).
+    same_day = Promotion(
+        id=2,
+        name="Single Day Afternoon",
+        rule_type="percent",
+        discount_points=1000,
+        start_date="2026-06-10",
+        end_date="2026-06-10",
+        start_time="14:00",
+        end_time="17:00",
+    )
+    assert not same_day.is_scheduled_at(datetime(2026, 6, 9, 15, 0))
+    assert not same_day.is_scheduled_at(datetime(2026, 6, 10, 13, 59))
+    assert same_day.is_scheduled_at(datetime(2026, 6, 10, 14, 0))  # equal start bound included
+    assert same_day.is_scheduled_at(datetime(2026, 6, 10, 16, 59))
+    assert not same_day.is_scheduled_at(datetime(2026, 6, 10, 17, 0))  # equal end bound excluded
+    assert not same_day.is_scheduled_at(datetime(2026, 6, 11, 15, 0))
+
+    # Thursday-only overnight window (22:00-02:00) anchored to Thursday (weekday 3; 2026-06-11 is Thu).
+    thu_night = Promotion(
+        id=3,
+        name="Thursday Late Night",
+        rule_type="percent",
+        discount_points=1500,
+        days=(3,),
+        start_time="22:00",
+        end_time="02:00",
+    )
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 10, 22, 0))  # Wed 22:00
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 11, 0, 0))  # Thu 00:00 -> anchored to Wed
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 11, 1, 59))  # Thu 01:59 -> anchored to Wed
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 11, 2, 0))  # Thu 02:00
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 11, 21, 59))  # Thu 21:59
+    assert thu_night.is_scheduled_at(datetime(2026, 6, 11, 22, 0))  # Thu 22:00 equal start bound
+    assert thu_night.is_scheduled_at(datetime(2026, 6, 11, 23, 59))  # Thu 23:59
+    assert thu_night.is_scheduled_at(datetime(2026, 6, 12, 0, 0))  # Fri 00:00 -> anchored to Thu
+    assert thu_night.is_scheduled_at(datetime(2026, 6, 12, 1, 59))  # Fri 01:59 -> anchored to Thu
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 12, 2, 0))  # Fri 02:00 equal end bound
+    assert not thu_night.is_scheduled_at(datetime(2026, 6, 12, 22, 0))  # Fri 22:00
+
+    # Sunday-only overnight window wraps across week boundary into early Monday (2026-06-14 is Sun).
+    sun_night = Promotion(
+        id=4,
+        name="Sunday Late Night",
+        rule_type="percent",
+        discount_points=1500,
+        days=(6,),
+        start_time="22:00",
+        end_time="02:00",
+    )
+    assert not sun_night.is_scheduled_at(datetime(2026, 6, 14, 1, 0))  # Sun 01:00 -> anchored to Sat
+    assert sun_night.is_scheduled_at(datetime(2026, 6, 14, 22, 0))  # Sun 22:00
+    assert sun_night.is_scheduled_at(datetime(2026, 6, 15, 1, 59))  # Mon 01:59 -> anchored to Sun
+    assert not sun_night.is_scheduled_at(datetime(2026, 6, 15, 2, 0))  # Mon 02:00
+
+    # Overnight window with equal start_date == end_date is anchored to start_date.
+    dated_night = Promotion(
+        id=5,
+        name="Single Night Promo",
+        rule_type="percent",
+        discount_points=1500,
+        start_date="2026-06-11",
+        end_date="2026-06-11",
+        start_time="22:00",
+        end_time="02:00",
+    )
+    assert not dated_night.is_scheduled_at(datetime(2026, 6, 11, 0, 0))  # anchored to 2026-06-10 (< start_date)
+    assert not dated_night.is_scheduled_at(datetime(2026, 6, 11, 1, 59))  # anchored to 2026-06-10 (< start_date)
+    assert dated_night.is_scheduled_at(datetime(2026, 6, 11, 22, 0))  # anchored to 2026-06-11
+    assert dated_night.is_scheduled_at(datetime(2026, 6, 12, 0, 0))  # anchored to 2026-06-11 (<= end_date)
+    assert dated_night.is_scheduled_at(datetime(2026, 6, 12, 1, 59))  # anchored to 2026-06-11 (<= end_date)
+    assert not dated_night.is_scheduled_at(datetime(2026, 6, 12, 2, 0))  # equal end bound excluded
+    assert not dated_night.is_scheduled_at(datetime(2026, 6, 12, 22, 0))  # anchored to 2026-06-12 (> end_date)

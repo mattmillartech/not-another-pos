@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -366,6 +367,7 @@ class Sale:
     promotions: tuple[Promotion, ...] = ()
     promo_clock: Callable[[], datetime] | None = field(default=None, repr=False, compare=False)
     _frozen_promo: AppliedPromotion | None = field(default=None, init=False, repr=False, compare=False)
+    _pinned_promo_now: datetime | None = field(default=None, init=False, repr=False, compare=False)
     _snapshot: _PricingSnapshot | None = field(default=None, init=False, repr=False, compare=False)
 
     def __setattr__(self, name: str, value: object) -> None:
@@ -377,15 +379,45 @@ class Sale:
     def _promo_now(self) -> datetime:
         return self.promo_clock() if self.promo_clock is not None else datetime.now()
 
-    def _pricing_inputs(self) -> tuple[object, ...]:
+    def _pricing_now(self) -> datetime | None:
+        if self.discount is None and not self.frozen and self.promotions:
+            return self._pinned_promo_now if self._pinned_promo_now is not None else self._promo_now()
+        return None
+
+    @contextmanager
+    def _pin_pricing_instant(self) -> Iterator[datetime | None]:
+        """Capture one coherent promotion-clock instant across a pricing snapshot or first-tender freeze."""
+        if self.discount is not None or self.frozen or not self.promotions:
+            yield None
+            return
+        if self._pinned_promo_now is not None:
+            yield self._pinned_promo_now
+            return
+        when = self._promo_now()
+        self._pinned_promo_now = when
+        try:
+            yield when
+        finally:
+            self._pinned_promo_now = None
+
+    def _pricing_inputs(self, when: datetime | None = None) -> tuple[object, ...]:
         # Line fields are scalars or frozen values. Capture values, never references to mutable Lines.
         if self.discount is not None:
             promo_key: object = None
         elif self.frozen:
             promo_key = ("frozen", self._frozen_promo) if (self._frozen_promo is not None or self.promotions) else None
         elif self.promotions:
-            when = self._promo_now()
-            promo_key = ("live", self.promotions, when.year, when.month, when.day, when.hour, when.minute)
+            captured = self._pricing_now() if when is None else when
+            assert captured is not None
+            promo_key = (
+                "live",
+                self.promotions,
+                captured.year,
+                captured.month,
+                captured.day,
+                captured.hour,
+                captured.minute,
+            )
         else:
             promo_key = None
         return (
@@ -398,12 +430,15 @@ class Sale:
             tuple((id(line), *vars(line).values()) for line in self.lines),
         )
 
-    @property
-    def _pricing_cache(self) -> _PricingSnapshot | None:
+    def _cached_pricing(self, when: datetime | None) -> _PricingSnapshot | None:
         cached = self._snapshot
-        if cached is not None and cached.shares_fn is shares and cached.inputs == self._pricing_inputs():
+        if cached is not None and cached.shares_fn is shares and cached.inputs == self._pricing_inputs(when):
             return cached
         return None
+
+    @property
+    def _pricing_cache(self) -> _PricingSnapshot | None:
+        return self._cached_pricing(self._pricing_now())
 
     def _invalidate_pricing(self) -> None:
         self._snapshot = None
@@ -448,12 +483,14 @@ class Sale:
         ]
 
     def _compute_pricing(self) -> _PricingSnapshot:
+        when = self._pricing_now()
         applied_promo: AppliedPromotion | None = None
         if self.discount is None:
             if self.frozen:
                 applied_promo = self._frozen_promo
             elif self.promotions:
-                applied_promo = evaluate_promotions(self.lines, self.promotions, self._promo_now())
+                assert when is not None
+                applied_promo = evaluate_promotions(self.lines, self.promotions, when)
             if applied_promo is not None and len(applied_promo.line_offs) == len(self.lines):
                 offs: list[int] | None = list(applied_promo.line_offs)
                 discount_total = applied_promo.discount_cents
@@ -504,18 +541,19 @@ class Sale:
             tax_added=tax_added,
             tax_included=tax_included,
             discount_total=discount_total,
-            inputs=self._pricing_inputs(),
+            inputs=self._pricing_inputs(when),
             shares_fn=shares,
             applied_promo=applied_promo,
         )
 
     def _pricing(self) -> _PricingSnapshot:
-        cached = self._pricing_cache
-        if cached is not None:
-            return cached
-        snapshot = self._compute_pricing()
-        self._snapshot = snapshot
-        return snapshot
+        with self._pin_pricing_instant() as when:
+            cached = self._cached_pricing(when)
+            if cached is not None:
+                return cached
+            snapshot = self._compute_pricing()
+            self._snapshot = snapshot
+            return snapshot
 
     def priced(self) -> list[Line]:
         """The lines as they will be charged, each with its share of the whole-sale discount."""
@@ -985,36 +1023,39 @@ class Sale:
         The amount must be one that can be paid in coins. A balance too small for
         any coin rounds to nothing, and is settled by taking 0.
         """
-        self._can_take()
-        owed = self.cash_due
-        if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
-            raise ValueError("not an amount of cash that can be taken")
-        rules = self.rules_for(CASH)
-        self._freeze_promotion()
-        if received >= owed:
-            self.rounding += owed - self.due
-            payment = Payment(CASH, owed, received, rules)
-        else:
-            payment = Payment(CASH, received, received, rules)
-        self.payments.append(payment)
-        return payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            owed = self.cash_due
+            if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
+                raise ValueError("not an amount of cash that can be taken")
+            rules = self.rules_for(CASH)
+            self._freeze_promotion()
+            if received >= owed:
+                self.rounding += owed - self.due
+                payment = Payment(CASH, owed, received, rules)
+            else:
+                payment = Payment(CASH, received, received, rules)
+            self.payments.append(payment)
+            return payment
 
     def pay_exact(self, method: str, amount: int) -> Payment:
         """A payment of just this amount, such as on a card. An invoice also needs a customer."""
         if method == INVOICE:
             raise ValueError("an invoice needs a customer")
-        self._can_take()
-        payment = self._exact(method, amount)
-        self._freeze_promotion()
-        self.payments.append(payment)
-        return payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            payment = self._exact(method, amount)
+            self._freeze_promotion()
+            self.payments.append(payment)
+            return payment
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
-        self._can_take()
-        payment = self._exact(method, amount)
-        self._freeze_promotion()
-        self.pending = payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            payment = self._exact(method, amount)
+            self._freeze_promotion()
+            self.pending = payment
 
     def settle_card(self, approved: bool) -> None:
         if self.pending is None:
@@ -1030,37 +1071,39 @@ class Sale:
         self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
     ) -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
-        self._can_take()
-        if not customer.strip():
-            raise ValueError("an invoice needs a customer")
-        if any(line.is_gift_card for line in self.lines):
-            raise ValueError("a gift card cannot go on an invoice. Take payment for it now")
-        if self.invoice:
-            raise ValueError("this sale has an invoice already")
-        clean_customer = " ".join(customer.split())
-        payment = replace(
-            self._exact(INVOICE, amount),
-            customer=clean_customer,
-            note=" ".join(note.split()),
-            due_at=due_at.strip(),
-            customer_id=customer_id,
-        )
-        self._freeze_promotion()
-        self.payments.append(payment)
-        if customer_id is not None or not self.customer_name:
-            self.customer_id = customer_id
-            self.customer_name = clean_customer
-        return payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            if not customer.strip():
+                raise ValueError("an invoice needs a customer")
+            if any(line.is_gift_card for line in self.lines):
+                raise ValueError("a gift card cannot go on an invoice. Take payment for it now")
+            if self.invoice:
+                raise ValueError("this sale has an invoice already")
+            clean_customer = " ".join(customer.split())
+            payment = replace(
+                self._exact(INVOICE, amount),
+                customer=clean_customer,
+                note=" ".join(note.split()),
+                due_at=due_at.strip(),
+                customer_id=customer_id,
+            )
+            self._freeze_promotion()
+            self.payments.append(payment)
+            if customer_id is not None or not self.customer_name:
+                self.customer_id = customer_id
+                self.customer_name = clean_customer
+            return payment
 
     def pay_gift_card(self, code: str, amount: int, balance: int) -> Payment:
         """Redeem `amount` from a tracked gift card or store credit balance without forfeiting excess value."""
-        self._can_take()
-        normalized = validate_code(code)
-        applied = check_redemption(balance, amount, self.due)
-        payment = Payment(GIFT_CARD, applied, applied, self.rules_for(GIFT_CARD), gift_card_code=normalized)
-        self._freeze_promotion()
-        self.payments.append(payment)
-        return payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            normalized = validate_code(code)
+            applied = check_redemption(balance, amount, self.due)
+            payment = Payment(GIFT_CARD, applied, applied, self.rules_for(GIFT_CARD), gift_card_code=normalized)
+            self._freeze_promotion()
+            self.payments.append(payment)
+            return payment
 
     def offer(self, method: str, received: int) -> Payment:
         """What taking `received` in a method the owner set up would come to. Nothing is taken yet.
@@ -1095,16 +1138,17 @@ class Sale:
         `admin`: an admin has allowed it, which change above `FREE_CHANGE` needs. That is cash out of the
         drawer for something that is not cash, unlike the change for a note.
         """
-        self._can_take()
-        payment = self.offer(method, received)
-        if payment.change > FREE_CHANGE and not admin:
-            raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
-        most = self.due_for(method)
-        if payment.rules and payment.rules.change and received > most:
-            self.rounding += payment.applied - most  # only change given in cash is ever rounded
-        self._freeze_promotion()
-        self.payments.append(payment)
-        return payment
+        with self._pin_pricing_instant():
+            self._can_take()
+            payment = self.offer(method, received)
+            if payment.change > FREE_CHANGE and not admin:
+                raise ValueError(f"change above {money(FREE_CHANGE)} needs the admin passcode")
+            most = self.due_for(method)
+            if payment.rules and payment.rules.change and received > most:
+                self.rounding += payment.applied - most  # only change given in cash is ever rounded
+            self._freeze_promotion()
+            self.payments.append(payment)
+            return payment
 
     def reverse_payments(self) -> list[Payment]:
         """Take the payments off so the basket can be edited again.
