@@ -523,13 +523,14 @@ def test_validate_qt_trace_accepts_clean_linux_and_windows_traces(tmp_path: Path
     rc = _load_compliance_module()
     linux_prefix = tmp_path / "opt-napos"
     linux_prefix.mkdir()
+    linux_prefix_str = linux_prefix.as_posix()
     linux_trace = "\n".join(
         [
-            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/platforms/libqwayland.so" loaded library',
-            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/wayland-shell-integration/libxdg-shell.so" loaded library',
-            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/libqtquickcontrols2basicstyleplugin.so" loaded library',
-            f'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/qmldir"',
-            f'qt.qml.import: locateLocalQmldir: QtQuick.Controls.Basic module\'s qmldir found at "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/qmldir"',
+            f'qt.core.library: "{linux_prefix_str}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/platforms/libqwayland.so" loaded library',
+            f'qt.core.library: "{linux_prefix_str}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/wayland-shell-integration/libxdg-shell.so" loaded library',
+            f'qt.core.library: "{linux_prefix_str}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/libqtquickcontrols2basicstyleplugin.so" loaded library',
+            f'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "{linux_prefix_str}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/qmldir"',
+            f'qt.qml.import: locateLocalQmldir: QtQuick.Controls.Basic module\'s qmldir found at "{linux_prefix_str}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/qmldir"',
             'qt.qml.import: addLibraryImport: file:///main.qml "QtQuick.Layouts" version "(latest)" as ""',
             'qt.qml.import: importExtension: file:///main.qml loaded ":/qt-project.org/imports/QtQuick/qmldir"',
         ]
@@ -683,7 +684,14 @@ def test_workflow_probe_exercises_core_journeys_and_zero_fallback(tmp_path: Path
     # Filter out the editable checkout's src/napos/ui/qml/qmldir (in installed packages it lives inside prefix).
     filtered = "\n".join(line for line in combined.splitlines() if "napos/ui/qml/qmldir" not in line.replace("\\", "/"))
     expected_plugin = "qoffscreen.dll" if sys.platform == "win32" else "libqoffscreen.so"
-    summary = rc.validate_qt_trace(filtered, site_packages, expected_platform_plugin=expected_plugin)
+    # This test runs against the unpruned dev venv (e.g. qwindowsvistastyle.dll on Windows),
+    # so disable strict allowlist pruning while still enforcing 100% prefix containment and zero GPL loads.
+    summary = rc.validate_qt_trace(
+        filtered,
+        site_packages,
+        expected_platform_plugin=expected_plugin,
+        strict_allowlist=False,
+    )
     assert summary["platform_plugin_verified"] is True
     assert "QtQuick.Controls.Basic" in summary["qml_modules"]
 

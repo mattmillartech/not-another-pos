@@ -1521,6 +1521,7 @@ def validate_qt_trace(
     *,
     expected_platform_plugin: str | None = None,
     is_windows: bool | None = None,
+    strict_allowlist: bool = True,
 ) -> dict[str, Any]:
     """Validate captured QT_DEBUG_PLUGINS + QML_IMPORT_TRACE output against prefix and LGPL allowlist."""
     parsed = parse_qt_trace(trace_text)
@@ -1559,16 +1560,17 @@ def validate_qt_trace(
         if plugin_info is not None:
             subdir, plugin_name = plugin_info
             loaded_plugins.append(f"{subdir}/{plugin_name}")
-            allowed_in_subdir = plugin_allowlist.get(subdir)
-            if allowed_in_subdir is None:
-                errors.append(f"Non-allowlisted Qt plugin category loaded: {subdir}/{plugin_name} ({raw_lib})")
-            else:
-                if is_windows:
-                    ok = plugin_name.lower() in {n.lower() for n in allowed_in_subdir}
+            if strict_allowlist:
+                allowed_in_subdir = plugin_allowlist.get(subdir)
+                if allowed_in_subdir is None:
+                    errors.append(f"Non-allowlisted Qt plugin category loaded: {subdir}/{plugin_name} ({raw_lib})")
                 else:
-                    ok = plugin_name in allowed_in_subdir
-                if not ok:
-                    errors.append(f"Non-allowlisted Qt plugin loaded: {subdir}/{plugin_name} ({raw_lib})")
+                    if is_windows:
+                        ok = plugin_name.lower() in {n.lower() for n in allowed_in_subdir}
+                    else:
+                        ok = plugin_name in allowed_in_subdir
+                    if not ok:
+                        errors.append(f"Non-allowlisted Qt plugin loaded: {subdir}/{plugin_name} ({raw_lib})")
         elif "/qml/" in norm_lib.lower():
             loaded_qml_plugins.append(norm_lib)
 
@@ -1576,7 +1578,7 @@ def validate_qt_trace(
         lower_mod = mod_name.lower()
         if any(sub in lower_mod for sub in DENIED_QT_NAME_SUBSTRINGS):
             errors.append(f"Denied GPL-only QML module imported: {mod_name}")
-        elif mod_name not in ALLOWED_QML_IMPORT_MODULES:
+        elif strict_allowlist and mod_name not in ALLOWED_QML_IMPORT_MODULES:
             errors.append(f"Non-allowlisted QML module imported: {mod_name}")
 
     for mod_name, qmldir_path in qml_local_dirs:

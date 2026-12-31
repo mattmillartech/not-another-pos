@@ -70,11 +70,11 @@ assert_no_system_qt_packages() {
 run_check_installed() {
     case "$format" in
         deb)
-            as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            timeout -k 10 90 as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                 "$python_bin" -I "$work/check_installed.py" "$prefix" "$@"
             ;;
         arch | fedora)
-            as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            timeout -k 10 90 as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                 "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
                 "$prefix" "$work/check_installed.py" "$prefix" "$@"
             ;;
@@ -87,11 +87,11 @@ run_trace_verify() {
     shift 3
     case "$format" in
         deb)
-            as_till_clean "$@" "$python_bin" -I "$work/check_installed.py" "$prefix" \
+            timeout -k 10 90 as_till_clean "$@" "$python_bin" -I "$work/check_installed.py" "$prefix" \
                 trace-verify --backend "$backend" --cache-mode "$cache_mode" --expected-plugin "$expected_plugin"
             ;;
         arch | fedora)
-            as_till_clean "$@" "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
+            timeout -k 10 90 as_till_clean "$@" "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
                 "$prefix" "$work/check_installed.py" "$prefix" \
                 trace-verify --backend "$backend" --cache-mode "$cache_mode" --expected-plugin "$expected_plugin"
             ;;
@@ -185,7 +185,7 @@ for spec in \
 done
 
 case "$format" in
-    deb) apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
+    deb) DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
     arch) pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth xdotool ;;
     fedora) sh "$here/install-rpm.sh" xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
 esac
@@ -207,14 +207,17 @@ fail() {
     exit 1
 }
 used=
-# rule20-signal: ends on the till's window, its error dialog, the process exiting, or the
-# process using no CPU between two looks while no window has appeared.
+tries=0
+# rule20-signal: ends on the till's window, its error dialog, the process exiting, the
+# process using no CPU between two looks, or after 8 polls (80 s).
 until xdotool search --name '^Not Another POS \(trial\)$' >/dev/null; do
     if xdotool search --name '^Not Another POS$' >/dev/null; then fail "the till showed an error dialog"; fi
     kill -0 "$till_pid" 2>/dev/null || fail "the till exited before opening its window"
     now=$(awk '{print $14 + $15}' "/proc/$till_pid/stat")
     test "$now" != "$used" || fail "the till stopped working without opening its window"
     used=$now
+    tries=$((tries + 1))
+    test "$tries" -lt 8 || fail "timed out waiting for the till window on X11"
     # Ten seconds: several times the whole start of the installed screens, measured at about
     # 2 s offscreen, so a till that is still loading has always used more CPU time.
     sleep 10
@@ -251,11 +254,11 @@ esac
 XCBTRACE
 chmod 755 "$work/run-xcb-trace.sh"
 
-as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" normal
-as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" cold
+timeout -k 10 90 as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" normal
+timeout -k 10 90 as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" cold
 
 # 2. Real installed /usr/bin/napos startup on X11 (normal + cold QML cache) with trace validation.
-as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
+timeout -k 10 100 as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
     xvfb-run -a "$work/start-x11.sh" "$home/till" "$home/napos.log"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
     echo "The installed till reported errors on X11 (normal)" >&2
@@ -263,7 +266,7 @@ if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
 fi
 validate_trace_file xcb normal libqxcb.so "$home/napos.log"
 
-as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
+timeout -k 10 100 as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
     QML_DISABLE_DISK_CACHE=1 XDG_CACHE_HOME="$home/cold-cache-xcb" \
     xvfb-run -a "$work/start-x11.sh" "$home/till-cold-xcb" "$home/napos-cold-xcb.log"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-cold-xcb.log"; then
@@ -277,7 +280,7 @@ run_check_installed till "$home/till-cold-xcb"
 
 # 3. Actual Linux Wayland qualification using headless Weston (pure C compositor, zero system Qt).
 case "$format" in
-    deb) apt-get install -y --no-install-recommends weston ;;
+    deb) DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends weston ;;
     arch) pacman -S --noconfirm --needed weston ;;
     fedora) sh "$here/install-rpm.sh" --setopt=install_weak_deps=False weston ;;
 esac
@@ -285,46 +288,39 @@ assert_no_system_qt_packages "after Weston install"
 
 xdg_runtime="$work/xdg-runtime"
 install -d -m 700 -o tilltest -g tilltest "$xdg_runtime"
-weston_log="$work/weston.log"
-weston_pid_file="$work/weston.pid"
-cat > "$work/run-weston.sh" <<'WESTONRUN'
+
+# Run the headless Weston compositor and all Wayland checks inside a single foreground tilltest
+# script (avoiding backgrounded runuser PAM sessions) with an outer hard timeout.
+cat > "$work/run-wayland-suite.sh" <<'WLSUITE'
 #!/bin/sh
 set -eu
-pid_file="$1"
-shift
-echo "$$" > "$pid_file"
-exec weston "$@"
-WESTONRUN
-chmod 755 "$work/run-weston.sh"
-touch "$weston_pid_file"
-chown tilltest:tilltest "$weston_pid_file"
+python_bin="$1"
+check_script="$2"
+prefix="$3"
+format="$4"
+home_dir="$5"
 
-stop_weston() {
-    if [ -f "$weston_pid_file" ]; then
-        real_pid=$(cat "$weston_pid_file" 2>/dev/null || true)
-        if [ -n "$real_pid" ]; then
-            kill "$real_pid" 2>/dev/null || true
-            sleep 1
-            kill -9 "$real_pid" 2>/dev/null || true
-        fi
-    fi
-    if [ -n "${weston_wrapper_pid:-}" ]; then
-        kill "$weston_wrapper_pid" 2>/dev/null || true
-        sleep 1
-        kill -9 "$weston_wrapper_pid" 2>/dev/null || true
-    fi
-}
-
-as_till_clean XDG_RUNTIME_DIR="$xdg_runtime" \
-    "$work/run-weston.sh" "$weston_pid_file" \
-    --no-config --backend=headless --socket=wayland-napos --idle-time=0 --width=1280 --height=800 \
+weston_log="$home_dir/weston.log"
+weston --no-config --backend=headless --socket=wayland-napos --idle-time=0 --width=1280 --height=800 \
     </dev/null >"$weston_log" 2>&1 &
-weston_wrapper_pid=$!
-trap stop_weston EXIT
+weston_pid=$!
+till_pid=""
+
+cleanup() {
+    if [ -n "$till_pid" ]; then
+        kill "$till_pid" 2>/dev/null || true
+        sleep 1
+        kill -9 "$till_pid" 2>/dev/null || true
+    fi
+    kill "$weston_pid" 2>/dev/null || true
+    sleep 1
+    kill -9 "$weston_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 waited=0
-until [ -S "$xdg_runtime/wayland-napos" ]; do
-    if ! kill -0 "$weston_wrapper_pid" 2>/dev/null; then
+until [ -S "$XDG_RUNTIME_DIR/wayland-napos" ]; do
+    if ! kill -0 "$weston_pid" 2>/dev/null; then
         echo "FAILED: headless weston exited before creating Wayland socket:" >&2
         cat "$weston_log" >&2 || true
         exit 1
@@ -337,22 +333,40 @@ until [ -S "$xdg_runtime/wayland-napos" ]; do
     fi
     sleep 0.5
 done
-echo "ok: headless weston Wayland compositor ready at $xdg_runtime/wayland-napos"
+echo "ok: headless weston Wayland compositor ready at $XDG_RUNTIME_DIR/wayland-napos"
+
+export WAYLAND_DISPLAY=wayland-napos
+
+run_wl_trace() {
+    cache_mode="$1"
+    case "$format" in
+        deb)
+            timeout -k 10 90 "$python_bin" -I "$check_script" "$prefix" \
+                trace-verify --backend wayland --cache-mode "$cache_mode" --expected-plugin libqwayland.so
+            ;;
+        arch | fedora)
+            timeout -k 10 90 "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
+                "$prefix" "$check_script" "$prefix" \
+                trace-verify --backend wayland --cache-mode "$cache_mode" --expected-plugin libqwayland.so
+            ;;
+    esac
+}
 
 # Wayland traced workflow qualification (normal + cold/cache-disabled QML).
-run_trace_verify wayland normal libqwayland.so XDG_RUNTIME_DIR="$xdg_runtime" WAYLAND_DISPLAY=wayland-napos
-run_trace_verify wayland cold libqwayland.so XDG_RUNTIME_DIR="$xdg_runtime" WAYLAND_DISPLAY=wayland-napos
+run_wl_trace normal
+run_wl_trace cold
 
 # Real installed /usr/bin/napos cold-cache startup on Wayland with trace validation.
-cat > "$work/start-wayland.sh" <<'WLSTART'
-#!/bin/sh
-set -eu
-till_dir="$1"
-log_file="$2"
-/usr/bin/napos --trial "$till_dir" </dev/null >"$log_file" 2>&1 &
+log_file="$home_dir/napos-wayland.log"
+till_dir="$home_dir/till-wayland"
+QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
+    QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 QML_DISABLE_DISK_CACHE=1 \
+    XDG_CACHE_HOME="$home_dir/cold-cache-wayland" \
+    /usr/bin/napos --trial "$till_dir" </dev/null >"$log_file" 2>&1 &
 till_pid=$!
-trap 'kill "$till_pid" 2>/dev/null || true; sleep 1; kill -9 "$till_pid" 2>/dev/null || true' EXIT
+
 waited=0
+started=0
 while [ "$waited" -lt 60 ]; do
     if ! kill -0 "$till_pid" 2>/dev/null; then
         echo "FAILED: installed till exited early on Wayland" >&2
@@ -367,22 +381,23 @@ while [ "$waited" -lt 60 ]; do
             exit 1
         }
         echo "ok: the installed till started cleanly on Wayland ($till_dir)"
-        exit 0
+        started=1
+        break
     fi
     waited=$((waited + 1))
     sleep 0.5
 done
-echo "FAILED: timed out waiting for Wayland startup trace" >&2
-tail -n 80 "$log_file" >&2 || true
-exit 1
-WLSTART
-chmod 755 "$work/start-wayland.sh"
+if [ "$started" -ne 1 ]; then
+    echo "FAILED: timed out waiting for Wayland startup trace" >&2
+    tail -n 80 "$log_file" >&2 || true
+    exit 1
+fi
+WLSUITE
+chmod 755 "$work/run-wayland-suite.sh"
 
-as_till_clean QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
-    XDG_RUNTIME_DIR="$xdg_runtime" WAYLAND_DISPLAY=wayland-napos \
-    QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 QML_DISABLE_DISK_CACHE=1 \
-    XDG_CACHE_HOME="$home/cold-cache-wayland" \
-    "$work/start-wayland.sh" "$home/till-wayland" "$home/napos-wayland.log"
+timeout -k 10 240 as_till_clean XDG_RUNTIME_DIR="$xdg_runtime" \
+    "$work/run-wayland-suite.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" "$home"
+
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-wayland.log"; then
     echo "The installed till reported errors on Wayland" >&2
     exit 1
@@ -390,6 +405,4 @@ fi
 validate_trace_file wayland cold libqwayland.so "$home/napos-wayland.log"
 run_check_installed till "$home/till-wayland"
 
-stop_weston
-trap - EXIT
 echo "ok: $format package verified across offscreen, X11 (xcb), and Wayland (wayland) with zero system Qt fallback"
