@@ -278,22 +278,42 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+class BinaryMetadataError(RuntimeError):
+    """Raised when an ELF or PE binary cannot be read or has malformed/unsupported metadata."""
+
+
+def _is_bundled_qt_dep(dep_name: str, *, is_windows: bool) -> bool:
+    """Return True if a dynamic dependency name belongs to bundled Qt6/PySide6/Shiboken6."""
+    lower = dep_name.lower()
+    if is_windows:
+        return lower.startswith(("qt6", "pyside6", "shiboken6")) and lower.endswith(".dll")
+    return lower.startswith(("libqt6", "libpyside6", "libshiboken6"))
+
+
 def parse_elf_dt_needed(path: Path) -> list[str]:
-    """Parse ELF32/ELF64 ``DT_NEEDED`` shared library names using only Python stdlib."""
+    """Parse ELF32/ELF64 ``DT_NEEDED`` shared library names using only Python stdlib.
+
+    Returns ``[]`` only for a valid ELF binary whose dynamic section legitimately
+    declares no ``DT_NEEDED`` entries (or has valid section headers with no
+    ``SHT_DYNAMIC`` section). Raises ``BinaryMetadataError`` on unreadable,
+    malformed, truncated, or unsupported inputs.
+    """
     try:
         data = path.read_bytes()
-    except OSError:
-        return []
-    if len(data) < 64 or data[:4] != b"\x7fELF":
-        return []
+    except OSError as exc:
+        raise BinaryMetadataError(f"Unable to read ELF binary {path}: {exc}") from exc
+    if len(data) < 52 or data[:4] != b"\x7fELF":
+        raise BinaryMetadataError(f"Invalid ELF magic or truncated header in {path}")
 
     ei_class = data[4]
     ei_data = data[5]
     if ei_class not in (1, 2) or ei_data not in (1, 2):
-        return []
+        raise BinaryMetadataError(f"Unsupported ELF class/endianness ({ei_class}, {ei_data}) in {path}")
     endian = "<" if ei_data == 1 else ">"
 
     if ei_class == 2:
+        if len(data) < 64:
+            raise BinaryMetadataError(f"Truncated ELF64 header in {path}")
         e_shoff = struct.unpack_from(f"{endian}Q", data, 40)[0]
         e_shentsize, e_shnum = struct.unpack_from(f"{endian}HH", data, 58)
         sh_fmt = f"{endian}IIQQQQIIQQ"
@@ -306,14 +326,17 @@ def parse_elf_dt_needed(path: Path) -> list[str]:
         dyn_fmt = f"{endian}iI"
         dyn_size = 8
 
-    if e_shoff == 0 or e_shnum == 0 or e_shentsize < struct.calcsize(sh_fmt):
-        return []
+    sh_struct_size = struct.calcsize(sh_fmt)
+    if e_shoff == 0 or e_shnum == 0:
+        raise BinaryMetadataError(f"Missing ELF section header table in {path}")
+    if e_shentsize < sh_struct_size:
+        raise BinaryMetadataError(f"Invalid ELF section header entry size ({e_shentsize}) in {path}")
+    if e_shoff + e_shnum * e_shentsize > len(data):
+        raise BinaryMetadataError(f"Truncated ELF section header table in {path}")
 
     sections: list[tuple[int, ...]] = []
     for idx in range(e_shnum):
         off = e_shoff + idx * e_shentsize
-        if off + struct.calcsize(sh_fmt) > len(data):
-            return []
         sections.append(struct.unpack_from(sh_fmt, data, off))
 
     needed: list[str] = []
@@ -326,70 +349,91 @@ def parse_elf_dt_needed(path: Path) -> list[str]:
             continue
         sh_offset, sh_size, sh_link = sec[4], sec[5], sec[6]
         if sh_link >= len(sections):
-            continue
+            raise BinaryMetadataError(f"Invalid ELF SHT_DYNAMIC sh_link ({sh_link}) in {path}")
+        if sh_offset + sh_size > len(data):
+            raise BinaryMetadataError(f"Truncated ELF SHT_DYNAMIC section in {path}")
         str_sec = sections[sh_link]
         str_off, str_size = str_sec[4], str_sec[5]
+        if str_off + str_size > len(data):
+            raise BinaryMetadataError(f"Truncated ELF dynamic string table in {path}")
         strtab = data[str_off : str_off + str_size]
         pos = sh_offset
-        end = min(len(data), sh_offset + sh_size)
+        end = sh_offset + sh_size
         while pos + dyn_size <= end:
             d_tag, d_val = struct.unpack_from(dyn_fmt, data, pos)
             pos += dyn_size
             if d_tag == dt_null:
                 break
-            if d_tag == dt_needed and d_val < len(strtab):
+            if d_tag == dt_needed:
+                if d_val >= len(strtab):
+                    raise BinaryMetadataError(f"ELF DT_NEEDED string offset {d_val} out of bounds in {path}")
                 nul = strtab.find(b"\x00", d_val)
-                raw = strtab[d_val:nul] if nul >= 0 else strtab[d_val:]
-                name = raw.decode("utf-8", errors="replace")
-                if name:
-                    needed.append(name)
+                if nul < 0:
+                    raise BinaryMetadataError(f"Unterminated ELF DT_NEEDED string in {path}")
+                name = strtab[d_val:nul].decode("utf-8", errors="replace")
+                if not name:
+                    raise BinaryMetadataError(f"Empty ELF DT_NEEDED string in {path}")
+                needed.append(name)
     return needed
 
 
 def parse_pe_imports(path: Path) -> list[str]:
-    """Parse PE32/PE32+ import directory DLL names using only Python stdlib."""
+    """Parse PE32/PE32+ import directory DLL names using only Python stdlib.
+
+    Returns ``[]`` only for a valid PE binary whose import directory is
+    legitimately absent or empty. Raises ``BinaryMetadataError`` on unreadable,
+    malformed, truncated, or unsupported inputs.
+    """
     try:
         data = path.read_bytes()
-    except OSError:
-        return []
+    except OSError as exc:
+        raise BinaryMetadataError(f"Unable to read PE binary {path}: {exc}") from exc
     if len(data) < 0x40 or data[:2] != b"MZ":
-        return []
+        raise BinaryMetadataError(f"Invalid PE DOS header in {path}")
     e_lfanew = struct.unpack_from("<I", data, 0x3C)[0]
     if e_lfanew + 24 > len(data) or data[e_lfanew : e_lfanew + 4] != b"PE\x00\x00":
-        return []
+        raise BinaryMetadataError(f"Invalid or truncated PE header in {path}")
 
     _machine, num_sections = struct.unpack_from("<HH", data, e_lfanew + 4)
     opt_size = struct.unpack_from("<H", data, e_lfanew + 20)[0]
     opt_off = e_lfanew + 24
-    if opt_off + opt_size > len(data) or opt_size < 112:
-        return []
+    if opt_off + opt_size > len(data) or opt_size < 2:
+        raise BinaryMetadataError(f"Truncated PE optional header in {path}")
 
     magic = struct.unpack_from("<H", data, opt_off)[0]
     if magic == 0x20B:  # PE32+
+        min_opt_size = 112
         dd_off = opt_off + 112
         num_rva_off = opt_off + 108
     elif magic == 0x10B:  # PE32
+        min_opt_size = 96
         dd_off = opt_off + 96
         num_rva_off = opt_off + 92
     else:
-        return []
+        raise BinaryMetadataError(f"Unsupported PE optional header magic 0x{magic:x} in {path}")
+
+    if opt_size < min_opt_size:
+        raise BinaryMetadataError(f"Truncated PE optional header (size={opt_size}) in {path}")
+
+    sec_off = opt_off + opt_size
+    if sec_off + num_sections * 40 > len(data):
+        raise BinaryMetadataError(f"Truncated PE section header table in {path}")
+
+    sections: list[tuple[int, int, int, int]] = []
+    for idx in range(num_sections):
+        off = sec_off + idx * 40
+        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", data, off + 8)
+        sections.append((vaddr, max(vsize, raw_size), raw_ptr, raw_size))
 
     num_rva = struct.unpack_from("<I", data, num_rva_off)[0]
-    if num_rva < 2 or dd_off + 16 > len(data):
+    if num_rva < 2:
         return []
+    if dd_off + 16 > opt_off + opt_size:
+        raise BinaryMetadataError(f"Truncated PE import data directory in {path}")
 
     import_rva, _import_size = struct.unpack_from("<II", data, dd_off + 8)
     if import_rva == 0:
         return []
-
-    sec_off = opt_off + opt_size
-    sections: list[tuple[int, int, int, int]] = []
-    for idx in range(num_sections):
-        off = sec_off + idx * 40
-        if off + 40 > len(data):
-            break
-        vsize, vaddr, raw_size, raw_ptr = struct.unpack_from("<IIII", data, off + 8)
-        sections.append((vaddr, max(vsize, raw_size), raw_ptr, raw_size))
 
     def rva_to_offset(rva: int) -> int | None:
         for vaddr, span, raw_ptr, raw_size in sections:
@@ -401,24 +445,30 @@ def parse_pe_imports(path: Path) -> list[str]:
 
     desc_off = rva_to_offset(import_rva)
     if desc_off is None:
-        return []
+        raise BinaryMetadataError(f"Unmapped PE import directory RVA 0x{import_rva:x} in {path}")
 
     imports: list[str] = []
+    terminated = False
     while desc_off + 20 <= len(data):
         orig_first, time_stamp, fwd_chain, name_rva, first_thunk = struct.unpack_from("<IIIII", data, desc_off)
         desc_off += 20
         if orig_first == 0 and time_stamp == 0 and fwd_chain == 0 and name_rva == 0 and first_thunk == 0:
+            terminated = True
             break
         if name_rva == 0:
             continue
         name_off = rva_to_offset(name_rva)
         if name_off is None or name_off >= len(data):
-            continue
+            raise BinaryMetadataError(f"Unmapped PE import DLL name RVA 0x{name_rva:x} in {path}")
         nul = data.find(b"\x00", name_off)
-        raw = data[name_off:nul] if nul >= 0 else data[name_off:]
-        dll_name = raw.decode("ascii", errors="replace").strip()
-        if dll_name:
-            imports.append(dll_name)
+        if nul < 0:
+            raise BinaryMetadataError(f"Unterminated PE import DLL name in {path}")
+        dll_name = data[name_off:nul].decode("ascii", errors="replace").strip()
+        if not dll_name:
+            raise BinaryMetadataError(f"Empty PE import DLL name in {path}")
+        imports.append(dll_name)
+    if not terminated:
+        raise BinaryMetadataError(f"Truncated PE import descriptor table in {path}")
     return imports
 
 
@@ -535,6 +585,7 @@ def _collect_linux_lib_closure(
 
     seen_paths: set[Path] = set()
     kept_names: set[str] = set()
+    unresolved_qt_deps: set[tuple[str, str]] = set()
     queue: list[Path] = list(roots)
 
     while queue:
@@ -553,6 +604,12 @@ def _collect_linux_lib_closure(
                         kept_names.add(link_target.name)
                 if target.resolve() not in seen_paths:
                     queue.append(target)
+            elif _is_bundled_qt_dep(dep, is_windows=False):
+                unresolved_qt_deps.add((current.name, dep))
+
+    if unresolved_qt_deps:
+        formatted = ", ".join(f"{src} -> {dep}" for src, dep in sorted(unresolved_qt_deps))
+        raise RuntimeError(f"Unresolved bundled Qt/PySide6/Shiboken6 ELF dependencies: {formatted}")
 
     kept_paths = sorted({lib_map[name] for name in kept_names if name in lib_map})
     return kept_names, kept_paths
@@ -573,6 +630,7 @@ def _collect_windows_dll_closure(
 
     seen_paths: set[Path] = set()
     kept_lower: set[str] = set()
+    unresolved_qt_deps: set[tuple[str, str]] = set()
     queue: list[Path] = list(roots)
 
     # Seed with dynamically loaded runtime support DLLs that exist in the wheel.
@@ -594,6 +652,12 @@ def _collect_windows_dll_closure(
                 for target in dll_map[key]:
                     if target.resolve() not in seen_paths:
                         queue.append(target)
+            elif _is_bundled_qt_dep(dep, is_windows=True):
+                unresolved_qt_deps.add((current.name, dep))
+
+    if unresolved_qt_deps:
+        formatted = ", ".join(f"{src} -> {dep}" for src, dep in sorted(unresolved_qt_deps))
+        raise RuntimeError(f"Unresolved bundled Qt/PySide6/Shiboken6 PE dependencies: {formatted}")
 
     kept_paths = sorted({path for name in kept_lower for path in dll_map.get(name, [])})
     return kept_lower, kept_paths
@@ -1138,6 +1202,7 @@ def _verify_dynamic_linking(site_packages: Path, is_windows: bool) -> list[str]:
     errors: list[str] = []
     pyside_dir = site_packages / "PySide6"
     shiboken_dir = site_packages / "shiboken6"
+    qt_root = pyside_dir if is_windows else pyside_dir / "Qt"
 
     if is_windows:
         required_dlls = [
@@ -1155,12 +1220,29 @@ def _verify_dynamic_linking(site_packages: Path, is_windows: bool) -> list[str]:
         if not qtcore_pyd.is_file():
             errors.append(f"Missing QtCore binding: {qtcore_pyd}")
         else:
-            imports = {name.lower() for name in parse_pe_imports(qtcore_pyd)}
-            for expected in ("qt6core.dll", "pyside6.abi3.dll", "shiboken6.abi3.dll"):
-                if expected not in imports:
-                    errors.append(
-                        f"QtCore.pyd is not dynamically linked against {expected} (imports: {sorted(imports)})"
-                    )
+            try:
+                imports = {name.lower() for name in parse_pe_imports(qtcore_pyd)}
+            except BinaryMetadataError as exc:
+                errors.append(f"Failed to parse PE imports for {qtcore_pyd}: {exc}")
+            else:
+                for expected in ("qt6core.dll", "pyside6.abi3.dll", "shiboken6.abi3.dll"):
+                    if expected not in imports:
+                        errors.append(
+                            f"QtCore.pyd is not dynamically linked against {expected} (imports: {sorted(imports)})"
+                        )
+        roots: list[Path] = []
+        if pyside_dir.is_dir():
+            roots.extend(p for p in pyside_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pyd")
+        if shiboken_dir.is_dir():
+            roots.extend(p for p in shiboken_dir.iterdir() if p.is_file() and p.suffix.lower() == ".pyd")
+        for sub_dir in (qt_root / "plugins", qt_root / "qml"):
+            if sub_dir.is_dir():
+                roots.extend(p for p in sub_dir.rglob("*") if p.is_file() and p.suffix.lower() == ".dll")
+        if roots:
+            try:
+                _collect_windows_dll_closure(roots, [pyside_dir, shiboken_dir])
+            except RuntimeError as exc:
+                errors.append(str(exc))
     else:
         qt_lib = pyside_dir / "Qt" / "lib"
         required_patterns = [
@@ -1180,12 +1262,33 @@ def _verify_dynamic_linking(site_packages: Path, is_windows: bool) -> list[str]:
         if not qtcore_bindings:
             errors.append(f"Missing QtCore Python binding under {pyside_dir}")
         else:
-            needed = parse_elf_dt_needed(qtcore_bindings[0])
-            for prefix_name in ("libQt6Core.so", "libpyside6", "libshiboken6"):
-                if not any(dep.startswith(prefix_name) for dep in needed):
-                    errors.append(
-                        f"{qtcore_bindings[0].name} is not dynamically linked against {prefix_name}* (DT_NEEDED: {needed})"
-                    )
+            try:
+                needed = parse_elf_dt_needed(qtcore_bindings[0])
+            except BinaryMetadataError as exc:
+                errors.append(f"Failed to parse ELF DT_NEEDED for {qtcore_bindings[0]}: {exc}")
+            else:
+                for prefix_name in ("libQt6Core.so", "libpyside6", "libshiboken6"):
+                    if not any(dep.startswith(prefix_name) for dep in needed):
+                        errors.append(
+                            f"{qtcore_bindings[0].name} is not dynamically linked against {prefix_name}* (DT_NEEDED: {needed})"
+                        )
+        elf_roots: list[Path] = []
+        if pyside_dir.is_dir():
+            elf_roots.extend(
+                p for p in pyside_dir.iterdir() if p.is_file() and p.name.startswith("Qt") and ".so" in p.name
+            )
+        if shiboken_dir.is_dir():
+            elf_roots.extend(
+                p for p in shiboken_dir.iterdir() if p.is_file() and p.name.startswith("Shiboken.") and ".so" in p.name
+            )
+        for sub_dir in (qt_root / "plugins", qt_root / "qml"):
+            if sub_dir.is_dir():
+                elf_roots.extend(p for p in sub_dir.rglob("*") if p.is_file() and ".so" in p.name)
+        if elf_roots:
+            try:
+                _collect_linux_lib_closure(elf_roots, [qt_lib, pyside_dir, shiboken_dir])
+            except RuntimeError as exc:
+                errors.append(str(exc))
     return errors
 
 
@@ -1231,17 +1334,43 @@ def verify_installed_runtime(
     is_windows = _is_windows_layout(pyside_dir, str(sbom.get("platform", "")))
     if sbom:
         qt_rt = sbom.get("qt_runtime", {})
-        recorded_libs = qt_rt.get("shared_libraries", [])
-        if not recorded_libs:
-            errors.append("SBOM.json records zero Qt/PySide6/Shiboken6 shared libraries")
-        recorded_lib_paths: set[str] = set()
-        for entry in recorded_libs:
-            recorded_lib_paths.add(entry["path"])
-            lib_path = prefix / entry["path"]
-            if not lib_path.is_file():
-                errors.append(f"SBOM.json shared library missing on disk: {entry['path']}")
-            elif _sha256_file(lib_path) != entry.get("sha256"):
-                errors.append(f"SBOM.json SHA-256 mismatch for {entry['path']}")
+        if not isinstance(qt_rt, dict):
+            errors.append("SBOM.json qt_runtime section is missing or invalid")
+            qt_rt = {}
+
+        def _verify_hashed_entries(entries: Any, label: str, *, require_non_empty: bool = True) -> set[str]:
+            if not isinstance(entries, list):
+                errors.append(f"SBOM.json {label} section must be a list")
+                return set()
+            if require_non_empty and not entries:
+                errors.append(f"SBOM.json records zero {label}")
+            recorded_paths: set[str] = set()
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    errors.append(f"Malformed {label} entry in SBOM.json: {entry!r}")
+                    continue
+                rel_path = entry.get("path")
+                expected_hash = entry.get("sha256")
+                if (
+                    not isinstance(rel_path, str)
+                    or not rel_path
+                    or not isinstance(expected_hash, str)
+                    or not expected_hash
+                ):
+                    errors.append(f"Malformed {label} entry in SBOM.json (missing path/sha256): {entry!r}")
+                    continue
+                if rel_path in recorded_paths:
+                    errors.append(f"Duplicate {label} path in SBOM.json: {rel_path}")
+                    continue
+                recorded_paths.add(rel_path)
+                file_path = prefix / rel_path
+                if not file_path.is_file():
+                    errors.append(f"SBOM.json {label} missing on disk: {rel_path}")
+                elif _sha256_file(file_path) != expected_hash:
+                    errors.append(f"SBOM.json SHA-256 mismatch for {label} {rel_path}")
+            return recorded_paths
+
+        recorded_lib_paths = _verify_hashed_entries(qt_rt.get("shared_libraries"), "shared library")
 
         # Bidirectional check: every installed Qt/PySide6/Shiboken6 shared library must be recorded in SBOM.json.
         shiboken_dir = sp / "shiboken6"
@@ -1269,47 +1398,55 @@ def verify_installed_runtime(
         if unrecorded:
             errors.append(f"Installed Qt/PySide6/Shiboken6 shared libraries missing from SBOM.json: {unrecorded}")
 
-        # Bidirectional check for retained Qt plugins.
+        # Bidirectional check + allowlist enforcement for retained Qt plugins.
         qt_root = pyside_dir if is_windows else pyside_dir / "Qt"
         plugins_dir = qt_root / "plugins"
-        recorded_plugins = qt_rt.get("plugins", [])
-        recorded_plugin_paths: set[str] = set()
-        for entry in recorded_plugins:
-            recorded_plugin_paths.add(entry["path"])
-            plugin_path = prefix / entry["path"]
-            if not plugin_path.is_file():
-                errors.append(f"SBOM.json Qt plugin missing on disk: {entry['path']}")
-            elif _sha256_file(plugin_path) != entry.get("sha256"):
-                errors.append(f"SBOM.json SHA-256 mismatch for plugin {entry['path']}")
+        recorded_plugin_paths = _verify_hashed_entries(qt_rt.get("plugins"), "plugin")
+        plugin_allowlist = ALLOWED_WINDOWS_PLUGINS if is_windows else ALLOWED_LINUX_PLUGINS
         actual_plugin_paths: set[str] = set()
         if plugins_dir.is_dir():
-            for item in plugins_dir.rglob("*"):
+            for item in sorted(plugins_dir.rglob("*")):
                 if item.is_file():
                     actual_plugin_paths.add(item.relative_to(prefix).as_posix())
+                    rel_parts = item.relative_to(plugins_dir).parts
+                    if len(rel_parts) != 2:
+                        errors.append(
+                            f"Unexpected Qt plugin layout outside allowlist: {item.relative_to(prefix).as_posix()}"
+                        )
+                    else:
+                        subdir, plugin_name = rel_parts
+                        allowed_in_subdir = plugin_allowlist.get(subdir)
+                        if allowed_in_subdir is None:
+                            errors.append(f"Non-allowlisted Qt plugin category present on disk: {subdir}/{plugin_name}")
+                        else:
+                            ok = (
+                                plugin_name.lower() in {n.lower() for n in allowed_in_subdir}
+                                if is_windows
+                                else plugin_name in allowed_in_subdir
+                            )
+                            if not ok:
+                                errors.append(f"Non-allowlisted Qt plugin present on disk: {subdir}/{plugin_name}")
         unrecorded_plugins = sorted(actual_plugin_paths - recorded_plugin_paths)
         if unrecorded_plugins:
             errors.append(f"Installed Qt plugins missing from SBOM.json: {unrecorded_plugins}")
 
-        # Bidirectional check for retained PySide6/Shiboken6 binding extension files.
-        recorded_bindings = qt_rt.get("binding_files", [])
-        recorded_binding_paths: set[str] = set()
-        for entry in recorded_bindings:
-            recorded_binding_paths.add(entry["path"])
-            binding_path = prefix / entry["path"]
-            if not binding_path.is_file():
-                errors.append(f"SBOM.json binding missing on disk: {entry['path']}")
-            elif _sha256_file(binding_path) != entry.get("sha256"):
-                errors.append(f"SBOM.json SHA-256 mismatch for binding {entry['path']}")
+        # Bidirectional check + allowlist enforcement for retained PySide6/Shiboken6 binding extension files.
+        recorded_binding_paths = _verify_hashed_entries(qt_rt.get("binding_files"), "binding")
         actual_binding_paths: set[str] = set()
+        actual_pyside_binding_names: list[str] = []
         if pyside_dir.is_dir():
-            for item in pyside_dir.iterdir():
+            for item in sorted(pyside_dir.iterdir()):
                 if item.is_file() and (
                     (is_windows and item.suffix.lower() == ".pyd")
                     or (not is_windows and item.name.startswith("Qt") and ".so" in item.name)
                 ):
                     actual_binding_paths.add(item.relative_to(prefix).as_posix())
+                    actual_pyside_binding_names.append(item.name)
+                    mod_name = item.name.split(".", 1)[0]
+                    if mod_name not in ALLOWED_PYSIDE_MODULES:
+                        errors.append(f"Non-allowlisted PySide6 binding present on disk: {item.name}")
         if shiboken_dir.is_dir():
-            for item in shiboken_dir.iterdir():
+            for item in sorted(shiboken_dir.iterdir()):
                 if item.is_file() and (
                     (is_windows and item.suffix.lower() == ".pyd")
                     or (not is_windows and item.name.startswith("Shiboken.") and ".so" in item.name)
@@ -1318,40 +1455,87 @@ def verify_installed_runtime(
         unrecorded_bindings = sorted(actual_binding_paths - recorded_binding_paths)
         if unrecorded_bindings:
             errors.append(f"Installed PySide6/Shiboken6 bindings missing from SBOM.json: {unrecorded_bindings}")
+        recorded_binding_names = qt_rt.get("bindings", [])
+        if sorted(actual_pyside_binding_names) != sorted(recorded_binding_names):
+            errors.append(
+                f"SBOM.json qt_runtime.bindings mismatch: recorded={sorted(recorded_binding_names)}, "
+                f"actual={sorted(actual_pyside_binding_names)}"
+            )
 
-        # Bidirectional check for retained QML module files.
+        # Bidirectional check + allowlist enforcement for retained QML module files and module inventory.
         qml_dir = qt_root / "qml"
-        recorded_qml_files = qt_rt.get("qml_files", [])
-        recorded_qml_paths: set[str] = set()
-        for entry in recorded_qml_files:
-            recorded_qml_paths.add(entry["path"])
-            qml_path = prefix / entry["path"]
-            if not qml_path.is_file():
-                errors.append(f"SBOM.json QML file missing on disk: {entry['path']}")
-            elif _sha256_file(qml_path) != entry.get("sha256"):
-                errors.append(f"SBOM.json SHA-256 mismatch for QML file {entry['path']}")
+        recorded_qml_paths = _verify_hashed_entries(qt_rt.get("qml_files"), "QML file")
         actual_qml_paths: set[str] = set()
+        actual_qml_modules: list[str] = []
         if qml_dir.is_dir():
-            for item in qml_dir.rglob("*"):
+            for item in sorted(qml_dir.rglob("*")):
                 if item.is_file():
                     actual_qml_paths.add(item.relative_to(prefix).as_posix())
+            for qmldir_file in sorted(qml_dir.rglob("qmldir")):
+                mod_name = qmldir_file.parent.relative_to(qml_dir).as_posix().replace("/", ".")
+                actual_qml_modules.append(mod_name)
+                if mod_name not in ALLOWED_QML_IMPORT_MODULES:
+                    errors.append(f"Non-allowlisted QML module present on disk: {mod_name}")
         unrecorded_qml = sorted(actual_qml_paths - recorded_qml_paths)
         if unrecorded_qml:
             errors.append(f"Installed QML files missing from SBOM.json: {unrecorded_qml}")
+        recorded_qml_modules = qt_rt.get("qml_modules", [])
+        if sorted(actual_qml_modules) != sorted(recorded_qml_modules):
+            errors.append(
+                f"SBOM.json qt_runtime.qml_modules mismatch: recorded={sorted(recorded_qml_modules)}, "
+                f"actual={sorted(actual_qml_modules)}"
+            )
 
         # Verify bundled font SHA-256 digests when recorded.
-        for font_entry in sbom.get("bundled_fonts", []):
-            font_path = prefix / font_entry["path"]
-            if not font_path.is_file():
-                errors.append(f"SBOM.json bundled font missing on disk: {font_entry['path']}")
-            elif _sha256_file(font_path) != font_entry.get("sha256"):
-                errors.append(f"SBOM.json SHA-256 mismatch for font {font_entry['path']}")
+        _verify_hashed_entries(sbom.get("bundled_fonts", []), "font", require_non_empty=False)
 
-        recorded_pkgs = {pkg.get("normalized_name") for pkg in sbom.get("python_packages", [])}
-        actual_pkgs = {pkg["normalized_name"] for pkg in _collect_python_packages(sp)}
-        if actual_pkgs and not actual_pkgs.issubset(recorded_pkgs):
-            missing = sorted(actual_pkgs - recorded_pkgs)
-            errors.append(f"Installed Python packages missing from SBOM.json: {missing}")
+        # Exact bidirectional verification of installed Python package metadata (name, version, license, source).
+        actual_pkgs_list = _collect_python_packages(sp)
+        actual_pkgs_by_norm = {pkg["normalized_name"]: pkg for pkg in actual_pkgs_list}
+        recorded_pkgs_raw = sbom.get("python_packages")
+        if not isinstance(recorded_pkgs_raw, list):
+            errors.append("SBOM.json python_packages section is missing or not a list")
+        else:
+            recorded_pkgs_by_norm: dict[str, dict[str, Any]] = {}
+            for pkg_entry in recorded_pkgs_raw:
+                if not isinstance(pkg_entry, dict):
+                    errors.append(f"Malformed python_packages entry in SBOM.json: {pkg_entry!r}")
+                    continue
+                norm = pkg_entry.get("normalized_name")
+                if not isinstance(norm, str) or not norm.strip():
+                    errors.append(
+                        f"Malformed python_packages entry in SBOM.json (missing normalized_name): {pkg_entry!r}"
+                    )
+                    continue
+                if norm in recorded_pkgs_by_norm:
+                    errors.append(f"Duplicate Python package entry in SBOM.json: {norm}")
+                    continue
+                recorded_pkgs_by_norm[norm] = pkg_entry
+
+            missing_pkgs = sorted(actual_pkgs_by_norm.keys() - recorded_pkgs_by_norm.keys())
+            if missing_pkgs:
+                errors.append(f"Installed Python packages missing from SBOM.json: {missing_pkgs}")
+            extra_pkgs = sorted(recorded_pkgs_by_norm.keys() - actual_pkgs_by_norm.keys())
+            if extra_pkgs:
+                errors.append(f"Stale/extra Python packages in SBOM.json not installed on disk: {extra_pkgs}")
+
+            for norm in sorted(actual_pkgs_by_norm.keys() & recorded_pkgs_by_norm.keys()):
+                actual_pkg = actual_pkgs_by_norm[norm]
+                recorded_pkg = recorded_pkgs_by_norm[norm]
+                for field in ("version", "license", "wheel_license_metadata", "source_url"):
+                    if recorded_pkg.get(field) != actual_pkg.get(field):
+                        errors.append(
+                            f"SBOM.json Python package metadata mismatch for {norm} ({field}): "
+                            f"recorded={recorded_pkg.get(field)!r}, actual={actual_pkg.get(field)!r}"
+                        )
+                if (
+                    "corresponding_source_url" in actual_pkg or "corresponding_source_url" in recorded_pkg
+                ) and recorded_pkg.get("corresponding_source_url") != actual_pkg.get("corresponding_source_url"):
+                    errors.append(
+                        f"SBOM.json Python package metadata mismatch for {norm} (corresponding_source_url): "
+                        f"recorded={recorded_pkg.get('corresponding_source_url')!r}, "
+                        f"actual={actual_pkg.get('corresponding_source_url')!r}"
+                    )
 
     # 4. Verify dynamic library relinking/replacement compliance.
     errors.extend(_verify_dynamic_linking(sp, is_windows))

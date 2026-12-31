@@ -28,7 +28,50 @@ def _load_compliance_module() -> ModuleType:
     return module
 
 
-def _make_synthetic_pe64(imported_dlls: list[str]) -> bytes:
+def _make_synthetic_elf64(needed: list[str]) -> bytes:
+    """Build a minimal valid little-endian ELF64 file with ``SHT_DYNAMIC`` listing ``needed``."""
+    # Layout:
+    # 0x000..0x040: ELF64 header (64 bytes)
+    # 0x040..0x040+len(dynstr): .dynstr section (section 1)
+    # aligned..: .dynamic section (section 2)
+    # aligned..: section header table (3 entries: NULL, .dynstr, .dynamic)
+    dynstr = bytearray(b"\x00")
+    name_offsets: list[int] = []
+    for name in needed:
+        name_offsets.append(len(dynstr))
+        dynstr.extend(name.encode("utf-8") + b"\x00")
+
+    dynamic = bytearray()
+    for off in name_offsets:
+        dynamic.extend(struct.pack("<qQ", 1, off))  # DT_NEEDED
+    dynamic.extend(struct.pack("<qQ", 0, 0))  # DT_NULL
+
+    dynstr_off = 0x40
+    dyn_off = (dynstr_off + len(dynstr) + 7) & ~7
+    shoff = (dyn_off + len(dynamic) + 7) & ~7
+    sh_fmt = "<IIQQQQIIQQ"
+    sh_size = struct.calcsize(sh_fmt)  # 64
+
+    buf = bytearray(shoff + 3 * sh_size)
+    # e_ident: magic, ELFCLASS64(2), ELFDATA2LSB(1), EV_CURRENT(1)
+    buf[0:7] = b"\x7fELF\x02\x01\x01"
+    # e_type=ET_DYN(3), e_machine=EM_X86_64(62), e_version=1, e_entry=0, e_phoff=0, e_shoff=shoff
+    struct.pack_into("<HHIQQQ", buf, 16, 3, 62, 1, 0, 0, shoff)
+    # e_flags=0, e_ehsize=64, e_phentsize=0, e_phnum=0, e_shentsize=64, e_shnum=3, e_shstrndx=0
+    struct.pack_into("<IHHHHHH", buf, 48, 0, 64, 0, 0, sh_size, 3, 0)
+
+    buf[dynstr_off : dynstr_off + len(dynstr)] = dynstr
+    buf[dyn_off : dyn_off + len(dynamic)] = dynamic
+
+    # Section 0: SHT_NULL (all zeroes)
+    # Section 1: SHT_STRTAB (3)
+    struct.pack_into(sh_fmt, buf, shoff + sh_size, 0, 3, 0, 0, dynstr_off, len(dynstr), 0, 0, 1, 0)
+    # Section 2: SHT_DYNAMIC (6), sh_link=1 (.dynstr)
+    struct.pack_into(sh_fmt, buf, shoff + 2 * sh_size, 0, 6, 0, 0, dyn_off, len(dynamic), 1, 0, 8, 16)
+    return bytes(buf)
+
+
+def _make_synthetic_pe64(imported_dlls: list[str], *, import_rva_override: int | None = None) -> bytes:
     """Build a minimal valid PE32+ file with an Import Directory listing ``imported_dlls``."""
     e_lfanew = 0x80
     sec_rva = 0x1000
@@ -63,7 +106,8 @@ def _make_synthetic_pe64(imported_dlls: list[str]) -> bytes:
     struct.pack_into("<H", buf, opt_off, 0x20B)  # PE32+ magic
     struct.pack_into("<I", buf, opt_off + 108, 16)  # NumberOfRvaAndSizes
     # DataDirectory[1] = Import Table (offset 112 + 8)
-    struct.pack_into("<II", buf, opt_off + 120, sec_rva, num_descs * 20)
+    import_rva = sec_rva if import_rva_override is None else import_rva_override
+    struct.pack_into("<II", buf, opt_off + 120, import_rva, num_descs * 20 if import_rva else 0)
 
     # Section header (40 bytes)
     sec_hdr = opt_off + opt_size
@@ -134,6 +178,8 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
     for dll in (
         "Qt6Core.dll",
         "Qt6Gui.dll",
+        "Qt6Network.dll",
+        "Qt6OpenGL.dll",
         "Qt6Qml.dll",
         "Qt6Quick.dll",
         "Qt6Widgets.dll",
@@ -174,6 +220,7 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
     # Allowed & denied plugins
     (pyside / "plugins" / "platforms" / "qwindows.dll").write_bytes(_make_synthetic_pe64(["Qt6Gui.dll"]))
     (pyside / "plugins" / "platforms" / "qoffscreen.dll").write_bytes(_make_synthetic_pe64(["Qt6Gui.dll"]))
+    (pyside / "plugins" / "imageformats" / "qjpeg.dll").write_bytes(_make_synthetic_pe64(["Qt6Gui.dll"]))
     (pyside / "plugins" / "imageformats" / "qsvg.dll").write_bytes(_make_synthetic_pe64(["Qt6Svg.dll"]))
     (pyside / "plugins" / "iconengines" / "qsvgicon.dll").write_bytes(_make_synthetic_pe64(["Qt6Svg.dll"]))
     (pyside / "plugins" / "styles" / "qmodernwindowsstyle.dll").write_bytes(_make_synthetic_pe64(["Qt6Widgets.dll"]))
@@ -618,23 +665,44 @@ def test_verify_detects_tampered_or_unrecorded_plugin_binding_qml_and_font(tmp_p
     assert sbom["qt_runtime"]["binding_files"]
     assert sbom["qt_runtime"]["qml_files"]
 
-    # 1. Unrecorded Qt plugin must fail.
+    # 1. Modified allowed plugin bytes on disk must fail SHA-256 verification.
+    allowed_plugin = sp / "PySide6" / "plugins" / "imageformats" / "qjpeg.dll"
+    orig_plugin_bytes = allowed_plugin.read_bytes()
+    allowed_plugin.write_bytes(_make_synthetic_pe64(["Qt6Gui.dll", "user32.dll"]))
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch for plugin"):
+        rc.verify_installed_runtime(prefix=prefix)
+    allowed_plugin.write_bytes(orig_plugin_bytes)
+
+    # 2. Unexpected non-denylist Qt plugin must fail (both unrecorded and even if added to SBOM.json).
     stray_plugin = sp / "PySide6" / "plugins" / "imageformats" / "qwbmp.dll"
-    stray_plugin.write_bytes(b"stray-plugin")
+    stray_plugin.write_bytes(_make_synthetic_pe64(["Qt6Gui.dll"]))
     with pytest.raises(RuntimeError, match=r"Qt plugins missing from SBOM\.json"):
         rc.verify_installed_runtime(prefix=prefix)
+
+    sbom_path = prefix / "SBOM.json"
+    original_sbom = sbom_path.read_text(encoding="utf-8")
+    with_stray = json.loads(original_sbom)
+    with_stray["qt_runtime"]["plugins"].append(
+        {
+            "name": "qwbmp.dll",
+            "path": stray_plugin.relative_to(prefix).as_posix(),
+            "sha256": rc._sha256_file(stray_plugin),
+        }
+    )
+    sbom_path.write_text(json.dumps(with_stray), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="Non-allowlisted Qt plugin present on disk"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
     stray_plugin.unlink()
 
-    # 2. Unrecorded QML file must fail.
+    # 3. Unrecorded QML file must fail.
     stray_qml = sp / "PySide6" / "qml" / "QtQuick" / "Extra.qml"
     stray_qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
     with pytest.raises(RuntimeError, match=r"QML files missing from SBOM\.json"):
         rc.verify_installed_runtime(prefix=prefix)
     stray_qml.unlink()
 
-    # 3. Tampered binding SHA-256 must fail.
-    sbom_path = prefix / "SBOM.json"
-    original_sbom = sbom_path.read_text(encoding="utf-8")
+    # 4. Tampered binding SHA-256 must fail.
     tampered = json.loads(original_sbom)
     tampered["qt_runtime"]["binding_files"][0]["sha256"] = "f" * 64
     sbom_path.write_text(json.dumps(tampered), encoding="utf-8")
@@ -642,11 +710,193 @@ def test_verify_detects_tampered_or_unrecorded_plugin_binding_qml_and_font(tmp_p
         rc.verify_installed_runtime(prefix=prefix)
     sbom_path.write_text(original_sbom, encoding="utf-8")
 
-    # 4. Tampered bundled font SHA-256 must fail.
+    # 5. Tampered bundled font SHA-256 must fail.
     tampered_font = json.loads(original_sbom)
     tampered_font["bundled_fonts"][0]["sha256"] = "e" * 64
     sbom_path.write_text(json.dumps(tampered_font), encoding="utf-8")
     with pytest.raises(RuntimeError, match="SHA-256 mismatch for font"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+
+def test_elf_and_pe_parsers_fail_closed_and_preserve_empty_tables(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+
+    # Legitimate empty tables return [].
+    empty_elf = tmp_path / "empty.so"
+    empty_elf.write_bytes(_make_synthetic_elf64([]))
+    assert rc.parse_elf_dt_needed(empty_elf) == []
+
+    populated_elf = tmp_path / "populated.so"
+    populated_elf.write_bytes(_make_synthetic_elf64(["libQt6Core.so.6", "libc.so.6"]))
+    assert rc.parse_elf_dt_needed(populated_elf) == ["libQt6Core.so.6", "libc.so.6"]
+
+    empty_pe_desc = tmp_path / "empty_desc.dll"
+    empty_pe_desc.write_bytes(_make_synthetic_pe64([]))
+    assert rc.parse_pe_imports(empty_pe_desc) == []
+
+    empty_pe_zero_rva = tmp_path / "empty_rva.dll"
+    empty_pe_zero_rva.write_bytes(_make_synthetic_pe64([], import_rva_override=0))
+    assert rc.parse_pe_imports(empty_pe_zero_rva) == []
+
+    # Unreadable/missing files fail closed with BinaryMetadataError.
+    missing = tmp_path / "does_not_exist.so"
+    with pytest.raises(rc.BinaryMetadataError, match="Unable to read ELF binary"):
+        rc.parse_elf_dt_needed(missing)
+    with pytest.raises(rc.BinaryMetadataError, match="Unable to read PE binary"):
+        rc.parse_pe_imports(missing)
+
+    # Malformed / truncated ELF inputs fail closed.
+    bad_elf = tmp_path / "bad.so"
+    bad_elf.write_bytes(b"not-an-elf")
+    with pytest.raises(rc.BinaryMetadataError, match="Invalid ELF magic"):
+        rc.parse_elf_dt_needed(bad_elf)
+
+    truncated_elf = tmp_path / "truncated.so"
+    truncated_elf.write_bytes(_make_synthetic_elf64(["libQt6Core.so.6"])[:-16])
+    with pytest.raises(rc.BinaryMetadataError, match="Truncated ELF section header table"):
+        rc.parse_elf_dt_needed(truncated_elf)
+
+    # Malformed / truncated PE inputs fail closed.
+    bad_pe = tmp_path / "bad.dll"
+    bad_pe.write_bytes(b"not-a-pe")
+    with pytest.raises(rc.BinaryMetadataError, match="Invalid PE DOS header"):
+        rc.parse_pe_imports(bad_pe)
+
+    truncated_pe = tmp_path / "truncated.dll"
+    truncated_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"])[:0x208])
+    with pytest.raises(rc.BinaryMetadataError, match="Truncated PE import descriptor table"):
+        rc.parse_pe_imports(truncated_pe)
+
+    unmapped_pe = tmp_path / "unmapped.dll"
+    unmapped_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_rva_override=0x9000))
+    with pytest.raises(rc.BinaryMetadataError, match="Unmapped PE import directory RVA"):
+        rc.parse_pe_imports(unmapped_pe)
+
+
+def test_closure_collectors_fail_closed_on_corrupt_unreadable_and_unresolved_qt_deps(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+
+    # 1. Windows: truncated required plugin (qjpeg.dll) fails prepare_runtime.
+    prefix_trunc, sp_trunc, py_root_trunc = _create_synthetic_windows_prefix(tmp_path / "win-trunc")
+    (sp_trunc / "PySide6" / "plugins" / "imageformats" / "qjpeg.dll").write_bytes(
+        _make_synthetic_pe64(["Qt6Gui.dll"])[:0x120]
+    )
+    with pytest.raises(rc.BinaryMetadataError, match="Truncated PE"):
+        rc.prepare_runtime(
+            platform_name="windows", prefix=prefix_trunc, site_packages=sp_trunc, python_root=py_root_trunc
+        )
+
+    # 2. Windows: unreadable required binding (QtQuick.pyd, not just QtCore) fails closure.
+    unreadable_pyd = tmp_path / "missing-binding" / "QtQuick.pyd"
+    with pytest.raises(rc.BinaryMetadataError, match="Unable to read PE binary"):
+        rc._collect_windows_dll_closure([unreadable_pyd], [sp_trunc / "PySide6", sp_trunc / "shiboken6"])
+
+    # 3. Windows: unresolved bundled Qt DLL dependency on a required plugin fails closed.
+    prefix_unres, sp_unres, py_root_unres = _create_synthetic_windows_prefix(tmp_path / "win-unres")
+    (sp_unres / "PySide6" / "plugins" / "imageformats" / "qjpeg.dll").write_bytes(
+        _make_synthetic_pe64(["Qt6Gui.dll", "Qt6MissingHelper.dll"])
+    )
+    with pytest.raises(
+        RuntimeError, match=r"Unresolved bundled Qt/PySide6/Shiboken6 PE dependencies.*Qt6MissingHelper\.dll"
+    ):
+        rc.prepare_runtime(
+            platform_name="windows", prefix=prefix_unres, site_packages=sp_unres, python_root=py_root_unres
+        )
+
+    # 4. Linux ELF closure: legitimate empty-table library succeeds, while truncated plugin,
+    #    unreadable binding, and unresolved bundled Qt dependency all fail closed.
+    elf_dir = tmp_path / "elf-closure"
+    lib_dir = elf_dir / "lib"
+    lib_dir.mkdir(parents=True)
+    (lib_dir / "libQt6Core.so.6").write_bytes(_make_synthetic_elf64([]))
+    (lib_dir / "libQt6Gui.so.6").write_bytes(_make_synthetic_elf64(["libQt6Core.so.6", "libc.so.6"]))
+
+    ok_plugin = elf_dir / "libqjpeg.so"
+    ok_plugin.write_bytes(_make_synthetic_elf64(["libQt6Gui.so.6"]))
+    kept_names, _kept_paths = rc._collect_linux_lib_closure([ok_plugin], [lib_dir])
+    assert kept_names == {"libQt6Core.so.6", "libQt6Gui.so.6"}
+
+    trunc_plugin = elf_dir / "libqsvg.so"
+    trunc_plugin.write_bytes(_make_synthetic_elf64(["libQt6Gui.so.6"])[:-16])
+    with pytest.raises(rc.BinaryMetadataError, match="Truncated ELF"):
+        rc._collect_linux_lib_closure([trunc_plugin], [lib_dir])
+
+    unreadable_binding = elf_dir / "QtQuick.abi3.so"
+    with pytest.raises(rc.BinaryMetadataError, match="Unable to read ELF binary"):
+        rc._collect_linux_lib_closure([unreadable_binding], [lib_dir])
+
+    unresolved_binding = elf_dir / "QtQml.abi3.so"
+    unresolved_binding.write_bytes(_make_synthetic_elf64(["libQt6Core.so.6", "libQt6MissingQml.so.6"]))
+    with pytest.raises(
+        RuntimeError,
+        match=r"Unresolved bundled Qt/PySide6/Shiboken6 ELF dependencies.*libQt6MissingQml\.so\.6",
+    ):
+        rc._collect_linux_lib_closure([unresolved_binding], [lib_dir])
+
+
+def test_verify_enforces_exact_python_package_metadata_and_rejects_stale_or_mismatched_sbom(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path)
+    rc.prepare_runtime(platform_name="windows", prefix=prefix, site_packages=sp, python_root=py_root)
+
+    sbom_path = prefix / "SBOM.json"
+    original_sbom = sbom_path.read_text(encoding="utf-8")
+
+    # 1. Wrong package version must fail.
+    bad_ver = json.loads(original_sbom)
+    for pkg in bad_ver["python_packages"]:
+        if pkg["normalized_name"] == "pyside6-essentials":
+            pkg["version"] = "6.11.0"
+    sbom_path.write_text(json.dumps(bad_ver), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"metadata mismatch for pyside6-essentials \(version\)"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+    # 2. Wrong effective license must fail.
+    bad_lic = json.loads(original_sbom)
+    for pkg in bad_lic["python_packages"]:
+        if pkg["normalized_name"] == "pyside6-essentials":
+            pkg["license"] = "MIT"
+    sbom_path.write_text(json.dumps(bad_lic), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"metadata mismatch for pyside6-essentials \(license\)"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+    # 3. Wrong source_url must fail.
+    bad_src = json.loads(original_sbom)
+    for pkg in bad_src["python_packages"]:
+        if pkg["normalized_name"] == "shiboken6":
+            pkg["source_url"] = "https://example.invalid/wrong"
+    sbom_path.write_text(json.dumps(bad_src), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"metadata mismatch for shiboken6 \(source_url\)"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+    # 4. Stale/extra Python package entry in SBOM.json must fail.
+    extra_pkg = json.loads(original_sbom)
+    extra_pkg["python_packages"].append(
+        {
+            "name": "stale-pkg",
+            "normalized_name": "stale-pkg",
+            "version": "1.0.0",
+            "license": "MIT",
+            "wheel_license_metadata": "MIT",
+            "source_url": "https://example.invalid/stale",
+        }
+    )
+    sbom_path.write_text(json.dumps(extra_pkg), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Stale/extra Python packages in SBOM\.json.*stale-pkg"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+    # 5. Missing installed Python package in SBOM.json must fail.
+    missing_pkg = json.loads(original_sbom)
+    missing_pkg["python_packages"] = [
+        pkg for pkg in missing_pkg["python_packages"] if pkg["normalized_name"] != "shiboken6"
+    ]
+    sbom_path.write_text(json.dumps(missing_pkg), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Installed Python packages missing from SBOM\.json.*shiboken6"):
         rc.verify_installed_runtime(prefix=prefix)
     sbom_path.write_text(original_sbom, encoding="utf-8")
 
