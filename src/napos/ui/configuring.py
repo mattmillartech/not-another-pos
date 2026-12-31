@@ -1,0 +1,379 @@
+"""Admin > Settings > Config export & import as a composed QObject sub-controller.
+
+Handles touch-first export/import folder and file browsing, off-thread bundle
+I/O, read-only preview/diff pagination, and explicit admin confirmation.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
+
+from ..domain.branding import resolve_theme
+from ..domain.config_bundle import (
+    CONFIG_SCHEMA_VERSION,
+    ConfigImportPreview,
+    ConfigValidationError,
+    ProfileConfigBundle,
+)
+from ..services.config_migration import (
+    AdminRequiredError,
+    build_config_bundle,
+    import_config,
+    load_config_bundle,
+    preview_config_import,
+    require_admin,
+    write_config_bundle,
+)
+from ..services.till import SaveFailed
+from .importing import FolderPicker
+from .state import Good, ShellHost
+from .workers import DaemonPool
+
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
+
+PREVIEW_ROWS = 5  # diff rows shown per page on 1024x768 ConfigScreen
+
+
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]
+class ConfigController(QObject):
+    """Composed QObject behind ConfigScreen.qml."""
+
+    changed = Signal()
+
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        default_folder: Callable[[], Path],
+        bg_executor: Callable[[], DaemonPool],
+        on_applied: Callable[[], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._default_folder = default_folder
+        self._bg_executor = bg_executor
+        self._on_applied = on_applied
+        self._mode: str = "home"  # "home" | "export" | "import_pick" | "preview"
+        self._picker: FolderPicker | None = None
+        self._picker_files: dict[str, Any] = {}
+        self._busy: bool = False
+        self._busy_text: str = ""
+        self._source_path: str = ""
+        self._bundle: ProfileConfigBundle | None = None
+        self._preview: ConfigImportPreview | None = None
+        self._preview_page: int = 0
+        self._last_export_path: str = ""
+
+    def release(self) -> None:
+        """Reset transient UI state when the till closes."""
+        self._reset_state()
+
+    def note_told(self) -> None:
+        """Clear transient chooser/preview state when leaving ConfigScreen or locking."""
+        if self._host.screen() != "config" or not self._host.elevated():
+            self._reset_state()
+
+    def _reset_state(self) -> None:
+        self._mode = "home"
+        self._picker = None
+        self._picker_files = {}
+        self._busy = False
+        self._busy_text = ""
+        self._source_path = ""
+        self._bundle = None
+        self._preview = None
+        self._preview_page = 0
+
+    def _authenticated_admin(self) -> str:
+        if not self._host.elevated():
+            raise AdminRequiredError("Admin sign-in is required.")
+        return require_admin(self._host.till.store, self._host.admin_actor())
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self.build_view()
+
+    def build_view(self) -> dict[str, Any]:
+        if self._host.screen() != "config" or not self._host.elevated():
+            return {}
+        till = self._host.till
+        shop = till.shop_profile
+        branding = till.branding
+        devices = till.devices
+        tax = till.tax
+        picker_view: dict[str, Any] = {}
+        if self._picker is not None:
+            picker_view = {
+                **self._picker_files,
+                "busy": self._busy or self._picker.busy,
+                "error": self._picker.error,
+            }
+        preview_view: dict[str, Any] = {}
+        if self._preview is not None:
+            all_items = self._preview.all_items
+            pages = max(1, (len(all_items) + PREVIEW_ROWS - 1) // PREVIEW_ROWS)
+            page = min(self._preview_page, pages - 1)
+            start = page * PREVIEW_ROWS
+            rows = [
+                {
+                    "section": item.section,
+                    "label": item.label,
+                    "current": item.current_value,
+                    "incoming": item.incoming_value,
+                    "status": item.status,
+                    "note": item.note,
+                }
+                for item in all_items[start : start + PREVIEW_ROWS]
+            ]
+            preview_view = {
+                "fileName": Path(self._source_path).name if self._source_path else "",
+                "schemaVersion": self._preview.schema_version,
+                "exportedAt": self._preview.exported_at,
+                "changesCount": len(self._preview.changes),
+                "preservedCount": len(self._preview.preserved),
+                "hardwareCount": len(self._preview.hardware_review),
+                "unchangedCount": self._preview.unchanged_count,
+                "warnings": list(self._preview.warnings),
+                "blockingErrors": list(self._preview.blocking_errors),
+                "canApply": self._preview.can_apply and not self._busy,
+                "rows": rows,
+                "page": page,
+                "pages": pages,
+            }
+        return {
+            "mode": self._mode,
+            "busy": self._busy,
+            "busyText": self._busy_text,
+            "files": picker_view,
+            "preview": preview_view,
+            "schemaVersion": CONFIG_SCHEMA_VERSION,
+            "lastExportPath": self._last_export_path,
+            "summary": {
+                "shopName": shop.name or "(not set)",
+                "themeName": resolve_theme(branding.theme).name,
+                "logoStatus": "Logo saved" + (" (on receipts)" if branding.receipt_logo else "")
+                if branding.has_logo
+                else "No logo",
+                "paperWidth": f"{devices.columns} cols ({'80 mm' if devices.columns >= 48 else '58 mm'})",
+                "cashStep": "Off (1c)" if shop.cash_step == 1 else f"Nearest {shop.cash_step}c",
+                "taxStatus": ("On (" + ("included" if tax.included else "added") + ")") if tax.enabled else "Off",
+            },
+        }
+
+    def _run(self, act: Callable[[], str | None], *, allow_busy: bool = False) -> None:
+        self._host.run_action("config", act, allow=allow_busy or not self._busy)
+
+    @Slot()
+    def startExport(self) -> None:
+        def act() -> str | None:
+            try:
+                self._authenticated_admin()
+            except AdminRequiredError as error:
+                return str(error)
+            self._mode = "export"
+            self._picker = FolderPicker(self._default_folder(), files=False)
+            self._picker_files = self._picker.folder_view()
+            return None
+
+        self._run(act)
+
+    @Slot()
+    def startImport(self) -> None:
+        def act() -> str | None:
+            try:
+                self._authenticated_admin()
+            except AdminRequiredError as error:
+                return str(error)
+            self._mode = "import_pick"
+            self._bundle = None
+            self._preview = None
+            self._source_path = ""
+            self._preview_page = 0
+            self._picker = FolderPicker(self._default_folder(), files=True, extensions=(".json",))
+            self._picker_files = self._picker.folder_view()
+            return None
+
+        self._run(act)
+
+    @Slot()
+    def cancelFlow(self) -> None:
+        def act() -> str | None:
+            self._reset_state()
+            return None
+
+        self._run(act, allow_busy=True)
+
+    def _picking(self, act: Callable[[FolderPicker], None]) -> None:
+        picker = self._picker
+        if picker is None:
+            return
+
+        def do() -> str | None:
+            act(picker)
+            self._picker_files = picker.folder_view()
+            return None
+
+        self._run(do)
+
+    @Slot()
+    def up(self) -> None:
+        self._picking(lambda picker: picker.go_up())
+
+    @Slot()
+    def refreshChooser(self) -> None:
+        def refresh(picker: FolderPicker) -> None:
+            picker.error = ""
+            picker.refresh_entries()
+
+        self._picking(refresh)
+
+    @Slot(str)
+    def browse(self, path_text: str) -> None:
+        target = Path(path_text)
+        if self._mode == "import_pick" and target.is_file():
+            self.selectImportFile(path_text)
+            return
+        self._picking(lambda picker: picker.browse(target))
+
+    @Slot(int)
+    def folderTurn(self, delta: int) -> None:
+        self._picking(lambda picker: picker.turn(delta))
+
+    @Slot()
+    def exportHere(self) -> None:
+        def act() -> str | None:
+            picker = self._picker
+            if self._mode != "export" or picker is None:
+                return None
+            try:
+                self._authenticated_admin()
+                bundle = build_config_bundle(self._host.till.store)
+            except (AdminRequiredError, ConfigValidationError, ValueError) as error:
+                picker.error = str(error)
+                return str(error)
+
+            destination = picker.folder
+            self._busy = True
+            self._busy_text = "Exporting configuration..."
+            picker.busy = True
+            picker.error = ""
+
+            def done(written: Any, error: Exception | None) -> None:
+                self._busy = False
+                self._busy_text = ""
+                if self._picker is not picker or self._mode != "export":
+                    return
+                picker.busy = False
+                if error is not None:
+                    picker.error = str(error)
+                    self._host.emit(str(error))
+                    return
+                self._last_export_path = str(written)
+                self._reset_state()
+                self._host.emit(Good(f"Configuration exported to {Path(str(written)).name}."))
+
+            self._host.run_off_thread(
+                lambda: write_config_bundle(bundle, destination),
+                done,
+                executor=self._bg_executor(),
+            )
+            return None
+
+        self._run(act)
+
+    @Slot(str)
+    def selectImportFile(self, path_text: str) -> None:
+        def act() -> str | None:
+            try:
+                actor = self._authenticated_admin()
+            except AdminRequiredError as error:
+                return str(error)
+            target = Path(path_text)
+            picker = self._picker
+            self._busy = True
+            self._busy_text = "Checking configuration bundle..."
+            if picker is not None:
+                picker.busy = True
+                picker.error = ""
+
+            def done(loaded: Any, error: Exception | None) -> None:
+                self._busy = False
+                self._busy_text = ""
+                if picker is not None:
+                    picker.busy = False
+                if self._host.screen() != "config" or not self._host.elevated():
+                    self._reset_state()
+                    return
+                if error is not None:
+                    if picker is not None:
+                        picker.error = str(error)
+                    self._host.emit(str(error))
+                    return
+                assert isinstance(loaded, ProfileConfigBundle)
+                try:
+                    preview = preview_config_import(self._host.till, loaded, actor=actor)
+                except (AdminRequiredError, ConfigValidationError, ValueError) as preview_error:
+                    if picker is not None:
+                        picker.error = str(preview_error)
+                    self._host.emit(str(preview_error))
+                    return
+                self._source_path = str(target)
+                self._bundle = loaded
+                self._preview = preview
+                self._preview_page = 0
+                self._mode = "preview"
+                self._picker = None
+                self._picker_files = {}
+                self._host.emit()
+
+            self._host.run_off_thread(
+                lambda: load_config_bundle(target),
+                done,
+                executor=self._bg_executor(),
+            )
+            return None
+
+        self._run(act)
+
+    @Slot(int)
+    def previewTurn(self, delta: int) -> None:
+        def act() -> str | None:
+            if self._preview is None:
+                return None
+            total = len(self._preview.all_items)
+            pages = max(1, (total + PREVIEW_ROWS - 1) // PREVIEW_ROWS)
+            self._preview_page = max(0, min(self._preview_page + delta, pages - 1))
+            return None
+
+        self._run(act)
+
+    @Slot()
+    def applyImport(self) -> None:
+        def act() -> str | None:
+            if self._mode != "preview" or self._bundle is None or self._preview is None:
+                return None
+            try:
+                actor = self._authenticated_admin()
+                result = import_config(self._host.till, self._bundle, actor=actor)
+            except (AdminRequiredError, ConfigValidationError, SaveFailed, ValueError) as error:
+                return str(error)
+            self._on_applied()
+            self._reset_state()
+            if result.applied_changes == 0:
+                note = "Configuration already matches this bundle. No changes made."
+            else:
+                word = "setting" if result.applied_changes == 1 else "settings"
+                note = f"Configuration imported ({result.applied_changes} {word} updated)."
+                if result.hardware_review_count:
+                    note += " Review hardware bindings in Devices."
+            return Good(note)
+
+        self._run(act)

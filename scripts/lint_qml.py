@@ -24,6 +24,7 @@ QML_IMPORT_MINOR_VERSION = 0
 CONTROLLER_SOURCES = (
     "src/napos/ui/controller.py",
     "src/napos/ui/backing_up.py",
+    "src/napos/ui/configuring.py",
     "src/napos/ui/staff.py",
     "src/napos/ui/methods.py",
     "src/napos/ui/paying.py",
@@ -42,6 +43,7 @@ CONTROLLER_MIXIN_SOURCES = (
 
 REGISTERED_CLASSES = (
     "BackupController",
+    "ConfigController",
     "StaffController",
     "PayingController",
     "MethodsController",

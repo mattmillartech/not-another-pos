@@ -1,0 +1,809 @@
+"""Authenticated admin-only configuration export, preview/diff, and atomic import.
+
+Distinct from full encrypted database backup/restore: exports and imports only
+portable merchant/profile configuration, strictly excluding transactions, stock
+movements, audit history, live balances, staff accounts/passcodes, keys,
+certificates, and permission grants.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+from ..data.database import transaction
+from ..data.keys import sync_folder
+from ..data.permissions import is_link, try_to_restrict
+from ..data.reports import ReportStore
+from ..data.store import Store
+from ..devices.receipt_logo import dither_logo_for_receipt
+from ..domain.branding import resolve_theme
+from ..domain.config_bundle import (
+    CONFIG_FILE_SUFFIX,
+    CONFIG_SCHEMA,
+    CONFIG_SCHEMA_VERSION,
+    CURRENCY_PRECISION,
+    MAX_CONFIG_BUNDLE_BYTES,
+    ConfigDiffItem,
+    ConfigImportPreview,
+    ConfigImportResult,
+    ConfigValidationError,
+    DevicePreferencesConfig,
+    HardwareBindingsConfig,
+    PreferencesConfig,
+    ProfileConfigBundle,
+    ReportLayoutConfig,
+    parse_config_bundle,
+    serialize_config_bundle,
+)
+from ..domain.devices import DeviceSettings
+from ..domain.methods import MAX_ACTIVE, OtherMethod
+from ..domain.money import money
+from ..domain.tax import TaxSettings
+from .till import SaveFailed, Till, writing
+
+_EXPORT_STAMP = "%Y%m%d-%H%M%SZ"
+
+
+class AdminRequiredError(PermissionError):
+    """Raised when an unauthenticated or non-admin caller invokes configuration migration."""
+
+
+def require_admin(store: Store, actor: str) -> str:
+    """Verify `actor` is an active administrator on `store`, returning the canonical admin name."""
+    cleaned = actor.strip() if isinstance(actor, str) else ""
+    if not cleaned:
+        raise AdminRequiredError("An authenticated administrator session is required for configuration export/import.")
+    for person in store.people():
+        if person.name == cleaned and person.admin and person.active:
+            return person.name
+    raise AdminRequiredError("Only an active administrator may export or import configuration.")
+
+
+def validate_embedded_assets(bundle: ProfileConfigBundle) -> None:
+    """Validate any embedded binary assets (such as the merchant PNG logo) beyond header checks."""
+    if bundle.branding.logo_png and dither_logo_for_receipt(bundle.branding.logo_png) is None:
+        raise ConfigValidationError(
+            "Embedded merchant logo PNG is corrupt, unsupported, or exceeds allowed dimensions."
+        )
+
+
+def default_export_filename(when: datetime | None = None) -> str:
+    stamp = (when or datetime.now(UTC)).astimezone(UTC).strftime(_EXPORT_STAMP)
+    return f"napos-config-{stamp}{CONFIG_FILE_SUFFIX}"
+
+
+def build_config_bundle(store: Store, *, exported_at: str | None = None) -> ProfileConfigBundle:
+    """Build a portable ProfileConfigBundle from all supported configurable settings in `store`."""
+    shop = store.shop_profile()
+    branding = store.branding()
+    weigh = store.weigh_settings()
+    devices = store.device_settings()
+    tax = store.tax_settings()
+    methods = tuple(store.methods())
+    layouts = tuple(
+        ReportLayoutConfig(
+            name=layout.name,
+            report=layout.report,
+            group=layout.group,
+            columns=tuple(layout.columns),
+            period=layout.period,
+            first_day=layout.first.isoformat() if layout.first else "",
+            last_day=layout.last.isoformat() if layout.last else "",
+        )
+        for layout in ReportStore(store).layouts()
+    )
+    preferences = PreferencesConfig(
+        manual_weight_admin=weigh.manual_weight_admin,
+        manual_tare_admin=weigh.manual_tare_admin,
+        weigh_unit=weigh.unit,
+        custom_amount_passcode=store.custom_amount_passcode(),
+        drawer_passcode=store.drawer_passcode(),
+        staff_discount_limit=store.staff_discount_limit(),
+        invoice_default_terms=store.invoice_default_terms(),
+        clerk_payout_limit=int(store.setting("payouts.clerk_limit") or 0),
+        clerk_daily_limit=int(store.setting("payouts.clerk_daily") or 0),
+    )
+    device_preferences = DevicePreferencesConfig(
+        paper_columns=devices.columns,
+        scale_baud=devices.scale_baud,
+    )
+    hardware_bindings = HardwareBindingsConfig(
+        printer=devices.printer,
+        drawer=devices.drawer,
+        scale_port=devices.scale_port,
+    )
+    stamp = exported_at or datetime.now(UTC).isoformat(timespec="seconds")
+    return ProfileConfigBundle(
+        schema=CONFIG_SCHEMA,
+        schema_version=CONFIG_SCHEMA_VERSION,
+        exported_at=stamp,
+        shop=shop,
+        currency_precision=CURRENCY_PRECISION,
+        branding=branding,
+        preferences=preferences,
+        device_preferences=device_preferences,
+        hardware_bindings=hardware_bindings,
+        tax=tax,
+        payment_methods=methods,
+        report_layouts=layouts,
+    )
+
+
+def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
+    """Write a serialized configuration bundle atomically to `destination` (file or folder)."""
+    validate_embedded_assets(bundle)
+    content = serialize_config_bundle(bundle).encode("utf-8")
+    if len(content) > MAX_CONFIG_BUNDLE_BYTES:
+        raise ConfigValidationError("Serialized configuration bundle exceeds maximum allowed size.")
+
+    if destination.exists() and is_link(destination):
+        raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
+    target = destination / default_export_filename() if destination.is_dir() else destination
+    if is_link(target) or is_link(target.parent):
+        raise ValueError("Configuration export target cannot be a symbolic link or junction.")
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f"Export folder does not exist: {target.parent}")
+
+    temp = target.with_name(f".{target.name}.{uuid4().hex[:8]}.tmp")
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        try_to_restrict(temp)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(target)
+        try_to_restrict(target)
+        sync_folder(target.parent)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
+    return target
+
+
+def export_config(
+    till: Till,
+    *,
+    actor: str,
+    destination: Path | None = None,
+    exported_at: str | None = None,
+) -> tuple[ProfileConfigBundle, Path | None]:
+    """Export merchant/profile configuration as an authenticated admin.
+
+    Never touches hardware, never triggers print or payment actions, and never
+    includes transactions, stock, audit history, passcodes, keys, or secrets.
+    """
+    require_admin(till.store, actor)
+    bundle = build_config_bundle(till.store, exported_at=exported_at)
+    validate_embedded_assets(bundle)
+    written = write_config_bundle(bundle, destination) if destination is not None else None
+    return bundle, written
+
+
+def load_config_bundle(path: Path) -> ProfileConfigBundle:
+    """Safely read, parse, and validate a configuration bundle from `path`."""
+    if is_link(path):
+        raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+    if not stat.S_ISREG(info.st_mode):
+        raise ConfigValidationError("Select a regular configuration bundle file.")
+    if path.suffix.casefold() == ".db":
+        raise ConfigValidationError(
+            "This looks like a till database or backup (.db), not a configuration bundle. "
+            "Use --restore for full encrypted backups."
+        )
+    if info.st_size > MAX_CONFIG_BUNDLE_BYTES:
+        raise ConfigValidationError(
+            f"Configuration bundle exceeds maximum size ({MAX_CONFIG_BUNDLE_BYTES // (1024 * 1024)} MiB)."
+        )
+    try:
+        raw = path.read_bytes()
+    except OSError as error:
+        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+    bundle = parse_config_bundle(raw)
+    validate_embedded_assets(bundle)
+    return bundle
+
+
+def _target_owns_tax(store: Store) -> tuple[bool, str]:
+    """Return `(owned, reason)` when target already has catalog/sales/tax data that must not be overwritten."""
+    has_products = store.db.execute("SELECT 1 FROM product LIMIT 1").fetchone() is not None
+    has_sales = store.db.execute("SELECT 1 FROM sale LIMIT 1").fetchone() is not None
+    current_tax = store.tax_settings()
+    if has_products or has_sales:
+        return True, "Preserved because target till already has products or sales."
+    if current_tax.enabled or current_tax.rates:
+        return True, "Preserved because target till already has configured tax rates."
+    return False, ""
+
+
+def _has_pending_checkout(store: Store) -> bool:
+    return store.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone() is not None
+
+
+def _fmt_bool(value: bool) -> str:
+    return "Yes" if value else "No"
+
+
+def _fmt_step(step: int) -> str:
+    return "Off (1c)" if step == 1 else f"Nearest {step}c"
+
+
+def _fmt_percent(points: int) -> str:
+    whole, frac = divmod(points, 100)
+    return f"{whole}%" if frac == 0 else f"{whole}.{frac:02d}%"
+
+
+def _fmt_tax(tax: TaxSettings) -> str:
+    if not tax.enabled and not tax.rates:
+        return "Off (no rates)"
+    mode = "included" if tax.included else "added"
+    status = "On" if tax.enabled else "Off"
+    rates = ", ".join(f"{r.name} ({_fmt_percent(r.points)})" for r in tax.rates) or "no rates"
+    return f"{status}, {mode}; {rates}"
+
+
+def _fmt_logo(logo_png: bytes, logo_hash: str) -> str:
+    if not logo_png:
+        return "None"
+    return f"PNG ({len(logo_png):,} bytes, #{logo_hash[:6]})"
+
+
+def _plan_payment_methods(
+    existing: list[OtherMethod], incoming: tuple[OtherMethod, ...]
+) -> tuple[list[OtherMethod], list[ConfigDiffItem], int]:
+    """Add-only policy for custom payment methods: never overwrite or delete target methods."""
+    by_key = {m.key: m for m in existing}
+    by_name = {m.name.casefold(): m for m in existing}
+    active_count = sum(1 for m in existing if m.active)
+    to_add: list[OtherMethod] = []
+    preserved: list[ConfigDiffItem] = []
+    unchanged = 0
+    for method in incoming:
+        if method.key in by_key:
+            current = by_key[method.key]
+            if current == method:
+                unchanged += 1
+            else:
+                preserved.append(
+                    ConfigDiffItem(
+                        section="Payment methods",
+                        field=f"payment_method.{method.key}",
+                        label=f"Payment method '{method.name}'",
+                        current_value=current.name,
+                        incoming_value=method.name,
+                        status="preserved",
+                        note="Target payment method with this key is preserved.",
+                    )
+                )
+            continue
+        if method.name.casefold() in by_name:
+            preserved.append(
+                ConfigDiffItem(
+                    section="Payment methods",
+                    field=f"payment_method.{method.key}",
+                    label=f"Payment method '{method.name}'",
+                    current_value=by_name[method.name.casefold()].name,
+                    incoming_value=method.name,
+                    status="preserved",
+                    note="Target already has a payment method with this name.",
+                )
+            )
+            continue
+        will_be_active = method.active and active_count < MAX_ACTIVE
+        if will_be_active:
+            active_count += 1
+        to_add.append(
+            OtherMethod(
+                key=method.key,
+                name=method.name,
+                face=method.face,
+                restricted=method.restricted,
+                same_form=method.same_form,
+                change=method.change,
+                active=will_be_active,
+            )
+        )
+    return to_add, preserved, unchanged
+
+
+def preview_config_import(
+    till: Till,
+    bundle: ProfileConfigBundle,
+    *,
+    actor: str,
+    apply_hardware_bindings: bool = False,
+) -> ConfigImportPreview:
+    """Compute a read-only diff and policy report before confirming a configuration import."""
+    require_admin(till.store, actor)
+    validate_embedded_assets(bundle)
+
+    store = till.store
+    changes: list[ConfigDiffItem] = []
+    preserved: list[ConfigDiffItem] = []
+    hardware_review: list[ConfigDiffItem] = []
+    warnings: list[str] = []
+    blocking_errors: list[str] = []
+    unchanged = 0
+
+    def compare(
+        section: str, field: str, label: str, current: object, incoming: object, cur_txt: str, inc_txt: str
+    ) -> None:
+        nonlocal unchanged
+        if current == incoming:
+            unchanged += 1
+        else:
+            changes.append(
+                ConfigDiffItem(
+                    section=section,
+                    field=field,
+                    label=label,
+                    current_value=cur_txt,
+                    incoming_value=inc_txt,
+                    status="change",
+                )
+            )
+
+    # 1. Shop & receipt profile
+    cur_shop = store.shop_profile()
+    inc_shop = bundle.shop.normalized()
+    compare(
+        "Shop & receipts",
+        "shop.name",
+        "Shop name",
+        cur_shop.name,
+        inc_shop.name,
+        cur_shop.name or "(empty)",
+        inc_shop.name or "(empty)",
+    )
+    compare(
+        "Shop & receipts",
+        "shop.receipt_header",
+        "Receipt header",
+        cur_shop.receipt_header,
+        inc_shop.receipt_header,
+        cur_shop.receipt_header.replace("\n", " / ") or "(empty)",
+        inc_shop.receipt_header.replace("\n", " / ") or "(empty)",
+    )
+    compare(
+        "Shop & receipts",
+        "shop.receipt_footer",
+        "Receipt footer",
+        cur_shop.receipt_footer,
+        inc_shop.receipt_footer,
+        cur_shop.receipt_footer or "(empty)",
+        inc_shop.receipt_footer or "(empty)",
+    )
+    compare(
+        "Shop & receipts",
+        "cash.step",
+        "Cash rounding",
+        cur_shop.cash_step,
+        inc_shop.cash_step,
+        _fmt_step(cur_shop.cash_step),
+        _fmt_step(inc_shop.cash_step),
+    )
+
+    # 2. Branding & theme
+    cur_brand = store.branding()
+    inc_brand = bundle.branding.normalized()
+    compare(
+        "Theme & branding",
+        "branding.theme",
+        "Theme preset",
+        cur_brand.theme,
+        inc_brand.theme,
+        resolve_theme(cur_brand.theme).name,
+        resolve_theme(inc_brand.theme).name,
+    )
+    compare(
+        "Theme & branding",
+        "branding.logo_png",
+        "Merchant logo",
+        cur_brand.logo_png,
+        inc_brand.logo_png,
+        _fmt_logo(cur_brand.logo_png, cur_brand.logo_hash),
+        _fmt_logo(inc_brand.logo_png, inc_brand.logo_hash),
+    )
+    compare(
+        "Theme & branding",
+        "branding.receipt_logo",
+        "Receipt header logo",
+        cur_brand.receipt_logo,
+        inc_brand.receipt_logo,
+        _fmt_bool(cur_brand.receipt_logo),
+        _fmt_bool(inc_brand.receipt_logo),
+    )
+
+    # 3. Preferences
+    cur_weigh = store.weigh_settings()
+    inc_pref = bundle.preferences
+    compare(
+        "Preferences",
+        "weigh.manual_weight_admin",
+        "Manual weight needs admin",
+        cur_weigh.manual_weight_admin,
+        inc_pref.manual_weight_admin,
+        _fmt_bool(cur_weigh.manual_weight_admin),
+        _fmt_bool(inc_pref.manual_weight_admin),
+    )
+    compare(
+        "Preferences",
+        "weigh.manual_tare_admin",
+        "Manual tare needs admin",
+        cur_weigh.manual_tare_admin,
+        inc_pref.manual_tare_admin,
+        _fmt_bool(cur_weigh.manual_tare_admin),
+        _fmt_bool(inc_pref.manual_tare_admin),
+    )
+    compare(
+        "Preferences",
+        "weigh.unit",
+        "Default weight unit",
+        cur_weigh.unit,
+        inc_pref.weigh_unit,
+        cur_weigh.unit,
+        inc_pref.weigh_unit,
+    )
+    cur_custom_pin = store.custom_amount_passcode()
+    compare(
+        "Preferences",
+        "custom_amount.passcode",
+        "Custom amount passcode",
+        cur_custom_pin,
+        inc_pref.custom_amount_passcode,
+        _fmt_bool(cur_custom_pin),
+        _fmt_bool(inc_pref.custom_amount_passcode),
+    )
+    cur_drawer_pin = store.drawer_passcode()
+    compare(
+        "Preferences",
+        "drawer.passcode",
+        "Cash drawer passcode",
+        cur_drawer_pin,
+        inc_pref.drawer_passcode,
+        _fmt_bool(cur_drawer_pin),
+        _fmt_bool(inc_pref.drawer_passcode),
+    )
+    cur_staff_limit = store.staff_discount_limit()
+    if cur_staff_limit != inc_pref.staff_discount_limit and _has_pending_checkout(store):
+        blocking_errors.append("Finish or reverse the unfinished checkout before importing a new staff discount limit.")
+    compare(
+        "Preferences",
+        "staff_discount.limit",
+        "Staff discount limit",
+        cur_staff_limit,
+        inc_pref.staff_discount_limit,
+        _fmt_percent(cur_staff_limit),
+        _fmt_percent(inc_pref.staff_discount_limit),
+    )
+    cur_terms = store.invoice_default_terms()
+    compare(
+        "Preferences",
+        "invoice.default_terms",
+        "Default invoice terms",
+        cur_terms,
+        inc_pref.invoice_default_terms,
+        cur_terms,
+        inc_pref.invoice_default_terms,
+    )
+    cur_clerk_limit = int(store.setting("payouts.clerk_limit") or 0)
+    compare(
+        "Preferences",
+        "payouts.clerk_limit",
+        "Clerk payout limit",
+        cur_clerk_limit,
+        inc_pref.clerk_payout_limit,
+        money(cur_clerk_limit) if cur_clerk_limit else "Admins only",
+        money(inc_pref.clerk_payout_limit) if inc_pref.clerk_payout_limit else "Admins only",
+    )
+    cur_clerk_daily = int(store.setting("payouts.clerk_daily") or 0)
+    compare(
+        "Preferences",
+        "payouts.clerk_daily",
+        "Clerk daily payout cap",
+        cur_clerk_daily,
+        inc_pref.clerk_daily_limit,
+        money(cur_clerk_daily) if cur_clerk_daily else "No daily cap",
+        money(inc_pref.clerk_daily_limit) if inc_pref.clerk_daily_limit else "No daily cap",
+    )
+
+    # 4. Portable device preferences
+    cur_dev = store.device_settings()
+    inc_dev_pref = bundle.device_preferences
+    compare(
+        "Receipt & device preferences",
+        "device.columns",
+        "Receipt paper width",
+        cur_dev.columns,
+        inc_dev_pref.paper_columns,
+        f"{cur_dev.columns} cols",
+        f"{inc_dev_pref.paper_columns} cols",
+    )
+    compare(
+        "Receipt & device preferences",
+        "device.scale_baud",
+        "Scale baud rate",
+        cur_dev.scale_baud,
+        inc_dev_pref.scale_baud,
+        str(cur_dev.scale_baud),
+        str(inc_dev_pref.scale_baud),
+    )
+
+    # 5. Hardware-dependent bindings (always surfaced for review/rebind; never silently activated)
+    inc_hw = bundle.hardware_bindings
+    hw_fields = (
+        (
+            "device.printer",
+            "Printer binding",
+            cur_dev.printer or "None",
+            inc_hw.printer or "None",
+            cur_dev.printer,
+            inc_hw.printer,
+        ),
+        (
+            "device.drawer",
+            "Cash drawer on printer",
+            _fmt_bool(cur_dev.drawer),
+            _fmt_bool(inc_hw.drawer),
+            cur_dev.drawer,
+            inc_hw.drawer,
+        ),
+        (
+            "device.scale_port",
+            "Scale serial port",
+            cur_dev.scale_port or "None",
+            inc_hw.scale_port or "None",
+            cur_dev.scale_port,
+            inc_hw.scale_port,
+        ),
+    )
+    for field, label, cur_txt, inc_txt, cur_val, inc_val in hw_fields:
+        if cur_val == inc_val:
+            unchanged += 1
+        elif apply_hardware_bindings:
+            changes.append(
+                ConfigDiffItem(
+                    section="Hardware bindings",
+                    field=field,
+                    label=label,
+                    current_value=cur_txt,
+                    incoming_value=inc_txt,
+                    status="change",
+                    note="Explicitly opted in; verify in Devices before trading.",
+                )
+            )
+        else:
+            hardware_review.append(
+                ConfigDiffItem(
+                    section="Hardware bindings",
+                    field=field,
+                    label=label,
+                    current_value=cur_txt,
+                    incoming_value=inc_txt,
+                    status="hardware_review",
+                    note="Not auto-enabled. Review and rebind under Settings > Printer, drawer and scale.",
+                )
+            )
+    if hardware_review:
+        warnings.append(
+            "Hardware bindings (printer, cash drawer, scale port) are not auto-enabled. "
+            "Review and rebind them in Settings > Printer, drawer and scale."
+        )
+
+    # 6. Tax configuration (target ownership policy)
+    cur_tax = store.tax_settings()
+    tax_owned, tax_reason = _target_owns_tax(store)
+    if cur_tax == bundle.tax:
+        unchanged += 1
+    elif tax_owned:
+        preserved.append(
+            ConfigDiffItem(
+                section="Sales tax",
+                field="tax",
+                label="Sales tax & rates",
+                current_value=_fmt_tax(cur_tax),
+                incoming_value=_fmt_tax(bundle.tax),
+                status="preserved",
+                note=tax_reason,
+            )
+        )
+        warnings.append(f"Sales tax kept unchanged: {tax_reason}")
+    else:
+        changes.append(
+            ConfigDiffItem(
+                section="Sales tax",
+                field="tax",
+                label="Sales tax & rates",
+                current_value=_fmt_tax(cur_tax),
+                incoming_value=_fmt_tax(bundle.tax),
+                status="change",
+            )
+        )
+
+    # 7. Custom payment methods (add-only)
+    methods_to_add, methods_preserved, methods_unchanged = _plan_payment_methods(
+        store.methods(), bundle.payment_methods
+    )
+    unchanged += methods_unchanged
+    preserved.extend(methods_preserved)
+    for method in methods_to_add:
+        changes.append(
+            ConfigDiffItem(
+                section="Payment methods",
+                field=f"payment_method.{method.key}",
+                label=f"Add payment method '{method.name}'",
+                current_value="(not present)",
+                incoming_value=f"{method.name} ({'active' if method.active else 'inactive'})",
+                status="change",
+            )
+        )
+
+    # 8. Saved report layouts (idempotent name-based upsert)
+    existing_layouts = {layout.name.casefold(): layout for layout in ReportStore(store).layouts()}
+    for incoming_layout in bundle.report_layouts:
+        cur_layout = existing_layouts.get(incoming_layout.name.casefold())
+        target_layout = incoming_layout.to_layout(cur_layout.id if cur_layout else 0)
+        if cur_layout is not None and (
+            cur_layout.name == target_layout.name
+            and cur_layout.report == target_layout.report
+            and cur_layout.group == target_layout.group
+            and cur_layout.columns == target_layout.columns
+            and cur_layout.period == target_layout.period
+            and cur_layout.first == target_layout.first
+            and cur_layout.last == target_layout.last
+        ):
+            unchanged += 1
+        else:
+            changes.append(
+                ConfigDiffItem(
+                    section="Report layouts",
+                    field=f"report_layout.{incoming_layout.name}",
+                    label=f"Report layout '{incoming_layout.name}'",
+                    current_value=f"{cur_layout.report}/{cur_layout.group}" if cur_layout else "(not present)",
+                    incoming_value=f"{incoming_layout.report}/{incoming_layout.group}",
+                    status="change",
+                )
+            )
+
+    return ConfigImportPreview(
+        schema_version=bundle.schema_version,
+        exported_at=bundle.exported_at,
+        changes=tuple(changes),
+        preserved=tuple(preserved),
+        hardware_review=tuple(hardware_review),
+        unchanged_count=unchanged,
+        warnings=tuple(warnings),
+        blocking_errors=tuple(blocking_errors),
+    )
+
+
+def import_config(
+    till: Till,
+    bundle: ProfileConfigBundle,
+    *,
+    actor: str,
+    apply_hardware_bindings: bool = False,
+) -> ConfigImportResult:
+    """Atomically apply a validated configuration bundle as an authenticated admin.
+
+    All database writes commit in a single SQLite transaction; any failure rolls
+    back completely and leaves both the database and in-memory `till` unchanged.
+    Hardware is never opened, printed to, pulsed, or queried.
+    """
+    admin_name = require_admin(till.store, actor)
+    preview = preview_config_import(till, bundle, actor=admin_name, apply_hardware_bindings=apply_hardware_bindings)
+    if preview.blocking_errors:
+        raise ConfigValidationError("; ".join(preview.blocking_errors))
+
+    store = till.store
+    cur_dev = store.device_settings()
+    next_devices = DeviceSettings(
+        printer=bundle.hardware_bindings.printer if apply_hardware_bindings else cur_dev.printer,
+        columns=bundle.device_preferences.paper_columns,
+        drawer=(
+            bundle.hardware_bindings.drawer and bool(bundle.hardware_bindings.printer)
+            if apply_hardware_bindings
+            else cur_dev.drawer
+        ),
+        scale_port=bundle.hardware_bindings.scale_port if apply_hardware_bindings else cur_dev.scale_port,
+        scale_baud=bundle.device_preferences.scale_baud,
+    )
+    tax_owned, _ = _target_owns_tax(store)
+    methods_to_add, _, _ = _plan_payment_methods(store.methods(), bundle.payment_methods)
+    report_store = ReportStore(store)
+    existing_layouts = {layout.name.casefold(): layout for layout in report_store.layouts()}
+
+    with writing(), transaction(store.db):
+        store.put_shop_profile(bundle.shop)
+        store.put_branding(bundle.branding)
+        store.put_weigh_settings(bundle.preferences.weigh_settings)
+        store.put_device_settings(next_devices)
+        store.put_custom_amount_passcode(bundle.preferences.custom_amount_passcode)
+        store.put_drawer_passcode(bundle.preferences.drawer_passcode)
+        if store.staff_discount_limit() != bundle.preferences.staff_discount_limit:
+            store.put_staff_discount_limit(bundle.preferences.staff_discount_limit)
+        store.put_invoice_default_terms(bundle.preferences.invoice_default_terms)
+        store.put_settings(
+            {
+                "payouts.clerk_limit": str(bundle.preferences.clerk_payout_limit),
+                "payouts.clerk_daily": str(bundle.preferences.clerk_daily_limit),
+            }
+        )
+        if not tax_owned and store.tax_settings() != bundle.tax:
+            store.put_tax_settings(bundle.tax)
+        for method in methods_to_add:
+            store.put_method(method)
+        for incoming_layout in bundle.report_layouts:
+            cur_layout = existing_layouts.get(incoming_layout.name.casefold())
+            target_layout = incoming_layout.to_layout(cur_layout.id if cur_layout else 0)
+            if cur_layout is None or (
+                cur_layout.name != target_layout.name
+                or cur_layout.report != target_layout.report
+                or cur_layout.group != target_layout.group
+                or cur_layout.columns != target_layout.columns
+                or cur_layout.period != target_layout.period
+                or cur_layout.first != target_layout.first
+                or cur_layout.last != target_layout.last
+            ):
+                report_store.put_layout(target_layout)
+        if preview.changes:
+            summary = {
+                "schema_version": bundle.schema_version,
+                "applied_changes": len(preview.changes),
+                "preserved": len(preview.preserved),
+                "hardware_review": len(preview.hardware_review),
+                "fields": [item.field for item in preview.changes],
+            }
+            store.db.execute(
+                "INSERT INTO catalog_audit (at, actor, product_key, kind, decision, before, after)"
+                " VALUES (?, ?, '', 'config import', 'approved', '{}', ?)",
+                (store.clock(), admin_name, json.dumps(summary, sort_keys=True)),
+            )
+
+    # Refresh in-memory Till state only after the single DB transaction commits.
+    till.shop_profile = store.shop_profile()
+    till.branding = store.branding()
+    till._sync_local_logo(till.branding.logo_png)
+    till.weigh = store.weigh_settings()
+    till.devices = store.device_settings()
+    till.tax = store.tax_settings()
+    till.others = {method.key: method for method in store.methods()}
+    till.staff_discount_limit = store.staff_discount_limit()
+    till.custom_passcode = store.custom_amount_passcode()
+    till.drawer_passcode = store.drawer_passcode()
+    till.clerk_payout_limit = int(store.setting("payouts.clerk_limit") or 0)
+    till.clerk_daily_limit = int(store.setting("payouts.clerk_daily") or 0)
+
+    logo_path = till.branding_logo_path
+    logo_mirrored = bool(logo_path is not None and till.branding.has_logo and logo_path.is_file())
+    return ConfigImportResult(
+        applied_changes=len(preview.changes),
+        preserved_count=len(preview.preserved),
+        hardware_review_count=len(preview.hardware_review),
+        warnings=preview.warnings,
+        logo_mirrored=logo_mirrored,
+    )
+
+
+__all__ = [
+    "AdminRequiredError",
+    "SaveFailed",
+    "build_config_bundle",
+    "default_export_filename",
+    "export_config",
+    "import_config",
+    "load_config_bundle",
+    "preview_config_import",
+    "require_admin",
+    "validate_embedded_assets",
+    "write_config_bundle",
+]
