@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import stat
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -62,6 +63,20 @@ _LOGO_MIRROR_PENDING_WARNING = (
 
 class AdminRequiredError(PermissionError):
     """Raised when an unauthenticated or non-admin caller invokes configuration migration."""
+
+
+@dataclass(frozen=True)
+class BundleFileFingerprint:
+    """Integrity metadata for a selected bundle file on disk between preview and apply."""
+
+    sha256: str
+    size: int
+    mtime_ns: int
+
+
+def _safe_os_reason(error: OSError) -> str:
+    """Return a user-safe I/O error reason without leaking host-specific file paths."""
+    return error.strerror or "I/O error"
 
 
 def require_admin(store: Store, actor: str) -> str:
@@ -134,11 +149,11 @@ def _claim_export_target(destination: Path) -> Path:
     if _is_reparse_or_link(target) or _is_reparse_or_link(target.parent):
         raise ValueError("Configuration export target cannot be a symbolic link or junction.")
     if not target.parent.is_dir():
-        raise FileNotFoundError(f"Export folder does not exist: {target.parent}")
+        raise FileNotFoundError("Export folder does not exist.")
     try:
         fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     except FileExistsError as error:
-        raise FileExistsError(f"Export file already exists and will not be overwritten: {target}") from error
+        raise FileExistsError(f"Export file already exists and will not be overwritten: {target.name}") from error
     os.close(fd)
     return target
 
@@ -252,14 +267,14 @@ def export_config(
     return bundle, written
 
 
-def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
-    """Securely open a regular non-link file and read at most `max_bytes + 1` bytes."""
+def _read_bounded_regular_file_with_stat(path: Path, max_bytes: int) -> tuple[bytes, os.stat_result]:
+    """Securely open a regular non-link file and read at most `max_bytes + 1` bytes with its fstat info."""
     if is_link(path):
         raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
     try:
         lstat_info = path.lstat()
     except OSError as error:
-        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+        raise ConfigValidationError(f"Could not read configuration file: {_safe_os_reason(error)}.") from error
     if _is_reparse_or_link(path, lstat_info):
         raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
     if not stat.S_ISREG(lstat_info.st_mode):
@@ -279,7 +294,7 @@ def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
     except OSError as error:
         if error.errno == errno.ELOOP:
             raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.") from error
-        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+        raise ConfigValidationError(f"Could not read configuration file: {_safe_os_reason(error)}.") from error
 
     try:
         with os.fdopen(fd, "rb") as handle:
@@ -296,7 +311,9 @@ def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
                 try:
                     post_info = path.lstat()
                 except OSError as error:
-                    raise ConfigValidationError(f"Could not verify configuration file: {error}") from error
+                    raise ConfigValidationError(
+                        f"Could not verify configuration file: {_safe_os_reason(error)}."
+                    ) from error
                 if _is_reparse_or_link(path, post_info) or not stat.S_ISREG(post_info.st_mode):
                     raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
                 if (
@@ -322,27 +339,58 @@ def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
                 raise ConfigValidationError(
                     f"Configuration bundle exceeds maximum size ({max_bytes // (1024 * 1024)} MiB)."
                 )
-            return raw
+            return raw, fd_info
     except ConfigValidationError:
         raise
     except OSError as error:
-        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+        raise ConfigValidationError(f"Could not read configuration file: {_safe_os_reason(error)}.") from error
+
+
+def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
+    """Securely open a regular non-link file and read at most `max_bytes + 1` bytes."""
+    raw, _ = _read_bounded_regular_file_with_stat(path, max_bytes)
+    return raw
+
+
+def bundle_file_fingerprint(path: Path) -> BundleFileFingerprint:
+    """Compute a bounded, symlink-safe content/stat fingerprint for a bundle file on disk."""
+    raw, fd_info = _read_bounded_regular_file_with_stat(path, MAX_CONFIG_BUNDLE_BYTES)
+    return BundleFileFingerprint(
+        sha256=hashlib.sha256(raw).hexdigest(),
+        size=len(raw),
+        mtime_ns=fd_info.st_mtime_ns,
+    )
+
+
+def load_config_bundle_with_fingerprint(path: Path) -> tuple[ProfileConfigBundle, BundleFileFingerprint]:
+    """Safely read, parse, validate, and fingerprint a configuration bundle from `path`."""
+    raw, fd_info = _read_bounded_regular_file_with_stat(path, MAX_CONFIG_BUNDLE_BYTES)
+    bundle = parse_config_bundle(raw)
+    validate_embedded_assets(bundle)
+    fingerprint = BundleFileFingerprint(
+        sha256=hashlib.sha256(raw).hexdigest(),
+        size=len(raw),
+        mtime_ns=fd_info.st_mtime_ns,
+    )
+    return bundle, fingerprint
 
 
 def load_config_bundle(path: Path) -> ProfileConfigBundle:
     """Safely read, parse, and validate a configuration bundle from `path`."""
-    raw = _read_bounded_regular_file(path, MAX_CONFIG_BUNDLE_BYTES)
-    bundle = parse_config_bundle(raw)
-    validate_embedded_assets(bundle)
+    bundle, _ = load_config_bundle_with_fingerprint(path)
     return bundle
 
 
 def target_config_fingerprint(store: Store) -> str:
-    """Return a deterministic digest of target configuration and import-guard state."""
+    """Return a deterministic digest of target configuration, catalog, tax, and import-guard state."""
     canonical = serialize_config_bundle(build_config_bundle(store, exported_at="1970-01-01T00:00:00+00:00"))
     tax_owned, _ = _target_owns_tax(store)
     pending = _has_pending_checkout(store)
-    payload = f"{canonical}\n{int(tax_owned)}\n{int(pending)}".encode()
+    catalog_state = json.dumps(
+        sorted((p.key, p.name, p.price, p.category, p.tax) for p in store.products()),
+        separators=(",", ":"),
+    )
+    payload = f"{canonical}\n{int(tax_owned)}\n{int(pending)}\n{catalog_state}".encode()
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -967,12 +1015,15 @@ def import_config(
 
 __all__ = [
     "AdminRequiredError",
+    "BundleFileFingerprint",
     "SaveFailed",
     "build_config_bundle",
+    "bundle_file_fingerprint",
     "default_export_filename",
     "export_config",
     "import_config",
     "load_config_bundle",
+    "load_config_bundle_with_fingerprint",
     "preview_config_import",
     "require_admin",
     "target_config_fingerprint",

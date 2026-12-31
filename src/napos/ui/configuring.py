@@ -22,9 +22,11 @@ from ..domain.config_bundle import (
 )
 from ..services.config_migration import (
     AdminRequiredError,
+    BundleFileFingerprint,
     build_config_bundle,
+    bundle_file_fingerprint,
     import_config,
-    load_config_bundle,
+    load_config_bundle_with_fingerprint,
     preview_config_import,
     require_admin,
     write_config_bundle,
@@ -67,6 +69,7 @@ class ConfigController(QObject):
         self._busy: bool = False
         self._busy_text: str = ""
         self._source_path: str = ""
+        self._source_fingerprint: BundleFileFingerprint | None = None
         self._bundle: ProfileConfigBundle | None = None
         self._preview: ConfigImportPreview | None = None
         self._preview_page: int = 0
@@ -90,6 +93,7 @@ class ConfigController(QObject):
         self._busy = False
         self._busy_text = ""
         self._source_path = ""
+        self._source_fingerprint = None
         self._bundle = None
         self._preview = None
         self._preview_page = 0
@@ -225,6 +229,7 @@ class ConfigController(QObject):
             self._bundle = None
             self._preview = None
             self._source_path = ""
+            self._source_fingerprint = None
             self._preview_page = 0
             self._picker = FolderPicker(self._default_folder(), files=True, extensions=(".json",))
             self._picker_files = self._picker.folder_view()
@@ -362,15 +367,19 @@ class ConfigController(QObject):
                     picker.error = str(error)
                     self._host.emit(str(error))
                     return
-                assert isinstance(loaded, ProfileConfigBundle)
+                assert isinstance(loaded, tuple) and len(loaded) == 2
+                bundle_obj, file_fingerprint = loaded
+                assert isinstance(bundle_obj, ProfileConfigBundle)
+                assert isinstance(file_fingerprint, BundleFileFingerprint)
                 try:
-                    preview = preview_config_import(self._host.till, loaded, actor=current_actor)
+                    preview = preview_config_import(self._host.till, bundle_obj, actor=current_actor)
                 except (AdminRequiredError, ConfigValidationError, ValueError) as preview_error:
                     picker.error = str(preview_error)
                     self._host.emit(str(preview_error))
                     return
                 self._source_path = str(target)
-                self._bundle = loaded
+                self._source_fingerprint = file_fingerprint
+                self._bundle = bundle_obj
                 self._preview = preview
                 self._preview_page = 0
                 self._mode = "preview"
@@ -379,7 +388,7 @@ class ConfigController(QObject):
                 self._host.emit()
 
             self._host.run_off_thread(
-                lambda: load_config_bundle(target),
+                lambda: load_config_bundle_with_fingerprint(target),
                 done,
                 executor=self._bg_executor(),
             )
@@ -406,6 +415,25 @@ class ConfigController(QObject):
                 return None
             try:
                 actor = self._authenticated_admin()
+            except AdminRequiredError as error:
+                self._reset_state()
+                return str(error)
+            if self._source_path and self._source_fingerprint is not None:
+                try:
+                    current_file_fp = bundle_file_fingerprint(Path(self._source_path))
+                except ConfigValidationError:
+                    self._reset_state()
+                    return (
+                        "The selected configuration file is no longer available on disk. "
+                        "Select the file again to preview before applying."
+                    )
+                if current_file_fp != self._source_fingerprint:
+                    self._reset_state()
+                    return (
+                        "The selected configuration file changed on disk since preview. "
+                        "Select the file again to preview before applying."
+                    )
+            try:
                 fresh_preview = preview_config_import(self._host.till, self._bundle, actor=actor)
             except (AdminRequiredError, ConfigValidationError, ValueError) as error:
                 return str(error)

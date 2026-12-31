@@ -752,19 +752,29 @@ class Till:
             return True
         temp: Path | None = None
         try:
-            if not logo_png:
-                target.unlink(missing_ok=True)
-                return not target.exists() and not is_link(target)
             folder = target.parent
+            if not logo_png:
+                if target.exists() or is_link(target):
+                    target.unlink(missing_ok=True)
+                    if folder.is_dir() and not is_link(folder):
+                        sync_folder(folder)
+                return not target.exists() and not is_link(target)
+            if is_link(folder):
+                return False
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if is_link(folder):
+                return False
             try_to_restrict(folder)
             if target.is_file() and not is_link(target) and target.read_bytes() == logo_png:
                 return True
             temp = target.with_name(f".logo-{uuid4().hex}.tmp")
             temp.write_bytes(logo_png)
+            with temp.open("rb+") as handle:
+                os.fsync(handle.fileno())
             try_to_restrict(temp)
             temp.replace(target)
             temp = None
+            sync_folder(folder)
             return target.is_file() and not is_link(target) and target.read_bytes() == logo_png
         except OSError:
             if temp is not None:

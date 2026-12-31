@@ -1042,3 +1042,559 @@ def test_export_protects_existing_files_databases_and_disambiguates_same_second_
         assert first.is_file() and second.is_file()
     finally:
         till.close()
+
+
+def test_crash_boundaries_preserve_transactions_and_db_logo_consistency(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prove DB, disk logo, and pre-existing sales/refunds/stock/audit/catalog stay consistent at each crash boundary."""
+    logo_old = _synthetic_png(24, 12)
+    logo_new = _synthetic_png(48, 24)
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=True)
+    try:
+        src.set_shop_profile(ShopProfile(name="North Star Goods", cash_step=10))
+        src.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
+        src.set_invoice_default_terms("net_30")
+        bundle, _ = export_config(src, actor="Owner")
+
+        # Seed pre-existing branding logo, catalog/prices/tax, sale, refund, stock movement, and audit rows on target
+        dst.set_branding(BrandingSettings(theme="default", logo_png=logo_old, receipt_logo=True))
+        logo_file = dst_dir / "branding" / "logo.png"
+        assert logo_file.read_bytes() == logo_old
+
+        bread = dst.products["bread"]
+        sale = Sale(tax=dst.tax, cash_step=dst.cash_step)
+        sale.add(bread)
+        sale.pay_cash(sale.due)
+        sale_number = dst.store.save_sale("pre-existing-sale-1", "Alex", sale)
+        quote = dst.store.quotes(sale_number, [1000])[0]
+        dst.store.save_refund("pre-existing-refund-1", sale_number, "Alex", "Changed mind", quote)
+        dst.store.receive("bread", 3000, "Pre-existing delivery")
+        dst.store.put_product(replace(bread, price=bread.price + 50), actor="Owner")
+
+        def snapshot_business_tables() -> dict[str, list[tuple[Any, ...]]]:
+            db = dst.store.db
+            return {
+                "sale": db.execute("SELECT * FROM sale ORDER BY rowid").fetchall(),
+                "sale_line": db.execute("SELECT * FROM sale_line ORDER BY rowid").fetchall(),
+                "refund": db.execute("SELECT * FROM refund ORDER BY rowid").fetchall(),
+                "stock_movement": db.execute("SELECT * FROM stock_movement ORDER BY rowid").fetchall(),
+                "catalog_audit_non_import": db.execute(
+                    "SELECT * FROM catalog_audit WHERE kind != 'config import' ORDER BY rowid"
+                ).fetchall(),
+                "product": db.execute("SELECT * FROM product ORDER BY rowid").fetchall(),
+                "tax_rate": db.execute("SELECT * FROM tax_rate ORDER BY rowid").fetchall(),
+            }
+
+        baseline_tables = snapshot_business_tables()
+        assert len(baseline_tables["sale"]) == 1
+        assert len(baseline_tables["refund"]) == 1
+        assert len(baseline_tables["stock_movement"]) > 0
+        assert len(baseline_tables["catalog_audit_non_import"]) > 0
+        before_shop = dst.store.shop_profile()
+        before_branding = dst.store.branding()
+
+        # Boundary 1: Failure BEFORE DB commit (stale fingerprint + corrupt asset)
+        with pytest.raises(ConfigValidationError, match="changed since preview"):
+            import_config(dst, bundle, actor="Owner", expected_target_fingerprint="0" * 64)
+        corrupt_bundle = replace(
+            bundle,
+            branding=BrandingSettings(theme="berry_hut", logo_png=b"\x89PNG\r\n\x1a\nbad", receipt_logo=True),
+        )
+        with pytest.raises(ConfigValidationError, match="corrupt"):
+            import_config(dst, corrupt_bundle, actor="Owner")
+        assert dst.store.shop_profile() == before_shop
+        assert dst.store.branding() == before_branding
+        assert logo_file.read_bytes() == logo_old
+        assert list((dst_dir / "branding").glob("*.tmp")) == []
+        assert snapshot_business_tables() == baseline_tables
+
+        # Boundary 2: Failure DURING SQLite commit (after all statements executed in transaction)
+        from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+        orig_db = dst.store.db
+
+        class _FailCommitDB:
+            def __getattr__(self, name: str) -> Any:
+                return getattr(orig_db, name)
+
+            def execute(self, sql: str, *args: Any, **kwargs: Any) -> Any:
+                if sql.strip().upper() == "COMMIT":
+                    raise sqlcipher.OperationalError("simulated commit I/O error")
+                return orig_db.execute(sql, *args, **kwargs)
+
+        dst.store.db = cast(Any, _FailCommitDB())
+        try:
+            with pytest.raises(config_migration_mod.SaveFailed):
+                import_config(dst, bundle, actor="Owner")
+        finally:
+            dst.store.db = orig_db
+
+        assert dst.store.shop_profile() == before_shop
+        assert dst.store.branding() == before_branding
+        assert dst.branding == before_branding
+        assert logo_file.read_bytes() == logo_old
+        assert list((dst_dir / "branding").glob("*.tmp")) == []
+        assert snapshot_business_tables() == baseline_tables
+
+        # Boundary 3: Failure DURING logo staging fsync -> zero orphaned temps, no torn logo, explicit pending warning
+        real_fsync = os.fsync
+        fsync_calls = 0
+
+        def fail_logo_fsync(fd: int) -> None:
+            nonlocal fsync_calls
+            fsync_calls += 1
+            raise OSError("simulated fsync failure")
+
+        monkeypatch.setattr(os, "fsync", fail_logo_fsync)
+        try:
+            res_fsync_fail = import_config(dst, bundle, actor="Owner")
+        finally:
+            monkeypatch.setattr(os, "fsync", real_fsync)
+
+        assert fsync_calls >= 1
+        assert res_fsync_fail.logo_mirrored is False
+        assert res_fsync_fail.logo_mirror_pending is True
+        assert any("mirror pending" in w.lower() for w in res_fsync_fail.warnings)
+        # No torn/partial logo.png and no orphaned temp files left behind
+        assert logo_file.read_bytes() == logo_old
+        assert list((dst_dir / "branding").glob("*.tmp")) == []
+        assert snapshot_business_tables() == baseline_tables
+
+        # Retry after fsync recovers reconciles disk logo to DB without duplicating audit rows or touching business data
+        res_recovered = import_config(dst, bundle, actor="Owner")
+        assert res_recovered.applied_changes == 0
+        assert res_recovered.logo_mirrored is True
+        assert res_recovered.logo_mirror_pending is False
+        assert logo_file.read_bytes() == logo_new
+        assert list((dst_dir / "branding").glob("*.tmp")) == []
+        assert snapshot_business_tables() == baseline_tables
+        audit_imports = dst.store.db.execute(
+            "SELECT count(*) FROM catalog_audit WHERE kind = 'config import'"
+        ).fetchone()[0]
+        assert audit_imports == 1
+    finally:
+        src.close()
+        dst.close()
+
+
+def test_no_secret_or_host_path_leakage_in_export_preview_and_errors(tmp_path: Path) -> None:
+    """Exported JSON, preview outputs, and error messages never leak secrets, keys, certs, or host OS paths."""
+    till_dir = tmp_path / "synthetic_secret_till"
+    backup_dir = tmp_path / "host_backup_vault"
+    backup_dir.mkdir()
+    till = _open_clean_trial(till_dir, with_products=False)
+    try:
+        # Place synthetic secret/cert artifacts in the till folder
+        fake_cert_marker = "SYNTHETIC-TLS-CERT-DATA-DO-NOT-EXPORT"
+        (till_dir / "tls.crt").write_text(fake_cert_marker, encoding="utf-8")
+        (till_dir / "mtls.key").write_text("SYNTHETIC-MTLS-KEY-SECRET", encoding="utf-8")
+        (till_dir / "access.json").write_text('{"secret_grant": "SYNTHETIC-ACCESS-GRANT"}', encoding="utf-8")
+        till.store.put_setting("backup.folder", str(backup_dir))
+        till.store.put_discount_code("999", Discount("code:999", 500, 0))
+        till.set_shop_profile(ShopProfile(name="Cedar Lane Bakery", cash_step=5))
+        till.set_branding(BrandingSettings(theme="meadow_earth", logo_png=_synthetic_png(), receipt_logo=True))
+
+        key_hex = (till_dir / "till.key").read_bytes().hex() if (till_dir / "till.key").is_file() else ""
+        owner_hash = till.people["Owner"].passcode
+
+        bundle, exported_path = export_config(till, actor="Owner", destination=tmp_path)
+        assert exported_path is not None
+        exported_text = exported_path.read_text(encoding="utf-8")
+
+        # Preview output against a clean target must also be free of secrets/host paths
+        target_till = _open_clean_trial(tmp_path / "clean_target", with_products=False)
+        try:
+            preview = preview_config_import(target_till, bundle, actor="Owner")
+            preview_text = json.dumps(
+                {
+                    "changes": [
+                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.changes
+                    ],
+                    "preserved": [
+                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.preserved
+                    ],
+                    "hardware": [
+                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.hardware_review
+                    ],
+                    "warnings": list(preview.warnings),
+                    "errors": list(preview.blocking_errors),
+                }
+            )
+        finally:
+            target_till.close()
+
+        secret_needles = [
+            str(tmp_path),
+            str(till_dir),
+            str(backup_dir),
+            "host_backup_vault",
+            "synthetic_secret_till",
+            fake_cert_marker,
+            "SYNTHETIC-MTLS-KEY-SECRET",
+            "SYNTHETIC-ACCESS-GRANT",
+            "till.key",
+            "access.json",
+            "argon2",
+            "code:999",
+        ]
+        if key_hex:
+            secret_needles.append(key_hex)
+        if owner_hash:
+            secret_needles.append(owner_hash)
+
+        for needle in secret_needles:
+            assert needle not in exported_text
+            assert needle not in preview_text
+
+        # Error messages from missing read/export paths must not leak host-specific absolute OS paths
+        missing_bundle = tmp_path / "nonexistent_dir_secret_name" / "missing.napos-config.json"
+        with pytest.raises(ConfigValidationError) as read_exc:
+            load_config_bundle(missing_bundle)
+        assert str(tmp_path) not in str(read_exc.value)
+        assert "nonexistent_dir_secret_name" not in str(read_exc.value)
+
+        missing_export = tmp_path / "nonexistent_export_host_dir" / "out.napos-config.json"
+        with pytest.raises(FileNotFoundError) as write_exc:
+            write_config_bundle(bundle, missing_export)
+        assert str(tmp_path) not in str(write_exc.value)
+        assert "nonexistent_export_host_dir" not in str(write_exc.value)
+
+        existing_export = tmp_path / "already_here.napos-config.json"
+        existing_export.write_text("{}", encoding="utf-8")
+        with pytest.raises(FileExistsError) as exists_exc:
+            write_config_bundle(bundle, existing_export)
+        assert str(tmp_path) not in str(exists_exc.value)
+    finally:
+        till.close()
+
+
+@pytest.mark.parametrize(
+    ("mutator", "expected_match"),
+    [
+        (lambda d: d["config"].update({"till.key": "00" * 32}), "forbidden or secret-bearing"),
+        (lambda d: d["config"].update({"access.json": {"admin": True}}), "forbidden or secret-bearing"),
+        (lambda d: d["config"].update({"passcode_hash": "$argon2id$v=19"}), "forbidden or secret-bearing"),
+        (lambda d: d["config"].update({"tls_cert": "PEM"}), "forbidden or secret-bearing"),
+        (lambda d: d["config"].update({"mtls_cert": "PEM"}), "forbidden or secret-bearing"),
+        (lambda d: d["config"].update({"backup_path": "/mnt/usb"}), "forbidden or secret-bearing"),
+        (lambda d: d["config"]["shop"].update({"name": "/etc/passwd"}), "host-specific file path"),
+        (lambda d: d["config"]["shop"].update({"name": r"C:\Users\owner\till.key"}), "host-specific file path"),
+        (
+            lambda d: d["config"]["shop"].update({"receipt_header": r"\\fileserver\share\header"}),
+            "host-specific file path",
+        ),
+        (lambda d: d["config"]["shop"].update({"receipt_footer": r"..\..\secret.txt"}), "path traversal"),
+        (
+            lambda d: d["config"]["branding"].update({"logo_png_base64": r"C:\Users\shop\logo.png"}),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["branding"].update({"logo_png_base64": r"\\server\share\logo.png"}),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["hardware_bindings"].update({"printer": r"C:\Windows\System32\spool"}),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["hardware_bindings"].update({"scale_port": r"\\server\com1"}),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["tax"]["rates"].append({"key": "bad", "name": r"C:\tax.db", "points": 500}),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["payment_methods"].append(
+                {
+                    "key": "bad_m",
+                    "name": "/var/pay",
+                    "face": 0,
+                    "restricted": False,
+                    "same_form": False,
+                    "change": False,
+                    "active": True,
+                }
+            ),
+            "host-specific file path",
+        ),
+        (
+            lambda d: d["config"]["report_layouts"].append(
+                {
+                    "name": "../escape",
+                    "report": "sales",
+                    "group": "day",
+                    "columns": list(DEFAULT_COLUMNS),
+                    "period": "week",
+                    "first_day": "",
+                    "last_day": "",
+                }
+            ),
+            "path traversal",
+        ),
+    ],
+)
+def test_cross_platform_host_paths_and_secret_keys_rejected_without_mutation(
+    tmp_path: Path, mutator: Any, expected_match: str
+) -> None:
+    """POSIX/Windows host paths, UNC paths, traversal segments, and secret keys are rejected cleanly."""
+    till = _open_clean_trial(tmp_path / "target", with_products=False)
+    try:
+        before_shop = till.shop_profile
+        before_branding = till.branding
+        bundle, _ = export_config(till, actor="Owner")
+        payload = json.loads(serialize_config_bundle(bundle))
+        mutator(payload)
+        bad_file = tmp_path / "adversarial.napos-config.json"
+        bad_file.write_text(json.dumps(payload), encoding="utf-8")
+
+        with pytest.raises(ConfigValidationError, match=expected_match):
+            load_config_bundle(bad_file)
+
+        assert till.shop_profile == before_shop
+        assert till.branding == before_branding
+    finally:
+        till.close()
+
+
+def test_portable_logo_mirror_path_is_cross_platform(tmp_path: Path) -> None:
+    """Portable embedded PNG logo imports cleanly and mirrors to relative `branding/logo.png`."""
+    logo_png = _synthetic_png(36, 18)
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=False)
+    try:
+        src.set_branding(BrandingSettings(theme="harbour_slate", logo_png=logo_png, receipt_logo=True))
+        _, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "portable.napos-config.json")
+        assert bundle_path is not None
+        loaded = load_config_bundle(bundle_path)
+        result = import_config(dst, loaded, actor="Owner")
+        assert result.logo_mirrored is True
+        assert result.logo_mirror_pending is False
+        assert dst.branding_logo_path is not None
+        assert dst.branding_logo_path.relative_to(dst_dir).as_posix() == "branding/logo.png"
+        assert dst.branding_logo_path.read_bytes() == logo_png
+    finally:
+        src.close()
+        dst.close()
+
+
+def test_stale_preview_invalidation_on_catalog_tax_file_and_navigation_changes(tmp_path: Path) -> None:
+    """Stale previews are rejected when target catalog/tax, bundle file on disk, or screen state changes."""
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    try:
+        src.set_shop_profile(ShopProfile(name="Pinecone Market", cash_step=5))
+        src.set_tax(TaxSettings(enabled=True, included=False, rates=(TaxRate("gst", "GST", 500),), default="gst"))
+        bundle, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "bundle.napos-config.json")
+        assert bundle_path is not None
+    finally:
+        src.close()
+
+    till, _ = open_past_setup(tmp_path / "target")
+    controller = Controller(till=till)
+    try:
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+
+        # (a1) Target catalog changes between preview and apply (even when target already has products)
+        controller.config.startImport()
+        controller.config.selectImportFile(str(bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+        assert controller.config._preview is not None
+        fp_before_catalog = controller.config._preview.target_fingerprint
+
+        bread = till.products["bread"]
+        till.store.put_product(replace(bread, price=bread.price + 100), actor=demo.ADMIN)
+
+        with pytest.raises(ConfigValidationError, match="changed since preview"):
+            import_config(till, bundle, actor=demo.ADMIN, expected_target_fingerprint=fp_before_catalog)
+
+        controller.config.applyImport()
+        assert till.shop_profile.name != "Pinecone Market"
+        assert controller.config._mode == "preview"
+        assert "changed since preview" in controller._message.lower()
+        assert controller.config._preview is not None
+        fp_after_catalog = controller.config._preview.target_fingerprint
+        assert fp_after_catalog != fp_before_catalog
+
+        # (a2) Target tax state changes between preview and apply
+        till.set_tax(TaxSettings(enabled=True, included=True, rates=(TaxRate("vat", "VAT", 1200),), default="vat"))
+        with pytest.raises(ConfigValidationError, match="changed since preview"):
+            import_config(till, bundle, actor=demo.ADMIN, expected_target_fingerprint=fp_after_catalog)
+        controller.config.applyImport()
+        assert till.shop_profile.name != "Pinecone Market"
+        assert controller.config._mode == "preview"
+        assert "changed since preview" in controller._message.lower()
+
+        # (b1) Bundle file contents/hash modified on disk between preview and apply
+        mutated_bundle_path = tmp_path / "mutable.napos-config.json"
+        mutated_bundle_path.write_text(bundle_path.read_text(encoding="utf-8"), encoding="utf-8")
+        controller.config.startImport()
+        controller.config.selectImportFile(str(mutated_bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+
+        mutated_payload = json.loads(mutated_bundle_path.read_text(encoding="utf-8"))
+        mutated_payload["config"]["shop"]["name"] = "Tampered Market"
+        mutated_bundle_path.write_text(json.dumps(mutated_payload), encoding="utf-8")
+
+        controller.config.applyImport()
+        assert till.shop_profile.name not in ("Pinecone Market", "Tampered Market")
+        assert controller.config._mode == "home"
+        assert "changed on disk since preview" in controller._message.lower()
+        assert cast(dict[str, Any], controller.view)["messageGood"] is False
+
+        # (b2) Bundle file mtime changed on disk (same contents) between preview and apply
+        controller.config.startImport()
+        controller.config.selectImportFile(str(mutated_bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+        st = mutated_bundle_path.stat()
+        os.utime(mutated_bundle_path, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+        controller.config.applyImport()
+        assert till.shop_profile.name != "Tampered Market"
+        assert controller.config._mode == "home"
+        assert "changed on disk since preview" in controller._message.lower()
+
+        # (b3) Bundle file deleted from disk between preview and apply
+        controller.config.startImport()
+        controller.config.selectImportFile(str(mutated_bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+        mutated_bundle_path.unlink()
+
+        controller.config.applyImport()
+        assert till.shop_profile.name != "Tampered Market"
+        assert controller.config._mode == "home"
+        assert "no longer available on disk" in controller._message.lower()
+
+        # (c) Screen/navigation state changes between preview and apply
+        controller.config.startImport()
+        controller.config.selectImportFile(str(bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+
+        controller.go("settings")
+        assert controller._screen == "settings"
+        assert controller.config._mode == "home"
+        assert controller.config._preview is None
+        controller.config.applyImport()
+        assert till.shop_profile.name != "Pinecone Market"
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
+
+
+def test_admin_expiry_deactivation_and_demotion_block_apply_without_mutation(tmp_path: Path) -> None:
+    """Idle lockout, admin deactivation, and admin demotion between preview and apply block apply cleanly."""
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    try:
+        src.set_shop_profile(ShopProfile(name="Maple Corner Store", cash_step=10))
+        bundle, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "bundle.napos-config.json")
+        assert bundle_path is not None
+    finally:
+        src.close()
+
+    # 1. UI idle lockout between preview and apply
+    till_idle, _ = open_past_setup(tmp_path / "target_idle")
+    ctrl_idle = Controller(till=till_idle)
+    try:
+        ctrl_idle._importer.default_folder = tmp_path
+        admin(ctrl_idle, "settings")
+        ctrl_idle.go("config")
+        ctrl_idle.config.startImport()
+        ctrl_idle.config.selectImportFile(str(bundle_path))
+        wait_for_background(ctrl_idle)
+        assert ctrl_idle.config._mode == "preview"
+
+        before_shop = till_idle.shop_profile
+        ctrl_idle.idle()
+        assert ctrl_idle._elevated is False
+        assert ctrl_idle.config._preview is None
+        ctrl_idle.config.applyImport()
+        assert till_idle.shop_profile == before_shop
+        assert till_idle.store.shop_profile() == before_shop
+    finally:
+        ctrl_idle._idle.stop()
+        ctrl_idle._poll.stop()
+        ctrl_idle.close()
+        till_idle.close()
+
+    # 2. Admin deactivated between preview and apply (service + UI layers)
+    till_deact, _ = open_past_setup(tmp_path / "target_deact")
+    till_deact.store.put_people(
+        [Person("BackupAdmin", admin=True, passcode=till_deact.people[demo.ADMIN].passcode, active=True)]
+    )
+    till_deact.people = {p.name: p for p in till_deact.store.people()}
+    ctrl_deact = Controller(till=till_deact)
+    try:
+        ctrl_deact._importer.default_folder = tmp_path
+        admin(ctrl_deact, "settings")
+        ctrl_deact.go("config")
+        ctrl_deact.config.startImport()
+        ctrl_deact.config.selectImportFile(str(bundle_path))
+        wait_for_background(ctrl_deact)
+        assert ctrl_deact.config._mode == "preview"
+
+        before_shop = till_deact.shop_profile
+        # Deactivate the signed-in admin in the store
+        deactivated = replace(till_deact.people[demo.ADMIN], active=False)
+        till_deact.store.put_people([deactivated])
+
+        with pytest.raises(AdminRequiredError):
+            import_config(till_deact, bundle, actor=demo.ADMIN)
+
+        ctrl_deact.config.applyImport()
+        assert till_deact.shop_profile == before_shop
+        assert till_deact.store.shop_profile() == before_shop
+        assert ctrl_deact.config._mode == "home"
+        assert ctrl_deact.config._preview is None
+        assert "administrator" in ctrl_deact._message.lower()
+    finally:
+        ctrl_deact._idle.stop()
+        ctrl_deact._poll.stop()
+        ctrl_deact.close()
+        till_deact.close()
+
+    # 3. Admin demoted to non-admin clerk between preview and apply (service + UI layers)
+    till_demote, _ = open_past_setup(tmp_path / "target_demote")
+    till_demote.store.put_people(
+        [Person("BackupAdmin", admin=True, passcode=till_demote.people[demo.ADMIN].passcode, active=True)]
+    )
+    till_demote.people = {p.name: p for p in till_demote.store.people()}
+    ctrl_demote = Controller(till=till_demote)
+    try:
+        ctrl_demote._importer.default_folder = tmp_path
+        admin(ctrl_demote, "settings")
+        ctrl_demote.go("config")
+        ctrl_demote.config.startImport()
+        ctrl_demote.config.selectImportFile(str(bundle_path))
+        wait_for_background(ctrl_demote)
+        assert ctrl_demote.config._mode == "preview"
+
+        before_shop = till_demote.shop_profile
+        demoted = replace(till_demote.people[demo.ADMIN], admin=False)
+        till_demote.store.put_people([demoted])
+
+        with pytest.raises(AdminRequiredError):
+            import_config(till_demote, bundle, actor=demo.ADMIN)
+
+        ctrl_demote.config.applyImport()
+        assert till_demote.shop_profile == before_shop
+        assert till_demote.store.shop_profile() == before_shop
+        assert ctrl_demote.config._mode == "home"
+        assert ctrl_demote.config._preview is None
+        assert "administrator" in ctrl_demote._message.lower()
+    finally:
+        ctrl_demote._idle.stop()
+        ctrl_demote._poll.stop()
+        ctrl_demote.close()
+        till_demote.close()

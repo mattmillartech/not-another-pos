@@ -90,22 +90,33 @@ FORBIDDEN_BUNDLE_KEYS = frozenset(
     {
         "passcode",
         "passcodes",
+        "passcode_hash",
         "password",
         "passwords",
+        "password_hash",
         "secret",
         "secrets",
         "token",
         "tokens",
         "key_bytes",
         "till_key",
+        "till.key",
         "recovery_key",
         "private_key",
         "certificate",
         "certificates",
+        "cert",
+        "certs",
         "tls",
+        "tls_cert",
         "mtls",
+        "mtls_cert",
+        "client_cert",
+        "client_key",
+        "ca_cert",
         "access",
         "access_json",
+        "access.json",
         "administrators",
         "people",
         "staff",
@@ -149,6 +160,9 @@ FORBIDDEN_BUNDLE_KEYS = frozenset(
         "backup",
         "backups",
         "backup_folder",
+        "backup.folder",
+        "backup_path",
+        "backup_paths",
         "backup_till",
         "setup_done",
         "recovery_confirmed",
@@ -511,10 +525,14 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         raise ConfigValidationError("Missing required 'config.shop' section.")
     shop_raw = _require_mapping(config["shop"], "config.shop", _SHOP_KEYS)
     shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    _reject_path_traversal_or_host_path(shop_name, "config.shop.name")
     receipt_header = _require_str(
         shop_raw, "receipt_header", section="config.shop", max_len=MAX_HEADER_TEXT_LEN, allow_newlines=True
     )
+    for line in receipt_header.splitlines():
+        _reject_path_traversal_or_host_path(line.strip(), "config.shop.receipt_header")
     receipt_footer = _require_str(shop_raw, "receipt_footer", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    _reject_path_traversal_or_host_path(receipt_footer.strip(), "config.shop.receipt_footer")
     cash_step = _require_int(shop_raw, "cash_step", section="config.shop", minimum=1, maximum=100)
     if cash_step not in CASH_STEPS:
         raise ConfigValidationError(f"Unsupported cash_step {cash_step}. Allowed: {CASH_STEPS}.")
@@ -627,6 +645,12 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         )
         if ".." in printer_hint.replace("\\", "/").split("/") or ".." in scale_port_hint.replace("\\", "/").split("/"):
             raise ConfigValidationError("Hardware binding hints must not contain path traversal segments.")
+        for hw_field, hw_val in (
+            ("config.hardware_bindings.printer", printer_hint.strip()),
+            ("config.hardware_bindings.scale_port", scale_port_hint.strip()),
+        ):
+            if _WINDOWS_DRIVE_PATTERN.match(hw_val) or hw_val.startswith("\\\\"):
+                raise ConfigValidationError(f"Field '{hw_field}' must not contain a host-specific file path.")
         hardware_bindings = HardwareBindingsConfig(
             printer=printer_hint.strip(),
             drawer=drawer_hint,
@@ -658,6 +682,7 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         name = _require_str(rate_map, "name", section=f"config.tax.rates[{idx}]", max_len=MAX_TAX_NAME_LEN).strip()
         if not name:
             raise ConfigValidationError(f"Tax rate {key!r} must have a non-empty name.")
+        _reject_path_traversal_or_host_path(name, f"config.tax.rates[{idx}].name")
         points = _require_int(rate_map, "points", section=f"config.tax.rates[{idx}]", minimum=0, maximum=PERCENT_POINTS)
         tax_rates.append(TaxRate(key=key, name=name, points=points))
     if tax_default and tax_default not in seen_tax_keys:
@@ -682,6 +707,7 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
             raise ConfigValidationError(f"Duplicate payment method key: {m_key!r}.")
         seen_method_keys.add(m_key)
         m_name = _require_str(m_map, "name", section=f"config.payment_methods[{idx}]", max_len=NAME_LENGTH).strip()
+        _reject_path_traversal_or_host_path(m_name, f"config.payment_methods[{idx}].name")
         if m_name.casefold() in seen_method_names:
             raise ConfigValidationError(f"Duplicate payment method name: {m_name!r}.")
         seen_method_names.add(m_name.casefold())
@@ -715,6 +741,7 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         ).strip()
         if not l_name:
             raise ConfigValidationError(f"Report layout at index {idx} must have a non-empty name.")
+        _reject_path_traversal_or_host_path(l_name, f"config.report_layouts[{idx}].name")
         if l_name.casefold() in seen_layout_names:
             raise ConfigValidationError(f"Duplicate report layout name: {l_name!r}.")
         seen_layout_names.add(l_name.casefold())
