@@ -78,9 +78,9 @@ THEME_PRESETS: tuple[ThemePreset, ...] = (
         },
     ),
     ThemePreset(
-        key="crimson_leaf",
-        name="Crimson Leaf",
-        description="Rich crimson red, fresh leaf green, and warm neutral tones.",
+        key="berry_hut",
+        name="Berry Hut",
+        description="A generic berry red, fresh green, and warm neutral palette. No merchant logo is bundled.",
         swatches=("#7d1c3d", "#1b6b3a", "#4e182b", "#f4efea"),
         tokens={
             **_BASE_STATUS_AND_SCRIMS,
@@ -185,16 +185,26 @@ THEME_PRESETS: tuple[ThemePreset, ...] = (
 )
 
 THEME_BY_KEY: dict[str, ThemePreset] = {preset.key: preset for preset in THEME_PRESETS}
+# Earlier builds of this branch stored the same palette under crimson_leaf.
+_THEME_ALIASES = {"crimson_leaf": "berry_hut"}
+
+
+def canonical_theme_key(key: object) -> str:
+    """Map a stored or selected key onto a curated preset, or Classic NAPOS."""
+    text = key.strip() if isinstance(key, str) else ""
+    text = _THEME_ALIASES.get(text, text)
+    return text if text in THEME_BY_KEY else DEFAULT_THEME_KEY
 
 
 def valid_theme_key(key: str) -> bool:
     """Return True when `key` identifies one of the curated theme presets."""
-    return key in THEME_BY_KEY
+    text = key.strip() if isinstance(key, str) else ""
+    return text in THEME_BY_KEY or text in _THEME_ALIASES
 
 
 def resolve_theme(key: str) -> ThemePreset:
     """Return the matching theme preset, falling back safely to Classic NAPOS."""
-    return THEME_BY_KEY.get(key, THEME_BY_KEY[DEFAULT_THEME_KEY])
+    return THEME_BY_KEY[canonical_theme_key(key)]
 
 
 def logo_token(logo_png: bytes) -> str:
@@ -220,9 +230,7 @@ class BrandingSettings:
 
     def normalized(self) -> BrandingSettings:
         """Return a copy with unknown theme keys defaulted and receipt_logo cleared when no logo exists."""
-        theme = self.theme.strip() if isinstance(self.theme, str) else DEFAULT_THEME_KEY
-        if not valid_theme_key(theme):
-            theme = DEFAULT_THEME_KEY
+        theme = canonical_theme_key(self.theme)
         logo = bytes(self.logo_png) if self.logo_png else b""
         return BrandingSettings(
             theme=theme,
