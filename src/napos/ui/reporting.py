@@ -1,4 +1,4 @@
-"""The Reports screen: what its buttons do, mixed into the controller. The rules are in services/reports.py."""
+"""The Reports screen as a composed QObject sub-controller. The rules are in services/reports.py."""
 
 from __future__ import annotations
 
@@ -7,140 +7,174 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..services.reports import ReportDesk
 from ..services.till import SaveFailed
 from .importing import FolderPicker, write_report_file
-from .state import ControllerHost, Good
+from .state import Good, ShellHost
+
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
 
-class Reporting(ControllerHost):
-    """The part of the controller behind ReportScreen.qml."""
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
+class ReportController(QObject):
+    """Composed QObject behind ReportScreen.qml."""
 
-    def _new_reports(self) -> None:
-        self._reports = ReportDesk(self.till, lambda: datetime.fromtimestamp(self.now()), self._method_name)
-        self._saving_to: FolderPicker | None = None  # where to save, while that is being chosen
+    changed = Signal()
+
+    def __init__(
+        self,
+        host: ShellHost,
+        *,
+        method_name: Callable[[str], str],
+        unfinished: Callable[[], bool],
+        open_close_history: Callable[[int], str],
+        default_folder: Callable[[], Path],
+        current_folder: Callable[[], Path],
+        browse_folder: Callable[[Path], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._method_name = method_name
+        self._unfinished = unfinished
+        self._open_close_history = open_close_history
+        self._default_folder = default_folder
+        self._current_folder = current_folder
+        self._browse_folder = browse_folder
+        self.reset()
+
+    def reset(self) -> None:
+        self.desk = ReportDesk(self._host.till, lambda: datetime.fromtimestamp(self._host.now()), self._method_name)
+        self.saving_to: FolderPicker | None = None  # where to save, while that is being chosen
 
     @property
-    def _report_busy(self) -> bool:
-        return self._saving_to is not None and self._saving_to.busy
+    def busy(self) -> bool:
+        return self.saving_to is not None and self.saving_to.busy
 
-    def _reports_view(self) -> dict[str, Any]:
-        view = self._reports.view()
-        if self._saving_to is not None:
+    def build_view(self) -> dict[str, Any]:
+        view = self.desk.view()
+        if self.saving_to is not None:
             view["mode"] = "files"
-            view["files"] = self._saving_to.folder_view()
-            view["fileName"] = self._reports.file_name
+            view["files"] = self.saving_to.folder_view()
+            view["fileName"] = self.desk.file_name
         elif self._unfinished():
             view["unfinished"] = "The sale being paid is not in a report until it is finished."
         return view
+
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        return self.build_view() if self._host.screen() == "reports" and self._host.elevated() else {}
 
     def _report_does(self, act: Callable[[], str | None], saving: bool = False) -> None:
         """Run one action on the Reports screen, which needs the admin passcode.
 
         `saving`: it belongs to choosing a folder, when nothing else on the screen can be touched.
         """
-        self._run_action(
+        self._host.run_action(
             "reports",
             act,
-            allow=not self._report_busy and saving == (self._saving_to is not None),
+            allow=not self.busy and saving == (self.saving_to is not None),
         )
 
     # ----- what to show -----
 
     @Slot(str)
     def reportTab(self, report: str) -> None:
-        self._report_does(lambda: self._reports.choose_report(report))
+        self._report_does(lambda: self.desk.choose_report(report))
 
     @Slot(str)
     def reportPeriod(self, name: str) -> None:
-        self._report_does(lambda: self._reports.choose_period(name))
+        self._report_does(lambda: self.desk.choose_period(name))
 
     @Slot(str)
     def reportOpenCalendar(self, which: str) -> None:
-        self._report_does(lambda: self._reports.open_calendar(which))
+        self._report_does(lambda: self.desk.open_calendar(which))
 
     @Slot()
     def reportCloseCalendar(self) -> None:
-        self._report_does(self._reports.close_calendar)
+        self._report_does(self.desk.close_calendar)
 
     @Slot(int)
     def reportCalendarMonth(self, by: int) -> None:
-        self._report_does(lambda: self._reports.calendar_step_month(by))
+        self._report_does(lambda: self.desk.calendar_step_month(by))
 
     @Slot(str)
     def reportPickDate(self, iso: str) -> None:
-        self._report_does(lambda: self._reports.pick_date(iso))
+        self._report_does(lambda: self.desk.pick_date(iso))
 
     @Slot()
     def reportPickToday(self) -> None:
-        self._report_does(self._reports.pick_today)
+        self._report_does(self.desk.pick_today)
 
     @Slot(int)
     def reportBack(self, by: int) -> None:
-        self._report_does(lambda: self._reports.look_back(by))
+        self._report_does(lambda: self.desk.look_back(by))
 
     @Slot(str)
     def reportGroup(self, group: str) -> None:
-        self._report_does(lambda: self._reports.choose_group(group))
+        self._report_does(lambda: self.desk.choose_group(group))
 
     @Slot(str)
     def reportColumn(self, column: str) -> None:
-        self._report_does(lambda: self._reports.toggle_column(column))
+        self._report_does(lambda: self.desk.toggle_column(column))
 
     # ----- layouts -----
 
     @Slot(int)
     def reportPick(self, number: int) -> None:
-        self._report_does(lambda: self._reports.pick_layout(number))
+        self._report_does(lambda: self.desk.pick_layout(number))
 
     @Slot()
     def reportSaveAs(self) -> None:
-        if not self._elevated or self._screen != "reports" or self._report_busy or self._saving_to is not None:
+        if not self._host.elevated() or self._host.screen() != "reports" or self.busy or self.saving_to is not None:
             return
 
         def take(name: str) -> str:
             try:
-                return self._reports.save_as(name)
+                return self.desk.save_as(name)
             except SaveFailed as error:
                 return f"Not saved: {error}"
 
-        self._open_naming("report", title="Name of this report layout", done=take)
+        self._host.open_naming("report", title="Name of this report layout", done=take)
 
     @Slot()
     def reportSaveChanges(self) -> None:
-        self._report_does(self._reports.save_changes)
+        self._report_does(self.desk.save_changes)
 
     @Slot()
     def reportRemove(self) -> None:
-        self._report_does(self._reports.ask_remove)
+        self._report_does(self.desk.ask_remove)
 
     @Slot()
     def reportKeep(self) -> None:
-        self._report_does(self._reports.keep_layout)
+        self._report_does(self.desk.keep_layout)
 
     @Slot()
     def reportConfirmRemove(self) -> None:
-        self._report_does(self._reports.remove_layout)
+        self._report_does(self.desk.remove_layout)
 
     # ----- the report -----
 
     @Slot()
     def reportShow(self) -> None:
-        self._report_does(self._reports.show)
+        self._report_does(self.desk.show)
 
     @Slot()
     def reportChange(self) -> None:
-        self._report_does(self._reports.change)
+        self._report_does(self.desk.change)
 
     @Slot(int)
     def reportTurn(self, by: int) -> None:
-        self._report_does(lambda: self._reports.turn(by))
+        self._report_does(lambda: self.desk.turn(by))
 
     @Slot()
     def reportMoreLines(self) -> None:
-        self._report_does(self._reports.more_lines)
+        self._report_does(self.desk.more_lines)
 
     @Slot(int)
     def reportOpenClose(self, close_id: int) -> None:
@@ -148,15 +182,15 @@ class Reporting(ControllerHost):
 
     @Slot(str)
     def reportClosesDatePreset(self, preset: str) -> None:
-        self._report_does(lambda: self._reports.set_closes_date_preset(preset))
+        self._report_does(lambda: self.desk.set_closes_date_preset(preset))
 
     @Slot()
     def reportClosesVarianceOnly(self) -> None:
-        self._report_does(self._reports.toggle_closes_variance_only)
+        self._report_does(self.desk.toggle_closes_variance_only)
 
     @Slot()
     def reportClosesResetFilters(self) -> None:
-        self._report_does(self._reports.reset_closes_filters)
+        self._report_does(self.desk.reset_closes_filters)
 
     # ----- exporting it -----
 
@@ -165,15 +199,15 @@ class Reporting(ControllerHost):
         """Ask for a folder. It starts at the one that the CSV import screen is on."""
 
         def ask() -> None:
-            if not self._reports.can_export:
+            if not self.desk.can_export:
                 return
-            self._saving_to = FolderPicker(self._importer.default_folder)
-            self._saving_to.browse(self._importer.folder)
+            self.saving_to = FolderPicker(self._default_folder())
+            self.saving_to.browse(self._current_folder())
 
         self._report_does(ask)
 
     def _picker_does(self, act: Callable[[FolderPicker], None]) -> None:
-        picker = self._saving_to
+        picker = self.saving_to
         if picker is not None:
             self._report_does(lambda: act(picker), saving=True)
 
@@ -191,24 +225,24 @@ class Reporting(ControllerHost):
 
     @Slot()
     def reportCancelExport(self) -> None:
-        def cancel(picker: FolderPicker) -> None:
-            self._saving_to = None
+        def cancel(_picker: FolderPicker) -> None:
+            self.saving_to = None
 
         self._picker_does(cancel)
 
     @Slot()
     def reportSaveHere(self) -> None:
-        picker = self._saving_to
-        if not self._elevated or self._screen != "reports" or picker is None or picker.busy:
+        picker = self.saving_to
+        if not self._host.elevated() or self._host.screen() != "reports" or picker is None or picker.busy:
             return
         folder = picker.folder
         try:
-            build = self._reports.prepare_export()
+            build = self.desk.prepare_export()
         except ValueError as error:
-            self._emit(str(error))
+            self._host.emit(str(error))
             return
         picker.busy, picker.busy_text, picker.error = True, "Saving the report...", ""
-        self._emit()
+        self._host.emit()
 
         def work() -> Path:
             name, text = build()
@@ -218,10 +252,10 @@ class Reporting(ControllerHost):
             picker.busy = False
             if error is not None:
                 picker.error = f"Not saved: {error}"
-                self._emit()
+                self._host.emit()
                 return
-            self._saving_to = None
-            self._importer.browse(folder)  # the next one starts here
-            self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+            self.saving_to = None
+            self._browse_folder(folder)  # the next one starts here
+            self._host.emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
-        self._run_off_thread(work, done)
+        self._host.run_off_thread(work, done)
