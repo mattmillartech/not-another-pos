@@ -48,7 +48,7 @@ from .services.restore import Finished, RestoreError, Unfinished, restore, resum
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_customer_view, make_view, use_bundled_font
+from .ui.window import make_customer_view, make_view, present_clerk_window, use_bundled_font
 
 RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
 
@@ -441,10 +441,9 @@ def main(argv: list[str] | None = None) -> int:
                     log.error("Web administration unavailable. Check port 8443, the web extra and certificates.")
             app.aboutToQuit.connect(controller.close)
             view = make_view(controller, mode=options.mode)
-            if options.fullscreen:
-                view.showFullScreen()
-            else:
-                view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+            # Fullscreen covers the clerk output, including a panel stacked above ordinary
+            # fullscreen windows. It does not stop or reconfigure that panel.
+            present_clerk_window(view, fullscreen=options.fullscreen)
             try:  # the till sells with or without it
                 customer = make_customer_view(controller, view)
             except RuntimeError:
