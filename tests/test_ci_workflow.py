@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -996,10 +997,16 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     # (initial install, while-running uninstall, while-running setup, final uninstall).
     assert script.count('/LOG=`"') == 5, "Expected /LOG= on every setup and uninstaller invocation"
 
-    # Invoke-SetupWithRetry logs holder/process diagnostics + Inno log on refusal and retries only exit 7.
+    # Dot-source guard keeps helper functions testable without running the installer.
+    assert "if ($MyInvocation.InvocationName -ne '.')" in script
+
+    # Invoke-SetupWithRetry logs holder/process diagnostics + Inno log on refusal, defaults to
+    # one bounded retry (MaxAttempts = 2), and gates retry on absence of active till/supervisor processes.
+    assert "function Get-ActiveTillProcess" in script
+    assert "function Test-CanRetrySetupExit7" in script
     assert "function Invoke-SetupWithRetry" in script
-    assert "[int]$MaxAttempts = 3" in script
-    assert "$proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts" in script
+    assert "[int]$MaxAttempts = 2" in script
+    assert "[int]$MaxAttempts = 3" not in script
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk")' in script
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk")' in script
     retry_match = re.search(
@@ -1011,6 +1018,21 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     retry_body = retry_match.group("body")
     assert "Write-SetupRefusalDiagnostic" in retry_body
     assert "-LogPath $logPath" in retry_body
+    assert "Test-CanRetrySetupExit7" in retry_body
+    assert retry_body.index("Write-SetupRefusalDiagnostic") < retry_body.index("Test-CanRetrySetupExit7")
+    assert "if ($retryDecision.CanRetry)" in retry_body
+
+    can_retry_match = re.search(
+        r"function Test-CanRetrySetupExit7\s*\{(?P<body>.*?)^\}",
+        script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert can_retry_match is not None, "Could not locate Test-CanRetrySetupExit7 in verify-windows.ps1"
+    can_retry_body = can_retry_match.group("body")
+    assert "if ($ExitCode -ne 7)" in can_retry_body
+    assert "if ($Attempt -ge $MaxAttempts)" in can_retry_body
+    assert "Get-ActiveTillProcess" in can_retry_body
+    assert "if ($activeProcesses.Count -gt 0)" in can_retry_body
 
     wait_lock_match = re.search(
         r"function Wait-FileUnlocked\s*\{(?P<body>.*?)^\}",
@@ -1061,3 +1083,196 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
         assert "Write-TillDiagnostic" in preceding, (
             f"Expected Write-TillDiagnostic before throw on Wait-ChildTillWindow line {idx + 1}: {wait_lines[idx]!r}"
         )
+
+
+PWSH = shutil.which("pwsh")
+
+
+def _run_pwsh_verify_windows_test(
+    tmp_path: Path, body: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+    if PWSH is None:
+        if sys.platform == "win32":
+            pytest.fail("pwsh must be available on Windows to run verify-windows.ps1 behavioral tests")
+        pytest.skip("pwsh is not available on this platform")
+
+    log_dir = tmp_path / "setup-logs"
+    log_dir.mkdir()
+    wait_file = tmp_path / "pythonw.exe"
+    wait_file.write_bytes(b"stub")
+    result_file = tmp_path / "result.json"
+    script_file = tmp_path / "test_harness.ps1"
+    script_file.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "$PSNativeCommandUseErrorActionPreference = $true\n"
+        ". $env:VERIFY_WINDOWS_PS1\n" + textwrap.dedent(body),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "VERIFY_WINDOWS_PS1": str(VERIFY_WINDOWS_PS1),
+        "TEST_LOG_DIR": str(log_dir),
+        "TEST_WAIT_FILE": str(wait_file),
+        "TEST_RESULT_JSON": str(result_file),
+    }
+    proc = subprocess.run(
+        [PWSH, "-NoProfile", "-NonInteractive", "-File", str(script_file)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"pwsh harness failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return proc, payload
+
+
+def test_verify_windows_retry_stops_after_second_exit_7_and_retains_diagnostics(tmp_path: Path) -> None:
+    proc, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $script:attempts = 0
+        $threw = $false
+        $errorMessage = ""
+        try {
+            $null = Invoke-SetupWithRetry `
+                -FilePath "stub-setup.exe" `
+                -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
+                -WaitPaths @($env:TEST_WAIT_FILE) `
+                -Context "Setting up again" `
+                -LogDir $env:TEST_LOG_DIR `
+                -LogPrefix "setup-repeat-no-kiosk" `
+                -RetryDelaySeconds 0 `
+                -AppDir "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS" `
+                -DataDir "C:\\Users\\ci\\AppData\\Local\\napos\\till" `
+                -StartSetup {
+                    param($filePath, $attemptArgs, $logPath, $attempt)
+                    $script:attempts++
+                    Set-Content -LiteralPath $logPath -Value "PrepareToInstall refused attempt $attempt"
+                    return [pscustomobject]@{ ExitCode = 7 }
+                } `
+                -ActiveTillCheck { @() }
+        }
+        catch {
+            $threw = $true
+            $errorMessage = $_.Exception.Message
+        }
+        [pscustomobject]@{
+            attempts     = $script:attempts
+            threw        = $threw
+            errorMessage = $errorMessage
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["threw"] is True
+    assert result["attempts"] == 2
+    assert "attempt 2/2" in str(result["errorMessage"])
+
+    log_dir = tmp_path / "setup-logs"
+    attempt_1_log = log_dir / "setup-repeat-no-kiosk-attempt-1.log"
+    attempt_2_log = log_dir / "setup-repeat-no-kiosk-attempt-2.log"
+    attempt_3_log = log_dir / "setup-repeat-no-kiosk-attempt-3.log"
+    assert attempt_1_log.is_file()
+    assert attempt_2_log.is_file()
+    assert not attempt_3_log.exists()
+    assert "PrepareToInstall refused attempt 1" in attempt_1_log.read_text(encoding="utf-8")
+    assert "PrepareToInstall refused attempt 2" in attempt_2_log.read_text(encoding="utf-8")
+
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 1/2)" in proc.stdout
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 2/2)" in proc.stdout
+    assert "PrepareToInstall refused attempt 1" in proc.stdout
+    assert "PrepareToInstall refused attempt 2" in proc.stdout
+
+
+def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> None:
+    proc, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $script:attempts = 0
+        $threw = $false
+        $errorMessage = ""
+        try {
+            $null = Invoke-SetupWithRetry `
+                -FilePath "stub-setup.exe" `
+                -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
+                -WaitPaths @($env:TEST_WAIT_FILE) `
+                -Context "Setting up again" `
+                -LogDir $env:TEST_LOG_DIR `
+                -LogPrefix "setup-repeat-no-kiosk" `
+                -RetryDelaySeconds 0 `
+                -AppDir "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS" `
+                -DataDir "C:\\Users\\ci\\AppData\\Local\\napos\\till" `
+                -StartSetup {
+                    param($filePath, $attemptArgs, $logPath, $attempt)
+                    $script:attempts++
+                    Set-Content -LiteralPath $logPath -Value "Not Another POS is running. Close it, then run setup again."
+                    return [pscustomobject]@{ ExitCode = 7 }
+                } `
+                -ActiveTillCheck {
+                    @(
+                        [pscustomobject]@{
+                            ProcessId      = 4242
+                            Name           = "pythonw.exe"
+                            ExecutablePath = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe"
+                            CommandLine    = '"C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe" -I -m napos'
+                        }
+                    )
+                }
+        }
+        catch {
+            $threw = $true
+            $errorMessage = $_.Exception.Message
+        }
+        [pscustomobject]@{
+            attempts     = $script:attempts
+            threw        = $threw
+            errorMessage = $errorMessage
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["threw"] is True
+    assert result["attempts"] == 1
+    assert "pid=4242" in str(result["errorMessage"])
+
+    log_dir = tmp_path / "setup-logs"
+    attempt_1_log = log_dir / "setup-repeat-no-kiosk-attempt-1.log"
+    attempt_2_log = log_dir / "setup-repeat-no-kiosk-attempt-2.log"
+    assert attempt_1_log.is_file()
+    assert not attempt_2_log.exists()
+    assert "Not Another POS is running." in attempt_1_log.read_text(encoding="utf-8")
+
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 1/2)" in proc.stdout
+    assert "Not Another POS is running." in proc.stdout
+    assert "pid=4242" in proc.stdout
+
+
+def test_verify_windows_get_active_till_process_filters_processes(tmp_path: Path) -> None:
+    _, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $appDir = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS"
+        $found = @(
+            Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator {
+                @(
+                    [pscustomobject]@{ ProcessId = 101; Name = "napos.exe"; ExecutablePath = "$appDir\\napos.exe"; CommandLine = "$appDir\\napos.exe" },
+                    [pscustomobject]@{ ProcessId = 102; Name = "pythonw.exe"; ExecutablePath = "C:\\Other\\pythonw.exe"; CommandLine = "pythonw.exe -I `"$appDir\\napos-kiosk-watch.pyw`"" },
+                    [pscustomobject]@{ ProcessId = 103; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`"" },
+                    [pscustomobject]@{ ProcessId = 104; Name = "python.exe"; ExecutablePath = "C:\\Other\\python.exe"; CommandLine = "python.exe -I -m napos --trial C:\\data" },
+                    [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                    [pscustomobject]@{ ProcessId = 202; Name = "python.exe"; ExecutablePath = "C:\\Python315\\python.exe"; CommandLine = "python.exe -m pytest" },
+                    [pscustomobject]@{ ProcessId = 203; Name = "unins000.exe"; ExecutablePath = "$appDir\\unins000.exe"; CommandLine = "`"$appDir\\unins000.exe`" /VERYSILENT" }
+                )
+            }
+        )
+        [pscustomobject]@{
+            pids = @($found | ForEach-Object { $_.ProcessId })
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["pids"] == [101, 102, 103, 104]

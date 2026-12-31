@@ -3,27 +3,25 @@
 #   verify-windows.ps1 -Installer path\to\setup.exe
 # For a throwaway machine such as a CI runner: it uninstalls at the end.
 param(
-    [Parameter(Mandatory = $true)][string]$Installer,
+    [string]$Installer = "",
     [string]$LogDir = ""
 )
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
 
-$app = Join-Path $env:LOCALAPPDATA "Programs\Not Another POS"
-$data = Join-Path $env:LOCALAPPDATA "napos\till"
-if (Test-Path $data) { throw "$data already exists. This check is for a clean machine." }
-
-$setupLogDir = if (-not [string]::IsNullOrWhiteSpace($LogDir)) {
-    $LogDir
-}
-elseif (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
-    Join-Path $env:RUNNER_TEMP "napos-setup-logs"
+$app = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    Join-Path $env:LOCALAPPDATA "Programs\Not Another POS"
 }
 else {
-    Join-Path $env:TEMP "napos-setup-logs"
+    ""
 }
-New-Item -ItemType Directory -Force -Path $setupLogDir | Out-Null
+$data = if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+    Join-Path $env:LOCALAPPDATA "napos\till"
+}
+else {
+    ""
+}
 
 function Get-UserPathEntry {
     $raw = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -257,14 +255,20 @@ public static class NaposFileLockProbe
     }
 
     try {
-        $appPattern = [regex]::Escape($AppDir)
-        $dataPattern = [regex]::Escape($DataDir)
+        $pathPatterns = @("napos", "not-another-pos")
+        if (-not [string]::IsNullOrWhiteSpace($AppDir)) {
+            $pathPatterns += [regex]::Escape($AppDir)
+        }
+        if (-not [string]::IsNullOrWhiteSpace($DataDir)) {
+            $pathPatterns += [regex]::Escape($DataDir)
+        }
+        $pathRegex = "(" + ($pathPatterns -join "|") + ")"
         $relevant = @(
             Get-CimInstance -ClassName Win32_Process |
                 Where-Object {
                     $_.Name -match '^(pythonw?|napos|unins000|not-another-pos|MsMpEng|WerFault)' -or
-                    (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath) -and $_.ExecutablePath -match "($appPattern|$dataPattern|napos|not-another-pos)") -or
-                    (-not [string]::IsNullOrWhiteSpace($_.CommandLine) -and $_.CommandLine -match "($appPattern|$dataPattern|napos|not-another-pos)")
+                    (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath) -and $_.ExecutablePath -match $pathRegex) -or
+                    (-not [string]::IsNullOrWhiteSpace($_.CommandLine) -and $_.CommandLine -match $pathRegex)
                 }
         )
         if ($relevant.Count -eq 0) {
@@ -287,7 +291,7 @@ public static class NaposFileLockProbe
 
 function Wait-FileUnlocked {
     param(
-        [Parameter(Mandatory = $true)][string[]]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Path,
         [int]$TimeoutSeconds = 30
     )
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
@@ -331,31 +335,186 @@ function Wait-FileUnlocked {
     }
 }
 
+function Get-ActiveTillProcess {
+    param(
+        [string]$AppDir = $app,
+        [scriptblock]$ProcessEnumerator = $null
+    )
+    $processes = if ($null -ne $ProcessEnumerator) {
+        @(& $ProcessEnumerator)
+    }
+    else {
+        @(Get-CimInstance -ClassName Win32_Process)
+    }
+    $normalizedApp = if (-not [string]::IsNullOrWhiteSpace($AppDir)) {
+        $AppDir.TrimEnd('\', '/')
+    }
+    else {
+        ""
+    }
+    $appPrefixPattern = if ($normalizedApp -ne "") {
+        '^' + [regex]::Escape($normalizedApp) + '([\\/]|$)'
+    }
+    else {
+        ""
+    }
+    $appAnyPattern = if ($normalizedApp -ne "") {
+        [regex]::Escape($normalizedApp)
+    }
+    else {
+        ""
+    }
+
+    $active = @()
+    foreach ($procItem in $processes) {
+        if ($null -eq $procItem) {
+            continue
+        }
+        $name = [string]$procItem.Name
+        $exe = [string]$procItem.ExecutablePath
+        $cmd = [string]$procItem.CommandLine
+        $isNaposExe = $name -match '^napos(\.exe)?$'
+        $isSupervisorCmd = (-not [string]::IsNullOrWhiteSpace($cmd)) -and ($cmd -match 'napos-kiosk-watch\.pyw')
+        $isPython = $name -match '^pythonw?(\.exe)?$'
+        $isPythonFromApp = $isPython -and $appPrefixPattern -ne "" -and (
+            (-not [string]::IsNullOrWhiteSpace($exe) -and $exe -match $appPrefixPattern) -or
+            (-not [string]::IsNullOrWhiteSpace($cmd) -and $cmd -match $appAnyPattern)
+        )
+        $isPythonTillCmd = $isPython -and (-not [string]::IsNullOrWhiteSpace($cmd)) -and ($cmd -match '(^|\s)-m\s+napos(\s|$)')
+        if ($isNaposExe -or $isSupervisorCmd -or $isPythonFromApp -or $isPythonTillCmd) {
+            $active += $procItem
+        }
+    }
+    return ,$active
+}
+
+function Test-CanRetrySetupExit7 {
+    param(
+        [Parameter(Mandatory = $true)][int]$ExitCode,
+        [Parameter(Mandatory = $true)][int]$Attempt,
+        [Parameter(Mandatory = $true)][int]$MaxAttempts,
+        [string]$AppDir = $app,
+        [string]$LogPath = "",
+        [scriptblock]$ActiveTillCheck = $null
+    )
+    if ($ExitCode -ne 7) {
+        return [pscustomobject]@{
+            CanRetry        = $false
+            ActiveProcesses = @()
+            Reason          = "Exit code $ExitCode is not eligible for retry (only exit code 7 may be retried)."
+        }
+    }
+    if ($Attempt -ge $MaxAttempts) {
+        return [pscustomobject]@{
+            CanRetry        = $false
+            ActiveProcesses = @()
+            Reason          = "Attempt $Attempt reached maximum allowed attempts ($MaxAttempts)."
+        }
+    }
+
+    $activeProcesses = @()
+    try {
+        if ($null -ne $ActiveTillCheck) {
+            $activeProcesses = @(& $ActiveTillCheck)
+        }
+        else {
+            $activeProcesses = @(Get-ActiveTillProcess -AppDir $AppDir)
+        }
+    }
+    catch {
+        return [pscustomobject]@{
+            CanRetry        = $false
+            ActiveProcesses = @()
+            Reason          = "Cannot verify absence of active till/supervisor processes: $($_.Exception.Message)"
+        }
+    }
+
+    if ($activeProcesses.Count -gt 0) {
+        $summary = @(
+            $activeProcesses | ForEach-Object {
+                if ($null -ne $_.ProcessId -or $null -ne $_.Name) {
+                    "pid=$($_.ProcessId) name=$($_.Name)"
+                }
+                else {
+                    [string]$_
+                }
+            }
+        ) -join ", "
+        return [pscustomobject]@{
+            CanRetry        = $false
+            ActiveProcesses = $activeProcesses
+            Reason          = "Active till or supervisor process detected ($summary); refusing to retry exit code 7."
+        }
+    }
+
+    $logNote = "no active till or supervisor process detected"
+    if (-not [string]::IsNullOrWhiteSpace($LogPath) -and (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
+        try {
+            $logContent = Get-Content -LiteralPath $LogPath -Raw -ErrorAction Stop
+            if ($logContent -match 'Not Another POS is running|PrepareToInstall') {
+                $logNote = "Inno Setup PrepareToInstall refusal with no active till or supervisor process detected"
+            }
+        }
+        catch {
+            Write-Warning "diag: failed to inspect Inno Setup log ${LogPath} for retry check: $($_.Exception.Message)"
+        }
+    }
+
+    return [pscustomobject]@{
+        CanRetry        = $true
+        ActiveProcesses = @()
+        Reason          = "Exit code 7 on attempt $Attempt/$MaxAttempts is eligible for one bounded retry ($logNote)."
+    }
+}
+
 function Invoke-SetupWithRetry {
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
-        [Parameter(Mandatory = $true)][string[]]$ArgumentList,
-        [Parameter(Mandatory = $true)][string[]]$WaitPaths,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$ArgumentList,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$WaitPaths,
         [Parameter(Mandatory = $true)][string]$Context,
         [Parameter(Mandatory = $true)][string]$LogDir,
         [Parameter(Mandatory = $true)][string]$LogPrefix,
-        [int]$MaxAttempts = 3
+        [int]$MaxAttempts = 2,
+        [int]$RetryDelaySeconds = 2,
+        [string]$AppDir = $app,
+        [string]$DataDir = $data,
+        [scriptblock]$StartSetup = $null,
+        [scriptblock]$WaitUnlock = $null,
+        [scriptblock]$ActiveTillCheck = $null
     )
+    if ($MaxAttempts -lt 1) {
+        throw "MaxAttempts must be at least 1, got $MaxAttempts."
+    }
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
-        Wait-FileUnlocked -Path $WaitPaths
+        if ($null -ne $WaitUnlock) {
+            & $WaitUnlock $WaitPaths
+        }
+        else {
+            Wait-FileUnlocked -Path $WaitPaths
+        }
         $logPath = Join-Path $LogDir "$LogPrefix-attempt-$attempt.log"
         $attemptArgs = @($ArgumentList) + "/LOG=`"$logPath`""
-        $proc = Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $attemptArgs
+        $proc = if ($null -ne $StartSetup) {
+            & $StartSetup $FilePath $attemptArgs $logPath $attempt
+        }
+        else {
+            Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $attemptArgs
+        }
         if ($proc.ExitCode -eq 0) {
             return $proc
         }
-        Write-SetupRefusalDiagnostic -Reason "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts)" -WaitPaths $WaitPaths -LogPath $logPath
-        if ($proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts) {
-            Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts; log: $logPath); waiting for file locks to clear before retrying."
-            Start-Sleep -Seconds 2
+        Write-SetupRefusalDiagnostic -Reason "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts)" -WaitPaths $WaitPaths -LogPath $logPath -AppDir $AppDir -DataDir $DataDir
+        $retryDecision = Test-CanRetrySetupExit7 -ExitCode $proc.ExitCode -Attempt $attempt -MaxAttempts $MaxAttempts -AppDir $AppDir -LogPath $logPath -ActiveTillCheck $ActiveTillCheck
+        Write-Output "diag: retry decision: $($retryDecision.Reason)"
+        if ($retryDecision.CanRetry) {
+            Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts; log: $logPath); no active till or supervisor process detected, waiting for file locks to clear before retrying."
+            if ($RetryDelaySeconds -gt 0) {
+                Start-Sleep -Seconds $RetryDelaySeconds
+            }
             continue
         }
-        throw "$Context exited with $($proc.ExitCode) (log: $logPath)."
+        throw "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts; $($retryDecision.Reason); log: $logPath)."
     }
 }
 
@@ -565,160 +724,178 @@ function Wait-ChildTillWindow {
     }
 }
 
-$setupFile = (Resolve-Path $Installer).Path
-$quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-$initialSetupLog = Join-Path $setupLogDir "setup-initial.log"
-$setup = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/TASKS=kiosk" + "/LOG=`"$initialSetupLog`"")
-if ($setup.ExitCode -ne 0) {
-    Write-InnoLog -Path $initialSetupLog -Context "Initial setup"
-    throw "The installer exited with $($setup.ExitCode) (log: $initialSetupLog)."
-}
-
-if (-not (Test-Path "$app\napos-kiosk-watch.pyw")) { throw "Missing $app\napos-kiosk-watch.pyw after install." }
-if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
-Assert-UserPathCount 1 "after install"
-
-# Work away from the checkout, with no other Python on PATH.
-$work = Join-Path $env:TEMP "napos-check"
-New-Item -ItemType Directory -Force -Path $work | Out-Null
-Copy-Item "$PSScriptRoot\check_installed.py" $work
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$userPath"
-Set-Location $work
-
-$naposCmd = Get-Command napos -ErrorAction Stop
-if ($naposCmd.Source -ne "$app\napos.cmd") {
-    throw "Expected napos on PATH to resolve to $app\napos.cmd, got $($naposCmd.Source)."
-}
-$helpOut = (& napos --help) -join "`n"
-if ($helpOut -notmatch "usage: napos" -or $helpOut -notmatch "--restore") {
-    throw "napos --help did not print expected usage text."
-}
-$prevNativeErr = $PSNativeCommandUseErrorActionPreference
-$PSNativeCommandUseErrorActionPreference = $false
-try {
-    $restoreOut = ("" | & napos --restore "$work\missing.db" --trial "$work\restore-check" 2>&1) -join "`n"
-    $restoreExit = $LASTEXITCODE
-}
-finally {
-    $PSNativeCommandUseErrorActionPreference = $prevNativeErr
-}
-if ($restoreExit -ne 1 -or $restoreOut -notmatch "Nothing was restored\.") {
-    throw "napos --restore did not pass through console stdio and exit code (exit=$restoreExit)."
-}
-Write-Output "ok: napos.cmd works via user PATH"
-
-$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
-$python = "$app\napos-runtime\python.exe"
-if (Test-Path "$app\napos-runtime\left-by-an-earlier-build.txt") {
-    throw "The installer carries files left over from an earlier build."
-}
-
-$env:QT_QPA_PLATFORM = "offscreen"
-$env:QT_QUICK_BACKEND = "software"
-& $python -I "$work\check_installed.py" $app driver
-Remove-Item Env:QT_QPA_PLATFORM
-
-# Start exactly what the kiosk shortcut starts.
-$startup = Join-Path ([Environment]::GetFolderPath("Startup")) "Not Another POS.lnk"
-$menu = Join-Path ([Environment]::GetFolderPath("Programs")) "Not Another POS.lnk"
-if (-not (Test-Path $menu)) { throw "There is no Start menu shortcut at $menu." }
-$shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)
-if ($shortcut.TargetPath -ne "$app\napos-runtime\pythonw.exe") { throw "The Startup shortcut runs $($shortcut.TargetPath)." }
-if ($shortcut.Arguments -notmatch [regex]::Escape("$app\napos-kiosk-watch.pyw")) {
-    throw "The Startup shortcut does not invoke napos-kiosk-watch.pyw: $($shortcut.Arguments)"
-}
-$supervisor = Start-Process -FilePath $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
-$null = $supervisor.Handle  # for its exit code, as above
-$till = $null
-try {
-    $first = Wait-ChildTillWindow -Supervisor $supervisor
-    $till = $first.Process
-    Write-Output "ok: the installed till opened its window"
-
-    # With the till open, neither uninstalling nor setting up again may touch it.
-    $runningUninsLog = Join-Path $setupLogDir "unins-while-running.log"
-    Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$runningUninsLog`"")
-    if (-not (Test-Path "$app\unins000.exe") -or -not (Test-Path "$app\napos-runtime\Lib\os.py")) {
-        Write-InnoLog -Path $runningUninsLog -Context "Uninstall while till running"
-        throw "Uninstalling went ahead while the till was running."
+if ($MyInvocation.InvocationName -ne '.') {
+    if ([string]::IsNullOrWhiteSpace($Installer)) {
+        throw "The -Installer parameter is required."
     }
-    $runningSetupLog = Join-Path $setupLogDir "setup-while-running.log"
-    $again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/LOG=`"$runningSetupLog`"")
-    if ($again.ExitCode -eq 0) {
-        Write-InnoLog -Path $runningSetupLog -Context "Setup while till running"
-        throw "Setup went ahead while the till was running."
-    }
-    $supervisor.Refresh()
-    $till.Refresh()
-    if ($supervisor.HasExited -or $till.HasExited) { throw "Setup or uninstalling closed the running till." }
-    Write-Output "ok: a running till is left alone"
+    if (Test-Path $data) { throw "$data already exists. This check is for a clean machine." }
 
-    # Force-killing the child till must cause the supervisor to restart it after the 3-second backoff.
-    $firstPid = $till.Id
-    Stop-Process -Id $firstPid -Force
-    $till.WaitForExit()
-    $killedAt = Get-Date
-    $restarted = Wait-ChildTillWindow -Supervisor $supervisor -ExcludePid $firstPid
-    $till = $restarted.Process
-    if ($till.Id -eq $firstPid) { throw "Expected a new till process ID after crash restart." }
-    $backoffSeconds = ($restarted.SpawnedAt - $killedAt).TotalSeconds
-    if ($backoffSeconds -lt 2.5) {
-        throw "The supervisor restarted the till after $([math]::Round($backoffSeconds, 2))s instead of the 3s backoff."
+    $setupLogDir = if (-not [string]::IsNullOrWhiteSpace($LogDir)) {
+        $LogDir
     }
-    Write-Output "ok: the supervisor restarted the till after a crash"
+    elseif (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+        Join-Path $env:RUNNER_TEMP "napos-setup-logs"
+    }
+    else {
+        Join-Path $env:TEMP "napos-setup-logs"
+    }
+    New-Item -ItemType Directory -Force -Path $setupLogDir | Out-Null
 
-    # Closing the till cleanly with exit code 0 must stop the supervisor without restarting.
-    $null = $till.CloseMainWindow()
-    if (-not $till.WaitForExit(15000)) { throw "The till did not exit cleanly after CloseMainWindow()." }
-    $till.Refresh()
-    if ($till.ExitCode -ne 0) { throw "The till exited with $($till.ExitCode) instead of 0 on clean close." }
-    if (-not $supervisor.WaitForExit(10000)) { throw "The supervisor did not exit after a clean till exit." }
-    $supervisor.Refresh()
-    if ($supervisor.ExitCode -ne 0) { throw "The supervisor exited with $($supervisor.ExitCode) instead of 0." }
-    Write-Output "ok: a clean till exit stopped the supervisor without restarting"
-}
-finally {
-    if ($null -ne $supervisor -and -not $supervisor.HasExited) {
-        Stop-Process -Id $supervisor.Id -Force
-        $supervisor.WaitForExit()
+    $setupFile = (Resolve-Path $Installer).Path
+    $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
+    $initialSetupLog = Join-Path $setupLogDir "setup-initial.log"
+    $setup = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/TASKS=kiosk" + "/LOG=`"$initialSetupLog`"")
+    if ($setup.ExitCode -ne 0) {
+        Write-InnoLog -Path $initialSetupLog -Context "Initial setup"
+        throw "The installer exited with $($setup.ExitCode) (log: $initialSetupLog)."
     }
-    if ($null -ne $till -and -not $till.HasExited) {
-        Stop-Process -Id $till.Id -Force
+
+    if (-not (Test-Path "$app\napos-kiosk-watch.pyw")) { throw "Missing $app\napos-kiosk-watch.pyw after install." }
+    if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
+    Assert-UserPathCount 1 "after install"
+
+    # Work away from the checkout, with no other Python on PATH.
+    $work = Join-Path $env:TEMP "napos-check"
+    New-Item -ItemType Directory -Force -Path $work | Out-Null
+    Copy-Item "$PSScriptRoot\check_installed.py" $work
+    $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$userPath"
+    Set-Location $work
+
+    $naposCmd = Get-Command napos -ErrorAction Stop
+    if ($naposCmd.Source -ne "$app\napos.cmd") {
+        throw "Expected napos on PATH to resolve to $app\napos.cmd, got $($naposCmd.Source)."
+    }
+    $helpOut = (& napos --help) -join "`n"
+    if ($helpOut -notmatch "usage: napos" -or $helpOut -notmatch "--restore") {
+        throw "napos --help did not print expected usage text."
+    }
+    $prevNativeErr = $PSNativeCommandUseErrorActionPreference
+    $PSNativeCommandUseErrorActionPreference = $false
+    try {
+        $restoreOut = ("" | & napos --restore "$work\missing.db" --trial "$work\restore-check" 2>&1) -join "`n"
+        $restoreExit = $LASTEXITCODE
+    }
+    finally {
+        $PSNativeCommandUseErrorActionPreference = $prevNativeErr
+    }
+    if ($restoreExit -ne 1 -or $restoreOut -notmatch "Nothing was restored\.") {
+        throw "napos --restore did not pass through console stdio and exit code (exit=$restoreExit)."
+    }
+    Write-Output "ok: napos.cmd works via user PATH"
+
+    $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+    $python = "$app\napos-runtime\python.exe"
+    if (Test-Path "$app\napos-runtime\left-by-an-earlier-build.txt") {
+        throw "The installer carries files left over from an earlier build."
+    }
+
+    $env:QT_QPA_PLATFORM = "offscreen"
+    $env:QT_QUICK_BACKEND = "software"
+    & $python -I "$work\check_installed.py" $app driver
+    Remove-Item Env:QT_QPA_PLATFORM
+
+    # Start exactly what the kiosk shortcut starts.
+    $startup = Join-Path ([Environment]::GetFolderPath("Startup")) "Not Another POS.lnk"
+    $menu = Join-Path ([Environment]::GetFolderPath("Programs")) "Not Another POS.lnk"
+    if (-not (Test-Path $menu)) { throw "There is no Start menu shortcut at $menu." }
+    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($startup)
+    if ($shortcut.TargetPath -ne "$app\napos-runtime\pythonw.exe") { throw "The Startup shortcut runs $($shortcut.TargetPath)." }
+    if ($shortcut.Arguments -notmatch [regex]::Escape("$app\napos-kiosk-watch.pyw")) {
+        throw "The Startup shortcut does not invoke napos-kiosk-watch.pyw: $($shortcut.Arguments)"
+    }
+    $supervisor = Start-Process -FilePath $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
+    $null = $supervisor.Handle  # for its exit code, as above
+    $till = $null
+    try {
+        $first = Wait-ChildTillWindow -Supervisor $supervisor
+        $till = $first.Process
+        Write-Output "ok: the installed till opened its window"
+
+        # With the till open, neither uninstalling nor setting up again may touch it.
+        $runningUninsLog = Join-Path $setupLogDir "unins-while-running.log"
+        Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$runningUninsLog`"")
+        if (-not (Test-Path "$app\unins000.exe") -or -not (Test-Path "$app\napos-runtime\Lib\os.py")) {
+            Write-InnoLog -Path $runningUninsLog -Context "Uninstall while till running"
+            throw "Uninstalling went ahead while the till was running."
+        }
+        $runningSetupLog = Join-Path $setupLogDir "setup-while-running.log"
+        $again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/LOG=`"$runningSetupLog`"")
+        if ($again.ExitCode -eq 0) {
+            Write-InnoLog -Path $runningSetupLog -Context "Setup while till running"
+            throw "Setup went ahead while the till was running."
+        }
+        $supervisor.Refresh()
+        $till.Refresh()
+        if ($supervisor.HasExited -or $till.HasExited) { throw "Setup or uninstalling closed the running till." }
+        Write-Output "ok: a running till is left alone"
+
+        # Force-killing the child till must cause the supervisor to restart it after the 3-second backoff.
+        $firstPid = $till.Id
+        Stop-Process -Id $firstPid -Force
         $till.WaitForExit()
+        $killedAt = Get-Date
+        $restarted = Wait-ChildTillWindow -Supervisor $supervisor -ExcludePid $firstPid
+        $till = $restarted.Process
+        if ($till.Id -eq $firstPid) { throw "Expected a new till process ID after crash restart." }
+        $backoffSeconds = ($restarted.SpawnedAt - $killedAt).TotalSeconds
+        if ($backoffSeconds -lt 2.5) {
+            throw "The supervisor restarted the till after $([math]::Round($backoffSeconds, 2))s instead of the 3s backoff."
+        }
+        Write-Output "ok: the supervisor restarted the till after a crash"
+
+        # Closing the till cleanly with exit code 0 must stop the supervisor without restarting.
+        $null = $till.CloseMainWindow()
+        if (-not $till.WaitForExit(15000)) { throw "The till did not exit cleanly after CloseMainWindow()." }
+        $till.Refresh()
+        if ($till.ExitCode -ne 0) { throw "The till exited with $($till.ExitCode) instead of 0 on clean close." }
+        if (-not $supervisor.WaitForExit(10000)) { throw "The supervisor did not exit after a clean till exit." }
+        $supervisor.Refresh()
+        if ($supervisor.ExitCode -ne 0) { throw "The supervisor exited with $($supervisor.ExitCode) instead of 0." }
+        Write-Output "ok: a clean till exit stopped the supervisor without restarting"
     }
-    if ($null -ne $supervisor) {
-        foreach ($stray in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($supervisor.Id)")) {
-            Stop-Process -Id $stray.ProcessId -Force -ErrorAction SilentlyContinue
+    finally {
+        if ($null -ne $supervisor -and -not $supervisor.HasExited) {
+            Stop-Process -Id $supervisor.Id -Force
+            $supervisor.WaitForExit()
+        }
+        if ($null -ne $till -and -not $till.HasExited) {
+            Stop-Process -Id $till.Id -Force
+            $till.WaitForExit()
+        }
+        if ($null -ne $supervisor) {
+            foreach ($stray in @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $($supervisor.Id)")) {
+                Stop-Process -Id $stray.ProcessId -Force -ErrorAction SilentlyContinue
+            }
         }
     }
+    & $python -I "$work\check_installed.py" $app till $data
+
+    $runtimeBinaries = @(
+        "$app\napos-runtime\python.exe",
+        "$app\napos-runtime\pythonw.exe"
+    )
+
+    # Setting up again with the kiosk box unticked removes the Startup shortcut.
+    $null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again" -LogDir $setupLogDir -LogPrefix "setup-repeat-no-kiosk"
+    if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }
+    Assert-UserPathCount 1 "after repeat install without kiosk"
+    # Put it back, so that uninstalling is seen to remove it.
+    $null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk" -LogDir $setupLogDir -LogPrefix "setup-repeat-kiosk"
+    if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }
+    Assert-UserPathCount 1 "after repeat install with kiosk"
+
+    # Uninstalling must leave the till's data alone. The uninstaller hands over to a copy of
+    # itself, so wait for that copy too.
+    Wait-FileUnlocked -Path $runtimeBinaries
+    $finalUninsLog = Join-Path $setupLogDir "unins-final.log"
+    Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$finalUninsLog`"")
+    if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
+    if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }
+    if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }
+    if (-not (Test-Path "$data\till.db")) { throw "Uninstalling removed the till's data." }
+    if (Test-Path $startup) { throw "Uninstalling left the Startup shortcut." }
+    if (Test-Path $menu) { throw "Uninstalling left the Start menu shortcut." }
+    Assert-UserPathCount 0 "after uninstall"
+    Write-Output "ok: Windows installer verified"
 }
-& $python -I "$work\check_installed.py" $app till $data
-
-$runtimeBinaries = @(
-    "$app\napos-runtime\python.exe",
-    "$app\napos-runtime\pythonw.exe"
-)
-
-# Setting up again with the kiosk box unticked removes the Startup shortcut.
-$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again" -LogDir $setupLogDir -LogPrefix "setup-repeat-no-kiosk"
-if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }
-Assert-UserPathCount 1 "after repeat install without kiosk"
-# Put it back, so that uninstalling is seen to remove it.
-$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk" -LogDir $setupLogDir -LogPrefix "setup-repeat-kiosk"
-if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }
-Assert-UserPathCount 1 "after repeat install with kiosk"
-
-# Uninstalling must leave the till's data alone. The uninstaller hands over to a copy of
-# itself, so wait for that copy too.
-Wait-FileUnlocked -Path $runtimeBinaries
-$finalUninsLog = Join-Path $setupLogDir "unins-final.log"
-Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$finalUninsLog`"")
-if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
-if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }
-if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }
-if (-not (Test-Path "$data\till.db")) { throw "Uninstalling removed the till's data." }
-if (Test-Path $startup) { throw "Uninstalling left the Startup shortcut." }
-if (Test-Path $menu) { throw "Uninstalling left the Start menu shortcut." }
-Assert-UserPathCount 0 "after uninstall"
-Write-Output "ok: Windows installer verified"
