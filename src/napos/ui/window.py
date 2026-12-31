@@ -423,6 +423,7 @@ class CustomerView(QQuickView):
             | Qt.WindowType.WindowTransparentForInput
         )
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        self.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
         self.setInitialProperties({"app": controller})
         self.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
         if self.status() != QQuickView.Status.Ready:
