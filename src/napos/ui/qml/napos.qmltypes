@@ -754,6 +754,9 @@ Module {
         }
         Method { name: "removeLogo" }
         Method { name: "toggleReceiptLogo" }
+        Method { name: "addAdminHomeScanToSale" }
+        Method { name: "findAdminHomeScanInProducts" }
+        Method { name: "dismissAdminHomeScan" }
         Method { name: "reprintReceipt" }
         Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
