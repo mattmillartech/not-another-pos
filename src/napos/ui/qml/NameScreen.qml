@@ -28,7 +28,10 @@ Rectangle {
         }
         MouseArea {
             anchors.fill: parent
-            onPressed: function(mouse) { screen.app.nameCursor(typed.positionAt(mouse.x - typed.x, typed.height / 2)) }
+            onPressed: function(mouse) {
+                screen.forceActiveFocus()
+                screen.app.nameCursor(typed.positionAt(mouse.x - typed.x, typed.height / 2))
+            }
         }
     }
     Btn { x: 840; y: 80; width: 80; height: 72; size: 30; text: "\u2190"; enabled: (screen.n.cursor || 0) > 0; onTapped: screen.app.nameStep(-1) }
@@ -53,11 +56,25 @@ Rectangle {
     }
     Row {
         x: 16; y: 660; spacing: 10
-        Btn { width: 136; height: 80; text: "Cancel"; onTapped: screen.app.nameCancel() }
-        Btn { width: 136; height: 80; selected: !!screen.n.shift; text: "Shift"; onTapped: screen.app.nameShift() }
-        Btn { width: 246; height: 80; text: "Space"; onTapped: screen.app.nameKey(" ") }
-        Btn { width: 136; height: 80; text: "Clear"; onTapped: screen.app.nameClear() }
-        Btn { width: 136; height: 80; size: 26; text: "\u232b"; onTapped: screen.app.nameBack() }
-        Btn { width: 152; height: 80; primary: true; size: 24; text: "OK"; onTapped: screen.app.nameOk() }
+        Btn { width: 116; height: 80; text: "Cancel"; onTapped: screen.app.nameCancel() }
+        Btn {
+            objectName: "capsLockBtn"
+            width: 128; height: 80
+            selected: !!screen.n.capsLock
+            text: "Caps Lock"
+            note: screen.n.capsLock ? "ON" : "OFF"
+            onTapped: screen.app.nameCapsLock()
+        }
+        Btn {
+            objectName: "shiftBtn"
+            width: 108; height: 80
+            selected: !!screen.n.shift
+            text: "Shift"
+            onTapped: screen.app.nameShift()
+        }
+        Btn { width: 208; height: 80; text: "Space"; onTapped: screen.app.nameKey(" ") }
+        Btn { width: 116; height: 80; text: "Clear"; onTapped: screen.app.nameClear() }
+        Btn { width: 116; height: 80; size: 26; text: "\u232b"; onTapped: screen.app.nameBack() }
+        Btn { width: 140; height: 80; primary: true; size: 24; text: "OK"; onTapped: screen.app.nameOk() }
     }
 }

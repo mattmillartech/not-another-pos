@@ -543,16 +543,16 @@ def test_audit_log_qml_screen_admin_gate_filters_and_off_thread_csv_export(
     view.show()
     try:
         # Admin gate: audit filter slots do nothing when not unlocked on reports
-        controller.reportTab(AUDIT)
-        controller.reportAuditDatePreset("today")
-        controller.reportAuditEventType("drawer")
-        controller.reportAuditCycleClerk()
-        controller.reportAuditResetFilters()
+        controller.reports.reportTab(AUDIT)
+        controller.reports.reportAuditDatePreset("today")
+        controller.reports.reportAuditEventType("drawer")
+        controller.reports.reportAuditCycleClerk()
+        controller.reports.reportAuditResetFilters()
         assert controller.view["screen"] == "sell"
 
         # Unlock Reports and switch to Audit log tab
         _unlock(controller, "reports")
-        controller.reportTab(AUDIT)
+        controller.reports.reportTab(AUDIT)
         QTest.qWait(50)
         r = controller.view["reports"]
         assert r["mode"] == "audit" and r["count"] == 2
@@ -561,15 +561,15 @@ def test_audit_log_qml_screen_admin_gate_filters_and_off_thread_csv_export(
         assert r["rows"][1]["event"] == "Cash drop" and r["rows"][1]["amount"] == "-$200.00"
 
         # Filter to Drawer via slot
-        controller.reportAuditEventType("drawer")
+        controller.reports.reportAuditEventType("drawer")
         QTest.qWait(30)
         assert controller.view["reports"]["count"] == 1
 
         # Export CSV off the UI thread via FolderPicker
-        controller.reportExport()
+        controller.reports.reportExport()
         QTest.qWait(30)
         assert controller.view["reports"]["mode"] == "files"
-        controller.reportSaveHere()
+        controller.reports.reportSaveHere()
         _wait_until(lambda: not controller._report_busy)
         QTest.qWait(30)
         assert controller.view["reports"]["mode"] == "audit"

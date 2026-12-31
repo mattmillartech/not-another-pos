@@ -6,8 +6,7 @@ import QtQuick
 Rectangle {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var d: v.drawer
+    property var d: screen.app.closing.drawerView
     readonly property int footerY: 668
     readonly property int footerHeight: 72
     color: Theme.canvasBg
@@ -23,9 +22,9 @@ Rectangle {
             x: 24
             y: 72
             spacing: 8
-            Btn { width: 180; selected: screen.d.kind === "no_sale"; text: "No-Sale"; onTapped: screen.app.drawerKind("no_sale") }
-            Btn { width: 180; selected: screen.d.kind === "cash_drop"; text: "Cash Drop"; onTapped: screen.app.drawerKind("cash_drop") }
-            Btn { width: 180; selected: screen.d.kind === "float_top_up"; text: "Float Top-Up"; onTapped: screen.app.drawerKind("float_top_up") }
+            Btn { width: 180; selected: screen.d.kind === "no_sale"; text: "No-Sale"; onTapped: screen.app.closing.drawerKind("no_sale") }
+            Btn { width: 180; selected: screen.d.kind === "cash_drop"; text: "Cash Drop"; onTapped: screen.app.closing.drawerKind("cash_drop") }
+            Btn { width: 180; selected: screen.d.kind === "float_top_up"; text: "Float Top-Up"; onTapped: screen.app.closing.drawerKind("float_top_up") }
         }
 
         Column {
@@ -38,8 +37,8 @@ Rectangle {
                 reason: screen.d.reason || ""
                 buttonWidth: 556
                 customObjectName: "drawerCustomReasonBtn"
-                onReasonPicked: function(value) { screen.app.drawerReason(value) }
-                onCustomTapped: screen.app.drawerTypeReason()
+                onReasonPicked: function(value) { screen.app.closing.drawerReason(value) }
+                onCustomTapped: screen.app.closing.drawerTypeReason()
             }
         }
 
@@ -49,7 +48,7 @@ Rectangle {
             spacing: 8
             visible: !!screen.d.needsAmount
             Label { text: screen.d.kind === "cash_drop" ? "Cash taken out of the drawer" : "Cash put in the drawer" }
-            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (screen.v.entry || "0") }
+            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (screen.d.entry || "0") }
             Keypad { app: screen.app; }
         }
         Label {
@@ -80,7 +79,7 @@ Rectangle {
             primary: true
             text: screen.d.confirmText || ""
             enabled: !!screen.d.canConfirm
-            onTapped: screen.app.drawerConfirm()
+            onTapped: screen.app.closing.drawerConfirm()
         }
     }
 
@@ -107,7 +106,7 @@ Rectangle {
         width: 192
         height: screen.footerHeight
         text: screen.d.done ? "Done" : "Cancel"
-        onTapped: screen.app.drawerCancel()
+        onTapped: screen.app.closing.drawerCancel()
     }
 
     ModalOverlay {
@@ -116,7 +115,7 @@ Rectangle {
         dialogHeight: 240
         dialogVerticalOffset: 96  // its buttons clear the reasons underneath
         Label { x: 24; y: 24; width: 472; wrapMode: Text.WordWrap; maximumLineCount: 4; font.pixelSize: Theme.fontTitle; text: screen.d.asking || "" }
-        Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.drawerAnswer(false) }
-        Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.drawerAnswer(true) }
+        Btn { x: 24; y: 144; width: 228; height: 72; text: "Go back"; onTapped: screen.app.closing.drawerAnswer(false) }
+        Btn { x: 268; y: 144; width: 228; height: 72; primary: true; text: "Record it anyway"; onTapped: screen.app.closing.drawerAnswer(true) }
     }
 }

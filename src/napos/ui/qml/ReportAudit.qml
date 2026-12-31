@@ -5,8 +5,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var r: v.reports || ({})
+    property var r: screen.app.reports.view
+    property var st: screen.app.status
 
     // Inline touch filter bar (1008px wide, all touch targets >= 48x48px)
     Item {
@@ -28,7 +28,7 @@ Item {
                     size: Theme.fontMd
                     selected: (screen.r.datePreset || "all") === modelData[0]
                     text: modelData[1]
-                    onTapped: screen.app.reportAuditDatePreset(modelData[0])
+                    onTapped: screen.app.reports.reportAuditDatePreset(modelData[0])
                 }
             }
         }
@@ -54,7 +54,7 @@ Item {
                     size: Theme.fontMd
                     selected: (screen.r.eventType || "all") === modelData[0]
                     text: modelData[1]
-                    onTapped: screen.app.reportAuditEventType(modelData[0])
+                    onTapped: screen.app.reports.reportAuditEventType(modelData[0])
                 }
             }
         }
@@ -68,7 +68,7 @@ Item {
             selected: !!(screen.r.clerk)
             enabled: !!(screen.r.hasClerks) || !!(screen.r.clerk)
             text: screen.r.clerkLabel || "Clerk: All"
-            onTapped: screen.app.reportAuditCycleClerk()
+            onTapped: screen.app.reports.reportAuditCycleClerk()
         }
 
         Btn {
@@ -79,7 +79,7 @@ Item {
             size: Theme.fontMd
             enabled: !!(screen.r.filtered)
             text: "Reset"
-            onTapped: screen.app.reportAuditResetFilters()
+            onTapped: screen.app.reports.reportAuditResetFilters()
         }
     }
 
@@ -205,9 +205,9 @@ Item {
         height: 36
         verticalAlignment: Text.AlignVCenter
         font.pixelSize: Theme.fontMd
-        font.bold: !!screen.v.message
-        color: screen.v.message ? (screen.v.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
-        text: screen.v.message || screen.r.unfinished || ""
+        font.bold: !!screen.st.message
+        color: screen.st.message ? (screen.st.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
+        text: screen.st.message || screen.r.unfinished || ""
     }
 
     Pager {
@@ -218,7 +218,7 @@ Item {
         labelWidth: 168
         page: screen.r.page || 0
         pages: screen.r.pages || 1
-        onTurned: function(delta) { screen.app.reportTurn(delta) }
+        onTurned: function(delta) { screen.app.reports.reportTurn(delta) }
     }
     Btn {
         x: 696
@@ -228,6 +228,6 @@ Item {
         primary: true
         size: 20
         text: "Export CSV"
-        onTapped: screen.app.reportExport()
+        onTapped: screen.app.reports.reportExport()
     }
 }

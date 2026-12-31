@@ -8,8 +8,8 @@ Item {
     Component { id: reportClosesComponent; ReportCloses { app: screen.app } }
     Component { id: reportAuditComponent; ReportAudit { app: screen.app } }
     id: screen
-    property var v: screen.app.view
-    property var r: v.reports || ({})
+    property var r: screen.app.reports.view
+    property var st: screen.app.status
     property string mode: r.mode || ""
     readonly property string backTarget: topBar.backText
     Header {
@@ -21,8 +21,8 @@ Item {
         backText: screen.mode === "table" ? "Report setup" : screen.mode === "files" ? (screen.r.report === "closes" ? "Day closes" : screen.r.report === "audit" ? "Audit log" : "Report") : "Admin"
         navEnabled: !(screen.r.files && screen.r.files.busy)
         onBack: {
-            if (screen.mode === "table") screen.app.reportChange()
-            else if (screen.mode === "files") screen.app.reportCancelExport()
+            if (screen.mode === "table") screen.app.reports.reportChange()
+            else if (screen.mode === "files") screen.app.reports.reportCancelExport()
             else screen.app.go("admin_home")
         }
     }
@@ -38,7 +38,7 @@ Item {
                 width: 161
                 selected: screen.r.report === modelData[0]
                 text: modelData[1]
-                onTapped: modelData[0] === "close" ? screen.app.go("close") : screen.app.reportTab(modelData[0])
+                onTapped: modelData[0] === "close" ? screen.app.go("close") : screen.app.reports.reportTab(modelData[0])
             }
         }
     }
@@ -56,10 +56,10 @@ Item {
             x: 8
             f: screen.r.files || ({})
             empty: "No folders in here. The report can still be saved here."
-            onUp: screen.app.reportUp()
-            onPicked: function(path) { screen.app.reportBrowse(path) }
-            onRoot: function(path) { screen.app.reportBrowse(path) }
-            onTurned: function(delta) { screen.app.reportFolderTurn(delta) }
+            onUp: screen.app.reports.reportUp()
+            onPicked: function(path) { screen.app.reports.reportBrowse(path) }
+            onRoot: function(path) { screen.app.reports.reportBrowse(path) }
+            onTurned: function(delta) { screen.app.reports.reportFolderTurn(delta) }
         }
         Column {
             x: 624
@@ -72,8 +72,8 @@ Item {
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: screen.r.files ? screen.r.files.error : "" }
         }
         // Nothing lies where Export CSV was or will be, so a double tap neither cancels nor starts again.
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reportCancelExport() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reportSaveHere() }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reports.reportCancelExport() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !(screen.r.files && screen.r.files.busy); onTapped: screen.app.reports.reportSaveHere() }
     }
 
     // Busy overlay while off-UI-thread work runs
