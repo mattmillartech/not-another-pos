@@ -147,7 +147,7 @@ def _theme_tokens() -> tuple[dict[str, str], dict[str, int]]:
     theme_qml = (QML_DIR / "Theme.qml").read_text(encoding="utf-8")
     colors = {
         match.group(1): match.group(2).lower()
-        for match in re.finditer(r'readonly\s+property\s+color\s+(\w+)\s*:\s*"(#[0-9a-fA-F]{6})"', theme_qml)
+        for match in re.finditer(r'(?:readonly\s+)?property\s+color\s+(\w+)\s*:\s*"(#[0-9a-fA-F]{6})"', theme_qml)
     }
     ints = {
         match.group(1): int(match.group(2))

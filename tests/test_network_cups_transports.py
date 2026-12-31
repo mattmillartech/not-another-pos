@@ -496,3 +496,81 @@ def test_hardware_open_shares_tcp_and_cups_transports_with_drawer(monkeypatch: p
     assert len(procs) == 2
     assert procs[0].received_input is not None and b"CUPS Test" in procs[0].received_input
     assert procs[1].received_input == escpos.KICK_DRAWER
+
+
+def test_tcp9100_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket()
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: sock)
+    ready = Tcp9100Transport("tcp://192.0.2.10:9100").probe()
+    assert ready.state == "ready"
+    assert sock.closed
+    assert bytes(sock.sent) == b""
+
+    def fail_refused(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        raise ConnectionRefusedError("refused")
+
+    monkeypatch.setattr(socket, "create_connection", fail_refused)
+    refused = Tcp9100Transport("tcp://192.0.2.10:9100").probe()
+    assert refused.state == "offline"
+    assert "refused" in refused.message.lower()
+
+    def fail_dns(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        raise socket.gaierror("not found")
+
+    monkeypatch.setattr(socket, "create_connection", fail_dns)
+    dns_fail = Tcp9100Transport("tcp://printer.invalid:9100").probe()
+    assert dns_fail.state == "offline"
+    assert "printer.invalid" in dns_fail.message
+
+    def fail_timeout(address: tuple[str, int], timeout: float | None = None) -> FakeSocket:
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(socket, "create_connection", fail_timeout)
+    timed_out = Tcp9100Transport("tcp://192.0.2.10:9100").probe()
+    assert timed_out.state == "offline"
+    assert "did not answer" in timed_out.message.lower()
+
+    invalid = Tcp9100Transport("http://192.0.2.10:9100").probe()
+    assert invalid.state == "offline"
+
+    busy = Tcp9100Transport("tcp://192.0.2.10:9100").probe(deadline=0.0)
+    assert busy.state == "busy"
+
+
+def test_cups_queue_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr=""),
+    )
+    assert CupsQueue("cups:receipt").probe().state == "ready"
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 0, stdout="printer receipt disabled since Mon Jan 01 00:00:00 2026 -\n", stderr=""
+        ),
+    )
+    disabled = CupsQueue("cups:receipt").probe()
+    assert disabled.state == "offline"
+    assert "disabled" in disabled.message.lower()
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args, 1, stdout="", stderr='lpstat: Invalid destination name in list "receipt".\n'
+        ),
+    )
+    assert CupsQueue("cups:receipt").probe().state == "missing"
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 1, stdout="", stderr="Permission denied\n"),
+    )
+    assert CupsQueue("cups:receipt").probe().state == "permission_denied"
+
+    assert CupsQueue("cups:-bad").probe().state == "offline"
+    assert CupsQueue("cups:receipt").probe(deadline=0.0).state == "busy"

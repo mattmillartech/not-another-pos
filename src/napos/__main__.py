@@ -48,7 +48,7 @@ from .services.restore import Finished, RestoreError, Unfinished, restore, resum
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_customer_view, make_view, use_bundled_font
+from .ui.window import make_customer_view, make_view, present_clerk_window, use_bundled_font
 
 RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
 
@@ -178,7 +178,9 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         action="store_true",
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
-    parser.add_argument("--web-admin", type=Path, metavar="CONFIG", help="enable the local client-certificate portal")
+    parser.add_argument(
+        "--web-admin", type=Path, metavar="CONFIG", help="enable the client-certificate web administration portal"
+    )
     chosen = parser.parse_args(arguments)
     if chosen.web_admin is not None and (chosen.trial is None or chosen.restore or chosen.sample_payouts):
         parser.error("--web-admin requires a running trial")
@@ -430,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     from .web.server import Portal
 
-                    administrator = (options.web_admin / "administrator.txt").read_text(encoding="utf-8").strip()
+                    name_file = options.web_admin / "administrator.txt"
+                    administrator = name_file.read_text(encoding="utf-8").strip() if name_file.exists() else ""
                     portal = Portal(controller, administrator)
                     portal.start(options.web_admin)
                     app.aboutToQuit.connect(portal.stop)
@@ -438,10 +441,9 @@ def main(argv: list[str] | None = None) -> int:
                     log.error("Web administration unavailable. Check port 8443, the web extra and certificates.")
             app.aboutToQuit.connect(controller.close)
             view = make_view(controller, mode=options.mode)
-            if options.fullscreen:
-                view.showFullScreen()
-            else:
-                view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+            # Fullscreen covers the clerk output, including a panel stacked above ordinary
+            # fullscreen windows. It does not stop or reconfigure that panel.
+            present_clerk_window(view, fullscreen=options.fullscreen)
             try:  # the till sells with or without it
                 customer = make_customer_view(controller, view)
             except RuntimeError:

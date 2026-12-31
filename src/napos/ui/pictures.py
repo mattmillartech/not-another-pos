@@ -16,11 +16,16 @@ from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, QStandardPaths
 from PySide6.QtGui import QImage, QImageReader, QImageWriter, QPainter
 from PySide6.QtQuick import QQuickImageProvider
 
+from ..devices.receipt_logo import MAX_LOGO_HEIGHT, MAX_LOGO_PIXELS, MAX_LOGO_WIDTH
+from ..domain.branding import MAX_STORED_LOGO_BYTES, logo_token
 from ..domain.sale import MAX_PICTURE_BYTES
 from .drives import removable_roots
 
 SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 FORMATS = (b"jpeg", b"png", b"webp")
+LOGO_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp"})
+LOGO_FORMATS = (b"png", b"jpeg", b"webp")
+MAX_LOGO_FILE_BYTES = 5 * 1024 * 1024  # bounded encoded merchant logo input file size
 MAX_FILE_BYTES = 12 * 1024 * 1024  # input encoded bytes, including metadata
 MAX_PIXELS = 16_000_000  # cap decoded memory before asking the codec to read
 PICTURE_EDGE = 320  # longest stored side in pixels
@@ -54,6 +59,24 @@ def picker_picture_url(batch_id: int, index: int, picture: bytes) -> str:
     if not picture:
         return ""
     return f"image://{PICTURE_PROVIDER}/picker/{batch_id}/{index}"
+
+
+def logo_picture_url(logo_png: bytes) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/logo/{logo_token(logo_png)}"
+
+
+def receipt_logo_preview_url(logo_png: bytes, columns: int) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/receipt_logo/{columns}/{logo_token(logo_png)}"
+
+
+def logo_picker_url(batch_id: int, index: int, logo_png: bytes) -> str:
+    if not logo_png:
+        return ""
+    return f"image://{PICTURE_PROVIDER}/logo_picker/{batch_id}/{index}"
 
 
 class PictureProvider(QQuickImageProvider):
@@ -166,6 +189,65 @@ def decode_picture(data: bytes) -> bytes:
     return encoded
 
 
+def read_logo(path: Path) -> bytes:
+    """Validate and decode one bounded local logo file into a metadata-free transparent PNG."""
+    try:
+        info = path.stat()
+        if path.suffix.casefold() not in LOGO_SUFFIXES or not stat.S_ISREG(info.st_mode):
+            raise ValueError("Choose a PNG, JPEG or WebP logo file.")
+        if not 0 < info.st_size <= MAX_LOGO_FILE_BYTES:
+            raise ValueError("The logo file is empty or too large (max 5 MB).")
+        with path.open("rb") as handle:
+            raw = handle.read(MAX_LOGO_FILE_BYTES + 1)
+    except OSError as error:
+        raise ValueError("Cannot read the logo file.") from error
+    return decode_logo(raw)
+
+
+def decode_logo(data: bytes) -> bytes:
+    """Validate image bytes by content and return a bounded, aspect-preserving, metadata-free PNG."""
+    if not data or len(data) > MAX_LOGO_FILE_BYTES:
+        raise ValueError("The logo file is empty or too large (max 5 MB).")
+    buffer = QBuffer()
+    buffer.setData(QByteArray(data))
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer)
+    reader.setDecideFormatFromContent(True)
+    reader.setAutoTransform(True)
+    size = reader.size()
+    if bytes(reader.format().data()) not in LOGO_FORMATS or not size.isValid():
+        raise ValueError("The logo is not a supported PNG, JPEG or WebP image.")
+    if size.width() <= 0 or size.height() <= 0 or size.width() * size.height() > MAX_LOGO_PIXELS:
+        raise ValueError("The logo dimensions are invalid or too large.")
+    image = reader.read()
+    if image.isNull():
+        raise ValueError("The logo image could not be decoded.")
+    if image.width() > MAX_LOGO_WIDTH or image.height() > MAX_LOGO_HEIGHT:
+        image = image.scaled(
+            MAX_LOGO_WIDTH,
+            MAX_LOGO_HEIGHT,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+    # Render onto a fresh transparent ARGB32 surface to strip EXIF/text metadata while preserving alpha.
+    clean = QImage(image.size(), QImage.Format.Format_ARGB32)
+    clean.fill(Qt.GlobalColor.transparent)
+    if clean.isNull():
+        raise ValueError("The logo image could not be prepared.")
+    painter = QPainter(clean)
+    painter.drawImage(0, 0, image)
+    painter.end()
+    output = QBuffer()
+    output.open(QIODevice.OpenModeFlag.WriteOnly)
+    writer = QImageWriter(output, QByteArray(b"png"))
+    if not writer.write(clean):
+        raise ValueError("The logo image could not be encoded.")
+    encoded = bytes(output.data().data())
+    if len(encoded) > MAX_STORED_LOGO_BYTES:
+        raise ValueError("The logo image is too large after resizing.")
+    return encoded
+
+
 def read_csv_picture(folder: Path, raw: str) -> bytes:
     """Read a picture beside its CSV or in a descendant folder."""
     win_path = PureWindowsPath(raw)
@@ -221,3 +303,17 @@ def find_pictures(roots: Iterable[Path]) -> list[tuple[str, bytes]]:
         except ValueError:
             continue
     return pictures
+
+
+def find_logos(roots: Iterable[Path]) -> list[tuple[str, bytes]]:
+    """Find candidate merchant logo images while preserving transparent PNG alpha."""
+    chosen = dict.fromkeys(islice(roots, MAX_ROOTS))
+    dated = [item for root in chosen for item in _candidates(root)]
+    dated.sort(key=lambda item: (-item[0], str(item[1])))
+    logos: list[tuple[str, bytes]] = []
+    for _, path in dated[:MAX_CANDIDATES]:
+        try:
+            logos.append((path.name, read_logo(path)))
+        except ValueError:
+            continue
+    return logos
