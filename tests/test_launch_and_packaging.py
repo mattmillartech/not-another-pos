@@ -46,15 +46,9 @@ def test_clerk_fullscreen_covers_the_output_and_only_xcb_stays_above_the_panel()
     plain = Qt.WindowType.Window
     above = plain | Qt.WindowType.WindowStaysOnTopHint
     assert clerk_fullscreen_flags("xcb", plain, fullscreen=True) & Qt.WindowType.WindowStaysOnTopHint
-    assert not (
-        clerk_fullscreen_flags("wayland", plain, fullscreen=True) & Qt.WindowType.WindowStaysOnTopHint
-    )
-    assert not (
-        clerk_fullscreen_flags("offscreen", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint
-    )
-    assert not (
-        clerk_fullscreen_flags("xcb", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint
-    )
+    assert not (clerk_fullscreen_flags("wayland", plain, fullscreen=True) & Qt.WindowType.WindowStaysOnTopHint)
+    assert not (clerk_fullscreen_flags("offscreen", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint)
+    assert not (clerk_fullscreen_flags("xcb", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint)
 
 
 def test_present_clerk_window_covers_output_and_raises_only_on_xcb(monkeypatch: pytest.MonkeyPatch) -> None:
