@@ -579,6 +579,7 @@ def test_test_receipt_and_simulator_respect_receipt_logo_toggle() -> None:
     logo_png = _synthetic_logo_png(240, 90, transparent=True)
     printer = ReceiptPrinterSimulator()
     app = Controller(printer=printer)
+    app.now = lambda: 1_700_000_000.0
     try:
         app.till.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_png, receipt_logo=False))
         app.start("Alex")
