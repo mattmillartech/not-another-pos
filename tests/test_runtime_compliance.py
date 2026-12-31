@@ -457,8 +457,7 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     assert "check_installed.py" in verify_linux
     assert "SBOM.json" in verify_linux
     assert "THIRD_PARTY_NOTICES.txt" in verify_linux
-    assert "QML_IMPORT_TRACE=1" in verify_linux
-    assert "QT_DEBUG_PLUGINS=1" in verify_linux
+    assert "/proc/$till_pid/maps" in verify_linux
     assert "QML_DISABLE_DISK_CACHE=1" in verify_linux
     assert "trace-verify" in verify_linux
     assert "libqxcb.so" in verify_linux
@@ -475,6 +474,8 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     assert "QT_PLUGIN_PATH" in verify_win
 
     check_installed = (ROOT / "packaging" / "ci" / "check_installed.py").read_text(encoding="utf-8")
+    assert "QML_IMPORT_TRACE" in check_installed
+    assert "QT_DEBUG_PLUGINS" in check_installed
     assert "CustomerScreen.qml" in check_installed or "CUSTOMER_QML" in check_installed
     assert "NameScreen.qml" in check_installed
     assert "Keypad.qml" in check_installed

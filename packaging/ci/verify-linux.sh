@@ -99,17 +99,6 @@ run_trace_verify() {
             ;;
     esac
 }
-validate_trace_file() {
-    backend="$1"
-    cache_mode="$2"
-    expected_plugin="$3"
-    trace_file="$4"
-    run_check_installed trace-verify \
-        --backend "$backend" \
-        --cache-mode "$cache_mode" \
-        --expected-plugin "$expected_plugin" \
-        --trace-file "$trace_file"
-}
 
 assert_no_system_qt_packages "after package install"
 
@@ -193,13 +182,14 @@ case "$format" in
 esac
 assert_no_system_qt_packages "after Xvfb install"
 
-# Start the installed launcher as the kiosk unit does, on a real X server, and wait for the
-# till's own window while tracing plugins and QML imports.
+# Start the installed launcher as the kiosk unit does, on a real X server, wait for the
+# till's own window, and verify /proc/<pid>/maps has libqxcb.so strictly inside the prefix.
 cat > "$work/start-x11.sh" <<'START'
 #!/bin/sh
 set -eu
 till_dir="$1"
 log_file="$2"
+prefix_dir="$3"
 /usr/bin/napos --trial "$till_dir" --fullscreen </dev/null >"$log_file" 2>&1 &
 till_pid=$!
 trap 'kill "$till_pid" 2>/dev/null || true; sleep 1; kill -9 "$till_pid" 2>/dev/null || true' EXIT
@@ -225,7 +215,17 @@ until xdotool search --name '^Not Another POS \(trial\)$' >/dev/null; do
     sleep 10
 done
 kill -0 "$till_pid" || fail "the till exited after opening its window"
-echo "ok: the installed till opened its window on X11 ($till_dir)"
+maps_out=$(awk '{print $6}' "/proc/$till_pid/maps" 2>/dev/null | grep '^/' | sort -u || true)
+if ! printf '%s\n' "$maps_out" | grep -Fq "$prefix_dir/" || ! printf '%s\n' "$maps_out" | grep -Fq "/libqxcb.so"; then
+    fail "expected libqxcb.so from $prefix_dir not mapped in /proc/$till_pid/maps"
+fi
+outside=$(printf '%s\n' "$maps_out" | grep -iE 'libqt[56]|libpyside6|libshiboken6|/pyside6/|/shiboken6/|/qt[56]/' | grep -Fv "$prefix_dir/" || true)
+if [ -n "$outside" ]; then
+    echo "FAILED: system Qt libraries mapped outside $prefix_dir:" >&2
+    printf '%s\n' "$outside" >&2
+    exit 1
+fi
+echo "ok: the installed till opened its window on X11 ($till_dir) with libqxcb.so strictly inside $prefix_dir"
 START
 chmod 755 "$work/start-x11.sh"
 
@@ -259,23 +259,21 @@ chmod 755 "$work/run-xcb-trace.sh"
 as_till_clean_timeout 90 xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" normal
 as_till_clean_timeout 90 xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" cold
 
-# 2. Real installed /usr/bin/napos startup on X11 (normal + cold QML cache) with trace validation.
-as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
-    xvfb-run -a "$work/start-x11.sh" "$home/till" "$home/napos.log"
+# 2. Real installed /usr/bin/napos startup on X11 (normal + cold QML cache) with /proc/<pid>/maps validation.
+as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software \
+    xvfb-run -a "$work/start-x11.sh" "$home/till" "$home/napos.log" "$prefix"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
     echo "The installed till reported errors on X11 (normal)" >&2
     exit 1
 fi
-validate_trace_file xcb normal libqxcb.so "$home/napos.log"
 
-as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
+as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software \
     QML_DISABLE_DISK_CACHE=1 XDG_CACHE_HOME="$home/cold-cache-xcb" \
-    xvfb-run -a "$work/start-x11.sh" "$home/till-cold-xcb" "$home/napos-cold-xcb.log"
+    xvfb-run -a "$work/start-x11.sh" "$home/till-cold-xcb" "$home/napos-cold-xcb.log" "$prefix"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-cold-xcb.log"; then
     echo "The installed till reported errors on X11 (cold QML cache)" >&2
     exit 1
 fi
-validate_trace_file xcb cold libqxcb.so "$home/napos-cold-xcb.log"
 
 run_check_installed till "$home/till"
 run_check_installed till "$home/till-cold-xcb"
@@ -358,11 +356,11 @@ run_wl_trace() {
 run_wl_trace normal
 run_wl_trace cold
 
-# Real installed /usr/bin/napos cold-cache startup on Wayland with trace validation.
+# Real installed /usr/bin/napos cold-cache startup on Wayland with /proc/<pid>/maps validation.
 log_file="$home_dir/napos-wayland.log"
 till_dir="$home_dir/till-wayland"
 QT_QPA_PLATFORM=wayland QT_QUICK_BACKEND=software \
-    QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 QML_DISABLE_DISK_CACHE=1 \
+    QML_DISABLE_DISK_CACHE=1 \
     XDG_CACHE_HOME="$home_dir/cold-cache-wayland" \
     /usr/bin/napos --trial "$till_dir" </dev/null >"$log_file" 2>&1 &
 till_pid=$!
@@ -375,14 +373,25 @@ while [ "$waited" -lt 60 ]; do
         tail -n 80 "$log_file" >&2 || true
         exit 1
     fi
-    if grep -Fq 'libqwayland.so" loaded library' "$log_file" && grep -Fq 'Main.qml' "$log_file"; then
+    if [ -f "$till_dir/till.db" ] && grep -Fq "/libqwayland.so" "/proc/$till_pid/maps" 2>/dev/null; then
         sleep 2
         kill -0 "$till_pid" 2>/dev/null || {
             echo "FAILED: installed till exited right after Wayland load" >&2
             tail -n 80 "$log_file" >&2 || true
             exit 1
         }
-        echo "ok: the installed till started cleanly on Wayland ($till_dir)"
+        maps_out=$(awk '{print $6}' "/proc/$till_pid/maps" 2>/dev/null | grep '^/' | sort -u || true)
+        if ! printf '%s\n' "$maps_out" | grep -Fq "$prefix/" || ! printf '%s\n' "$maps_out" | grep -Fq "/libqwayland.so"; then
+            echo "FAILED: libqwayland.so from $prefix not mapped in /proc/$till_pid/maps" >&2
+            exit 1
+        fi
+        outside=$(printf '%s\n' "$maps_out" | grep -iE 'libqt[56]|libpyside6|libshiboken6|/pyside6/|/shiboken6/|/qt[56]/' | grep -Fv "$prefix/" || true)
+        if [ -n "$outside" ]; then
+            echo "FAILED: system Qt libraries mapped outside $prefix on Wayland:" >&2
+            printf '%s\n' "$outside" >&2
+            exit 1
+        fi
+        echo "ok: the installed till started cleanly on Wayland ($till_dir) with libqwayland.so strictly inside $prefix"
         started=1
         break
     fi
@@ -390,7 +399,7 @@ while [ "$waited" -lt 60 ]; do
     sleep 0.5
 done
 if [ "$started" -ne 1 ]; then
-    echo "FAILED: timed out waiting for Wayland startup trace" >&2
+    echo "FAILED: timed out waiting for Wayland startup and libqwayland.so mapping" >&2
     tail -n 80 "$log_file" >&2 || true
     exit 1
 fi
@@ -404,7 +413,6 @@ if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-wayland.log"; then
     echo "The installed till reported errors on Wayland" >&2
     exit 1
 fi
-validate_trace_file wayland cold libqwayland.so "$home/napos-wayland.log"
 run_check_installed till "$home/till-wayland"
 
 echo "ok: $format package verified across offscreen, X11 (xcb), and Wayland (wayland) with zero system Qt fallback"
