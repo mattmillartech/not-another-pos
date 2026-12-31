@@ -20,6 +20,7 @@ class PrintedReceipt:
     lines: tuple[str, ...]
     reprint: bool = False
     barcode: str = ""
+    logo: bytes = b""
 
     @property
     def text(self) -> str:
@@ -35,7 +36,14 @@ class ReceiptPrinter(Protocol):
 
     def status(self) -> DeviceStatus: ...
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, barcode: str = "") -> None:
+    def print_receipt(
+        self,
+        lines: Sequence[str],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
+        logo: bytes = b"",
+    ) -> None:
         """Print `lines`. When `reprint` is True, mark the copy as a reprint."""
 
 
@@ -51,23 +59,42 @@ class ReceiptPrinterSimulator(_SimulatedDevice):
             return DeviceStatus(name=self._name, connected=True, simulated=True)
         return DeviceStatus(self._name, connected=False, message="Receipt printer is unplugged.", simulated=True)
 
-    def print_receipt(self, lines: Sequence[str], *, reprint: bool = False, barcode: str = "") -> None:
+    def print_receipt(
+        self,
+        lines: Sequence[str],
+        *,
+        reprint: bool = False,
+        barcode: str = "",
+        logo: bytes = b"",
+    ) -> None:
         if not self._connected:
             raise DeviceError("Receipt printer is unplugged.", code="printer_unplugged")
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
-        self.printed.append(PrintedReceipt(lines=tuple(output), reprint=reprint, barcode=barcode))
+        self.printed.append(PrintedReceipt(lines=tuple(output), reprint=reprint, barcode=barcode, logo=logo))
 
 
 class EscposPrinter:
     """An ESC/POS receipt printer. It cannot be asked how it is, so its status is what the last job showed."""
 
-    def __init__(self, transport: Transport, columns: int, name: str = "Receipt printer") -> None:
+    def __init__(
+        self,
+        transport: Transport,
+        columns: int,
+        name: str = "Receipt printer",
+        *,
+        supports_raster_logo: bool = True,
+    ) -> None:
         self._transport = transport
         self._columns = columns
         self._name = name
+        self._supports_raster_logo = supports_raster_logo
         self._problem = ""
+
+    @property
+    def supports_raster_logo(self) -> bool:
+        return self._supports_raster_logo
 
     @property
     def connected(self) -> bool:
@@ -82,13 +109,18 @@ class EscposPrinter:
         *,
         reprint: bool = False,
         barcode: str = "",
+        logo: bytes = b"",
         deadline: float | None = None,
     ) -> None:
         output = list(lines)
         if reprint and (not output or "REPRINT" not in output[0].upper()):
             output.insert(0, REPRINT_MARKER)
+        raster_logo = logo if self._supports_raster_logo else b""
         try:
-            self._transport.send(escpos.receipt(output, self._columns, barcode=barcode), deadline=deadline)
+            self._transport.send(
+                escpos.receipt(output, self._columns, barcode=barcode, logo=raster_logo),
+                deadline=deadline,
+            )
         except DeviceError as error:
             self._problem = str(error)
             raise
