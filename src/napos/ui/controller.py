@@ -1058,8 +1058,13 @@ class Controller(
             self._logo_picker_open = False
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
-        if self._screen != "admin_home" or not self._elevated or self._lock is not None:
-            self._clear_admin_home_scan()
+        if self._admin_home_scan_key:
+            if not self._admin_home_scan_prompt_active():
+                self._clear_admin_home_scan()
+            elif self._admin_home_scan_key not in self.products:
+                self._clear_admin_home_scan()
+                if not message:
+                    message = "That product is no longer available."
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._methods_ctrl.sync_methods()
@@ -6345,7 +6350,7 @@ class Controller(
         return (
             self._screen == "admin_home"
             and self._elevated
-            and not self._admin_home_scan_key
+            and not (self._admin_home_scan_key and self._admin_home_scan_key in self.products)
             and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
         )
 

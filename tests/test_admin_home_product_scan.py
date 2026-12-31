@@ -386,6 +386,99 @@ def test_admin_home_product_scan_uses_fresh_product_state_and_handles_removal(qt
     assert "no longer available" in app.view["message"]
 
 
+def test_admin_home_product_scan_recovers_after_visible_modal_product_disappears(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    scanner = BarcodeScannerSimulator()
+    app = Controller(scanner=scanner)
+    app.start("Alex")
+    sale_number = _make_cash_sale(app, "coffee")
+
+    view = make_view(app)
+    view.resize(1024, 768)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.go("admin_home")
+        _unlock(app)
+        root = view.rootObject()
+        assert root is not None
+
+        # Open visible prompt for bread.
+        scanner.scan("0001001")
+        QTest.qWait(30)
+        assert app.navigation["adminHomeScan"]["open"] is True
+        assert app._admin_home_scan_key == "bread"
+        assert not app._admin_home_scan_active()
+        add_btn = root.findChild(QQuickItem, "adminHomeScanAddBtn")
+        assert isinstance(add_btn, QQuickItem) and add_btn.isVisible()
+
+        # Product disappears and a normal view refresh runs (no direct stale choice call).
+        app.till.products.pop("bread")
+        app._emit()
+        QTest.qWait(30)
+        assert app.navigation["adminHomeScan"] == {}
+        assert app._admin_home_scan_key == ""
+        assert app._admin_home_scan_active() is True
+        assert "no longer available" in app.view["message"]
+        assert root.findChild(QQuickItem, "adminHomeScanAddBtn") is None
+
+        # Scanner immediately recovers for another known product.
+        scanner.scan("0001005")  # Coffee
+        QTest.qWait(30)
+        assert app.navigation["adminHomeScan"]["open"] is True
+        assert app.navigation["adminHomeScan"]["key"] == "coffee"
+        assert not app._admin_home_scan_active()
+
+        # Vanishing again + view refresh also recovers sample and real receipt scans.
+        app.till.products.pop("coffee")
+        app._emit()
+        QTest.qWait(30)
+        assert app.navigation["adminHomeScan"] == {}
+        assert app._admin_home_scan_key == ""
+        assert app._admin_home_scan_active() is True
+        assert "no longer available" in app.view["message"]
+
+        scanner.scan(SAMPLE_RECEIPT_BARCODE)
+        assert app.view["screen"] == "admin_home"
+        assert not app.navigation["adminHomeScan"]
+        assert "sample test receipt" in app.view["message"]
+
+        scanner.scan(f"R-{sale_number}")
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["sale"] == sale_number
+        assert app._elevated and not app.view["lock"]
+
+        # Locked / un-elevated guards remain enforced when a prompt product disappears.
+        app.go("admin_home")
+        scanner.scan("0001002")  # Meat pie
+        assert app.navigation["adminHomeScan"]["key"] == "pie"
+        app.till.products.pop("pie")
+        app._elevated = False
+        app._emit()
+        assert app._admin_home_scan_key == ""
+        assert app.navigation["adminHomeScan"] == {}
+        assert not app._admin_home_scan_active()
+        scanner.scan("0001004")
+        assert not app.navigation["adminHomeScan"]
+        assert app.view["screen"] == "admin_home"
+
+        app.go("admin_home")
+        _unlock(app)
+        scanner.scan("0001004")  # Cake
+        cake_key = app.navigation["adminHomeScan"]["key"]
+        assert cake_key
+        app.till.products.pop(cake_key)
+        app.idle()
+        assert app.view["screen"] == "locked"
+        assert app._admin_home_scan_key == ""
+        assert app.navigation["adminHomeScan"] == {}
+        assert not app._admin_home_scan_active()
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
 def test_admin_home_product_scan_clears_on_idle_lock_and_refuses_expired_elevation(qt_app: QGuiApplication) -> None:
     assert qt_app
     scanner = BarcodeScannerSimulator()
