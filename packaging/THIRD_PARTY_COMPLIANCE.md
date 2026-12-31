@@ -49,9 +49,24 @@ Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES
 | Bundled CPython (Debian & Windows) | `3.15.x` | `PSF-2.0` | `https://github.com/python/cpython` |
 | Inter Font (`Inter-Regular.otf`, `Inter-Bold.otf`) | bundled | `OFL-1.1` | `https://github.com/rsms/inter` |
 
-Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library and plugin, plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json`.
+Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), and bundled Inter font, plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated during `check_installed.py verify`.
 
-## 4. Per-Platform SBOM & Notice Locations
+## 4. Clean-Environment Runtime Trace Qualification
+
+Each packaged artifact is qualified in a clean environment with **zero system-provided Qt fallback** (`QT_PLUGIN_PATH`, `QML_IMPORT_PATH`, `QML2_IMPORT_PATH`, `QT_QPA_PLATFORM_PLUGIN_PATH`, `QT_QPA_PLATFORMTHEME`, `QT_STYLE_OVERRIDE`, `QT_IM_MODULE`, `LD_LIBRARY_PATH`, and `LD_PRELOAD` are cleared; Linux install containers assert zero system Qt packages before and after installing display test helpers; runtime checks assert `QLibraryInfo` paths and `/proc/self/maps` / `EnumProcessModules` contain zero Qt libraries outside the installed prefix).
+
+Verification runs with `QML_IMPORT_TRACE=1` and `QT_DEBUG_PLUGINS=1` under both **normal QML startup** (default disk cache) and **cold / cache-disabled QML** (`QML_DISABLE_DISK_CACHE=1` with a fresh empty cache directory), exercising full `Main.qml` + `CustomerScreen.qml` startup and core end-to-end workflows (catalog, cart, cash tender, simulated receipt printer, simulated serial scale, and application-owned on-screen keyboard `NameScreen.qml` / `Keypad.qml`):
+
+| Package Target | Exercised Display Backends | Verified Platform Plugins | QML Cache Modes |
+| --- | --- | --- | --- |
+| Debian / Ubuntu (`.deb`) | `offscreen`, real X11 (`xcb` via `xvfb-run`), real Wayland (`wayland` via non-Qt headless `weston`) | `libqoffscreen.so`, `libqxcb.so`, `libqwayland.so` | `normal` + `cold` (`QML_DISABLE_DISK_CACHE=1`) |
+| Arch Linux (`.pkg.tar.*`) | `offscreen`, real X11 (`xcb` via `xvfb-run`), real Wayland (`wayland` via non-Qt headless `weston`) | `libqoffscreen.so`, `libqxcb.so`, `libqwayland.so` | `normal` + `cold` (`QML_DISABLE_DISK_CACHE=1`) |
+| Fedora (`.rpm`) | `offscreen`, real X11 (`xcb` via `xvfb-run`), real Wayland (`wayland` via non-Qt headless `weston`) | `libqoffscreen.so`, `libqxcb.so`, `libqwayland.so` | `normal` + `cold` (`QML_DISABLE_DISK_CACHE=1`) |
+| Windows installer (`.exe`) | `offscreen`, real Windows GUI (`windows`) + kiosk supervisor launch | `qoffscreen.dll`, `qwindows.dll` | `normal` + `cold` (`QML_DISABLE_DISK_CACHE=1`) |
+
+`packaging/ci/check_installed.py trace-verify` parses the captured traces and fails if any loaded Qt plugin, QML plugin, or resolved `qmldir` path falls outside the installed prefix, violates the LGPL-3.0-only allowlist, or loads any denied GPL-only module.
+
+## 5. Per-Platform SBOM & Notice Locations
 
 | Package | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` |
 | --- | --- | --- |
@@ -60,7 +75,7 @@ Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared
 | Fedora (`.rpm`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` |
 | Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` |
 
-## 5. LGPL-3.0-only Dynamic Library Replacement / Relinking Instructions
+## 6. LGPL-3.0-only Dynamic Library Replacement / Relinking Instructions
 
 Qt 6, PySide6, and Shiboken6 are shipped as distinct dynamically linked shared libraries (`.so` on Linux, `.dll` on Windows). Users may replace any LGPL-3.0-only shared library with an ABI-compatible modified build without rebuilding Not Another POS.
 

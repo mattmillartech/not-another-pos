@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import shutil
 import struct
 import subprocess
@@ -456,11 +457,22 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     assert "check_installed.py" in verify_linux
     assert "SBOM.json" in verify_linux
     assert "THIRD_PARTY_NOTICES.txt" in verify_linux
+    assert "QML_IMPORT_TRACE=1" in verify_linux
+    assert "QT_DEBUG_PLUGINS=1" in verify_linux
+    assert "QML_DISABLE_DISK_CACHE=1" in verify_linux
+    assert "trace-verify" in verify_linux
+    assert "libqxcb.so" in verify_linux
+    assert "libqwayland.so" in verify_linux
+    assert "weston" in verify_linux
 
     verify_win = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
     assert "check_installed.py" in verify_win
     assert "SBOM.json" in verify_win
     assert "THIRD_PARTY_NOTICES.txt" in verify_win
+    assert "trace-verify" in verify_win
+    assert "qwindows.dll" in verify_win
+    assert "qoffscreen.dll" in verify_win
+    assert "QT_PLUGIN_PATH" in verify_win
 
     check_installed = (ROOT / "packaging" / "ci" / "check_installed.py").read_text(encoding="utf-8")
     assert "CustomerScreen.qml" in check_installed or "CUSTOMER_QML" in check_installed
@@ -469,6 +481,211 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     assert "ReceiptPrinterSimulator" in check_installed
     assert "reading_of" in check_installed
     assert "verify_installed_runtime" in check_installed
+    assert "validate_qt_trace" in check_installed
+    assert "check_no_system_qt_fallback" in check_installed
+
+
+def test_clean_qt_env_strips_overrides_and_sets_cold_cache(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    dirty = {
+        "PATH": "/usr/bin",
+        "QT_PLUGIN_PATH": "/usr/lib/qt6/plugins",
+        "QML_IMPORT_PATH": "/usr/lib/qt6/qml",
+        "QML2_IMPORT_PATH": "/usr/lib/qt6/qml",
+        "QT_QPA_PLATFORM_PLUGIN_PATH": "/usr/lib/qt6/plugins/platforms",
+        "LD_LIBRARY_PATH": "/usr/lib/qt6",
+        "PYTHONPATH": "/tmp/poison",
+        "QML_DISABLE_DISK_CACHE": "1",
+    }
+    normal = rc.build_clean_qt_env(dirty, backend="xcb", cache_mode="normal")
+    for var in (
+        "QT_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "LD_LIBRARY_PATH",
+        "PYTHONPATH",
+    ):
+        assert var not in normal
+    assert normal["QT_QPA_PLATFORM"] == "xcb"
+    assert normal["QML_IMPORT_TRACE"] == "1"
+    assert normal["QT_DEBUG_PLUGINS"] == "1"
+    assert "QML_DISABLE_DISK_CACHE" not in normal
+
+    cold_dir = tmp_path / "cold-cache"
+    cold = rc.build_clean_qt_env(dirty, backend="wayland", cache_mode="cold", cache_dir=cold_dir)
+    assert cold["QT_QPA_PLATFORM"] == "wayland"
+    assert cold["QML_DISABLE_DISK_CACHE"] == "1"
+    assert cold["XDG_CACHE_HOME"] == str(cold_dir)
+
+
+def test_validate_qt_trace_accepts_clean_linux_and_windows_traces(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    linux_prefix = tmp_path / "opt-napos"
+    linux_prefix.mkdir()
+    linux_trace = "\n".join(
+        [
+            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/platforms/libqwayland.so" loaded library',
+            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/plugins/wayland-shell-integration/libxdg-shell.so" loaded library',
+            f'qt.core.library: "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/libqtquickcontrols2basicstyleplugin.so" loaded library',
+            f'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/qmldir"',
+            f'qt.qml.import: locateLocalQmldir: QtQuick.Controls.Basic module\'s qmldir found at "{linux_prefix}/python/lib/python3.15/site-packages/PySide6/Qt/qml/QtQuick/Controls/Basic/qmldir"',
+            'qt.qml.import: addLibraryImport: file:///main.qml "QtQuick.Layouts" version "(latest)" as ""',
+            'qt.qml.import: importExtension: file:///main.qml loaded ":/qt-project.org/imports/QtQuick/qmldir"',
+        ]
+    )
+    summary = rc.validate_qt_trace(
+        linux_trace,
+        linux_prefix,
+        expected_platform_plugin="libqwayland.so",
+        is_windows=False,
+    )
+    assert summary["platform_plugin_verified"] is True
+    assert "platforms/libqwayland.so" in summary["loaded_plugins"]
+    assert "wayland-shell-integration/libxdg-shell.so" in summary["loaded_plugins"]
+    assert "QtQuick.Controls.Basic" in summary["qml_modules"]
+
+    win_prefix = Path("C:/Users/tester/AppData/Local/Programs/Not Another POS")
+    win_trace = (
+        'qt.core.library: "C:/Users/tester/AppData/Local/Programs/Not Another POS/napos-runtime/Lib/site-packages/PySide6/plugins/platforms/qwindows.dll" loaded library\n'
+        'qt.core.library: "C:/Users/tester/AppData/Local/Programs/Not Another POS/napos-runtime/Lib/site-packages/PySide6/plugins/styles/qmodernwindowsstyle.dll" loaded library\n'
+        'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "C:/Users/tester/AppData/Local/Programs/Not Another POS/napos-runtime/Lib/site-packages/PySide6/qml/QtQuick/qmldir"\n'
+        'qt.qml.import: addLibraryImport: file:///main.qml "QtQuick.Controls.Basic" version "(latest)" as ""'
+    )
+    win_summary = rc.validate_qt_trace(
+        win_trace,
+        win_prefix,
+        expected_platform_plugin="qwindows.dll",
+        is_windows=True,
+    )
+    assert win_summary["platform_plugin_verified"] is True
+    assert "platforms/qwindows.dll" in win_summary["loaded_plugins"]
+
+
+def test_validate_qt_trace_rejects_system_qt_fallback_and_gpl_loads(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix = tmp_path / "opt-napos"
+    prefix.mkdir()
+
+    # 1. System-provided Qt plugin outside installed prefix must fail.
+    sys_plugin_trace = "\n".join(
+        [
+            'qt.core.library: "/usr/lib/x86_64-linux-gnu/qt6/plugins/platforms/libqxcb.so" loaded library',
+            f'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "{prefix}/PySide6/Qt/qml/QtQuick/qmldir"',
+        ]
+    )
+    with pytest.raises(RuntimeError, match="System Qt fallback detected"):
+        rc.validate_qt_trace(sys_plugin_trace, prefix, expected_platform_plugin="libqxcb.so", is_windows=False)
+
+    # 2. System-provided QML module outside installed prefix must fail.
+    sys_qml_trace = "\n".join(
+        [
+            f'qt.core.library: "{prefix}/PySide6/Qt/plugins/platforms/libqxcb.so" loaded library',
+            'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "/usr/lib/x86_64-linux-gnu/qt6/qml/QtQuick/qmldir"',
+        ]
+    )
+    with pytest.raises(RuntimeError, match="System QML fallback detected"):
+        rc.validate_qt_trace(sys_qml_trace, prefix, expected_platform_plugin="libqxcb.so", is_windows=False)
+
+    # 3. Denied GPL-only QML module or plugin must fail even inside prefix.
+    gpl_trace = "\n".join(
+        [
+            f'qt.core.library: "{prefix}/PySide6/Qt/plugins/platforms/libqxcb.so" loaded library',
+            f'qt.core.library: "{prefix}/PySide6/Qt/plugins/platforminputcontexts/libqtvirtualkeyboardplugin.so" loaded library',
+            'qt.qml.import: addLibraryImport: file:///main.qml "QtQuick.VirtualKeyboard" version "(latest)" as ""',
+        ]
+    )
+    with pytest.raises(RuntimeError, match="Denied GPL-only"):
+        rc.validate_qt_trace(gpl_trace, prefix, expected_platform_plugin="libqxcb.so", is_windows=False)
+
+    # 4. Expected platform plugin not loaded must fail.
+    wrong_plugin_trace = "\n".join(
+        [
+            f'qt.core.library: "{prefix}/PySide6/Qt/plugins/platforms/libqoffscreen.so" loaded library',
+            f'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "{prefix}/PySide6/Qt/qml/QtQuick/qmldir"',
+        ]
+    )
+    with pytest.raises(RuntimeError, match=r"Expected platform plugin 'libqwayland\.so' was not loaded"):
+        rc.validate_qt_trace(wrong_plugin_trace, prefix, expected_platform_plugin="libqwayland.so", is_windows=False)
+
+
+def test_verify_detects_tampered_or_unrecorded_plugin_binding_qml_and_font(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path)
+    sbom = rc.prepare_runtime(platform_name="windows", prefix=prefix, site_packages=sp, python_root=py_root)
+    assert sbom["qt_runtime"]["binding_files"]
+    assert sbom["qt_runtime"]["qml_files"]
+
+    # 1. Unrecorded Qt plugin must fail.
+    stray_plugin = sp / "PySide6" / "plugins" / "imageformats" / "qwbmp.dll"
+    stray_plugin.write_bytes(b"stray-plugin")
+    with pytest.raises(RuntimeError, match=r"Qt plugins missing from SBOM\.json"):
+        rc.verify_installed_runtime(prefix=prefix)
+    stray_plugin.unlink()
+
+    # 2. Unrecorded QML file must fail.
+    stray_qml = sp / "PySide6" / "qml" / "QtQuick" / "Extra.qml"
+    stray_qml.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"QML files missing from SBOM\.json"):
+        rc.verify_installed_runtime(prefix=prefix)
+    stray_qml.unlink()
+
+    # 3. Tampered binding SHA-256 must fail.
+    sbom_path = prefix / "SBOM.json"
+    original_sbom = sbom_path.read_text(encoding="utf-8")
+    tampered = json.loads(original_sbom)
+    tampered["qt_runtime"]["binding_files"][0]["sha256"] = "f" * 64
+    sbom_path.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch for binding"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+    # 4. Tampered bundled font SHA-256 must fail.
+    tampered_font = json.loads(original_sbom)
+    tampered_font["bundled_fonts"][0]["sha256"] = "e" * 64
+    sbom_path.write_text(json.dumps(tampered_font), encoding="utf-8")
+    with pytest.raises(RuntimeError, match="SHA-256 mismatch for font"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+
+
+def test_workflow_probe_exercises_core_journeys_and_zero_fallback(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    site_packages = Path(str(PySide6.__file__)).resolve().parent.parent
+    env = rc.build_clean_qt_env(
+        dict(os.environ),
+        backend="offscreen",
+        cache_mode="cold",
+        cache_dir=tmp_path / "cold-cache",
+        enable_trace=True,
+    )
+    probe_code = (
+        "import importlib.util; from pathlib import Path; "
+        f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r}); "
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod); "
+        f"mod.check_screens(exercise_workflows=True, prefix=Path({str(site_packages)!r}))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert proc.returncode == 0, combined
+    assert (
+        "ok: full startup, customer display, catalog/cart/tender/receipt, scale, and on-screen keyboard verified"
+        in combined
+    )
+    assert "ok: zero system-provided Qt libraries or paths loaded outside" in combined
+
+    # Filter out the editable checkout's src/napos/ui/qml/qmldir (in installed packages it lives inside prefix).
+    filtered = "\n".join(line for line in combined.splitlines() if "napos/ui/qml/qmldir" not in line.replace("\\", "/"))
+    expected_plugin = "qoffscreen.dll" if sys.platform == "win32" else "libqoffscreen.so"
+    summary = rc.validate_qt_trace(filtered, site_packages, expected_platform_plugin=expected_plugin)
+    assert summary["platform_plugin_verified"] is True
+    assert "QtQuick.Controls.Basic" in summary["qml_modules"]
 
 
 def test_gpl_license_declarations_remain_untouched() -> None:

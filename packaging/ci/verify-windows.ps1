@@ -799,10 +799,35 @@ if ($MyInvocation.InvocationName -ne '.') {
         throw "The installer carries files left over from an earlier build."
     }
 
+    # Clear any external Qt overrides so verification cannot fall back to system-provided Qt.
+    foreach ($qtVar in @(
+        "QT_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "QT_QPA_PLATFORMTHEME",
+        "QT_STYLE_OVERRIDE",
+        "QT_IM_MODULE",
+        "QT_LOGGING_RULES",
+        "QML_DISK_CACHE_PATH",
+        "QML_DISABLE_DISK_CACHE",
+        "QML_IMPORT_TRACE",
+        "QT_DEBUG_PLUGINS"
+    )) {
+        Remove-Item "Env:$qtVar" -ErrorAction SilentlyContinue
+    }
+
     $env:QT_QPA_PLATFORM = "offscreen"
     $env:QT_QUICK_BACKEND = "software"
     & $python -I "$work\check_installed.py" $app driver
-    Remove-Item Env:QT_QPA_PLATFORM
+    Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+
+    # Traced QML import + Qt plugin qualification under normal and cold/cache-disabled QML
+    # for both offscreen (qoffscreen.dll) and the real Windows platform plugin (qwindows.dll).
+    & $python -I "$work\check_installed.py" $app trace-verify --backend offscreen --cache-mode normal --expected-plugin qoffscreen.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend offscreen --cache-mode cold --expected-plugin qoffscreen.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend windows --cache-mode normal --expected-plugin qwindows.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend windows --cache-mode cold --expected-plugin qwindows.dll
 
     # Start exactly what the kiosk shortcut starts.
     $startup = Join-Path ([Environment]::GetFolderPath("Startup")) "Not Another POS.lnk"

@@ -11,19 +11,22 @@ PREFIX is where the package put its Python code. Every check raises on failure.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import importlib.metadata
 import importlib.util
 import json
 import os
 import platform as py_platform
+import re
 import secrets
 import shutil
 import sqlite3
 import struct
+import subprocess
 import sys
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -101,6 +104,58 @@ ALLOWED_WINDOWS_SUPPORT_DLLS: frozenset[str] = frozenset(
 )
 
 ALLOWED_TRANSLATION_PREFIXES: tuple[str, ...] = ("qtbase_", "qtdeclarative_")
+
+# External Qt / loader / Python override variables cleared during clean-environment verification.
+QT_OVERRIDE_ENV_VARS: tuple[str, ...] = (
+    "QT_PLUGIN_PATH",
+    "QML_IMPORT_PATH",
+    "QML2_IMPORT_PATH",
+    "QT_QPA_PLATFORM_PLUGIN_PATH",
+    "QT_QPA_PLATFORMTHEME",
+    "QT_STYLE_OVERRIDE",
+    "QT_IM_MODULE",
+    "QT_LOGGING_RULES",
+    "QML_DISK_CACHE_PATH",
+    "LD_LIBRARY_PATH",
+    "LD_PRELOAD",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PYTHONUSERBASE",
+)
+
+# LGPL-3.0-only QML module import allowlist (explicitly excludes VirtualKeyboard, Timeline, Compositor, Lottie, etc.).
+ALLOWED_QML_IMPORT_MODULES: frozenset[str] = frozenset(
+    {
+        "QML",
+        "QtQml",
+        "QtQml.Models",
+        "QtQml.WorkerScript",
+        "QtQuick",
+        "QtQuick.Controls",
+        "QtQuick.Controls.Basic",
+        "QtQuick.Controls.Basic.impl",
+        "QtQuick.Controls.FluentWinUI3",
+        "QtQuick.Controls.FluentWinUI3.impl",
+        "QtQuick.Controls.Fusion",
+        "QtQuick.Controls.Fusion.impl",
+        "QtQuick.Controls.Windows",
+        "QtQuick.Controls.Windows.impl",
+        "QtQuick.Controls.impl",
+        "QtQuick.Layouts",
+        "QtQuick.NativeStyle",
+        "QtQuick.Templates",
+        "QtQuick.Window",
+    }
+)
+
+_TRACE_LOADED_LIB_RE = re.compile(r'qt\.core\.library:\s*"([^"]+)"\s+loaded library')
+_TRACE_ALT_LOADED_LIB_RE = re.compile(r'loaded library\s+"([^"]+)"')
+_TRACE_LOCAL_QMLDIR_RE = re.compile(
+    r"qt\.qml\.import:\s*locateLocalQmldir:\s*(\S+)\s+module's qmldir found at\s+\"([^\"]*)\""
+)
+_TRACE_ADD_LIB_IMPORT_RE = re.compile(r'qt\.qml\.import:\s*addLibraryImport:\s*\S+\s+"([^"]+)"')
+_TRACE_IMPORT_EXT_RE = re.compile(r'qt\.qml\.import:\s*importExtension:\s*\S+\s+loaded\s+"([^"]+)"')
+_TRACE_QPA_ERROR_RE = re.compile(r"qt\.qpa\.plugin:\s*(Could not load.*|Could not find.*)")
 
 # Qt developer/build tools (GPL-3.0-only WITH Qt-GPL-exception-1.0) excluded from runtime packages.
 DENIED_QT_TOOL_STEMS: frozenset[str] = frozenset(
@@ -647,12 +702,31 @@ def prune_qt_runtime(site_packages: Path, platform_name: str) -> dict[str, Any]:
     if denied_in_closure:
         raise RuntimeError(f"Denied GPL-only Qt libraries appeared in runtime closure: {sorted(denied_in_closure)}")
 
+    # Collect retained Shiboken6 extension module alongside PySide6 bindings for complete closure hashing.
+    retained_binding_files: list[Path] = list(retained_bindings)
+    if shiboken_dir.is_dir():
+        for entry in sorted(shiboken_dir.iterdir()):
+            if entry.is_file() and (
+                (is_windows and entry.suffix.lower() == ".pyd")
+                or (not is_windows and entry.name.startswith("Shiboken.") and ".so" in entry.name)
+            ):
+                retained_binding_files.append(entry)
+
+    # Collect all retained QML module files (qmldir, QML plugin binaries, .qml, .qmltypes) for SHA-256 inventory.
+    retained_qml_files: list[Path] = []
+    if qml_dir.is_dir():
+        for candidate in sorted(qml_dir.rglob("*")):
+            if candidate.is_file():
+                retained_qml_files.append(candidate)
+
     return {
         "layout": "windows" if is_windows else "linux",
         "bindings": sorted(p.name for p in retained_bindings),
+        "binding_files": sorted(retained_binding_files),
         "shared_libraries": sorted(retained_libs),
         "plugins": sorted(retained_plugins),
         "qml_modules": sorted(retained_qml_modules),
+        "qml_files": retained_qml_files,
     }
 
 
@@ -945,6 +1019,21 @@ def prepare_runtime(
         }
         for plugin in pruned["plugins"]
     ]
+    binding_file_entries = [
+        {
+            "name": binding.name,
+            "path": binding.relative_to(prefix).as_posix(),
+            "sha256": _sha256_file(binding),
+        }
+        for binding in pruned["binding_files"]
+    ]
+    qml_file_entries = [
+        {
+            "path": qml_file.relative_to(prefix).as_posix(),
+            "sha256": _sha256_file(qml_file),
+        }
+        for qml_file in pruned["qml_files"]
+    ]
 
     sbom: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -961,7 +1050,9 @@ def prepare_runtime(
             "license": "LGPL-3.0-only",
             "dynamic_linking": True,
             "bindings": pruned["bindings"],
+            "binding_files": binding_file_entries,
             "qml_modules": pruned["qml_modules"],
+            "qml_files": qml_file_entries,
             "plugins": plugin_entries,
             "shared_libraries": shared_lib_entries,
             "excluded_gpl_components": [
@@ -1178,6 +1269,84 @@ def verify_installed_runtime(
         if unrecorded:
             errors.append(f"Installed Qt/PySide6/Shiboken6 shared libraries missing from SBOM.json: {unrecorded}")
 
+        # Bidirectional check for retained Qt plugins.
+        qt_root = pyside_dir if is_windows else pyside_dir / "Qt"
+        plugins_dir = qt_root / "plugins"
+        recorded_plugins = qt_rt.get("plugins", [])
+        recorded_plugin_paths: set[str] = set()
+        for entry in recorded_plugins:
+            recorded_plugin_paths.add(entry["path"])
+            plugin_path = prefix / entry["path"]
+            if not plugin_path.is_file():
+                errors.append(f"SBOM.json Qt plugin missing on disk: {entry['path']}")
+            elif _sha256_file(plugin_path) != entry.get("sha256"):
+                errors.append(f"SBOM.json SHA-256 mismatch for plugin {entry['path']}")
+        actual_plugin_paths: set[str] = set()
+        if plugins_dir.is_dir():
+            for item in plugins_dir.rglob("*"):
+                if item.is_file():
+                    actual_plugin_paths.add(item.relative_to(prefix).as_posix())
+        unrecorded_plugins = sorted(actual_plugin_paths - recorded_plugin_paths)
+        if unrecorded_plugins:
+            errors.append(f"Installed Qt plugins missing from SBOM.json: {unrecorded_plugins}")
+
+        # Bidirectional check for retained PySide6/Shiboken6 binding extension files.
+        recorded_bindings = qt_rt.get("binding_files", [])
+        recorded_binding_paths: set[str] = set()
+        for entry in recorded_bindings:
+            recorded_binding_paths.add(entry["path"])
+            binding_path = prefix / entry["path"]
+            if not binding_path.is_file():
+                errors.append(f"SBOM.json binding missing on disk: {entry['path']}")
+            elif _sha256_file(binding_path) != entry.get("sha256"):
+                errors.append(f"SBOM.json SHA-256 mismatch for binding {entry['path']}")
+        actual_binding_paths: set[str] = set()
+        if pyside_dir.is_dir():
+            for item in pyside_dir.iterdir():
+                if item.is_file() and (
+                    (is_windows and item.suffix.lower() == ".pyd")
+                    or (not is_windows and item.name.startswith("Qt") and ".so" in item.name)
+                ):
+                    actual_binding_paths.add(item.relative_to(prefix).as_posix())
+        if shiboken_dir.is_dir():
+            for item in shiboken_dir.iterdir():
+                if item.is_file() and (
+                    (is_windows and item.suffix.lower() == ".pyd")
+                    or (not is_windows and item.name.startswith("Shiboken.") and ".so" in item.name)
+                ):
+                    actual_binding_paths.add(item.relative_to(prefix).as_posix())
+        unrecorded_bindings = sorted(actual_binding_paths - recorded_binding_paths)
+        if unrecorded_bindings:
+            errors.append(f"Installed PySide6/Shiboken6 bindings missing from SBOM.json: {unrecorded_bindings}")
+
+        # Bidirectional check for retained QML module files.
+        qml_dir = qt_root / "qml"
+        recorded_qml_files = qt_rt.get("qml_files", [])
+        recorded_qml_paths: set[str] = set()
+        for entry in recorded_qml_files:
+            recorded_qml_paths.add(entry["path"])
+            qml_path = prefix / entry["path"]
+            if not qml_path.is_file():
+                errors.append(f"SBOM.json QML file missing on disk: {entry['path']}")
+            elif _sha256_file(qml_path) != entry.get("sha256"):
+                errors.append(f"SBOM.json SHA-256 mismatch for QML file {entry['path']}")
+        actual_qml_paths: set[str] = set()
+        if qml_dir.is_dir():
+            for item in qml_dir.rglob("*"):
+                if item.is_file():
+                    actual_qml_paths.add(item.relative_to(prefix).as_posix())
+        unrecorded_qml = sorted(actual_qml_paths - recorded_qml_paths)
+        if unrecorded_qml:
+            errors.append(f"Installed QML files missing from SBOM.json: {unrecorded_qml}")
+
+        # Verify bundled font SHA-256 digests when recorded.
+        for font_entry in sbom.get("bundled_fonts", []):
+            font_path = prefix / font_entry["path"]
+            if not font_path.is_file():
+                errors.append(f"SBOM.json bundled font missing on disk: {font_entry['path']}")
+            elif _sha256_file(font_path) != font_entry.get("sha256"):
+                errors.append(f"SBOM.json SHA-256 mismatch for font {font_entry['path']}")
+
         recorded_pkgs = {pkg.get("normalized_name") for pkg in sbom.get("python_packages", [])}
         actual_pkgs = {pkg["normalized_name"] for pkg in _collect_python_packages(sp)}
         if actual_pkgs and not actual_pkgs.issubset(recorded_pkgs):
@@ -1196,7 +1365,323 @@ def verify_installed_runtime(
         "sbom": str(sbom_path),
         "notices": str(notices_path),
         "shared_libraries_verified": len(sbom.get("qt_runtime", {}).get("shared_libraries", [])),
+        "plugins_verified": len(sbom.get("qt_runtime", {}).get("plugins", [])),
+        "bindings_verified": len(sbom.get("qt_runtime", {}).get("binding_files", [])),
+        "qml_files_verified": len(sbom.get("qt_runtime", {}).get("qml_files", [])),
     }
+
+
+def build_clean_qt_env(
+    base_env: Mapping[str, str],
+    *,
+    backend: str,
+    cache_mode: str = "normal",
+    cache_dir: Path | None = None,
+    enable_trace: bool = True,
+) -> dict[str, str]:
+    """Return a sanitized environment with external Qt overrides removed."""
+    env = dict(base_env)
+    for var in QT_OVERRIDE_ENV_VARS:
+        env.pop(var, None)
+    env["QT_QPA_PLATFORM"] = backend
+    env["QT_QUICK_BACKEND"] = "software"
+    if enable_trace:
+        env["QML_IMPORT_TRACE"] = "1"
+        env["QT_DEBUG_PLUGINS"] = "1"
+    if cache_mode == "cold":
+        env["QML_DISABLE_DISK_CACHE"] = "1"
+        if cache_dir is not None:
+            env["XDG_CACHE_HOME"] = str(cache_dir)
+    else:
+        env.pop("QML_DISABLE_DISK_CACHE", None)
+    return env
+
+
+def _normalize_trace_path(raw_path: str) -> str:
+    return raw_path.strip().replace("\\", "/")
+
+
+def _path_is_within_prefix(raw_path: str, prefix: Path) -> bool:
+    norm_raw = _normalize_trace_path(raw_path)
+    raw_prefix = _normalize_trace_path(str(prefix)).rstrip("/")
+    if not norm_raw:
+        return False
+    # Handle Windows drive-letter paths case-insensitively on any host (including unit tests on Linux).
+    if re.match(r"^[A-Za-z]:/", norm_raw) or re.match(r"^[A-Za-z]:/", raw_prefix):
+        lhs = norm_raw.lower()
+        rhs = raw_prefix.lower()
+        return lhs == rhs or lhs.startswith(rhs + "/")
+    norm_prefix = _normalize_trace_path(str(prefix.resolve())).rstrip("/")
+    try:
+        candidate = Path(raw_path).resolve()
+        return candidate.is_relative_to(prefix.resolve())
+    except OSError:
+        return norm_raw == norm_prefix or norm_raw.startswith(norm_prefix + "/")
+
+
+def parse_qt_trace(trace_text: str) -> dict[str, Any]:
+    """Parse QT_DEBUG_PLUGINS=1 and QML_IMPORT_TRACE=1 output into structured records."""
+    loaded_libraries: set[str] = set()
+    qml_local_dirs: list[tuple[str, str]] = []
+    qml_local_seen: set[tuple[str, str]] = set()
+    qml_modules: set[str] = set()
+    qml_extensions: set[str] = set()
+    qpa_errors: list[str] = []
+
+    for line in trace_text.splitlines():
+        m_lib = _TRACE_LOADED_LIB_RE.search(line) or _TRACE_ALT_LOADED_LIB_RE.search(line)
+        if m_lib:
+            loaded_libraries.add(m_lib.group(1).strip())
+            continue
+
+        m_local = _TRACE_LOCAL_QMLDIR_RE.search(line)
+        if m_local:
+            mod_name, qmldir_path = m_local.group(1).strip(), m_local.group(2).strip()
+            qml_modules.add(mod_name)
+            pair = (mod_name, qmldir_path)
+            if pair not in qml_local_seen:
+                qml_local_seen.add(pair)
+                qml_local_dirs.append(pair)
+            continue
+
+        m_add = _TRACE_ADD_LIB_IMPORT_RE.search(line)
+        if m_add:
+            qml_modules.add(m_add.group(1).strip())
+            continue
+
+        m_ext = _TRACE_IMPORT_EXT_RE.search(line)
+        if m_ext:
+            qml_extensions.add(m_ext.group(1).strip())
+            continue
+
+        m_qpa = _TRACE_QPA_ERROR_RE.search(line)
+        if m_qpa:
+            qpa_errors.append(m_qpa.group(1).strip())
+
+    return {
+        "loaded_libraries": sorted(loaded_libraries),
+        "qml_local_dirs": sorted(qml_local_dirs),
+        "qml_modules": sorted(qml_modules),
+        "qml_extensions": sorted(qml_extensions),
+        "qpa_errors": qpa_errors,
+    }
+
+
+def _extract_plugin_relpath(norm_path: str) -> tuple[str, str] | None:
+    """Return (plugin_subdir, plugin_filename) if path is inside a Qt plugins/ directory."""
+    parts = [part for part in norm_path.split("/") if part]
+    lower_parts = [part.lower() for part in parts]
+    if "plugins" not in lower_parts:
+        return None
+    idx = lower_parts.index("plugins")
+    if idx + 2 < len(parts):
+        return parts[idx + 1], parts[idx + 2]
+    return None
+
+
+def validate_qt_trace(
+    trace_text: str,
+    prefix: Path,
+    *,
+    expected_platform_plugin: str | None = None,
+    is_windows: bool | None = None,
+) -> dict[str, Any]:
+    """Validate captured QT_DEBUG_PLUGINS + QML_IMPORT_TRACE output against prefix and LGPL allowlist."""
+    parsed = parse_qt_trace(trace_text)
+    loaded_libraries: list[str] = parsed["loaded_libraries"]
+    qml_local_dirs: list[tuple[str, str]] = parsed["qml_local_dirs"]
+    qml_modules: list[str] = parsed["qml_modules"]
+    qml_extensions: list[str] = parsed["qml_extensions"]
+    qpa_errors: list[str] = parsed["qpa_errors"]
+
+    if is_windows is None:
+        is_windows = any(lib.lower().endswith(".dll") for lib in loaded_libraries) or sys.platform == "win32"
+
+    errors: list[str] = []
+    if qpa_errors:
+        errors.append(f"Qt platform plugin load errors observed: {qpa_errors}")
+    if not loaded_libraries:
+        errors.append("No loaded Qt libraries/plugins observed in QT_DEBUG_PLUGINS trace")
+    if not qml_modules:
+        errors.append("No QML module imports observed in QML_IMPORT_TRACE output")
+
+    plugin_allowlist = ALLOWED_WINDOWS_PLUGINS if is_windows else ALLOWED_LINUX_PLUGINS
+    loaded_plugins: list[str] = []
+    loaded_qml_plugins: list[str] = []
+
+    for raw_lib in loaded_libraries:
+        norm_lib = _normalize_trace_path(raw_lib)
+        filename = norm_lib.rsplit("/", 1)[-1]
+        if not _path_is_within_prefix(raw_lib, prefix):
+            errors.append(f"System Qt fallback detected: loaded library outside prefix {prefix}: {raw_lib}")
+        if _is_denied_qt_filename(filename):
+            errors.append(f"Denied GPL-only Qt library/plugin loaded: {raw_lib}")
+
+        plugin_info = _extract_plugin_relpath(norm_lib)
+        if plugin_info is not None:
+            subdir, plugin_name = plugin_info
+            loaded_plugins.append(f"{subdir}/{plugin_name}")
+            allowed_in_subdir = plugin_allowlist.get(subdir)
+            if allowed_in_subdir is None:
+                errors.append(f"Non-allowlisted Qt plugin category loaded: {subdir}/{plugin_name} ({raw_lib})")
+            else:
+                if is_windows:
+                    ok = plugin_name.lower() in {n.lower() for n in allowed_in_subdir}
+                else:
+                    ok = plugin_name in allowed_in_subdir
+                if not ok:
+                    errors.append(f"Non-allowlisted Qt plugin loaded: {subdir}/{plugin_name} ({raw_lib})")
+        elif "/qml/" in norm_lib.lower():
+            loaded_qml_plugins.append(norm_lib)
+
+    for mod_name in qml_modules:
+        lower_mod = mod_name.lower()
+        if any(sub in lower_mod for sub in DENIED_QT_NAME_SUBSTRINGS):
+            errors.append(f"Denied GPL-only QML module imported: {mod_name}")
+        elif mod_name not in ALLOWED_QML_IMPORT_MODULES:
+            errors.append(f"Non-allowlisted QML module imported: {mod_name}")
+
+    for mod_name, qmldir_path in qml_local_dirs:
+        if not qmldir_path or qmldir_path.startswith(":/"):
+            continue
+        if not _path_is_within_prefix(qmldir_path, prefix):
+            errors.append(
+                f"System QML fallback detected: module {mod_name} resolved outside prefix {prefix}: {qmldir_path}"
+            )
+
+    for ext_path in qml_extensions:
+        if not ext_path or ext_path.startswith((":/", "qrc:")):
+            continue
+        if not _path_is_within_prefix(ext_path, prefix):
+            errors.append(f"System QML extension fallback detected outside prefix {prefix}: {ext_path}")
+
+    platform_plugin_verified = False
+    if expected_platform_plugin is not None:
+        expected_key = expected_platform_plugin.lower() if is_windows else expected_platform_plugin
+        loaded_basenames = [
+            (
+                _normalize_trace_path(lib).rsplit("/", 1)[-1].lower()
+                if is_windows
+                else _normalize_trace_path(lib).rsplit("/", 1)[-1]
+            )
+            for lib in loaded_libraries
+        ]
+        if expected_key not in loaded_basenames:
+            errors.append(
+                f"Expected platform plugin {expected_platform_plugin!r} was not loaded (loaded: {loaded_libraries})"
+            )
+        else:
+            platform_plugin_verified = True
+
+    if errors:
+        raise RuntimeError("Qt runtime trace verification failed:\n- " + "\n- ".join(errors))
+
+    return {
+        "loaded_libraries": loaded_libraries,
+        "loaded_plugins": sorted(set(loaded_plugins)),
+        "loaded_qml_plugins": sorted(set(loaded_qml_plugins)),
+        "qml_modules": qml_modules,
+        "qml_local_dirs": qml_local_dirs,
+        "platform_plugin_verified": platform_plugin_verified,
+    }
+
+
+def _inspect_loaded_qt_modules_linux(prefix: Path) -> list[str]:
+    """Return any Qt/PySide6/Shiboken6 shared objects mapped in /proc/self/maps outside prefix."""
+    maps_file = Path("/proc/self/maps")
+    if not maps_file.is_file():
+        return []
+    outside: set[str] = set()
+    qt_markers = ("libqt6", "libqt5", "libpyside6", "libshiboken6", "/pyside6/", "/shiboken6/", "/qt6/", "/qt5/")
+    for line in maps_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        parts = line.split(None, 5)
+        if len(parts) < 6:
+            continue
+        mapped = parts[5].strip()
+        if not mapped.startswith("/"):
+            continue
+        # Strip trailing " (deleted)" if present.
+        mapped = mapped.removesuffix(" (deleted)")
+        lower = mapped.lower()
+        if any(marker in lower for marker in qt_markers) and not _path_is_within_prefix(mapped, prefix):
+            outside.add(mapped)
+    return sorted(outside)
+
+
+def _inspect_loaded_qt_modules_windows(prefix: Path) -> list[str]:
+    """Return any Qt/PySide6/Shiboken6 DLLs loaded in the current Windows process outside prefix."""
+    if sys.platform != "win32":
+        return []
+    try:
+        windll: Any = getattr(ctypes, "windll", None)
+        if windll is None:
+            return []
+        kernel32 = windll.kernel32
+        psapi = windll.psapi
+        h_process = kernel32.GetCurrentProcess()
+        array_type = ctypes.c_void_p * 1024
+        modules = array_type()
+        cb_needed = ctypes.c_ulong(0)
+        if not psapi.EnumProcessModules(
+            h_process, ctypes.byref(modules), ctypes.sizeof(modules), ctypes.byref(cb_needed)
+        ):
+            return []
+        count = min(cb_needed.value // ctypes.sizeof(ctypes.c_void_p), 1024)
+        buf = ctypes.create_unicode_buffer(1024)
+        outside: set[str] = set()
+        qt_markers = ("qt6", "qt5", "pyside6", "shiboken6", "qwindows.dll", "qoffscreen.dll", "qminimal.dll")
+        for idx in range(count):
+            length = psapi.GetModuleFileNameExW(h_process, ctypes.c_void_p(modules[idx]), buf, len(buf))
+            if length <= 0:
+                continue
+            mod_path = buf.value
+            lower = mod_path.lower()
+            if any(marker in lower for marker in qt_markers) and not _path_is_within_prefix(mod_path, prefix):
+                outside.add(mod_path)
+        return sorted(outside)
+    except (AttributeError, OSError):
+        return []
+
+
+def check_no_system_qt_fallback(prefix: Path) -> None:
+    """Assert zero external Qt overrides and zero system-provided Qt libraries/paths outside prefix."""
+    from PySide6.QtCore import QLibraryInfo
+
+    resolved_prefix = prefix.resolve()
+    for var in (
+        "QT_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "LD_LIBRARY_PATH",
+    ):
+        val = os.environ.get(var, "").strip()
+        if val:
+            require(
+                False,
+                f"External Qt/loader override {var}={val!r} must be unset for clean-environment qualification",
+            )
+
+    for label, lib_path_enum in (
+        ("PluginsPath", QLibraryInfo.LibraryPath.PluginsPath),
+        ("QmlImportsPath", QLibraryInfo.LibraryPath.QmlImportsPath),
+        ("LibrariesPath", QLibraryInfo.LibraryPath.LibrariesPath),
+    ):
+        qt_path = QLibraryInfo.path(lib_path_enum)
+        require(
+            bool(qt_path) and _path_is_within_prefix(qt_path, resolved_prefix),
+            f"QLibraryInfo.{label} resolved outside prefix {resolved_prefix}: {qt_path!r}",
+        )
+
+    if sys.platform == "win32":
+        outside = _inspect_loaded_qt_modules_windows(resolved_prefix)
+    else:
+        outside = _inspect_loaded_qt_modules_linux(resolved_prefix)
+    require(
+        not outside,
+        f"System-provided Qt libraries loaded outside installed prefix {resolved_prefix}: {outside}",
+    )
+    print(f"ok: zero system-provided Qt libraries or paths loaded outside {resolved_prefix}")
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -1360,18 +1845,23 @@ def check_devices() -> None:
     print("ok: simulated printer and scale pathways work")
 
 
-def check_screens() -> None:
+def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = None) -> None:
     from PySide6.QtCore import QUrl
-    from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlComponent
     from PySide6.QtQuick import QQuickView
+    from PySide6.QtWidgets import QApplication
 
-    from napos.ui.controller import Controller
+    from napos.devices import ReceiptPrinterSimulator
+    from napos.domain.scale import ScaleSimulator
+    from napos.ui.controller import Controller, demo_till
     from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider
-    from napos.ui.window import CUSTOMER_QML, QML, make_view
+    from napos.ui.window import CUSTOMER_QML, QML, make_view, use_bundled_font
 
-    app = QGuiApplication(sys.argv[:1])
-    controller = Controller()
+    app = QApplication(sys.argv[:1])
+    use_bundled_font()
+    printer = ReceiptPrinterSimulator()
+    scale = ScaleSimulator()
+    controller = Controller(till=demo_till(), printer=printer, scale=scale)
     view = make_view(controller, mode="demo")  # raises with the QML errors if a screen will not load
 
     customer = QQuickView()
@@ -1397,31 +1887,180 @@ def check_screens() -> None:
         )
         del obj, component
 
+    if exercise_workflows:
+        view.show()
+        customer.show()
+        app.processEvents()
+
+        # 1. Start shift and verify application-owned on-screen keyboard (NameScreen / nameKey).
+        controller.start("Alex")
+        controller.openSearch()
+        controller.nameKey("a")
+        controller.nameKey("p")
+        app.processEvents()
+        require(
+            controller._naming is not None and controller._naming.text.lower() == "ap",
+            "On-screen keyboard (nameKey) workflow did not update naming buffer",
+        )
+        controller.nameCancel()
+        app.processEvents()
+
+        # 2. Add a catalog item to cart.
+        product_key = next(
+            (key for key, product in controller.products.items() if not product.weighed and product.price > 0),
+            None,
+        )
+        require(product_key is not None, "No non-weighed demo product found in catalog")
+        assert product_key is not None
+        controller.tap(product_key)
+        app.processEvents()
+        require(
+            controller.sale.total > 0 and len(controller.sale.lines) == 1,
+            f"Catalog/cart workflow failed: total={controller.sale.total}, lines={len(controller.sale.lines)}",
+        )
+
+        # 3. Tender exact cash and verify simulated receipt printer output.
+        controller.go("pay")
+        controller.payMode("cash")
+        controller.quickCash(controller.sale.total)
+        controller.acceptCash()
+        app.processEvents()
+        require(
+            len(printer.printed) >= 1,
+            "Cash tender workflow did not produce a simulated receipt",
+        )
+
+        # 4. Simulated serial scale workflow.
+        check_devices()
+
+        if prefix is not None:
+            check_no_system_qt_fallback(prefix)
+
+        customer.close()
+        view.close()
+        app.processEvents()
+
     customer.setSource(QUrl())
     view.setSource(QUrl())
     del customer, view, controller, app
-    print("ok: main view, customer display, and on-screen keyboard components load")
+    if exercise_workflows:
+        print("ok: full startup, customer display, catalog/cart/tender/receipt, scale, and on-screen keyboard verified")
+    else:
+        print("ok: main view, customer display, and on-screen keyboard components load")
 
 
 def check_compliance(prefix: Path) -> None:
     result = verify_installed_runtime(prefix=prefix)
     print(
         f"ok: LGPL Qt runtime compliance verified ({result['shared_libraries_verified']} dynamic shared libraries, "
-        "zero denied GPL-only Qt files, SBOM.json and THIRD_PARTY_NOTICES.txt valid)"
+        f"{result['plugins_verified']} plugins, {result['bindings_verified']} bindings, "
+        f"{result['qml_files_verified']} QML files, zero denied GPL-only Qt files, "
+        "SBOM.json and THIRD_PARTY_NOTICES.txt valid)"
     )
+
+
+def _print_trace_summary(
+    *,
+    backend: str,
+    cache_mode: str,
+    summary: dict[str, Any],
+    expected_plugin: str | None,
+) -> None:
+    print(
+        f"ok: traced Qt runtime qualification passed "
+        f"[backend={backend}, cache={cache_mode}, expected_plugin={expected_plugin or 'any'}]"
+    )
+    print(f"    loaded Qt plugins ({len(summary['loaded_plugins'])}): {', '.join(summary['loaded_plugins']) or 'none'}")
+    print(
+        f"    loaded QML plugins ({len(summary['loaded_qml_plugins'])}): "
+        f"{', '.join(p.rsplit('/', 1)[-1] for p in summary['loaded_qml_plugins']) or 'none'}"
+    )
+    print(f"    resolved QML modules ({len(summary['qml_modules'])}): {', '.join(summary['qml_modules'])}")
+    print("    system Qt fallback: none (100% inside installed prefix, zero GPL-only loads)")
+
+
+def _run_trace_verify(prefix: Path, extra_args: list[str]) -> None:
+    parser = argparse.ArgumentParser(prog="check_installed.py PREFIX trace-verify")
+    parser.add_argument("--backend", required=True)
+    parser.add_argument("--cache-mode", choices=("normal", "cold"), default="normal")
+    parser.add_argument("--expected-plugin", default=None)
+    parser.add_argument("--trace-file", type=Path, default=None)
+    opts = parser.parse_args(extra_args)
+
+    if opts.trace_file is not None:
+        trace_text = opts.trace_file.read_text(encoding="utf-8", errors="replace")
+        summary = validate_qt_trace(
+            trace_text,
+            prefix,
+            expected_platform_plugin=opts.expected_plugin,
+        )
+        _print_trace_summary(
+            backend=opts.backend,
+            cache_mode=opts.cache_mode,
+            summary=summary,
+            expected_plugin=opts.expected_plugin,
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix=f"napos-qml-{opts.cache_mode}-") as cache_tmp:
+        env = build_clean_qt_env(
+            os.environ,
+            backend=opts.backend,
+            cache_mode=opts.cache_mode,
+            cache_dir=Path(cache_tmp),
+            enable_trace=True,
+        )
+        script_path = Path(__file__).resolve()
+        if (prefix / "PySide6").is_dir():
+            cmd = [
+                sys.executable,
+                "-I",
+                "-c",
+                "import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name='__main__')",
+                str(prefix),
+                str(script_path),
+                str(prefix),
+                "workflow-probe",
+            ]
+        else:
+            cmd = [sys.executable, "-I", str(script_path), str(prefix), "workflow-probe"]
+        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode != 0:
+            tail = "\n".join(combined.splitlines()[-80:])
+            raise SystemExit(
+                f"FAILED: workflow-probe failed under backend={opts.backend} cache={opts.cache_mode} "
+                f"(exit={proc.returncode}):\n{tail}"
+            )
+        summary = validate_qt_trace(
+            combined,
+            prefix,
+            expected_platform_plugin=opts.expected_plugin,
+        )
+        _print_trace_summary(
+            backend=opts.backend,
+            cache_mode=opts.cache_mode,
+            summary=summary,
+            expected_plugin=opts.expected_plugin,
+        )
 
 
 def main(arguments: list[str]) -> None:
     if arguments and arguments[0] in {"prepare", "verify", "-h", "--help"}:
         raise SystemExit(compliance_main(arguments))
     prefix, mode = Path(arguments[0]), arguments[1]
+    if mode == "trace-verify":
+        _run_trace_verify(prefix, arguments[2:])
+        return
     require_installed(prefix)
     if mode == "driver":
         check_driver()
         check_devices()
-        check_screens()
+        check_screens(exercise_workflows=True, prefix=prefix)
         check_compliance(prefix)
         require_compiled(prefix)
+    elif mode == "workflow-probe":
+        check_screens(exercise_workflows=True, prefix=prefix)
     elif mode == "till":
         from napos.data.keys import read_key
 
