@@ -392,7 +392,7 @@ function Get-ActiveTillProcess {
             $active += $procItem
         }
     }
-    return ,$active
+    return $active
 }
 
 function Test-CanRetrySetupExit7 {

@@ -1006,6 +1006,9 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     # Invoke-SetupWithRetry logs holder/process diagnostics + Inno log on refusal, defaults to
     # one bounded retry (MaxAttempts = 2), and gates retry on absence of active till/supervisor processes.
     assert "function Get-ActiveTillProcess" in script
+    assert "return ,$active" not in script, (
+        "Get-ActiveTillProcess must emit flattened process objects so @(Get-ActiveTillProcess ...) is not double-wrapped"
+    )
     assert "function Test-CanRetrySetupExit7" in script
     assert "function Invoke-SetupWithRetry" in script
     assert "[int]$MaxAttempts = 2" in script
@@ -1143,6 +1146,18 @@ def test_verify_windows_retry_stops_after_second_exit_7_and_retains_diagnostics(
     proc, result = _run_pwsh_verify_windows_test(
         tmp_path,
         """\
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            return @(
+                [pscustomobject]@{
+                    ProcessId      = 201
+                    ParentProcessId = 4
+                    Name           = "MsMpEng.exe"
+                    ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"
+                    CommandLine    = ""
+                }
+            )
+        }
         $script:attempts = 0
         $threw = $false
         $errorMessage = ""
@@ -1162,8 +1177,7 @@ def test_verify_windows_retry_stops_after_second_exit_7_and_retains_diagnostics(
                     $script:attempts++
                     Set-Content -LiteralPath $logPath -Value "PrepareToInstall refused attempt $attempt"
                     return [pscustomobject]@{ ExitCode = 7 }
-                } `
-                -ActiveTillCheck { @() }
+                }
         }
         catch {
             $threw = $true
@@ -1201,6 +1215,18 @@ def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> Non
     proc, result = _run_pwsh_verify_windows_test(
         tmp_path,
         """\
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            return @(
+                [pscustomobject]@{
+                    ProcessId       = 4242
+                    ParentProcessId = 100
+                    Name            = "pythonw.exe"
+                    ExecutablePath  = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe"
+                    CommandLine     = '"C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe" -I -m napos'
+                }
+            )
+        }
         $script:attempts = 0
         $threw = $false
         $errorMessage = ""
@@ -1220,16 +1246,6 @@ def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> Non
                     $script:attempts++
                     Set-Content -LiteralPath $logPath -Value "Not Another POS is running. Close it, then run setup again."
                     return [pscustomobject]@{ ExitCode = 7 }
-                } `
-                -ActiveTillCheck {
-                    @(
-                        [pscustomobject]@{
-                            ProcessId      = 4242
-                            Name           = "pythonw.exe"
-                            ExecutablePath = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe"
-                            CommandLine    = '"C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe" -I -m napos'
-                        }
-                    )
                 }
         }
         catch {
@@ -1260,11 +1276,105 @@ def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> Non
     assert "pid=4242" in proc.stdout
 
 
+def test_verify_windows_test_can_retry_default_path_process_enumerator(tmp_path: Path) -> None:
+    _, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $appDir = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS"
+        $script:cimMode = "empty"
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            switch ($script:cimMode) {
+                "empty" {
+                    return @()
+                }
+                "unrelated" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 202; Name = "python.exe"; ExecutablePath = "C:\\Python315\\python.exe"; CommandLine = "python.exe -m pytest" },
+                        [pscustomobject]@{ ProcessId = 203; Name = "unins000.exe"; ExecutablePath = "$appDir\\unins000.exe"; CommandLine = "`"$appDir\\unins000.exe`" /VERYSILENT" }
+                    )
+                }
+                "one" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 4242; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I -m napos" }
+                    )
+                }
+                "multiple" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 4101; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I `"$appDir\\napos-kiosk-watch.pyw`"" },
+                        [pscustomobject]@{ ProcessId = 4102; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I -m napos" }
+                    )
+                }
+                "query_failure" {
+                    throw "WMI Win32_Process query failed"
+                }
+                "absent" {
+                    throw [System.Management.Automation.CommandNotFoundException]::new("The term 'Get-CimInstance' is not recognized.")
+                }
+            }
+        }
+
+        $cases = [ordered]@{}
+        foreach ($mode in @("empty", "unrelated", "one", "multiple", "query_failure", "absent")) {
+            $script:cimMode = $mode
+            $decision = Test-CanRetrySetupExit7 -ExitCode 7 -Attempt 1 -MaxAttempts 2 -AppDir $appDir
+            $activeList = @($decision.ActiveProcesses)
+            $cases[$mode] = [pscustomobject]@{
+                canRetry    = $decision.CanRetry
+                activeCount = $activeList.Count
+                pids        = @($activeList | ForEach-Object { $_.ProcessId })
+                reason      = $decision.Reason
+            }
+        }
+        $cases | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["empty"]["canRetry"] is True
+    assert result["empty"]["activeCount"] == 0
+    assert result["empty"]["pids"] == []
+
+    assert result["unrelated"]["canRetry"] is True
+    assert result["unrelated"]["activeCount"] == 0
+    assert result["unrelated"]["pids"] == []
+
+    assert result["one"]["canRetry"] is False
+    assert result["one"]["activeCount"] == 1
+    assert result["one"]["pids"] == [4242]
+    assert "pid=4242 name=pythonw.exe" in result["one"]["reason"]
+
+    assert result["multiple"]["canRetry"] is False
+    assert result["multiple"]["activeCount"] == 2
+    assert result["multiple"]["pids"] == [4101, 4102]
+    assert "pid=4101 name=pythonw.exe, pid=4102 name=pythonw.exe" in result["multiple"]["reason"]
+
+    assert result["query_failure"]["canRetry"] is False
+    assert result["query_failure"]["activeCount"] == 0
+    assert "Cannot verify absence of active till/supervisor processes" in result["query_failure"]["reason"]
+    assert "WMI Win32_Process query failed" in result["query_failure"]["reason"]
+
+    assert result["absent"]["canRetry"] is False
+    assert result["absent"]["activeCount"] == 0
+    assert "Cannot verify absence of active till/supervisor processes" in result["absent"]["reason"]
+    assert "Get-CimInstance" in result["absent"]["reason"]
+
+
 def test_verify_windows_get_active_till_process_filters_processes(tmp_path: Path) -> None:
     _, result = _run_pwsh_verify_windows_test(
         tmp_path,
         """\
         $appDir = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS"
+        $emptyFound = @(Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator { @() })
+        $singleFound = @(
+            Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator {
+                @(
+                    [pscustomobject]@{ ProcessId = 101; Name = "napos.exe"; ExecutablePath = "$appDir\\napos.exe"; CommandLine = "$appDir\\napos.exe" }
+                )
+            }
+        )
         $found = @(
             Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator {
                 @(
@@ -1279,9 +1389,19 @@ def test_verify_windows_get_active_till_process_filters_processes(tmp_path: Path
             }
         )
         [pscustomobject]@{
-            pids = @($found | ForEach-Object { $_.ProcessId })
+            emptyCount      = $emptyFound.Count
+            singleCount     = $singleFound.Count
+            singleIsNested  = ($singleFound.Count -gt 0 -and $singleFound[0] -is [System.Array])
+            multiCount      = $found.Count
+            multiIsNested   = ($found.Count -gt 0 -and $found[0] -is [System.Array])
+            pids            = @($found | ForEach-Object { $_.ProcessId })
         } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
         """,
     )
 
+    assert result["emptyCount"] == 0
+    assert result["singleCount"] == 1
+    assert result["singleIsNested"] is False
+    assert result["multiCount"] == 4
+    assert result["multiIsNested"] is False
     assert result["pids"] == [101, 102, 103, 104]
