@@ -198,9 +198,9 @@ cat > "$work/start-x11.sh" <<'START'
 set -eu
 till_dir="$1"
 log_file="$2"
-/usr/bin/napos --trial "$till_dir" --fullscreen >"$log_file" 2>&1 &
+/usr/bin/napos --trial "$till_dir" --fullscreen </dev/null >"$log_file" 2>&1 &
 till_pid=$!
-trap 'kill "$till_pid" 2>/dev/null || true; wait "$till_pid" 2>/dev/null || true' EXIT
+trap 'kill "$till_pid" 2>/dev/null || true; sleep 1; kill -9 "$till_pid" 2>/dev/null || true' EXIT
 fail() {
     echo "FAILED: $1" >&2
     tail -n 80 "$log_file" >&2 || true
@@ -286,14 +286,45 @@ assert_no_system_qt_packages "after Weston install"
 xdg_runtime="$work/xdg-runtime"
 install -d -m 700 -o tilltest -g tilltest "$xdg_runtime"
 weston_log="$work/weston.log"
+weston_pid_file="$work/weston.pid"
+cat > "$work/run-weston.sh" <<'WESTONRUN'
+#!/bin/sh
+set -eu
+pid_file="$1"
+shift
+echo "$$" > "$pid_file"
+exec weston "$@"
+WESTONRUN
+chmod 755 "$work/run-weston.sh"
+touch "$weston_pid_file"
+chown tilltest:tilltest "$weston_pid_file"
+
+stop_weston() {
+    if [ -f "$weston_pid_file" ]; then
+        real_pid=$(cat "$weston_pid_file" 2>/dev/null || true)
+        if [ -n "$real_pid" ]; then
+            kill "$real_pid" 2>/dev/null || true
+            sleep 1
+            kill -9 "$real_pid" 2>/dev/null || true
+        fi
+    fi
+    if [ -n "${weston_wrapper_pid:-}" ]; then
+        kill "$weston_wrapper_pid" 2>/dev/null || true
+        sleep 1
+        kill -9 "$weston_wrapper_pid" 2>/dev/null || true
+    fi
+}
+
 as_till_clean XDG_RUNTIME_DIR="$xdg_runtime" \
-    weston --backend=headless --socket=wayland-napos --idle-time=0 >"$weston_log" 2>&1 &
-weston_pid=$!
-trap 'kill "$weston_pid" 2>/dev/null || true; wait "$weston_pid" 2>/dev/null || true' EXIT
+    "$work/run-weston.sh" "$weston_pid_file" \
+    --no-config --backend=headless --socket=wayland-napos --idle-time=0 --width=1280 --height=800 \
+    </dev/null >"$weston_log" 2>&1 &
+weston_wrapper_pid=$!
+trap stop_weston EXIT
 
 waited=0
 until [ -S "$xdg_runtime/wayland-napos" ]; do
-    if ! kill -0 "$weston_pid" 2>/dev/null; then
+    if ! kill -0 "$weston_wrapper_pid" 2>/dev/null; then
         echo "FAILED: headless weston exited before creating Wayland socket:" >&2
         cat "$weston_log" >&2 || true
         exit 1
@@ -318,9 +349,9 @@ cat > "$work/start-wayland.sh" <<'WLSTART'
 set -eu
 till_dir="$1"
 log_file="$2"
-/usr/bin/napos --trial "$till_dir" >"$log_file" 2>&1 &
+/usr/bin/napos --trial "$till_dir" </dev/null >"$log_file" 2>&1 &
 till_pid=$!
-trap 'kill "$till_pid" 2>/dev/null || true; wait "$till_pid" 2>/dev/null || true' EXIT
+trap 'kill "$till_pid" 2>/dev/null || true; sleep 1; kill -9 "$till_pid" 2>/dev/null || true' EXIT
 waited=0
 while [ "$waited" -lt 60 ]; do
     if ! kill -0 "$till_pid" 2>/dev/null; then
@@ -359,7 +390,6 @@ fi
 validate_trace_file wayland cold libqwayland.so "$home/napos-wayland.log"
 run_check_installed till "$home/till-wayland"
 
-kill "$weston_pid" 2>/dev/null || true
-wait "$weston_pid" 2>/dev/null || true
+stop_weston
 trap - EXIT
 echo "ok: $format package verified across offscreen, X11 (xcb), and Wayland (wayland) with zero system Qt fallback"

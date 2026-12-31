@@ -1388,6 +1388,9 @@ def build_clean_qt_env(
     if enable_trace:
         env["QML_IMPORT_TRACE"] = "1"
         env["QT_DEBUG_PLUGINS"] = "1"
+        # Ensure Qt debug/trace output reaches stderr even when captured via pipes (especially on Windows).
+        env["QT_ASSUME_STDERR_HAS_CONSOLE"] = "1"
+        env["QT_FORCE_STDERR_LOGGING"] = "1"
     if cache_mode == "cold":
         env["QML_DISABLE_DISK_CACHE"] = "1"
         if cache_dir is not None:
@@ -1408,6 +1411,12 @@ def _path_is_within_prefix(raw_path: str, prefix: Path) -> bool:
         return False
     # Handle Windows drive-letter paths case-insensitively on any host (including unit tests on Linux).
     if re.match(r"^[A-Za-z]:/", norm_raw) or re.match(r"^[A-Za-z]:/", raw_prefix):
+        if sys.platform == "win32":
+            try:
+                norm_raw = _normalize_trace_path(str(Path(raw_path).resolve()))
+                raw_prefix = _normalize_trace_path(str(prefix.resolve())).rstrip("/")
+            except OSError:
+                pass
         lhs = norm_raw.lower()
         rhs = raw_prefix.lower()
         return lhs == rhs or lhs.startswith(rhs + "/")
@@ -1417,6 +1426,33 @@ def _path_is_within_prefix(raw_path: str, prefix: Path) -> bool:
         return candidate.is_relative_to(prefix.resolve())
     except OSError:
         return norm_raw == norm_prefix or norm_raw.startswith(norm_prefix + "/")
+
+
+def _is_non_qt_os_library(raw_lib: str, *, is_windows: bool) -> bool:
+    """Return True if a QLibrary trace entry is a non-Qt OS system library (e.g. Win32 user32/uxtheme)."""
+    norm = _normalize_trace_path(raw_lib)
+    lower = norm.lower()
+    filename = lower.rsplit("/", 1)[-1]
+    qt_markers = (
+        "qt6",
+        "qt5",
+        "pyside",
+        "shiboken",
+        "qml",
+        "/plugins/",
+        "/qt/",
+        "qwindows",
+        "qoffscreen",
+        "qminimal",
+        "libq",
+    )
+    if _is_denied_qt_filename(filename) or any(marker in lower for marker in qt_markers):
+        return False
+    if is_windows:
+        if "/" not in norm:
+            return True
+        return lower.startswith(("c:/windows/system32/", "c:/windows/syswow64/"))
+    return False
 
 
 def parse_qt_trace(trace_text: str) -> dict[str, Any]:
@@ -1510,6 +1546,8 @@ def validate_qt_trace(
     loaded_qml_plugins: list[str] = []
 
     for raw_lib in loaded_libraries:
+        if _is_non_qt_os_library(raw_lib, is_windows=is_windows):
+            continue
         norm_lib = _normalize_trace_path(raw_lib)
         filename = norm_lib.rsplit("/", 1)[-1]
         if not _path_is_within_prefix(raw_lib, prefix):
@@ -1618,6 +1656,21 @@ def _inspect_loaded_qt_modules_windows(prefix: Path) -> list[str]:
             return []
         kernel32 = windll.kernel32
         psapi = windll.psapi
+        kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+        psapi.EnumProcessModules.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_ulong,
+            ctypes.POINTER(ctypes.c_ulong),
+        ]
+        psapi.EnumProcessModules.restype = ctypes.c_bool
+        psapi.GetModuleFileNameExW.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.c_wchar_p,
+            ctypes.c_ulong,
+        ]
+        psapi.GetModuleFileNameExW.restype = ctypes.c_ulong
         h_process = kernel32.GetCurrentProcess()
         array_type = ctypes.c_void_p * 1024
         modules = array_type()
@@ -2024,7 +2077,20 @@ def _run_trace_verify(prefix: Path, extra_args: list[str]) -> None:
             ]
         else:
             cmd = [sys.executable, "-I", str(script_path), str(prefix), "workflow-probe"]
-        proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        try:
+            proc = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False, timeout=60)
+        except subprocess.TimeoutExpired as exc:
+            out_s = (
+                exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            )
+            err_s = (
+                exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+            )
+            tail = "\n".join((out_s + "\n" + err_s).splitlines()[-80:])
+            raise SystemExit(
+                f"FAILED: workflow-probe timed out after 60s under backend={opts.backend} "
+                f"cache={opts.cache_mode}:\n{tail}"
+            ) from None
         combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
         if proc.returncode != 0:
             tail = "\n".join(combined.splitlines()[-80:])
