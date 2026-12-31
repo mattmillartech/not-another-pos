@@ -708,6 +708,142 @@ def test_linux_install_runtime_and_verify_scripts_use_python_isolated_mode() -> 
     assert "/usr/bin/napos-gui" in verify_linux
 
 
+def _parse_freedesktop_exec(raw_value: str) -> list[str]:
+    """Parse a FreeDesktop Desktop Entry Exec value per the Desktop Entry Spec."""
+    # Step 1: General string value unescaping (\s, \n, \t, \r, \\ only).
+    string_escapes = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+    unescaped: list[str] = []
+    index = 0
+    while index < len(raw_value):
+        char = raw_value[index]
+        if char == "\\":
+            index += 1
+            if index >= len(raw_value) or raw_value[index] not in string_escapes:
+                raise ValueError(f"Invalid Desktop Entry string escape at index {index - 1}: {raw_value!r}")
+            unescaped.append(string_escapes[raw_value[index]])
+        else:
+            unescaped.append(char)
+        index += 1
+    value = "".join(unescaped)
+
+    # Step 2: Exec key tokenization and double-quote unescaping.
+    reserved_unquoted = set(" \t\n\"'\\><~|&;$*?()#`")
+    escapable_in_quotes = {'"', "`", "$", "\\"}
+    argv: list[str] = []
+    current: list[str] = []
+    in_token = False
+    in_quotes = False
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if in_quotes:
+            if char == '"':
+                in_quotes = False
+            elif char == "\\":
+                index += 1
+                if index >= len(value) or value[index] not in escapable_in_quotes:
+                    raise ValueError(f"Invalid Exec quoted escape at index {index - 1}: {value!r}")
+                current.append(value[index])
+            elif char in {"`", "$"}:
+                raise ValueError(f"Unescaped {char!r} inside Exec double quotes: {value!r}")
+            else:
+                current.append(char)
+        elif char in {" ", "\t"}:
+            if in_token:
+                argv.append("".join(current))
+                current = []
+                in_token = False
+        elif char == '"':
+            in_quotes = True
+            in_token = True
+        elif char in reserved_unquoted:
+            raise ValueError(f"Reserved character {char!r} outside double quotes in Exec: {value!r}")
+        else:
+            current.append(char)
+            in_token = True
+        index += 1
+
+    if in_quotes:
+        raise ValueError(f"Unterminated double quote in Exec: {value!r}")
+    if in_token:
+        argv.append("".join(current))
+    return argv
+
+
+def test_linux_desktop_entry_metadata_quoting_and_package_wiring(tmp_path: Path) -> None:
+    desktop_path = ROOT / "packaging" / "linux" / "napos.desktop"
+    assert desktop_path.is_file(), f"Missing shared Linux desktop entry: {desktop_path}"
+
+    raw_text = desktop_path.read_text(encoding="utf-8")
+    for forbidden in ("till.key", "PRAGMA key", "recovery", "--fullscreen", "napos-kiosk.service"):
+        assert forbidden not in raw_text
+
+    parser = configparser.ConfigParser(interpolation=None)
+    parser.optionxform = str  # type: ignore[assignment]
+    parser.read_string(raw_text)
+    assert parser.sections() == ["Desktop Entry"]
+
+    entry = parser["Desktop Entry"]
+    assert entry["Type"] == "Application"
+    assert entry["Version"] == "1.0"
+    assert entry["Name"] == "Not Another POS"
+    assert entry["GenericName"] == "Point of Sale"
+    assert entry["Comment"] == "Offline point of sale for small shops and market stalls"
+    assert entry["TryExec"] == "/usr/bin/napos-gui"
+    assert entry["Terminal"] == "false"
+    assert entry["StartupNotify"] == "true"
+    assert entry["Categories"] == "Office;Finance;"
+
+    exec_argv = _parse_freedesktop_exec(entry["Exec"])
+    assert exec_argv == [
+        "/bin/sh",
+        "-c",
+        'exec /usr/bin/napos-gui --trial "${XDG_DATA_HOME:-$HOME/.local/share}/napos/till"',
+    ]
+
+    if sys.platform != "win32":
+        stub = tmp_path / "stub-napos-gui"
+        stub.write_text(
+            f"#!{sys.executable}\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n",
+            encoding="utf-8",
+        )
+        stub.chmod(0o755)
+        test_argv = [exec_argv[0], exec_argv[1], exec_argv[2].replace("/usr/bin/napos-gui", f'"{stub}"')]
+
+        home_dir = tmp_path / "shop owner home"
+        xdg_dir = tmp_path / "custom xdg data"
+        cases = [
+            ({"HOME": str(home_dir)}, ["--trial", f"{home_dir}/.local/share/napos/till"]),
+            ({"HOME": str(home_dir), "XDG_DATA_HOME": ""}, ["--trial", f"{home_dir}/.local/share/napos/till"]),
+            ({"HOME": str(home_dir), "XDG_DATA_HOME": str(xdg_dir)}, ["--trial", f"{xdg_dir}/napos/till"]),
+        ]
+        for env, expected_args in cases:
+            run = subprocess.run(test_argv, env=env, check=False, capture_output=True, text=True)
+            assert run.returncode == 0, run.stderr
+            assert json.loads(run.stdout) == expected_args
+
+    # Confirm all three Linux package definitions install napos.desktop with mode 0644 and preserve kiosk invariants.
+    deb_rules = (ROOT / "packaging" / "debian" / "rules").read_text(encoding="utf-8")
+    assert "install -Dm644 packaging/linux/napos.desktop" in deb_rules
+    assert "debian/not-another-pos/usr/share/applications/napos.desktop" in deb_rules
+    assert "dh_installsystemduser --no-enable" in deb_rules
+
+    pkgbuild = (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
+    assert "install -Dm644 packaging/linux/napos.desktop" in pkgbuild
+    assert '"${pkgdir}/usr/share/applications/napos.desktop"' in pkgbuild
+
+    spec = (ROOT / "packaging" / "fedora" / "not-another-pos.spec").read_text(encoding="utf-8")
+    assert "install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/applications/napos.desktop" in spec
+    files_section = spec.split("%files", maxsplit=1)[1].split("%changelog", maxsplit=1)[0]
+    assert "%{_datadir}/applications/napos.desktop" in files_section
+
+    verify_linux = (ROOT / "packaging" / "ci" / "verify-linux.sh").read_text(encoding="utf-8")
+    assert "/usr/share/applications/napos.desktop" in verify_linux
+    assert "644" in verify_linux
+    assert "/usr/bin/napos-gui --trial" in verify_linux
+    assert "test ! -L /etc/systemd/user/graphical-session.target.wants/napos-kiosk.service" in verify_linux
+
+
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell launcher")
 def test_linux_install_runtime_generated_launchers_isolate_env_and_forward_args(tmp_path: Path) -> None:
     staging_root = tmp_path / "staging"

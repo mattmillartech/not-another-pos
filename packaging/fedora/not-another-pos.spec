@@ -68,6 +68,7 @@ startup.
 %install
 sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse dist/*.whl
 install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/napos-kiosk.service
+install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/applications/napos.desktop
 
 %files
 %license LICENSE
@@ -77,6 +78,7 @@ install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/n
 %{_bindir}/napos
 %{_bindir}/napos-gui
 %{_userunitdir}/napos-kiosk.service
+%{_datadir}/applications/napos.desktop
 
 %changelog
 * Sun Dec 27 2026 Not Another POS Maintainers <maintainers@example.invalid> - 0.0.1-1
