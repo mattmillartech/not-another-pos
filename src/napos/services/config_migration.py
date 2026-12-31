@@ -8,6 +8,8 @@ certificates, and permission grants.
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
 import os
 import stat
@@ -47,6 +49,15 @@ from ..domain.tax import TaxSettings
 from .till import SaveFailed, Till, writing
 
 _EXPORT_STAMP = "%Y%m%d-%H%M%SZ"
+_READ_CHUNK_BYTES = 64 * 1024
+_FILE_ATTRIBUTE_REPARSE_POINT = int(getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x0400))
+_UNSAFE_EXPORT_SUFFIXES = frozenset(
+    {".db", ".sqlite", ".sqlite3", ".db-wal", ".db-shm", ".wal", ".shm", ".key", ".pem", ".crt"}
+)
+_LOGO_MIRROR_PENDING_WARNING = (
+    "Configuration committed to the database, but syncing the local logo file failed (mirror pending). "
+    "Fix folder permissions and retry import or restart the till to sync the logo."
+)
 
 
 class AdminRequiredError(PermissionError):
@@ -72,9 +83,64 @@ def validate_embedded_assets(bundle: ProfileConfigBundle) -> None:
         )
 
 
-def default_export_filename(when: datetime | None = None) -> str:
+def default_export_filename(when: datetime | None = None, *, collision_index: int = 0) -> str:
     stamp = (when or datetime.now(UTC)).astimezone(UTC).strftime(_EXPORT_STAMP)
-    return f"napos-config-{stamp}{CONFIG_FILE_SUFFIX}"
+    suffix = f"-{collision_index}" if collision_index > 0 else ""
+    return f"napos-config-{stamp}{suffix}{CONFIG_FILE_SUFFIX}"
+
+
+def _is_reparse_or_link(path: Path, info: os.stat_result | None = None) -> bool:
+    """Return True when `path` is a symlink, junction, or Windows reparse point."""
+    if is_link(path):
+        return True
+    attrs = int(getattr(info, "st_file_attributes", 0)) if info is not None else 0
+    return bool(attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+
+
+def _validate_explicit_export_target(target: Path) -> None:
+    """Ensure an explicit export file path cannot replace a database or unrelated file."""
+    lowered_name = target.name.casefold()
+    lowered_suffix = target.suffix.casefold()
+    if lowered_suffix in _UNSAFE_EXPORT_SUFFIXES or any(lowered_name.endswith(ext) for ext in _UNSAFE_EXPORT_SUFFIXES):
+        raise ValueError("Configuration export file path cannot target a database, key, or certificate file.")
+    if not lowered_name.endswith(".json"):
+        raise ValueError("Configuration export file path must end with .json.")
+
+
+def _claim_export_target(destination: Path) -> Path:
+    """Atomically reserve a non-existing export file path via O_CREAT | O_EXCL."""
+    if _is_reparse_or_link(destination):
+        raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
+    if destination.is_dir():
+        folder = destination
+        if _is_reparse_or_link(folder):
+            raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
+        now = datetime.now(UTC)
+        for index in range(1000):
+            candidate = folder / default_export_filename(now, collision_index=0 if index == 0 else index + 1)
+            try:
+                fd = os.open(candidate, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            except FileExistsError:
+                continue
+            os.close(fd)
+            return candidate
+        fallback = folder / f"napos-config-{now.strftime(_EXPORT_STAMP)}-{uuid4().hex[:8]}{CONFIG_FILE_SUFFIX}"
+        fd = os.open(fallback, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.close(fd)
+        return fallback
+
+    target = destination
+    _validate_explicit_export_target(target)
+    if _is_reparse_or_link(target) or _is_reparse_or_link(target.parent):
+        raise ValueError("Configuration export target cannot be a symbolic link or junction.")
+    if not target.parent.is_dir():
+        raise FileNotFoundError(f"Export folder does not exist: {target.parent}")
+    try:
+        fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError as error:
+        raise FileExistsError(f"Export file already exists and will not be overwritten: {target}") from error
+    os.close(fd)
+    return target
 
 
 def build_config_bundle(store: Store, *, exported_at: str | None = None) -> ProfileConfigBundle:
@@ -135,33 +201,34 @@ def build_config_bundle(store: Store, *, exported_at: str | None = None) -> Prof
 
 
 def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
-    """Write a serialized configuration bundle atomically to `destination` (file or folder)."""
+    """Write a serialized configuration bundle atomically without overwriting existing files."""
     validate_embedded_assets(bundle)
     content = serialize_config_bundle(bundle).encode("utf-8")
     if len(content) > MAX_CONFIG_BUNDLE_BYTES:
         raise ConfigValidationError("Serialized configuration bundle exceeds maximum allowed size.")
 
-    if destination.exists() and is_link(destination):
-        raise ValueError("Configuration export destination cannot be a symbolic link or junction.")
-    target = destination / default_export_filename() if destination.is_dir() else destination
-    if is_link(target) or is_link(target.parent):
-        raise ValueError("Configuration export target cannot be a symbolic link or junction.")
-    if not target.parent.is_dir():
-        raise FileNotFoundError(f"Export folder does not exist: {target.parent}")
-
+    target = _claim_export_target(destination)
     temp = target.with_name(f".{target.name}.{uuid4().hex[:8]}.tmp")
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    replaced = False
     try:
-        try_to_restrict(temp)
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(content)
-            handle.flush()
-            os.fsync(handle.fileno())
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            try_to_restrict(temp)
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(content)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except BaseException:
+            temp.unlink(missing_ok=True)
+            raise
         temp.replace(target)
+        replaced = True
         try_to_restrict(target)
         sync_folder(target.parent)
     except BaseException:
         temp.unlink(missing_ok=True)
+        if not replaced:
+            target.unlink(missing_ok=True)
         raise
     return target
 
@@ -185,32 +252,123 @@ def export_config(
     return bundle, written
 
 
-def load_config_bundle(path: Path) -> ProfileConfigBundle:
-    """Safely read, parse, and validate a configuration bundle from `path`."""
+def _read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
+    """Securely open a regular non-link file and read at most `max_bytes + 1` bytes."""
     if is_link(path):
         raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
     try:
-        info = path.lstat()
+        lstat_info = path.lstat()
     except OSError as error:
         raise ConfigValidationError(f"Could not read configuration file: {error}") from error
-    if not stat.S_ISREG(info.st_mode):
+    if _is_reparse_or_link(path, lstat_info):
+        raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
+    if not stat.S_ISREG(lstat_info.st_mode):
         raise ConfigValidationError("Select a regular configuration bundle file.")
     if path.suffix.casefold() == ".db":
         raise ConfigValidationError(
             "This looks like a till database or backup (.db), not a configuration bundle. "
             "Use --restore for full encrypted backups."
         )
-    if info.st_size > MAX_CONFIG_BUNDLE_BYTES:
-        raise ConfigValidationError(
-            f"Configuration bundle exceeds maximum size ({MAX_CONFIG_BUNDLE_BYTES // (1024 * 1024)} MiB)."
-        )
+    if lstat_info.st_size > max_bytes:
+        raise ConfigValidationError(f"Configuration bundle exceeds maximum size ({max_bytes // (1024 * 1024)} MiB).")
+
+    nofollow_flag = int(getattr(os, "O_NOFOLLOW", 0))
+    flags = os.O_RDONLY | int(getattr(os, "O_BINARY", 0)) | nofollow_flag | int(getattr(os, "O_NONBLOCK", 0))
     try:
-        raw = path.read_bytes()
+        fd = os.open(path, flags)
+    except OSError as error:
+        if error.errno == errno.ELOOP:
+            raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.") from error
+        raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            fd_info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(fd_info.st_mode):
+                raise ConfigValidationError("Select a regular configuration bundle file.")
+            if (
+                lstat_info.st_ino != 0
+                and fd_info.st_ino != 0
+                and (fd_info.st_ino, fd_info.st_dev) != (lstat_info.st_ino, lstat_info.st_dev)
+            ):
+                raise ConfigValidationError("Configuration bundle file changed while opening.")
+            if nofollow_flag == 0:
+                try:
+                    post_info = path.lstat()
+                except OSError as error:
+                    raise ConfigValidationError(f"Could not verify configuration file: {error}") from error
+                if _is_reparse_or_link(path, post_info) or not stat.S_ISREG(post_info.st_mode):
+                    raise ConfigValidationError("Configuration bundle cannot be a symbolic link or junction.")
+                if (
+                    post_info.st_ino != 0
+                    and fd_info.st_ino != 0
+                    and (post_info.st_ino, post_info.st_dev) != (fd_info.st_ino, fd_info.st_dev)
+                ):
+                    raise ConfigValidationError("Configuration bundle file changed while opening.")
+            if fd_info.st_size > max_bytes:
+                raise ConfigValidationError(
+                    f"Configuration bundle exceeds maximum size ({max_bytes // (1024 * 1024)} MiB)."
+                )
+            remaining = max_bytes + 1
+            chunks: list[bytes] = []
+            while remaining > 0:
+                chunk = handle.read(min(_READ_CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            raw = b"".join(chunks)
+            if len(raw) > max_bytes:
+                raise ConfigValidationError(
+                    f"Configuration bundle exceeds maximum size ({max_bytes // (1024 * 1024)} MiB)."
+                )
+            return raw
+    except ConfigValidationError:
+        raise
     except OSError as error:
         raise ConfigValidationError(f"Could not read configuration file: {error}") from error
+
+
+def load_config_bundle(path: Path) -> ProfileConfigBundle:
+    """Safely read, parse, and validate a configuration bundle from `path`."""
+    raw = _read_bounded_regular_file(path, MAX_CONFIG_BUNDLE_BYTES)
     bundle = parse_config_bundle(raw)
     validate_embedded_assets(bundle)
     return bundle
+
+
+def target_config_fingerprint(store: Store) -> str:
+    """Return a deterministic digest of target configuration and import-guard state."""
+    canonical = serialize_config_bundle(build_config_bundle(store, exported_at="1970-01-01T00:00:00+00:00"))
+    tax_owned, _ = _target_owns_tax(store)
+    pending = _has_pending_checkout(store)
+    payload = f"{canonical}\n{int(tax_owned)}\n{int(pending)}".encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def verify_local_logo_mirror(till: Till) -> tuple[bool, bool]:
+    """Verify exact local logo sidecar contents or absence against canonical DB branding.
+
+    Returns `(logo_mirrored, logo_mirror_pending)`.
+    """
+    logo_path = till.branding_logo_path
+    if logo_path is None:
+        return False, False
+    if till.branding.has_logo:
+        try:
+            exact = (
+                not _is_reparse_or_link(logo_path)
+                and logo_path.is_file()
+                and logo_path.read_bytes() == till.branding.logo_png
+            )
+        except OSError:
+            exact = False
+        return exact, not exact
+    try:
+        still_present = logo_path.exists() or logo_path.is_symlink()
+    except OSError:
+        still_present = True
+    return False, still_present
 
 
 def _target_owns_tax(store: Store) -> tuple[bool, str]:
@@ -683,6 +841,7 @@ def preview_config_import(
         unchanged_count=unchanged,
         warnings=tuple(warnings),
         blocking_errors=tuple(blocking_errors),
+        target_fingerprint=target_config_fingerprint(store),
     )
 
 
@@ -692,70 +851,79 @@ def import_config(
     *,
     actor: str,
     apply_hardware_bindings: bool = False,
+    expected_target_fingerprint: str | None = None,
 ) -> ConfigImportResult:
-    """Atomically apply a validated configuration bundle as an authenticated admin.
+    """Apply a validated configuration bundle as an authenticated admin.
 
-    All database writes commit in a single SQLite transaction; any failure rolls
-    back completely and leaves both the database and in-memory `till` unchanged.
+    All database writes commit in a single SQLite transaction; any database
+    failure rolls back completely and leaves both the database and in-memory
+    `till` unchanged. The local `<till_folder>/branding/logo.png` sidecar is
+    synced after the database commits and verified separately; if sidecar sync
+    fails, `logo_mirror_pending` is reported True so retry or restart can
+    reconcile it without duplicating database/audit effects.
     Hardware is never opened, printed to, pulsed, or queried.
     """
     admin_name = require_admin(till.store, actor)
     preview = preview_config_import(till, bundle, actor=admin_name, apply_hardware_bindings=apply_hardware_bindings)
+    if expected_target_fingerprint is not None and preview.target_fingerprint != expected_target_fingerprint:
+        raise ConfigValidationError(
+            "Target configuration changed since preview. Refresh the preview and confirm again."
+        )
     if preview.blocking_errors:
         raise ConfigValidationError("; ".join(preview.blocking_errors))
 
     store = till.store
-    cur_dev = store.device_settings()
-    next_devices = DeviceSettings(
-        printer=bundle.hardware_bindings.printer if apply_hardware_bindings else cur_dev.printer,
-        columns=bundle.device_preferences.paper_columns,
-        drawer=(
-            bundle.hardware_bindings.drawer and bool(bundle.hardware_bindings.printer)
-            if apply_hardware_bindings
-            else cur_dev.drawer
-        ),
-        scale_port=bundle.hardware_bindings.scale_port if apply_hardware_bindings else cur_dev.scale_port,
-        scale_baud=bundle.device_preferences.scale_baud,
-    )
-    tax_owned, _ = _target_owns_tax(store)
-    methods_to_add, _, _ = _plan_payment_methods(store.methods(), bundle.payment_methods)
-    report_store = ReportStore(store)
-    existing_layouts = {layout.name.casefold(): layout for layout in report_store.layouts()}
-
-    with writing(), transaction(store.db):
-        store.put_shop_profile(bundle.shop)
-        store.put_branding(bundle.branding)
-        store.put_weigh_settings(bundle.preferences.weigh_settings)
-        store.put_device_settings(next_devices)
-        store.put_custom_amount_passcode(bundle.preferences.custom_amount_passcode)
-        store.put_drawer_passcode(bundle.preferences.drawer_passcode)
-        if store.staff_discount_limit() != bundle.preferences.staff_discount_limit:
-            store.put_staff_discount_limit(bundle.preferences.staff_discount_limit)
-        store.put_invoice_default_terms(bundle.preferences.invoice_default_terms)
-        store.put_settings(
-            {
-                "payouts.clerk_limit": str(bundle.preferences.clerk_payout_limit),
-                "payouts.clerk_daily": str(bundle.preferences.clerk_daily_limit),
-            }
+    if preview.changes:
+        cur_dev = store.device_settings()
+        next_devices = DeviceSettings(
+            printer=bundle.hardware_bindings.printer if apply_hardware_bindings else cur_dev.printer,
+            columns=bundle.device_preferences.paper_columns,
+            drawer=(
+                bundle.hardware_bindings.drawer and bool(bundle.hardware_bindings.printer)
+                if apply_hardware_bindings
+                else cur_dev.drawer
+            ),
+            scale_port=bundle.hardware_bindings.scale_port if apply_hardware_bindings else cur_dev.scale_port,
+            scale_baud=bundle.device_preferences.scale_baud,
         )
-        if not tax_owned and store.tax_settings() != bundle.tax:
-            store.put_tax_settings(bundle.tax)
-        for method in methods_to_add:
-            store.put_method(method)
-        for incoming_layout in bundle.report_layouts:
-            cur_layout = existing_layouts.get(incoming_layout.name.casefold())
-            target_layout = incoming_layout.to_layout(cur_layout.id if cur_layout else 0)
-            if cur_layout is None or (
-                cur_layout.name != target_layout.name
-                or cur_layout.report != target_layout.report
-                or cur_layout.group != target_layout.group
-                or cur_layout.columns != target_layout.columns
-                or cur_layout.period != target_layout.period
-                or cur_layout.first != target_layout.first
-                or cur_layout.last != target_layout.last
-            ):
-                report_store.put_layout(target_layout)
-        if preview.changes:
+        tax_owned, _ = _target_owns_tax(store)
+        methods_to_add, _, _ = _plan_payment_methods(store.methods(), bundle.payment_methods)
+        report_store = ReportStore(store)
+        existing_layouts = {layout.name.casefold(): layout for layout in report_store.layouts()}
+
+        with writing(), transaction(store.db):
+            store.put_shop_profile(bundle.shop)
+            store.put_branding(bundle.branding)
+            store.put_weigh_settings(bundle.preferences.weigh_settings)
+            store.put_device_settings(next_devices)
+            store.put_custom_amount_passcode(bundle.preferences.custom_amount_passcode)
+            store.put_drawer_passcode(bundle.preferences.drawer_passcode)
+            if store.staff_discount_limit() != bundle.preferences.staff_discount_limit:
+                store.put_staff_discount_limit(bundle.preferences.staff_discount_limit)
+            store.put_invoice_default_terms(bundle.preferences.invoice_default_terms)
+            store.put_settings(
+                {
+                    "payouts.clerk_limit": str(bundle.preferences.clerk_payout_limit),
+                    "payouts.clerk_daily": str(bundle.preferences.clerk_daily_limit),
+                }
+            )
+            if not tax_owned and store.tax_settings() != bundle.tax:
+                store.put_tax_settings(bundle.tax)
+            for method in methods_to_add:
+                store.put_method(method)
+            for incoming_layout in bundle.report_layouts:
+                cur_layout = existing_layouts.get(incoming_layout.name.casefold())
+                target_layout = incoming_layout.to_layout(cur_layout.id if cur_layout else 0)
+                if cur_layout is None or (
+                    cur_layout.name != target_layout.name
+                    or cur_layout.report != target_layout.report
+                    or cur_layout.group != target_layout.group
+                    or cur_layout.columns != target_layout.columns
+                    or cur_layout.period != target_layout.period
+                    or cur_layout.first != target_layout.first
+                    or cur_layout.last != target_layout.last
+                ):
+                    report_store.put_layout(target_layout)
             summary = {
                 "schema_version": bundle.schema_version,
                 "applied_changes": len(preview.changes),
@@ -769,7 +937,7 @@ def import_config(
                 (store.clock(), admin_name, json.dumps(summary, sort_keys=True)),
             )
 
-    # Refresh in-memory Till state only after the single DB transaction commits.
+    # Refresh in-memory Till state from the canonical DB, then sync and verify local logo sidecar.
     till.shop_profile = store.shop_profile()
     till.branding = store.branding()
     till._sync_local_logo(till.branding.logo_png)
@@ -783,14 +951,17 @@ def import_config(
     till.clerk_payout_limit = int(store.setting("payouts.clerk_limit") or 0)
     till.clerk_daily_limit = int(store.setting("payouts.clerk_daily") or 0)
 
-    logo_path = till.branding_logo_path
-    logo_mirrored = bool(logo_path is not None and till.branding.has_logo and logo_path.is_file())
+    logo_mirrored, logo_mirror_pending = verify_local_logo_mirror(till)
+    warnings = list(preview.warnings)
+    if logo_mirror_pending:
+        warnings.append(_LOGO_MIRROR_PENDING_WARNING)
     return ConfigImportResult(
         applied_changes=len(preview.changes),
         preserved_count=len(preview.preserved),
         hardware_review_count=len(preview.hardware_review),
-        warnings=preview.warnings,
+        warnings=tuple(warnings),
         logo_mirrored=logo_mirrored,
+        logo_mirror_pending=logo_mirror_pending,
     )
 
 
@@ -804,6 +975,8 @@ __all__ = [
     "load_config_bundle",
     "preview_config_import",
     "require_admin",
+    "target_config_fingerprint",
     "validate_embedded_assets",
+    "verify_local_logo_mirror",
     "write_config_bundle",
 ]

@@ -19,10 +19,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import struct
 import zlib
 from dataclasses import replace
+from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -57,12 +60,14 @@ from napos.domain.sale import Sale
 from napos.domain.scale import WeighSettings
 from napos.domain.shop import ShopProfile
 from napos.domain.tax import TaxRate, TaxSettings
+from napos.services import config_migration as config_migration_mod
 from napos.services.config_migration import (
     AdminRequiredError,
     export_config,
     import_config,
     load_config_bundle,
     preview_config_import,
+    write_config_bundle,
 )
 from napos.services.till import Till, open_demo, open_trial
 from napos.ui.controller import ADMIN_SCREENS, Controller
@@ -623,6 +628,417 @@ def test_demo_till_supports_config_preview_and_import() -> None:
         result = import_config(till, bundle, actor=demo.ADMIN)
         assert result.applied_changes >= 2
         assert result.logo_mirrored is False
+        assert result.logo_mirror_pending is False
         assert till.branding.theme == "harbour_slate"
+    finally:
+        till.close()
+
+
+def test_stale_async_callbacks_ignored_on_cancel_reorder_and_session_transition(tmp_path: Path) -> None:
+    """Canceled, reordered, or cross-session async callbacks must not mutate busy/preview/mode."""
+    src_a = _open_clean_trial(tmp_path / "src_a", with_products=False)
+    src_b = _open_clean_trial(tmp_path / "src_b", with_products=False)
+    try:
+        src_a.set_shop_profile(ShopProfile(name="Shop Alpha", cash_step=5))
+        _, path_a = export_config(src_a, actor="Owner", destination=tmp_path / "bundle_a.napos-config.json")
+        src_b.set_shop_profile(ShopProfile(name="Shop Beta", cash_step=10))
+        _, path_b = export_config(src_b, actor="Owner", destination=tmp_path / "bundle_b.napos-config.json")
+        assert path_a is not None and path_b is not None
+    finally:
+        src_a.close()
+        src_b.close()
+
+    till, _ = open_past_setup(tmp_path / "target")
+    till.store.put_people([Person("Manager", admin=True, passcode=till.people[demo.ADMIN].passcode, active=True)])
+    till.people = {p.name: p for p in till.store.people()}
+    controller = Controller(till=till)
+    queued: list[tuple[Any, Any]] = []
+
+    def fake_run_off_thread(work: Any, on_done: Any, **_kwargs: Any) -> None:
+        queued.append((work, on_done))
+
+    try:
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config._host.run_off_thread = fake_run_off_thread  # type: ignore[method-assign]
+
+        # 1. Start import A, cancel, start import B, complete A before B -> A must not clear B's busy or replace it
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_a))
+        assert len(queued) == 1
+        assert controller.config._busy is True
+
+        controller.config.cancelFlow()
+        assert controller.config._mode == "home"
+        assert controller.config._busy is False
+
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_b))
+        assert len(queued) == 2
+        assert controller.config._busy is True
+
+        work_a, done_a = queued[0]
+        done_a(work_a(), None)  # Stale completion of A!
+        assert controller.config._busy is True
+        assert controller.config._mode == "import_pick"
+        assert controller.config._preview is None
+
+        work_b, done_b = queued[1]
+        done_b(work_b(), None)  # Current completion of B!
+        assert controller.config._busy is False
+        assert controller.config._mode == "preview"
+        assert controller.config._bundle is not None
+        assert controller.config._bundle.shop.name == "Shop Beta"
+
+        # 2. Cancel while busy without starting another flow -> stale callback must not resurrect preview
+        queued.clear()
+        controller.config.cancelFlow()
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_a))
+        controller.config.cancelFlow()
+        work_c, done_c = queued.pop()
+        done_c(work_c(), None)
+        assert controller.config._mode == "home"
+        assert controller.config._busy is False
+        assert controller.config._preview is None
+
+        # 3. Lock and re-authenticate as a different admin -> stale callback from previous session ignored
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_a))
+        work_prev, done_prev = queued.pop()
+        controller.idle()
+        assert controller._elevated is False
+        # Re-authenticate as Manager and return to config import_pick
+        controller._elevated = True
+        controller._admin_actor = "Manager"
+        controller._screen = "config"
+        controller.config.startImport()
+        assert controller.config._mode == "import_pick"
+        done_prev(work_prev(), None)
+        assert controller.config._mode == "import_pick"
+        assert controller.config._preview is None
+
+        # 4. Stale export callback after cancel + startImport must not clear import's busy flag
+        controller.config.cancelFlow()
+        controller.config.startExport()
+        controller.config.exportHere()
+        work_exp, done_exp = queued.pop()
+        controller.config.cancelFlow()
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_b))
+        assert controller.config._busy is True
+        done_exp(work_exp(), None)
+        assert controller.config._busy is True
+        assert controller.config._mode == "import_pick"
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
+
+
+def test_stale_preview_requires_reconfirmation_when_target_changes(tmp_path: Path) -> None:
+    """If target config changes between preview and apply, apply refreshes preview and requires re-confirmation."""
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    try:
+        src.set_shop_profile(ShopProfile(name="Harbour Bakery", cash_step=5))
+        bundle, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "bundle.napos-config.json")
+        assert bundle_path is not None
+    finally:
+        src.close()
+
+    till, _ = open_past_setup(tmp_path / "target")
+    controller = Controller(till=till)
+    try:
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config.startImport()
+        controller.config.selectImportFile(str(bundle_path))
+        wait_for_background(controller)
+        assert controller.config._mode == "preview"
+        assert controller.config._preview is not None
+        stale_fp = controller.config._preview.target_fingerprint
+
+        # Mutate target config before operator confirms apply
+        till.set_shop_profile(ShopProfile(name="Midway Edit", cash_step=10))
+
+        # Service-level fingerprint guard rejects stale fingerprint
+        with pytest.raises(ConfigValidationError, match="changed since preview"):
+            import_config(till, bundle, actor=demo.ADMIN, expected_target_fingerprint=stale_fp)
+
+        # UI applyImport refreshes preview and refuses to apply on first tap
+        controller.config.applyImport()
+        assert till.shop_profile.name == "Midway Edit"
+        assert controller.config._mode == "preview"
+        assert "changed since preview" in controller._message.lower()
+        assert cast(dict[str, Any], controller.view)["messageGood"] is False
+        assert controller.config._preview is not None
+        assert controller.config._preview.target_fingerprint != stale_fp
+
+        # Second tap confirms the refreshed preview and applies cleanly
+        controller.config.applyImport()
+        assert till.shop_profile.name == "Harbour Bakery"
+        assert till.shop_profile.cash_step == 5
+        assert cast(dict[str, Any], controller.view)["messageGood"] is True
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
+
+
+def test_logo_sidecar_failures_reported_and_recovered_on_retry_and_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Denied logo write/replace/unlink must report mirror-pending and recover on retry/restart without duplicate audit."""
+    logo_old = _synthetic_png(24, 12)
+    logo_new = _synthetic_png(48, 24)
+    src_with_logo = _open_clean_trial(tmp_path / "src_logo", with_products=False)
+    src_no_logo = _open_clean_trial(tmp_path / "src_nologo", with_products=False)
+    try:
+        src_with_logo.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
+        bundle_with_logo, path_with_logo = export_config(
+            src_with_logo, actor="Owner", destination=tmp_path / "with_logo.napos-config.json"
+        )
+        src_no_logo.set_branding(BrandingSettings(theme="meadow_earth", logo_png=b"", receipt_logo=False))
+        bundle_no_logo, _ = export_config(src_no_logo, actor="Owner")
+        assert path_with_logo is not None
+    finally:
+        src_with_logo.close()
+        src_no_logo.close()
+
+    # Case 1: Denied write on fresh target (no existing logo.png) + UI reports non-Good pending status
+    fresh_dir = tmp_path / "fresh_target"
+    fresh_till, _ = open_past_setup(fresh_dir)
+    controller = Controller(till=fresh_till)
+    real_write_bytes = Path.write_bytes
+    try:
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config.startImport()
+        controller.config.selectImportFile(str(path_with_logo))
+        wait_for_background(controller)
+
+        def deny_logo_write(self: Path, data: bytes) -> int:
+            if ".logo-" in self.name:
+                raise PermissionError("denied logo temp write")
+            return real_write_bytes(self, data)
+
+        monkeypatch.setattr(Path, "write_bytes", deny_logo_write)
+        controller.config.applyImport()
+        assert fresh_till.branding.logo_png == logo_new
+        assert not (fresh_dir / "branding" / "logo.png").exists()
+        assert cast(dict[str, Any], controller.view)["messageGood"] is False
+        assert "logo sync is pending" in controller._message.lower()
+    finally:
+        monkeypatch.setattr(Path, "write_bytes", real_write_bytes)
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        fresh_till.close()
+
+    # Case 2: Denied replace over an existing stale PNG -> logo_mirrored MUST be False, retry recovers without duplicate audit
+    replace_dir = tmp_path / "replace_target"
+    replace_till = _open_clean_trial(replace_dir, with_products=False)
+    real_replace = Path.replace
+    try:
+        replace_till.set_branding(BrandingSettings(theme="default", logo_png=logo_old, receipt_logo=True))
+        logo_file = replace_dir / "branding" / "logo.png"
+        assert logo_file.read_bytes() == logo_old
+
+        def deny_logo_replace(self: Path, target: Path) -> Path:
+            if target == logo_file:
+                raise PermissionError("denied logo replace")
+            return real_replace(self, target)
+
+        monkeypatch.setattr(Path, "replace", deny_logo_replace)
+        res_fail = import_config(replace_till, bundle_with_logo, actor="Owner")
+        assert replace_till.branding.logo_png == logo_new
+        assert logo_file.read_bytes() == logo_old  # stale PNG still on disk
+        assert res_fail.logo_mirrored is False
+        assert res_fail.logo_mirror_pending is True
+        assert any("mirror pending" in w.lower() for w in res_fail.warnings)
+        audit_count_after_commit = replace_till.store.db.execute(
+            "SELECT count(*) FROM catalog_audit WHERE kind = 'config import'"
+        ).fetchone()[0]
+        assert audit_count_after_commit == 1
+
+        # Restore permissions and retry import: sidecar syncs with zero duplicate audit/DB writes
+        monkeypatch.setattr(Path, "replace", real_replace)
+        res_retry = import_config(replace_till, bundle_with_logo, actor="Owner")
+        assert res_retry.applied_changes == 0
+        assert res_retry.logo_mirrored is True
+        assert res_retry.logo_mirror_pending is False
+        assert logo_file.read_bytes() == logo_new
+        audit_count_after_retry = replace_till.store.db.execute(
+            "SELECT count(*) FROM catalog_audit WHERE kind = 'config import'"
+        ).fetchone()[0]
+        assert audit_count_after_retry == 1
+    finally:
+        monkeypatch.setattr(Path, "replace", real_replace)
+        replace_till.close()
+
+    # Case 3: Denied unlink when clearing logo -> pending reported; restart reconciles without duplicate audit
+    unlink_dir = tmp_path / "unlink_target"
+    unlink_till = _open_clean_trial(unlink_dir, with_products=False)
+    real_unlink = Path.unlink
+    try:
+        unlink_till.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_old, receipt_logo=True))
+        stale_logo = unlink_dir / "branding" / "logo.png"
+        assert stale_logo.read_bytes() == logo_old
+
+        def deny_logo_unlink(self: Path, missing_ok: bool = False) -> None:
+            if self == stale_logo:
+                raise PermissionError("denied logo unlink")
+            real_unlink(self, missing_ok=missing_ok)
+
+        monkeypatch.setattr(Path, "unlink", deny_logo_unlink)
+        res_unlink_fail = import_config(unlink_till, bundle_no_logo, actor="Owner")
+        assert unlink_till.branding.logo_png == b""
+        assert stale_logo.exists()
+        assert res_unlink_fail.logo_mirrored is False
+        assert res_unlink_fail.logo_mirror_pending is True
+        audit_before_restart = unlink_till.store.db.execute(
+            "SELECT count(*) FROM catalog_audit WHERE kind = 'config import'"
+        ).fetchone()[0]
+        assert audit_before_restart == 1
+    finally:
+        monkeypatch.setattr(Path, "unlink", real_unlink)
+        unlink_till.close()
+
+    restarted = open_trial(unlink_dir, (), TaxSettings(), ())
+    try:
+        assert restarted.branding.logo_png == b""
+        assert not (unlink_dir / "branding" / "logo.png").exists()
+        audit_after_restart = restarted.store.db.execute(
+            "SELECT count(*) FROM catalog_audit WHERE kind = 'config import'"
+        ).fetchone()[0]
+        assert audit_after_restart == 1
+    finally:
+        restarted.close()
+
+
+def test_bounded_read_rejects_growth_after_stat_and_symlink_reparse_swaps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """load_config_bundle enforces cap+1 bounded read after stat and rejects symlink/reparse swaps."""
+    # 1. File grows past cap after lstat/fstat report a small size
+    growing = tmp_path / "growing.napos-config.json"
+    growing.write_bytes(b"{" + b" " * (MAX_CONFIG_BUNDLE_BYTES + 16384) + b"}")
+
+    real_lstat = Path.lstat
+    real_fstat = os.fstat
+
+    def fake_small_lstat(self: Path) -> Any:
+        st = real_lstat(self)
+        if self == growing:
+            return SimpleNamespace(st_mode=st.st_mode, st_size=128, st_ino=st.st_ino, st_dev=st.st_dev)
+        return st
+
+    def fake_small_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return SimpleNamespace(st_mode=st.st_mode, st_size=128, st_ino=st.st_ino, st_dev=st.st_dev)
+
+    monkeypatch.setattr(Path, "lstat", fake_small_lstat)
+    monkeypatch.setattr(os, "fstat", fake_small_fstat)
+    with pytest.raises(ConfigValidationError, match="maximum size"):
+        load_config_bundle(growing)
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+    monkeypatch.setattr(os, "fstat", real_fstat)
+
+    # 2. Direct symlink rejected
+    real_bundle_file = tmp_path / "real.napos-config.json"
+    real_bundle_file.write_text("{}", encoding="utf-8")
+    link_path = tmp_path / "link.napos-config.json"
+    try:
+        link_path.symlink_to(real_bundle_file)
+    except OSError:
+        pytest.skip("symlinks unavailable on this platform")
+    with pytest.raises(ConfigValidationError, match="symbolic link"):
+        load_config_bundle(link_path)
+
+    # 3. Symlink swapped in between lstat and os.open rejected (O_NOFOLLOW / ELOOP)
+    swap_path = tmp_path / "swap.napos-config.json"
+    swap_path.write_text("{}", encoding="utf-8")
+    real_os_open = os.open
+
+    def swap_to_symlink_before_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path) == swap_path:
+            swap_path.unlink()
+            swap_path.symlink_to(real_bundle_file)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", swap_to_symlink_before_open)
+    with pytest.raises(ConfigValidationError, match="symbolic link"):
+        load_config_bundle(swap_path)
+    monkeypatch.setattr(os, "open", real_os_open)
+
+    # 4. Windows reparse-point attribute rejected cross-platform
+    reparse_file = tmp_path / "reparse.napos-config.json"
+    reparse_file.write_text("{}", encoding="utf-8")
+
+    def fake_reparse_lstat(self: Path) -> Any:
+        st = real_lstat(self)
+        if self == reparse_file:
+            return SimpleNamespace(
+                st_mode=st.st_mode,
+                st_size=st.st_size,
+                st_ino=st.st_ino,
+                st_dev=st.st_dev,
+                st_file_attributes=0x0400,
+            )
+        return st
+
+    monkeypatch.setattr(Path, "lstat", fake_reparse_lstat)
+    with pytest.raises(ConfigValidationError, match="symbolic link"):
+        load_config_bundle(reparse_file)
+    monkeypatch.setattr(Path, "lstat", real_lstat)
+
+
+def test_export_protects_existing_files_databases_and_disambiguates_same_second_collisions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Export refuses databases/existing files and never overwrites on same-second collisions."""
+    till = _open_clean_trial(tmp_path / "till", with_products=False)
+    try:
+        bundle, _ = export_config(till, actor="Owner")
+        db_file = tmp_path / "till" / "till.db"
+        db_before = db_file.read_bytes()
+
+        # Refuses .db and non-.json targets without modifying them
+        with pytest.raises(ValueError, match="database"):
+            write_config_bundle(bundle, db_file)
+        assert db_file.read_bytes() == db_before
+
+        with pytest.raises(ValueError, match=r"\.json"):
+            write_config_bundle(bundle, tmp_path / "notes.txt")
+
+        # Refuses overwriting an existing .json file
+        existing_json = tmp_path / "existing.napos-config.json"
+        existing_json.write_text('{"keep": true}', encoding="utf-8")
+        with pytest.raises(FileExistsError, match="already exists"):
+            write_config_bundle(bundle, existing_json)
+        assert existing_json.read_text(encoding="utf-8") == '{"keep": true}'
+
+        # Same-second exports to the same folder produce distinct files without overwrite
+        export_dir = tmp_path / "exports"
+        export_dir.mkdir()
+        fixed_now = datetime(2026, 12, 31, 12, 0, 0, tzinfo=UTC)
+
+        class _FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+        monkeypatch.setattr(config_migration_mod, "datetime", _FrozenDateTime)
+        first = write_config_bundle(bundle, export_dir)
+        second = write_config_bundle(bundle, export_dir)
+        assert first != second
+        assert first.name == "napos-config-20261231-120000Z.napos-config.json"
+        assert second.name == "napos-config-20261231-120000Z-2.napos-config.json"
+        assert first.is_file() and second.is_file()
     finally:
         till.close()

@@ -71,6 +71,7 @@ class ConfigController(QObject):
         self._preview: ConfigImportPreview | None = None
         self._preview_page: int = 0
         self._last_export_path: str = ""
+        self._generation: int = 0
 
     def release(self) -> None:
         """Reset transient UI state when the till closes."""
@@ -82,6 +83,7 @@ class ConfigController(QObject):
             self._reset_state()
 
     def _reset_state(self) -> None:
+        self._generation += 1
         self._mode = "home"
         self._picker = None
         self._picker_files = {}
@@ -96,6 +98,31 @@ class ConfigController(QObject):
         if not self._host.elevated():
             raise AdminRequiredError("Admin sign-in is required.")
         return require_admin(self._host.till.store, self._host.admin_actor())
+
+    def _callback_is_current(
+        self,
+        *,
+        generation: int,
+        picker: FolderPicker | None,
+        mode: str,
+        actor: str,
+    ) -> str | None:
+        """Return the current authenticated admin iff an async callback still matches the active flow."""
+        if (
+            self._generation != generation
+            or self._mode != mode
+            or self._picker is not picker
+            or self._host.screen() != "config"
+            or not self._host.elevated()
+        ):
+            return None
+        try:
+            current_actor = self._authenticated_admin()
+        except AdminRequiredError:
+            return None
+        if current_actor != actor:
+            return None
+        return current_actor
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
@@ -178,6 +205,7 @@ class ConfigController(QObject):
                 self._authenticated_admin()
             except AdminRequiredError as error:
                 return str(error)
+            self._generation += 1
             self._mode = "export"
             self._picker = FolderPicker(self._default_folder(), files=False)
             self._picker_files = self._picker.folder_view()
@@ -192,6 +220,7 @@ class ConfigController(QObject):
                 self._authenticated_admin()
             except AdminRequiredError as error:
                 return str(error)
+            self._generation += 1
             self._mode = "import_pick"
             self._bundle = None
             self._preview = None
@@ -254,12 +283,14 @@ class ConfigController(QObject):
             if self._mode != "export" or picker is None:
                 return None
             try:
-                self._authenticated_admin()
+                actor = self._authenticated_admin()
                 bundle = build_config_bundle(self._host.till.store)
             except (AdminRequiredError, ConfigValidationError, ValueError) as error:
                 picker.error = str(error)
                 return str(error)
 
+            self._generation += 1
+            generation = self._generation
             destination = picker.folder
             self._busy = True
             self._busy_text = "Exporting configuration..."
@@ -267,10 +298,18 @@ class ConfigController(QObject):
             picker.error = ""
 
             def done(written: Any, error: Exception | None) -> None:
+                if (
+                    self._callback_is_current(
+                        generation=generation,
+                        picker=picker,
+                        mode="export",
+                        actor=actor,
+                    )
+                    is None
+                ):
+                    return
                 self._busy = False
                 self._busy_text = ""
-                if self._picker is not picker or self._mode != "export":
-                    return
                 picker.busy = False
                 if error is not None:
                     picker.error = str(error)
@@ -292,37 +331,42 @@ class ConfigController(QObject):
     @Slot(str)
     def selectImportFile(self, path_text: str) -> None:
         def act() -> str | None:
+            picker = self._picker
+            if self._mode != "import_pick" or picker is None:
+                return None
             try:
                 actor = self._authenticated_admin()
             except AdminRequiredError as error:
                 return str(error)
+            self._generation += 1
+            generation = self._generation
             target = Path(path_text)
-            picker = self._picker
             self._busy = True
             self._busy_text = "Checking configuration bundle..."
-            if picker is not None:
-                picker.busy = True
-                picker.error = ""
+            picker.busy = True
+            picker.error = ""
 
             def done(loaded: Any, error: Exception | None) -> None:
+                current_actor = self._callback_is_current(
+                    generation=generation,
+                    picker=picker,
+                    mode="import_pick",
+                    actor=actor,
+                )
+                if current_actor is None:
+                    return
                 self._busy = False
                 self._busy_text = ""
-                if picker is not None:
-                    picker.busy = False
-                if self._host.screen() != "config" or not self._host.elevated():
-                    self._reset_state()
-                    return
+                picker.busy = False
                 if error is not None:
-                    if picker is not None:
-                        picker.error = str(error)
+                    picker.error = str(error)
                     self._host.emit(str(error))
                     return
                 assert isinstance(loaded, ProfileConfigBundle)
                 try:
-                    preview = preview_config_import(self._host.till, loaded, actor=actor)
+                    preview = preview_config_import(self._host.till, loaded, actor=current_actor)
                 except (AdminRequiredError, ConfigValidationError, ValueError) as preview_error:
-                    if picker is not None:
-                        picker.error = str(preview_error)
+                    picker.error = str(preview_error)
                     self._host.emit(str(preview_error))
                     return
                 self._source_path = str(target)
@@ -362,11 +406,41 @@ class ConfigController(QObject):
                 return None
             try:
                 actor = self._authenticated_admin()
-                result = import_config(self._host.till, self._bundle, actor=actor)
+                fresh_preview = preview_config_import(self._host.till, self._bundle, actor=actor)
+            except (AdminRequiredError, ConfigValidationError, ValueError) as error:
+                return str(error)
+            if fresh_preview.target_fingerprint != self._preview.target_fingerprint or fresh_preview != self._preview:
+                self._preview = fresh_preview
+                self._preview_page = 0
+                return (
+                    "Target configuration changed since preview. "
+                    "Review the updated preview and tap Apply configuration again to confirm."
+                )
+            try:
+                result = import_config(
+                    self._host.till,
+                    self._bundle,
+                    actor=actor,
+                    expected_target_fingerprint=self._preview.target_fingerprint,
+                )
             except (AdminRequiredError, ConfigValidationError, SaveFailed, ValueError) as error:
                 return str(error)
             self._on_applied()
             self._reset_state()
+            if result.logo_mirror_pending:
+                if result.applied_changes == 0:
+                    return (
+                        "Configuration is saved in the database, but local logo sync is pending. "
+                        "Fix folder permissions and retry import or restart the till."
+                    )
+                word = "setting" if result.applied_changes == 1 else "settings"
+                note = (
+                    f"Configuration saved to database ({result.applied_changes} {word} updated), "
+                    "but local logo sync is pending. Retry import or restart the till."
+                )
+                if result.hardware_review_count:
+                    note += " Review hardware bindings in Devices."
+                return note
             if result.applied_changes == 0:
                 note = "Configuration already matches this bundle. No changes made."
             else:

@@ -272,6 +272,7 @@ class ConfigImportPreview:
     unchanged_count: int
     warnings: tuple[str, ...]
     blocking_errors: tuple[str, ...]
+    target_fingerprint: str = ""
 
     @property
     def can_apply(self) -> bool:
@@ -284,13 +285,14 @@ class ConfigImportPreview:
 
 @dataclass(frozen=True)
 class ConfigImportResult:
-    """Outcome summary after an atomic configuration import commits."""
+    """Outcome summary after a configuration import commits to the database."""
 
     applied_changes: int
     preserved_count: int
     hardware_review_count: int
     warnings: tuple[str, ...]
     logo_mirrored: bool
+    logo_mirror_pending: bool = False
 
 
 def _reject_json_constant(token: str) -> Any:
