@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QUrl
+from PySide6.QtCore import QCoreApplication, Qt, QUrl
 from PySide6.QtGui import QGuiApplication
 from trial import open_past_setup, wait_for_passcode
 
@@ -302,6 +302,12 @@ def test_main_closes_controller_then_till_and_releases_folder_lock(
     class FakeView:
         def showMaximized(self) -> None:
             order.append("showMaximized")
+
+        def flags(self) -> Qt.WindowType:
+            return Qt.WindowType.Window
+
+        def setFlags(self, _flags: Qt.WindowType) -> None:
+            pass
 
         def setSource(self, url: QUrl) -> None:
             order.append(f"setSource:{url.toString()}")

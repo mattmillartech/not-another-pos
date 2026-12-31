@@ -7,6 +7,39 @@ import QtQuick.tooling 1.2
 
 Module {
     Component {
+        file: "src/napos/ui/agent_ctrl.py"
+        lineNumber: 0
+        name: "AgentController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/AgentController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "pollAgent" }
+        Method { name: "toggleAgent" }
+        Method { name: "askAgentPictures" }
+        Method { name: "cancelAgentRequest" }
+        Method {
+            name: "turnAgent"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "reviewAgentProposal"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "bool" }
+        }
+        Method { name: "approveAgentPictures" }
+    }
+    Component {
         file: "src/napos/ui/backing_up.py"
         lineNumber: 0
         name: "BackupController"
@@ -79,6 +112,137 @@ Module {
         Signal { name: "countChanged" }
     }
     Component {
+        file: "src/napos/ui/closing.py"
+        lineNumber: 0
+        name: "CloseController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/CloseController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Property {
+            name: "doneView"
+            type: "QVariantMap"
+            read: "doneView"
+            notify: "changed"
+            index: 1
+            isReadonly: true
+        }
+        Property {
+            name: "drawerView"
+            type: "QVariantMap"
+            read: "drawerView"
+            notify: "changed"
+            index: 2
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "toggleDrawerPasscode" }
+        Method {
+            name: "openDrawer"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "drawerKind"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "drawerReason"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "drawerTypeReason" }
+        Method { name: "drawerCancel" }
+        Method { name: "drawerConfirm" }
+        Method {
+            name: "drawerAnswer"
+            Parameter { name: "a1"; type: "bool" }
+        }
+        Method {
+            name: "setCloseMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "stepDenomination"
+            Parameter { name: "a1"; type: "int" }
+            Parameter { name: "a2"; type: "int" }
+        }
+        Method {
+            name: "typeDenomination"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "cancelDenomination" }
+        Method {
+            name: "denominationKey"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "clearDenominations" }
+        Method { name: "saveCount" }
+        Method {
+            name: "closeTurnMethods"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "finishDay" }
+        Method { name: "cancelClose" }
+        Method { name: "confirmClose" }
+        Method { name: "printXReport" }
+        Method { name: "printZReport" }
+        Method {
+            name: "closeDoneTurnMethods"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "closeDone" }
+    }
+    Component {
+        file: "src/napos/ui/configuring.py"
+        lineNumber: 0
+        name: "ConfigController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/ConfigController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "startExport" }
+        Method { name: "startImport" }
+        Method { name: "cancelFlow" }
+        Method { name: "up" }
+        Method { name: "refreshChooser" }
+        Method {
+            name: "browse"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "folderTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "exportHere" }
+        Method {
+            name: "selectImportFile"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "previewTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "applyImport" }
+    }
+    Component {
         file: "src/napos/ui/controller.py"
         lineNumber: 0
         name: "Controller"
@@ -97,19 +261,19 @@ Module {
             isPropertyConstant: true
         }
         Property {
-            name: "staff"
-            type: "StaffController"
+            name: "config"
+            type: "ConfigController"
             isPointer: true
-            read: "staff"
+            read: "config"
             index: 1
             isReadonly: true
             isPropertyConstant: true
         }
         Property {
-            name: "methods"
-            type: "MethodsController"
+            name: "staff"
+            type: "StaffController"
             isPointer: true
-            read: "methods"
+            read: "staff"
             index: 2
             isReadonly: true
             isPropertyConstant: true
@@ -124,11 +288,155 @@ Module {
             isPropertyConstant: true
         }
         Property {
+            name: "corrections"
+            type: "CorrectionController"
+            isPointer: true
+            read: "corrections"
+            index: 4
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "methods"
+            type: "MethodsController"
+            isPointer: true
+            read: "methods"
+            index: 5
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "invoices"
+            type: "InvoiceController"
+            isPointer: true
+            read: "invoices"
+            index: 6
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "reports"
+            type: "ReportController"
+            isPointer: true
+            read: "reports"
+            index: 7
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "customers"
+            type: "CustomerController"
+            isPointer: true
+            read: "customers"
+            index: 8
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "payouts"
+            type: "PayoutController"
+            isPointer: true
+            read: "payouts"
+            index: 9
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "picker"
+            type: "PickerController"
+            isPointer: true
+            read: "picker"
+            index: 10
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "giftCards"
+            type: "GiftCardController"
+            isPointer: true
+            read: "giftCards"
+            index: 11
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "agent"
+            type: "AgentController"
+            isPointer: true
+            read: "agent"
+            index: 12
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "importing"
+            type: "ImportController"
+            isPointer: true
+            read: "importing"
+            index: 13
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "taxSettings"
+            type: "TaxController"
+            isPointer: true
+            read: "taxSettings"
+            index: 14
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "shop"
+            type: "ShopController"
+            isPointer: true
+            read: "shop"
+            index: 15
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "devices"
+            type: "DevicesController"
+            isPointer: true
+            read: "devices"
+            index: 16
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "refunds"
+            type: "RefundController"
+            isPointer: true
+            read: "refunds"
+            index: 17
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "closing"
+            type: "CloseController"
+            isPointer: true
+            read: "closing"
+            index: 18
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
+            name: "setup"
+            type: "SetupController"
+            isPointer: true
+            read: "setup"
+            index: 19
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
             name: "tileModel"
             type: "TileListModel"
             isPointer: true
             read: "tileModel"
-            index: 4
+            index: 20
             isReadonly: true
             isPropertyConstant: true
         }
@@ -137,7 +445,7 @@ Module {
             type: "CartListModel"
             isPointer: true
             read: "cartModel"
-            index: 5
+            index: 21
             isReadonly: true
             isPropertyConstant: true
         }
@@ -146,7 +454,7 @@ Module {
             type: "CategoryListModel"
             isPointer: true
             read: "categoryModel"
-            index: 6
+            index: 22
             isReadonly: true
             isPropertyConstant: true
         }
@@ -154,7 +462,7 @@ Module {
             name: "doubleClickInterval"
             type: "int"
             read: "doubleClickInterval"
-            index: 7
+            index: 23
             isReadonly: true
             isPropertyConstant: true
         }
@@ -163,7 +471,7 @@ Module {
             type: "QVariantMap"
             read: "customer"
             notify: "customerChanged"
-            index: 8
+            index: 24
             isReadonly: true
         }
         Property {
@@ -171,7 +479,7 @@ Module {
             type: "QVariantMap"
             read: "weighing"
             notify: "weighingChanged"
-            index: 9
+            index: 25
             isReadonly: true
         }
         Property {
@@ -179,7 +487,7 @@ Module {
             type: "QVariantMap"
             read: "navigation"
             notify: "navigationChanged"
-            index: 10
+            index: 26
             isReadonly: true
         }
         Property {
@@ -187,7 +495,7 @@ Module {
             type: "QVariantMap"
             read: "status"
             notify: "statusChanged"
-            index: 11
+            index: 27
             isReadonly: true
         }
         Property {
@@ -195,7 +503,7 @@ Module {
             type: "QVariantMap"
             read: "cart"
             notify: "cartChanged"
-            index: 12
+            index: 28
             isReadonly: true
         }
         Property {
@@ -203,7 +511,7 @@ Module {
             type: "QVariantMap"
             read: "sell"
             notify: "sellChanged"
-            index: 13
+            index: 29
             isReadonly: true
         }
         Property {
@@ -211,7 +519,7 @@ Module {
             type: "QVariantMap"
             read: "pay"
             notify: "payChanged"
-            index: 14
+            index: 30
             isReadonly: true
         }
         Property {
@@ -219,7 +527,15 @@ Module {
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 15
+            index: 31
+            isReadonly: true
+        }
+        Property {
+            name: "theme"
+            type: "QVariantMap"
+            read: "theme"
+            notify: "themeChanged"
+            index: 32
             isReadonly: true
         }
         Property {
@@ -227,7 +543,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 16
+            index: 33
             isReadonly: true
         }
         Property {
@@ -235,7 +551,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 17
+            index: 34
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -247,25 +563,13 @@ Module {
         Signal { name: "adminChanged" }
         Signal { name: "statusChanged" }
         Signal { name: "customerChanged" }
+        Signal { name: "themeChanged" }
         Method {
             name: "_on_bg_done"
             Parameter { name: "a1"; type: "int" }
             Parameter { name: "a2"; type: "object" }
             Parameter { name: "a3"; type: "object" }
         }
-        Method { name: "setupEditShopName" }
-        Method {
-            name: "setupCashStep"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "setupRestart" }
-        Method { name: "setupToggleConfirm" }
-        Method {
-            name: "setupTap"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "setupBack" }
-        Method { name: "setupOk" }
         Method {
             name: "lockTap"
             Parameter { name: "a1"; type: "QString" }
@@ -481,47 +785,33 @@ Module {
             name: "cardResult"
             Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "nextPrinter" }
-        Method { name: "togglePaper" }
-        Method { name: "toggleDrawerPluggedIn" }
-        Method { name: "nextScalePort" }
-        Method { name: "nextScaleSpeed" }
-        Method { name: "toggleWeightUnit" }
-        Method { name: "rescanDevices" }
-        Method { name: "testPrinter" }
-        Method { name: "editShopName" }
         Method {
-            name: "editReceiptHeader"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "editReceiptFooter" }
-        Method {
-            name: "setCashStep"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "setDefaultInvoiceTerm"
+            name: "previewTheme"
             Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "printTestReceipt" }
+        Method { name: "saveTheme" }
+        Method { name: "cancelThemePreview" }
+        Method { name: "resetTheme" }
+        Method { name: "openLogoPicker" }
+        Method { name: "lookForLogos" }
+        Method { name: "closeLogoPicker" }
+        Method {
+            name: "turnLogos"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "chooseLogo"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "removeLogo" }
+        Method { name: "toggleReceiptLogo" }
+        Method { name: "addAdminHomeScanToSale" }
+        Method { name: "findAdminHomeScanInProducts" }
+        Method { name: "dismissAdminHomeScan" }
         Method { name: "reprintReceipt" }
         Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
         Method { name: "newSale" }
-        Method { name: "pollAgent" }
-        Method { name: "toggleAgent" }
-        Method { name: "askAgentPictures" }
-        Method { name: "cancelAgentRequest" }
-        Method {
-            name: "turnAgent"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "reviewAgentProposal"
-            Parameter { name: "a1"; type: "QString" }
-            Parameter { name: "a2"; type: "bool" }
-        }
-        Method { name: "approveAgentPictures" }
         Method {
             name: "pick"
             Parameter { name: "a1"; type: "QString" }
@@ -646,140 +936,222 @@ Module {
             name: "removeCode"
             Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "toggleTax" }
-        Method { name: "toggleTaxIncluded" }
         Method { name: "toggleManualWeightAdmin" }
         Method { name: "toggleManualTareAdmin" }
-        Method {
-            name: "defaultRate"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "editRate"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "cancelRate" }
-        Method { name: "saveRate" }
-        Method { name: "addRate" }
         Method { name: "toggleCounted" }
-        Method {
-            name: "refundDatePreset"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "refundSearch" }
-        Method { name: "refundResetFilters" }
-        Method {
-            name: "refundTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "refundOpen"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "refundViewReceipt" }
         Method { name: "closeReceiptPreview" }
         Method {
             name: "setReceiptPreviewMode"
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "reprintReceiptPreview" }
-        Method {
-            name: "refundReprintSlip"
-            Parameter { name: "a1"; type: "int" }
+    }
+    Component {
+        file: "src/napos/ui/correcting.py"
+        lineNumber: 0
+        name: "CorrectionController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/CorrectionController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
         }
-        Method { name: "refundOpenTyped" }
-        Method { name: "refundBack" }
+        Signal { name: "changed" }
+        Method { name: "correctionOpen" }
+        Method { name: "correctionBack" }
         Method {
-            name: "refundStep"
-            Parameter { name: "a1"; type: "int" }
-            Parameter { name: "a2"; type: "int" }
-        }
-        Method {
-            name: "refundLineAll"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "refundAll"
-            Parameter { name: "a1"; type: "bool" }
-        }
-        Method {
-            name: "refundType"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "refundTyped" }
-        Method { name: "refundTypeCancel" }
-        Method {
-            name: "refundRestock"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "refundCashInstead" }
-        Method { name: "refundStoreCredit" }
-        Method { name: "refundStoreCreditNewCode" }
-        Method { name: "refundStoreCreditEnterCode" }
-        Method {
-            name: "refundChoose"
+            name: "correctionPayment"
             Parameter { name: "a1"; type: "int" }
         }
         Method {
-            name: "refundReason"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "refundReview" }
-        Method { name: "refundConfirm" }
-        Method { name: "toggleDrawerPasscode" }
-        Method {
-            name: "openDrawer"
+            name: "correctionMethod"
             Parameter { name: "a1"; type: "QString" }
         }
         Method {
-            name: "drawerKind"
+            name: "correctionReason"
             Parameter { name: "a1"; type: "QString" }
         }
         Method {
-            name: "drawerReason"
+            name: "correctionTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "correctionHistoryTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "correctionTypeReason" }
+        Method { name: "correctionConfirm" }
+    }
+    Component {
+        file: "src/napos/ui/customers.py"
+        lineNumber: 0
+        name: "CustomerController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/CustomerController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "customersSearch" }
+        Method { name: "customersToggleActiveOnly" }
+        Method { name: "customersClearFilters" }
+        Method {
+            name: "customersTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "customerPick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "customerHistoryTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "customerNew" }
+        Method { name: "customerRename" }
+        Method { name: "customerEditPhone" }
+        Method { name: "customerEditEmail" }
+        Method { name: "customerEditNote" }
+        Method { name: "customerToggleActive" }
+        Method {
+            name: "customerOpenSale"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "openSellCustomer" }
+        Method { name: "closeSellCustomer" }
+        Method { name: "sellCustomerSearch" }
+        Method { name: "sellCustomerClearSearch" }
+        Method {
+            name: "sellCustomerTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "sellCustomerPick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "sellCustomerClear" }
+        Method { name: "sellCustomerStartNew" }
+        Method { name: "sellCustomerCancelNew" }
+        Method {
+            name: "sellCustomerNewField"
             Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "drawerTypeReason" }
-        Method { name: "drawerCancel" }
-        Method { name: "drawerConfirm" }
+        Method { name: "sellCustomerSaveNew" }
+    }
+    Component {
+        file: "src/napos/ui/devices_ctrl.py"
+        lineNumber: 0
+        name: "DevicesController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/DevicesController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "nextPrinter" }
+        Method { name: "togglePaper" }
+        Method { name: "toggleDrawerPluggedIn" }
+        Method { name: "nextScalePort" }
+        Method { name: "nextScaleSpeed" }
+        Method { name: "toggleWeightUnit" }
+        Method { name: "rescanDevices" }
+        Method { name: "testPrinter" }
+    }
+    Component {
+        file: "src/napos/ui/gift_cards.py"
+        lineNumber: 0
+        name: "GiftCardController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/GiftCardController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "openGiftCardSell" }
+        Method { name: "cancelGiftCardSell" }
         Method {
-            name: "drawerAnswer"
-            Parameter { name: "a1"; type: "bool" }
+            name: "giftCardSellMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "giftCardSellNewCode" }
+        Method { name: "giftCardSellEnterCode" }
+        Method {
+            name: "giftCardSellQuick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "acceptGiftCardSell" }
+        Method { name: "giftCardSearch" }
+        Method { name: "giftCardClearSearch" }
+        Method {
+            name: "giftCardTurn"
+            Parameter { name: "a1"; type: "int" }
         }
         Method {
-            name: "setCloseMode"
+            name: "giftCardSelect"
             Parameter { name: "a1"; type: "QString" }
         }
         Method {
-            name: "stepDenomination"
-            Parameter { name: "a1"; type: "int" }
-            Parameter { name: "a2"; type: "int" }
-        }
-        Method {
-            name: "typeDenomination"
+            name: "giftCardHistoryTurn"
             Parameter { name: "a1"; type: "int" }
         }
-        Method { name: "cancelDenomination" }
+        Method { name: "giftCardStartAdjust" }
+        Method { name: "giftCardCancelAdjust" }
         Method {
-            name: "denominationKey"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "clearDenominations" }
-        Method { name: "saveCount" }
-        Method {
-            name: "closeTurnMethods"
+            name: "giftCardAdjustSign"
             Parameter { name: "a1"; type: "int" }
         }
-        Method { name: "finishDay" }
-        Method { name: "cancelClose" }
-        Method { name: "confirmClose" }
-        Method { name: "printXReport" }
-        Method { name: "printZReport" }
-        Method {
-            name: "closeDoneTurnMethods"
-            Parameter { name: "a1"; type: "int" }
+        Method { name: "giftCardAdjustReason" }
+        Method { name: "giftCardAdjustSave" }
+    }
+    Component {
+        file: "src/napos/ui/importing_ctrl.py"
+        lineNumber: 0
+        name: "ImportController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/ImportController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
         }
-        Method { name: "closeDone" }
+        Signal { name: "changed" }
         Method {
             name: "adminExportBrowse"
             Parameter { name: "a1"; type: "QString" }
@@ -832,41 +1204,200 @@ Module {
         Method { name: "importExportErrors" }
         Method { name: "importCommit" }
         Method { name: "importBack" }
-        Method { name: "openGiftCardSell" }
-        Method { name: "cancelGiftCardSell" }
+    }
+    Component {
+        file: "src/napos/ui/invoicing.py"
+        lineNumber: 0
+        name: "InvoiceController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/InvoiceController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
         Method {
-            name: "giftCardSellMode"
+            name: "invoicesTab"
             Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "giftCardSellNewCode" }
-        Method { name: "giftCardSellEnterCode" }
         Method {
-            name: "giftCardSellQuick"
-            Parameter { name: "a1"; type: "int" }
+            name: "invoicesDatePreset"
+            Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "acceptGiftCardSell" }
-        Method { name: "giftCardSearch" }
-        Method { name: "giftCardClearSearch" }
+        Method { name: "invoicesSearch" }
+        Method { name: "invoicesResetFilters" }
         Method {
-            name: "giftCardTurn"
+            name: "invoicesTurn"
             Parameter { name: "a1"; type: "int" }
         }
         Method {
-            name: "giftCardSelect"
+            name: "invoiceLook"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "invoiceViewReceipt" }
+        Method { name: "invoiceReprint" }
+        Method { name: "invoicePay" }
+        Method { name: "invoiceUndo" }
+        Method {
+            name: "invoiceUndoPayment"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "invoiceAmountPreset"
             Parameter { name: "a1"; type: "QString" }
         }
         Method {
-            name: "giftCardHistoryTurn"
-            Parameter { name: "a1"; type: "int" }
+            name: "invoiceAmountKey"
+            Parameter { name: "a1"; type: "QString" }
         }
-        Method { name: "giftCardStartAdjust" }
-        Method { name: "giftCardCancelAdjust" }
+        Method { name: "invoiceCancel" }
         Method {
-            name: "giftCardAdjustSign"
+            name: "invoiceWay"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "invoiceReason"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "invoicePaymentNote" }
+        Method { name: "invoiceTypeReason" }
+        Method { name: "invoiceConfirm" }
+        Method { name: "invoiceDone" }
+    }
+    Component {
+        file: "src/napos/ui/methods.py"
+        lineNumber: 0
+        name: "MethodsController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/MethodsController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method {
+            name: "methodTurn"
             Parameter { name: "a1"; type: "int" }
         }
-        Method { name: "giftCardAdjustReason" }
-        Method { name: "giftCardAdjustSave" }
+        Method {
+            name: "methodPick"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "methodAdd" }
+        Method { name: "methodRename" }
+        Method {
+            name: "methodToggle"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "methodAnyAmount" }
+        Method { name: "methodTypeFace" }
+        Method { name: "methodSaveFace" }
+        Method { name: "methodOpenMarking" }
+        Method { name: "methodCloseMarking" }
+        Method {
+            name: "methodToggleCategory"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "methodToggleProduct"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "methodTurnProducts"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "methodTurnCategories"
+            Parameter { name: "a1"; type: "int" }
+        }
+    }
+    Component {
+        file: "src/napos/ui/paying.py"
+        lineNumber: 0
+        name: "PayingController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/PayingController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Method {
+            name: "stageCard"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "cancelCard" }
+        Method { name: "startCard" }
+        Method { name: "takeException" }
+        Method {
+            name: "payOther"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "voucherStep"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "voucherKey"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "acceptOther" }
+        Method { name: "payGiftCard" }
+        Method { name: "giftCardPayEnterCode" }
+        Method {
+            name: "giftCardPayLookup"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "redeemGiftCard" }
+        Method { name: "payInvoice" }
+        Method {
+            name: "invoiceTerm"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "invoiceCustomer"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "invoiceCustomersTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "invoiceFilterCustomers" }
+        Method { name: "invoiceClearFilter" }
+        Method { name: "invoiceTypeCustomer" }
+        Method { name: "invoiceTypeNote" }
+        Method { name: "acceptInvoice" }
+    }
+    Component {
+        file: "src/napos/ui/paying_out.py"
+        lineNumber: 0
+        name: "PayoutController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/PayoutController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
         Method {
             name: "payoutTab"
             Parameter { name: "a1"; type: "QString" }
@@ -956,194 +1487,33 @@ Module {
         Method { name: "payoutNextKind" }
         Method { name: "payoutPrice" }
         Method { name: "payoutSavePrice" }
-        Method {
-            name: "invoicesTab"
-            Parameter { name: "a1"; type: "QString" }
+    }
+    Component {
+        file: "src/napos/ui/picking.py"
+        lineNumber: 0
+        name: "PickerController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/PickerController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "groupView"
+            type: "QVariantMap"
+            read: "groupView"
+            notify: "changed"
+            index: 0
+            isReadonly: true
         }
-        Method {
-            name: "invoicesDatePreset"
-            Parameter { name: "a1"; type: "QString" }
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 1
+            isReadonly: true
         }
-        Method { name: "invoicesSearch" }
-        Method { name: "invoicesResetFilters" }
-        Method {
-            name: "invoicesTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "invoiceLook"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "invoiceViewReceipt" }
-        Method { name: "invoiceReprint" }
-        Method { name: "invoicePay" }
-        Method { name: "invoiceUndo" }
-        Method {
-            name: "invoiceUndoPayment"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "invoiceAmountPreset"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "invoiceAmountKey"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "invoiceCancel" }
-        Method {
-            name: "invoiceWay"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "invoiceReason"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "invoicePaymentNote" }
-        Method { name: "invoiceTypeReason" }
-        Method { name: "invoiceConfirm" }
-        Method { name: "invoiceDone" }
-        Method { name: "customersSearch" }
-        Method { name: "customersToggleActiveOnly" }
-        Method { name: "customersClearFilters" }
-        Method {
-            name: "customersTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "customerPick"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "customerHistoryTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "customerNew" }
-        Method { name: "customerRename" }
-        Method { name: "customerEditPhone" }
-        Method { name: "customerEditEmail" }
-        Method { name: "customerEditNote" }
-        Method { name: "customerToggleActive" }
-        Method {
-            name: "customerOpenSale"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "openSellCustomer" }
-        Method { name: "closeSellCustomer" }
-        Method { name: "sellCustomerSearch" }
-        Method { name: "sellCustomerClearSearch" }
-        Method {
-            name: "sellCustomerTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "sellCustomerPick"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "sellCustomerClear" }
-        Method { name: "sellCustomerStartNew" }
-        Method { name: "sellCustomerCancelNew" }
-        Method {
-            name: "sellCustomerNewField"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "sellCustomerSaveNew" }
-        Method { name: "correctionOpen" }
-        Method { name: "correctionBack" }
-        Method {
-            name: "correctionPayment"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "correctionMethod"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "correctionReason"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "correctionTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "correctionHistoryTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "correctionTypeReason" }
-        Method { name: "correctionConfirm" }
-        Method {
-            name: "reportTab"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "reportPeriod"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "reportOpenCalendar"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "reportCloseCalendar" }
-        Method {
-            name: "reportCalendarMonth"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "reportPickDate"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "reportPickToday" }
-        Method {
-            name: "reportBack"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "reportGroup"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "reportColumn"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "reportPick"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "reportSaveAs" }
-        Method { name: "reportSaveChanges" }
-        Method { name: "reportRemove" }
-        Method { name: "reportKeep" }
-        Method { name: "reportConfirmRemove" }
-        Method { name: "reportShow" }
-        Method { name: "reportChange" }
-        Method {
-            name: "reportTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "reportMoreLines" }
-        Method {
-            name: "reportOpenClose"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "reportClosesDatePreset"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "reportClosesVarianceOnly" }
-        Method { name: "reportClosesResetFilters" }
-        Method { name: "reportExport" }
-        Method {
-            name: "reportBrowse"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "reportUp" }
-        Method {
-            name: "reportFolderTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "reportCancelExport" }
-        Method { name: "reportSaveHere" }
+        Signal { name: "changed" }
         Method {
             name: "openPicker"
             Parameter { name: "a1"; type: "QString" }
@@ -1176,111 +1546,6 @@ Module {
         Method { name: "removeGroup" }
         Method { name: "closeGroup" }
         Method { name: "searchPicker" }
-    }
-    Component {
-        file: "src/napos/ui/methods.py"
-        lineNumber: 0
-        name: "MethodsController"
-        accessSemantics: "reference"
-        prototype: "QObject"
-        exports: ["Napos/MethodsController 1.0"]
-        isCreatable: false
-        exportMetaObjectRevisions: [256]
-        Property {
-            name: "view"
-            type: "QVariantMap"
-            read: "view"
-            notify: "changed"
-            index: 0
-            isReadonly: true
-        }
-        Signal { name: "changed" }
-        Method {
-            name: "methodTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "methodPick"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "methodAdd" }
-        Method { name: "methodRename" }
-        Method {
-            name: "methodToggle"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "methodAnyAmount" }
-        Method { name: "methodTypeFace" }
-        Method { name: "methodSaveFace" }
-        Method { name: "methodOpenMarking" }
-        Method { name: "methodCloseMarking" }
-        Method {
-            name: "methodToggleCategory"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "methodToggleProduct"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "methodTurnProducts"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method {
-            name: "methodTurnCategories"
-            Parameter { name: "a1"; type: "int" }
-        }
-    }
-    Component {
-        file: "src/napos/ui/paying.py"
-        lineNumber: 0
-        name: "PayingController"
-        accessSemantics: "reference"
-        prototype: "QObject"
-        exports: ["Napos/PayingController 1.0"]
-        isCreatable: false
-        exportMetaObjectRevisions: [256]
-        Method {
-            name: "stageCard"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "cancelCard" }
-        Method { name: "startCard" }
-        Method { name: "takeException" }
-        Method {
-            name: "payOther"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "voucherStep"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "acceptOther" }
-        Method { name: "payGiftCard" }
-        Method { name: "giftCardPayEnterCode" }
-        Method {
-            name: "giftCardPayLookup"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method { name: "redeemGiftCard" }
-        Method { name: "payInvoice" }
-        Method {
-            name: "invoiceTerm"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "invoiceCustomer"
-            Parameter { name: "a1"; type: "QString" }
-        }
-        Method {
-            name: "invoiceCustomersTurn"
-            Parameter { name: "a1"; type: "int" }
-        }
-        Method { name: "invoiceFilterCustomers" }
-        Method { name: "invoiceClearFilter" }
-        Method { name: "invoiceTypeCustomer" }
-        Method { name: "invoiceTypeNote" }
-        Method { name: "acceptInvoice" }
     }
     Component {
         file: "qabstractitemmodel.h"
@@ -1877,6 +2142,240 @@ Module {
         Method { name: "QObject"; isCloned: true; isConstructor: true; lineNumber: 114 }
     }
     Component {
+        file: "src/napos/ui/refunding.py"
+        lineNumber: 0
+        name: "RefundController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/RefundController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method {
+            name: "refundDatePreset"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "refundSearch" }
+        Method { name: "refundResetFilters" }
+        Method {
+            name: "refundTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "refundOpen"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "refundViewReceipt" }
+        Method {
+            name: "refundReprintSlip"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "refundOpenTyped" }
+        Method { name: "refundBack" }
+        Method {
+            name: "refundStep"
+            Parameter { name: "a1"; type: "int" }
+            Parameter { name: "a2"; type: "int" }
+        }
+        Method {
+            name: "refundLineAll"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "refundAll"
+            Parameter { name: "a1"; type: "bool" }
+        }
+        Method {
+            name: "refundType"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "refundTyped" }
+        Method { name: "refundTypeCancel" }
+        Method {
+            name: "refundRestock"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "refundCashInstead" }
+        Method { name: "refundStoreCredit" }
+        Method { name: "refundStoreCreditNewCode" }
+        Method { name: "refundStoreCreditEnterCode" }
+        Method {
+            name: "refundChoose"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "refundReason"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "refundReview" }
+        Method { name: "refundConfirm" }
+    }
+    Component {
+        file: "src/napos/ui/reporting.py"
+        lineNumber: 0
+        name: "ReportController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/ReportController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method {
+            name: "reportTab"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "reportPeriod"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "reportOpenCalendar"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "reportCloseCalendar" }
+        Method {
+            name: "reportCalendarMonth"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "reportPickDate"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "reportPickToday" }
+        Method {
+            name: "reportBack"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "reportGroup"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "reportColumn"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "reportPick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "reportSaveAs" }
+        Method { name: "reportSaveChanges" }
+        Method { name: "reportRemove" }
+        Method { name: "reportKeep" }
+        Method { name: "reportConfirmRemove" }
+        Method { name: "reportShow" }
+        Method { name: "reportChange" }
+        Method {
+            name: "reportTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "reportMoreLines" }
+        Method {
+            name: "reportOpenClose"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "reportClosesDatePreset"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "reportClosesVarianceOnly" }
+        Method { name: "reportClosesResetFilters" }
+        Method { name: "reportExport" }
+        Method {
+            name: "reportBrowse"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "reportUp" }
+        Method {
+            name: "reportFolderTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "reportCancelExport" }
+        Method { name: "reportSaveHere" }
+    }
+    Component {
+        file: "src/napos/ui/setup_ctrl.py"
+        lineNumber: 0
+        name: "SetupController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/SetupController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "setupEditShopName" }
+        Method {
+            name: "setupCashStep"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "setupRestart" }
+        Method { name: "setupToggleConfirm" }
+        Method {
+            name: "setupTap"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "setupBack" }
+        Method { name: "setupOk" }
+    }
+    Component {
+        file: "src/napos/ui/shop_ctrl.py"
+        lineNumber: 0
+        name: "ShopController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/ShopController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "editShopName" }
+        Method {
+            name: "editReceiptHeader"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "editReceiptFooter" }
+        Method {
+            name: "setCashStep"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "setDefaultInvoiceTerm"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "printTestReceipt" }
+    }
+    Component {
         file: "src/napos/ui/staff.py"
         lineNumber: 0
         name: "StaffController"
@@ -1905,6 +2404,38 @@ Module {
         Method { name: "add" }
         Method { name: "rename" }
         Method { name: "toggleActive" }
+    }
+    Component {
+        file: "src/napos/ui/tax_ctrl.py"
+        lineNumber: 0
+        name: "TaxController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/TaxController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "toggleTax" }
+        Method { name: "toggleTaxIncluded" }
+        Method {
+            name: "defaultRate"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "editRate"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "cancelRate" }
+        Method { name: "saveRate" }
+        Method { name: "addRate" }
     }
     Component {
         file: "src/napos/ui/models.py"

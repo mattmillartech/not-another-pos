@@ -71,10 +71,16 @@ def _usb_roots() -> list[tuple[str, Path]]:
 
 
 class FolderPicker:
-    """Folders gone through by touch, starting at home or on a USB stick. `files` also lists the CSV files."""
+    """Folders gone through by touch, starting at home or on a USB stick. `files` also lists matching files."""
 
-    def __init__(self, start_folder: Path | None = None, files: bool = False) -> None:
+    def __init__(
+        self,
+        start_folder: Path | None = None,
+        files: bool = False,
+        extensions: tuple[str, ...] = (".csv",),
+    ) -> None:
         self.files = files
+        self.extensions = tuple(ext.casefold() for ext in extensions)
         self.folder: Path = (start_folder or Path.home()).resolve()
         self.default_folder: Path = self.folder
         self.file_page: int = 0
@@ -111,17 +117,20 @@ class FolderPicker:
         dirs = sorted(
             (p for p in items if kinds[p] == "dir" and not p.name.startswith(".")), key=lambda p: p.name.casefold()
         )
-        csvs = sorted(
+        matched_files = sorted(
             (
                 p
                 for p in items
-                if self.files and kinds[p] == "file" and p.suffix.casefold() == ".csv" and not p.name.startswith(".")
+                if self.files
+                and kinds[p] == "file"
+                and p.suffix.casefold() in self.extensions
+                and not p.name.startswith(".")
             ),
             key=lambda p: p.name.casefold(),
         )
         for d in dirs:
             entries.append({"name": d.name + "/", "path": str(d), "isDir": True})
-        for f in csvs:
+        for f in matched_files:
             entries.append({"name": f.name, "path": str(f), "isDir": False})
         self._entries_cache = entries
         pages = max((len(entries) - 1) // FILE_ROWS + 1, 1)

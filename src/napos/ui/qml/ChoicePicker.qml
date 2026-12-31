@@ -14,13 +14,13 @@ Rectangle {
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
     Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: picker.p.title || "" }
-    Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.searchPicker() }
-    Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.closePicker() }
+    Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.picker.searchPicker() }
+    Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.picker.closePicker() }
     ChoiceButtons {
         x: 8
         y: 72
         model: picker.p.choices || []
-        onPicked: function(value) { picker.app.choose(value) }
+        onPicked: function(value) { picker.app.picker.choose(value) }
     }
     Label {
         x: 8
@@ -38,7 +38,7 @@ Rectangle {
         visible: (picker.p.pages || 1) > 1
         page: picker.p.page || 0
         pages: picker.p.pages || 1
-        onTurned: function(delta) { picker.app.turnPicker(delta) }
+        onTurned: function(delta) { picker.app.picker.turnPicker(delta) }
     }
     Label {
         x: 620; y: 576; width: 396; height: 56
@@ -58,9 +58,9 @@ Rectangle {
             visible: !!picker.p.noneLabel
             selected: !!picker.p.noneOn
             text: picker.p.noneLabel || ""
-            onTapped: picker.app.choose("")
+            onTapped: picker.app.picker.choose("")
         }
-        Btn { width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.newChoice() }
-        Btn { width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.manageGroups() }
+        Btn { width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.picker.newChoice() }
+        Btn { width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.picker.manageGroups() }
     }
 }

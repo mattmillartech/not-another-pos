@@ -4,8 +4,7 @@ import QtQuick
 Item {
     required property Controller app
     id: setup
-    property var v: setup.app.view
-    property var s: v.setup
+    property var s: setup.app.setup.view
     Header { app: setup.app; title: setup.s.shopName ? setup.s.shopName + "  \u00b7  Setup" : "Setup" }
 
     Column {
@@ -45,7 +44,7 @@ Item {
             selected: !!setup.s.confirmed
             enabled: !setup.s.busy
             text: setup.s.confirmed ? "\u2713 I have recorded the recovery key" : "I have recorded the recovery key"
-            onTapped: setup.app.setupToggleConfirm()
+            onTapped: setup.app.setup.setupToggleConfirm()
         }
         Column {
             width: 556
@@ -62,13 +61,13 @@ Item {
                 label: "Shop name"
                 value: setup.s.shopName || ""
                 placeholder: "Tap to set"
-                onClicked: setup.app.setupEditShopName()
+                onClicked: setup.app.setup.setupEditShopName()
             }
             Row {
                 spacing: 11
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; enabled: !setup.s.busy; text: "Off (1\u00a2)"; onTapped: setup.app.setupCashStep(1) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; enabled: !setup.s.busy; text: "5\u00a2"; onTapped: setup.app.setupCashStep(5) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; enabled: !setup.s.busy; text: "10\u00a2"; onTapped: setup.app.setupCashStep(10) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; enabled: !setup.s.busy; text: "Off (1\u00a2)"; onTapped: setup.app.setup.setupCashStep(1) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; enabled: !setup.s.busy; text: "5\u00a2"; onTapped: setup.app.setup.setupCashStep(5) }
+                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; enabled: !setup.s.busy; text: "10\u00a2"; onTapped: setup.app.setup.setupCashStep(10) }
             }
             Label {
                 width: 556
@@ -143,7 +142,7 @@ Item {
             bottomRightPrimary: true
             keysEnabled: !setup.s.busy
             bottomRightEnabled: !!setup.s.canSubmit
-            keyHandler: function(k) { k === "back" ? setup.app.setupBack() : k === "OK" ? setup.app.setupOk() : setup.app.setupTap(k) }
+            keyHandler: function(k) { k === "back" ? setup.app.setup.setupBack() : k === "OK" ? setup.app.setup.setupOk() : setup.app.setup.setupTap(k) }
         }
         Btn {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -152,7 +151,7 @@ Item {
             visible: !!setup.s.confirming
             enabled: !setup.s.busy
             text: "Start over"
-            onTapped: setup.app.setupRestart()
+            onTapped: setup.app.setup.setupRestart()
         }
         Label {
             width: 360
