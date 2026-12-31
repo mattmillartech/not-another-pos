@@ -57,6 +57,8 @@ QtObject {
     readonly property color border: "#6b7580"
     readonly property color borderSubtle: "#c3cad1"
     readonly property color divider: "#d8dee4"
+    readonly property color focusRing: "#0b57d0"
+    readonly property color focusRingOnDark: "#ffd76a"
 
     // Overlay scrims
     readonly property color scrimModal: "#99000000"

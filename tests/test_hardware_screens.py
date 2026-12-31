@@ -814,10 +814,12 @@ def test_printer_paper_and_drawer_toggles_do_not_block_on_drawer_or_reopen_scale
     controller = controller_for(till, hardware)
     drawer_started = threading.Event()
     release_drawer = threading.Event()
+    drawer_finished = threading.Event()
 
     def blocked_drawer_job() -> None:
         drawer_started.set()
-        release_drawer.wait(timeout=5)
+        release_drawer.wait(timeout=10)
+        drawer_finished.set()
 
     try:
         assert len(scale_opens) == 1
@@ -830,14 +832,12 @@ def test_printer_paper_and_drawer_toggles_do_not_block_on_drawer_or_reopen_scale
         controller._drawer_executor.submit(blocked_drawer_job)
         assert drawer_started.wait(timeout=5)
 
-        before = time.monotonic()
         controller.togglePaper()
         controller.toggleDrawerPluggedIn()
         controller.nextPrinter()
-        elapsed = time.monotonic() - before
 
-        assert elapsed < 0.5
         assert not release_drawer.is_set()
+        assert not drawer_finished.is_set()
         assert len(scale_opens) == 1
         assert controller.scale is initial_scale
         assert hardware.scales == [initial_scale]
@@ -859,8 +859,10 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
     worker_threads: list[int] = []
     close_started = threading.Event()
     release_close = threading.Event()
+    close_finished = threading.Event()
     open_started = threading.Event()
     release_open = threading.Event()
+    open_finished = threading.Event()
     block_next_close = False
     block_next_open = False
 
@@ -875,7 +877,8 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
             if block_next_close:
                 block_next_close = False
                 close_started.set()
-                release_close.wait(timeout=5)
+                release_close.wait(timeout=10)
+                close_finished.set()
             events.append(("close", self.port, self.baud))
             super().close()
 
@@ -893,7 +896,8 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
                 if block_next_open:
                     block_next_open = False
                     open_started.set()
-                    release_open.wait(timeout=5)
+                    release_open.wait(timeout=10)
+                    open_finished.set()
                 events.append(("open", settings.scale_port, settings.scale_baud))
                 scale = TrackedScale(settings.scale_port, settings.scale_baud)
                 self.scales.append(scale)
@@ -904,10 +908,12 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
     main_thread = threading.get_ident()
     drawer_started = threading.Event()
     release_drawer = threading.Event()
+    drawer_finished = threading.Event()
 
     def blocked_drawer_job() -> None:
         drawer_started.set()
-        release_drawer.wait(timeout=5)
+        release_drawer.wait(timeout=10)
+        drawer_finished.set()
 
     try:
         admin(controller, "devices")
@@ -930,9 +936,13 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
         assert drawer_started.wait(timeout=5)
 
         # First scale port selection runs off the UI thread without touching drawer or printer.
-        before = time.monotonic()
+        block_next_open = True
         controller.nextScalePort()
-        assert time.monotonic() - before < 0.5
+        assert not release_open.is_set()
+        assert not open_finished.is_set()
+        assert not drawer_finished.is_set()
+        assert open_started.wait(timeout=5)
+        release_open.set()
         until(lambda: controller.scale is not None)
         assert controller._poll.isActive()
         assert worker_threads[-1] != main_thread
@@ -942,9 +952,10 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
 
         # Changing baud rate returns immediately on the UI thread and closes old scale before opening new one.
         block_next_close = True
-        before = time.monotonic()
         controller.nextScaleSpeed()
-        assert time.monotonic() - before < 0.5
+        assert not release_close.is_set()
+        assert not close_finished.is_set()
+        assert not drawer_finished.is_set()
         assert close_started.wait(timeout=5)
         assert events == [("open", "COM7", 9600)]
         release_close.set()
@@ -953,6 +964,9 @@ def test_scale_toggles_run_off_thread_without_touching_drawer_and_serialize_swap
         assert use_drawer_calls == 0
 
         # Rapid toggles while an open is in flight close the superseded scale before opening the latest one.
+        open_started.clear()
+        release_open.clear()
+        open_finished.clear()
         block_next_open = True
         controller.nextScalePort()  # COM9 @ 2400 (blocks in open)
         assert open_started.wait(timeout=5)

@@ -20,14 +20,53 @@ Rectangle {
     property int minimumLabelSize: Theme.fontSm
     signal tapped()
     signal pressed()
+    signal pointerTapped()
+    signal keyTapped()
     width: 120
     height: 56
     radius: Theme.radiusMd
     readonly property bool down: enabled && area.pressed
     readonly property bool armed: danger && selected
     readonly property bool warned: warning && selected
+    readonly property bool darkFace: primary || armed || (selected && !warned)
     readonly property bool compactNote: note !== "" && !showReason && height <= 48
     readonly property int noteBottomMargin: height <= 48 ? 5 : 6
+    activeFocusOnTab: btn.enabled && btn.visible
+    Accessible.role: Accessible.Button
+    Accessible.name: btn.text !== "" && btn.rightText !== ""
+        ? btn.text + ", " + btn.rightText
+        : (btn.text !== "" ? btn.text : btn.rightText)
+    Accessible.description: btn.showReason ? btn.reason : ""
+    Accessible.checkable: btn.checkable
+    Accessible.checked: btn.selected
+    Accessible.focusable: btn.enabled && btn.visible
+    Accessible.focused: btn.activeFocus
+    Accessible.pressed: btn.down
+    Accessible.ignored: !btn.visible
+    Keys.onReturnPressed: function(event) {
+        if (!btn.enabled) return
+        event.accepted = true
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
+    }
+    Keys.onEnterPressed: function(event) {
+        if (!btn.enabled) return
+        event.accepted = true
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
+    }
+    Keys.onSpacePressed: function(event) {
+        if (!btn.enabled) return
+        event.accepted = true
+        if (!event.isAutoRepeat) {
+            btn.keyTapped()
+            btn.tapped()
+        }
+    }
     color: !enabled ? Theme.surfaceDisabled
         : armed ? (down ? Theme.dangerPressed : Theme.danger)
         : warned ? (down ? Theme.warningSurfacePressed : Theme.warningSurface)
@@ -41,16 +80,25 @@ Rectangle {
     border.color: !enabled ? Theme.disabledBorder : edge
     border.width: danger ? 2 : 1
     // A darker bottom edge gives the button depth; pressing it in shrinks the edge and drops the words.
-    Rectangle {
+    // Clip a full-height rounded rectangle to the bottom strip so the accent matches the button's exact corner arc.
+    Item {
         objectName: "btnEdge"
         visible: btn.enabled
+        clip: true
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         height: btn.down ? 1 : 3
-        bottomLeftRadius: btn.radius
-        bottomRightRadius: btn.radius
-        color: btn.edge
+
+        Rectangle {
+            objectName: "btnEdgeFill"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: btn.height
+            radius: btn.radius
+            color: btn.edge
+        }
     }
     Rectangle {
         id: checkBox
@@ -173,5 +221,24 @@ Rectangle {
         font.bold: btn.primary
         color: label.color
     }
-    MouseArea { id: area; anchors.fill: parent; onPressed: btn.pressed(); onClicked: btn.tapped() }
+    MouseArea {
+        id: area
+        anchors.fill: parent
+        onPressed: btn.pressed()
+        onClicked: {
+            btn.pointerTapped()
+            btn.tapped()
+        }
+    }
+    Rectangle {
+        objectName: "btnFocusRing"
+        visible: btn.activeFocus
+        anchors.fill: parent
+        anchors.margins: 1
+        radius: Math.max(0, btn.radius - 1)
+        color: "transparent"
+        border.width: 3
+        border.color: btn.darkFace ? Theme.focusRingOnDark : Theme.focusRing
+        z: 10
+    }
 }

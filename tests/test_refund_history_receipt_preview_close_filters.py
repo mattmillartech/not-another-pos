@@ -14,7 +14,7 @@ os.environ.setdefault("QT_QUICK_BACKEND", "software")
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
 from test_screen_fit import Shop
-from trial import wait_for_passcode
+from trial import wait_for_background, wait_for_passcode
 
 from napos.__main__ import till_for
 from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
@@ -110,6 +110,7 @@ def test_receipt_preview_modal_printerless_and_with_printer() -> None:
         app.quickCash(0)
         app.acceptCash()
         _wait_until(lambda: not app.view["saved"].get("printing"))
+        wait_for_background(app)
         sale_id = int(app.view["saved"]["receipt"])
         app.newSale()
 
@@ -303,5 +304,195 @@ def test_report_closes_filter_bar_fits_1024x768_without_overlap() -> None:
         for label in ("All", "Today", "7 days", "30 days", "Variance only", "Reset"):
             btn = shop.button(label)
             assert btn.height() >= 48, (label, btn.height())
+    finally:
+        shop.view.close()
+
+
+def test_post_sale_gift_receipt_print_and_error_handling() -> None:
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    shop = Shop()
+    try:
+        app = shop.app
+        printer = ReceiptPrinterSimulator(connected=True)
+        drawer = CashDrawerSimulator()
+        app.printer = printer
+        app.till.use_drawer(drawer)
+
+        app.tap("bread")
+        app.tap("coffee")
+        app.sale.set_line_note(0, "Agreed $5.00 special price")
+        app.sale.set_discount(Discount("10% off", points=1000))
+        app.sale.set_note("Call Jordan Lee at 555-0142 for pickup")
+        customer = app.till.store.customers.create("Jordan Lee")
+        app.sale.set_customer(customer.id, customer.name)
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: len(printer.printed) == 1 and not app.view["saved"]["printing"])
+        sale_id = int(app.view["saved"]["receipt"])
+
+        # Normal receipt preserves both line and sale notes intact
+        normal_job = printer.printed[0]
+        assert " Note: Agreed $5.00 special price" in normal_job.lines
+        assert "Note: Call Jordan Lee at 555-0142 for pickup" in normal_job.lines
+
+        # SavedScreen shows Gift receipt alongside Reprint receipt and New sale without overlap
+        shop.clear()
+        gift_btn = shop.button("Gift receipt")
+        assert gift_btn.height() >= 64
+        assert gift_btn.width() >= 200
+
+        pulses_before = drawer.pulses  # type: ignore[attr-defined]
+        sales_before = app.till.store.db.execute("SELECT count(*) FROM sale").fetchone()[0]
+
+        app.printGiftReceipt()
+        _wait_until(lambda: len(printer.printed) == 2 and not app.view["saved"]["printing"])
+
+        gift_job = printer.printed[1]
+        assert gift_job.reprint is False
+        assert gift_job.barcode == f"R-{sale_id}"
+        assert REPRINT_MARKER not in gift_job.lines
+        assert "GIFT RECEIPT" in gift_job.lines
+        assert "Bread loaf  \u00d7 1" in gift_job.lines
+        assert "Coffee  \u00d7 1" in gift_job.lines
+        for forbidden in (
+            "$",
+            "Total",
+            "Discounts",
+            "Cash",
+            "Change",
+            "Jordan Lee",
+            "Note:",
+            "Agreed",
+            "5.00",
+            "555-0142",
+        ):
+            assert forbidden not in gift_job.text
+
+        assert app.view["saved"]["reprintStatus"] == "Gift receipt printed."
+        assert app.view["saved"]["printerAlert"] == ""
+        assert drawer.pulses == pulses_before  # type: ignore[attr-defined]
+        assert app.till.store.db.execute("SELECT count(*) FROM sale").fetchone()[0] == sales_before
+
+        # Unplugged printer reports an error cleanly without changing sale records
+        printer.set_connected(False)
+        app.printGiftReceipt()
+        _wait_until(lambda: not app.view["saved"]["printing"])
+        assert app.view["saved"]["printerAlert"]
+        assert app.view["saved"]["reprintStatus"] == ""
+
+        # Starting a new sale clears the cached gift receipt
+        app.newSale()
+        assert app._last_gift_receipt == ()
+
+        # Printerless checkout hides the Gift receipt button and ignores printGiftReceipt()
+        app.printer = None
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        assert app.view["saved"]["canReprint"] is False
+        app.printGiftReceipt()
+        assert len(printer.printed) == 2
+    finally:
+        shop.view.close()
+
+
+def test_receipt_preview_gift_mode_toggle_and_print() -> None:
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    shop = Shop()
+    try:
+        app = shop.app
+        drawer = CashDrawerSimulator()
+        app.till.use_drawer(drawer)
+        app.printer = None
+
+        app.tap("bread")
+        app.tap("coffee")
+        app.sale.set_line_note(0, "15% off agreed ($5.50)")
+        app.sale.set_discount(Discount("10% off", points=1000))
+        app.sale.set_note("Email jordan.lee@example.test about $8.00 credit")
+        customer = app.till.store.customers.create("Jordan Lee")
+        app.sale.set_customer(customer.id, customer.name)
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        wait_for_background(app)
+        sale_id = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        # 1. Printerless preview supports toggling between standard and gift receipt
+        shop.admin("refund")
+        app.refundOpen(sale_id)
+        app.refundViewReceipt()
+        preview = app.view["receiptPreview"]
+        assert preview["open"] is True
+        assert preview["mode"] == "standard"
+        assert preview["canReprint"] is False
+        assert "$" in preview["text"]
+        assert "Discounts" in preview["text"]
+        assert "Note: 15% off agreed ($5.50)" in preview["text"]
+        assert "Note: Email jordan.lee@example.test about $8.00 credit" in preview["text"]
+
+        # Invalid mode is ignored
+        app.setReceiptPreviewMode("unknown")
+        assert app.view["receiptPreview"]["mode"] == "standard"
+
+        app.setReceiptPreviewMode("gift")
+        gift_preview = app.view["receiptPreview"]
+        assert gift_preview["mode"] == "gift"
+        assert "GIFT RECEIPT" in gift_preview["text"]
+        assert "Bread loaf  \u00d7 1" in gift_preview["text"]
+        assert gift_preview["barcode"] == f"R-{sale_id}"
+        for forbidden in (
+            "$",
+            "Total",
+            "Discounts",
+            "Cash",
+            "Jordan Lee",
+            "Note:",
+            "15% off",
+            "5.50",
+            "jordan.lee@example.test",
+            "8.00",
+        ):
+            assert forbidden not in gift_preview["text"]
+
+        app.setReceiptPreviewMode("standard")
+        assert app.view["receiptPreview"]["mode"] == "standard"
+        assert "$" in app.view["receiptPreview"]["text"]
+        assert "Note: Email jordan.lee@example.test about $8.00 credit" in app.view["receiptPreview"]["text"]
+
+        # 2. Connected printer prints gift receipt from preview without REPRINT banner or drawer pulse
+        printer = ReceiptPrinterSimulator(connected=True)
+        app.printer = printer
+        pulses_before = drawer.pulses  # type: ignore[attr-defined]
+        app.setReceiptPreviewMode("gift")
+        QTest.qWait(20)
+        print_btn = shop.button("Print gift receipt")
+        assert print_btn.height() >= 64
+
+        app.reprintReceiptPreview()
+        _wait_until(lambda: len(printer.printed) == 1 and not app.view["receiptPreview"]["printing"])
+        job = printer.printed[0]
+        assert job.reprint is False
+        assert job.barcode == f"R-{sale_id}"
+        assert REPRINT_MARKER not in job.lines
+        assert "GIFT RECEIPT" in job.lines
+        assert "$" not in job.text
+        assert app.view["receiptPreview"]["reprintStatus"] == "Gift receipt printed."
+        assert drawer.pulses == pulses_before  # type: ignore[attr-defined]
+
+        # 3. Printer error in gift preview mode surfaces alert and clears status
+        printer.set_connected(False)
+        app.reprintReceiptPreview()
+        _wait_until(lambda: not app.view["receiptPreview"]["printing"])
+        assert app.view["receiptPreview"]["printerAlert"]
+        assert app.view["receiptPreview"]["reprintStatus"] == ""
+        app.closeReceiptPreview()
     finally:
         shop.view.close()
