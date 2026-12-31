@@ -236,6 +236,58 @@ def _write_certs(folder):
     return clients
 
 
+def test_access_replaced_during_startup_read_is_not_stamped_as_old(app, tmp_path, monkeypatch) -> None:
+    """Atomic replacement mid-read must not bind old contents to the new file."""
+    from pathlib import Path
+
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    pytest.importorskip("cryptography")
+    from test_web_admin import _FakePortalHost
+
+    from napos.web.server import Portal
+
+    fingerprints = _write_certs(tmp_path)
+    listed = {
+        "bind": "127.0.0.1",
+        "host": "till.local",
+        "administrators": [{"name": demo.ADMIN, "sha256": fingerprints["listed"]}],
+    }
+    revoked = {
+        "bind": "127.0.0.1",
+        "host": "till.local",
+        "administrators": [{"name": demo.ADMIN, "sha256": "00" * 32}],
+    }
+    access_path = tmp_path / "access.json"
+    access_path.write_text(json.dumps(listed), encoding="utf-8")
+
+    real_read_text = Path.read_text
+    replaced = False
+
+    def read_then_replace(self, *args, **kwargs):
+        nonlocal replaced
+        text = real_read_text(self, *args, **kwargs)
+        if self.name == "access.json" and not replaced:
+            replaced = True
+            replacement = tmp_path / "access.json.new"
+            replacement.write_text(json.dumps(revoked, indent=2), encoding="utf-8")
+            replacement.replace(access_path)
+        return text
+
+    monkeypatch.setattr(Path, "read_text", read_then_replace)
+    till = demo_till()
+    portal = Portal(_FakePortalHost(till))
+    try:
+        portal.start(tmp_path, port=0)
+        assert replaced
+        current = portal._current_access()
+        assert current is not None
+        assert current.administrators == {"00" * 32: demo.ADMIN}
+    finally:
+        portal.stop()
+        till.close()
+
+
 def test_portal_per_administrator_certificates_and_live_revocation(app, tmp_path) -> None:
     import http.client
     import ssl

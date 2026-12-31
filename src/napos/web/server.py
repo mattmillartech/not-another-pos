@@ -178,6 +178,24 @@ def parse_access(raw: object) -> Access:
     return access
 
 
+def _read_access_file(path: Path) -> tuple[str, tuple[int, int, int]]:
+    """Read access.json with the stamp of the exact bytes read.
+
+    Stamping a read with a later stat would bind old contents to a new
+    file's identity after an atomic replacement, so a revoked certificate
+    could stay accepted until the next edit. Stat before and after, retry
+    on change, and refuse rather than guess if it keeps changing.
+    """
+    for _ in range(3):
+        before = path.stat()
+        text = path.read_text(encoding="utf-8")
+        after = path.stat()
+        stamp = (after.st_ino, after.st_mtime_ns, after.st_size)
+        if stamp == (before.st_ino, before.st_mtime_ns, before.st_size):
+            return text, stamp
+    raise ValueError("access.json kept changing while it was read.")
+
+
 class PortalHost(Protocol):
     @property
     def till(self) -> Till: ...
@@ -269,10 +287,11 @@ class Portal:
         stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
         if stamp == self._access_stamp:
             return self._access_current
-        self._access_stamp = stamp
         self._access_existed = True
         try:
-            parsed = parse_access(json.loads(path.read_text(encoding="utf-8")))
+            text, stamp = _read_access_file(path)
+            self._access_stamp = stamp
+            parsed = parse_access(json.loads(text))
         except (OSError, ValueError, RecursionError):
             self._access_current = None
             return None
@@ -448,9 +467,9 @@ class Portal:
         try:
             access_path = folder / "access.json"
             if access_path.exists():
-                access = parse_access(json.loads(access_path.read_text(encoding="utf-8")))
-                stat = access_path.stat()
-                self._access_stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                text, stamp = _read_access_file(access_path)
+                access = parse_access(json.loads(text))
+                self._access_stamp = stamp
                 self._access_existed = True
             else:
                 access = Access()
