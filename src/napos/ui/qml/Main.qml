@@ -7,6 +7,7 @@ Rectangle {
     property string activeBackTarget: ""
     Component { id: setupScreenComponent; SetupScreen { app: componentRoot.app } }
     Component { id: backupScreenComponent; BackupScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: configScreenComponent; ConfigScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
@@ -202,6 +203,7 @@ Rectangle {
                     case "branding": return brandingScreenComponent
                     case "devices": return devicesScreenComponent
                     case "backups": return backupScreenComponent
+                    case "config": return configScreenComponent
                     case "gift_cards": return giftCardScreenComponent
                     default: return sellScreenComponent
                     }
