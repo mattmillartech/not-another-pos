@@ -761,6 +761,18 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
     if (-not (Test-Path "$app\SBOM.json")) { throw "Missing $app\SBOM.json after install." }
     if (-not (Test-Path "$app\THIRD_PARTY_NOTICES.txt")) { throw "Missing $app\THIRD_PARTY_NOTICES.txt after install." }
+    if (-not (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md")) { throw "Missing $app\THIRD_PARTY_COMPLIANCE.md after install." }
+    foreach ($licName in @(
+        "GPL-3.0-only.txt",
+        "LGPL-3.0-only.txt",
+        "Apache-2.0.txt",
+        "BSD-3-Clause-pyserial.txt",
+        "BSD-3-Clause-SQLCipher.txt"
+    )) {
+        if (-not (Test-Path "$app\licenses\$licName")) {
+            throw "Missing $app\licenses\$licName after install."
+        }
+    }
     Assert-UserPathCount 1 "after install"
 
     # Work away from the checkout, with no other Python on PATH.
@@ -929,6 +941,8 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }
     if (Test-Path "$app\SBOM.json") { throw "Uninstalling left SBOM.json behind." }
     if (Test-Path "$app\THIRD_PARTY_NOTICES.txt") { throw "Uninstalling left THIRD_PARTY_NOTICES.txt behind." }
+    if (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md") { throw "Uninstalling left THIRD_PARTY_COMPLIANCE.md behind." }
+    if (Test-Path "$app\licenses") { throw "Uninstalling left licenses directory behind." }
     if (-not (Test-Path "$data\till.db")) { throw "Uninstalling removed the till's data." }
     if (Test-Path $startup) { throw "Uninstalling left the Startup shortcut." }
     if (Test-Path $menu) { throw "Uninstalling left the Start menu shortcut." }

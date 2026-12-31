@@ -1096,3 +1096,131 @@ def test_gpl_license_declarations_remain_untouched() -> None:
         encoding="utf-8"
     )
     assert "License: GPL-3.0-or-later" in (ROOT / "packaging" / "debian" / "copyright").read_text(encoding="utf-8")
+
+
+def test_canonical_bundled_license_files_match_immutable_digests() -> None:
+    rc = _load_compliance_module()
+    licenses_dir = ROOT / "packaging" / "licenses"
+    assert licenses_dir.is_dir()
+
+    # GPL-3.0-only.txt must be byte-for-byte identical to the repository's canonical GNU GPLv3 LICENSE.
+    gpl_repo = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
+    gpl_bundled = (licenses_dir / "GPL-3.0-only.txt").read_bytes().replace(b"\r\n", b"\n")
+    assert gpl_bundled == gpl_repo
+
+    for filename, spec in rc.REQUIRED_BUNDLED_LICENSES.items():
+        path = licenses_dir / filename
+        assert path.is_file(), f"Missing canonical license file {path}"
+        normalized = path.read_bytes().replace(b"\r\n", b"\n")
+        assert len(normalized) == spec["size_bytes"]
+        assert rc.hashlib.sha256(normalized).hexdigest() == spec["sha256"]
+
+
+def test_verify_enforces_canonical_license_texts_notices_and_corresponding_source(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path)
+    sbom = rc.prepare_runtime(platform_name="windows", prefix=prefix, site_packages=sp, python_root=py_root)
+
+    # Positive verification: all canonical license files, embedded full texts, and corresponding-source offer pass.
+    result = rc.verify_installed_runtime(prefix=prefix)
+    assert result["license_files_verified"] == len(rc.REQUIRED_BUNDLED_LICENSES)
+    assert sbom["corresponding_source"]["upstream_links_alone_sufficient"] is False
+    assert sbom["corresponding_source"]["written_offer_validity_years"] >= 3
+
+    sbom_path = prefix / "SBOM.json"
+    notices_path = prefix / "THIRD_PARTY_NOTICES.txt"
+    lgpl_path = prefix / "licenses" / "LGPL-3.0-only.txt"
+    gpl_path = prefix / "licenses" / "GPL-3.0-only.txt"
+    original_sbom = sbom_path.read_bytes()
+    original_notices = notices_path.read_bytes()
+    original_lgpl = lgpl_path.read_bytes()
+    original_gpl = gpl_path.read_bytes()
+
+    # 1. Absent LGPL-3.0-only.txt must fail closed.
+    lgpl_path.unlink()
+    with pytest.raises(RuntimeError, match=r"Missing required unmodified license text file.*LGPL-3\.0-only\.txt"):
+        rc.verify_installed_runtime(prefix=prefix)
+    lgpl_path.write_bytes(original_lgpl)
+
+    # 2. Absent GPL-3.0-only.txt must fail closed.
+    gpl_path.unlink()
+    with pytest.raises(RuntimeError, match=r"Missing required unmodified license text file.*GPL-3\.0-only\.txt"):
+        rc.verify_installed_runtime(prefix=prefix)
+    gpl_path.write_bytes(original_gpl)
+
+    # 3. Truncated LGPL-3.0-only.txt must fail closed EVEN IF SBOM.json is forged to match the truncated file.
+    truncated_lgpl = original_lgpl[:400]
+    lgpl_path.write_bytes(truncated_lgpl)
+    forged_sbom = json.loads(original_sbom.decode("utf-8"))
+    for entry in forged_sbom["license_files"]:
+        if entry["filename"] == "LGPL-3.0-only.txt":
+            entry["sha256"] = rc._sha256_file(lgpl_path)
+            entry["size_bytes"] = len(truncated_lgpl)
+    sbom_path.write_text(json.dumps(forged_sbom), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"LGPL-3\.0-only\.txt does not match canonical unmodified text"):
+        rc.verify_installed_runtime(prefix=prefix)
+    lgpl_path.write_bytes(original_lgpl)
+    sbom_path.write_bytes(original_sbom)
+
+    # 4. Truncated THIRD_PARTY_NOTICES.txt (missing full LGPLv3 text) must fail even with forged notices_file hash.
+    truncated_notices = b"LGPL-3.0-only PySide6 SQLCipher RELINKING\n"
+    notices_path.write_bytes(truncated_notices)
+    forged_notices_sbom = json.loads(original_sbom.decode("utf-8"))
+    forged_notices_sbom["notices_file"] = {
+        "path": "THIRD_PARTY_NOTICES.txt",
+        "sha256": rc._sha256_file(notices_path),
+        "size_bytes": len(truncated_notices),
+    }
+    sbom_path.write_text(json.dumps(forged_notices_sbom), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"does not embed the exact unmodified full text of LGPL-3\.0-only\.txt"):
+        rc.verify_installed_runtime(prefix=prefix)
+    notices_path.write_bytes(original_notices)
+    sbom_path.write_bytes(original_sbom)
+
+    # 5. Tampered THIRD_PARTY_NOTICES.txt without updating SBOM.json must fail identity check.
+    notices_path.write_bytes(original_notices + b"\n# tampered\n")
+    with pytest.raises(RuntimeError, match=r"THIRD_PARTY_NOTICES\.txt does not match SBOM\.json notices_file"):
+        rc.verify_installed_runtime(prefix=prefix)
+    notices_path.write_bytes(original_notices)
+
+    # 6. Missing or invalid corresponding_source metadata in SBOM.json must fail closed.
+    bad_corr = json.loads(original_sbom.decode("utf-8"))
+    bad_corr["corresponding_source"]["upstream_links_alone_sufficient"] = True
+    sbom_path.write_text(json.dumps(bad_corr), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"upstream_links_alone_sufficient must be False"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+    missing_archive = json.loads(original_sbom.decode("utf-8"))
+    missing_archive["corresponding_source"]["archives"] = []
+    sbom_path.write_text(json.dumps(missing_archive), encoding="utf-8")
+    with pytest.raises(
+        RuntimeError, match=r"corresponding_source\.archives missing qt-everywhere-src-6\.12\.1\.tar\.xz"
+    ):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+
+def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
+    pkgbuild = (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
+    assert "/usr/share/licenses/${pkgname}/licenses/" in pkgbuild
+
+    rpm_spec = (ROOT / "packaging" / "fedora" / "not-another-pos.spec").read_text(encoding="utf-8")
+    assert "packaging/licenses/LGPL-3.0-only.txt" in rpm_spec
+    assert "packaging/licenses/GPL-3.0-only.txt" in rpm_spec
+
+    deb_copyright = (ROOT / "packaging" / "debian" / "copyright").read_text(encoding="utf-8")
+    assert "/opt/napos/licenses/" in deb_copyright
+
+    verify_linux = (ROOT / "packaging" / "ci" / "verify-linux.sh").read_text(encoding="utf-8")
+    assert "LGPL-3.0-only.txt" in verify_linux
+    assert "/usr/share/licenses/not-another-pos/licenses/" in verify_linux
+
+    verify_windows = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
+    assert "LGPL-3.0-only.txt" in verify_windows
+    assert r"Uninstalling left licenses directory behind." in verify_windows
+
+    compliance_doc = (ROOT / "packaging" / "THIRD_PARTY_COMPLIANCE.md").read_text(encoding="utf-8")
+    assert "qt-everywhere-src-6.12.1.tar.xz" in compliance_doc
+    assert "pyside-setup-everywhere-src-6.12.1.tar.xz" in compliance_doc
+    assert "Written Offer" in compliance_doc

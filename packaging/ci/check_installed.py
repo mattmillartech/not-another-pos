@@ -31,9 +31,56 @@ from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "1.0"
+QT_VERSION = "6.12.1"
 NAPOS_SOURCE_URL = "https://github.com/mattmillartech/not-another-pos"
-QT_SOURCE_URL = "https://download.qt.io/official_releases/qt/6.12/6.12.1/single/"
+NAPOS_ISSUES_URL = "https://github.com/mattmillartech/not-another-pos/issues"
+NAPOS_RELEASES_URL = "https://github.com/mattmillartech/not-another-pos/releases"
+QT_SOURCE_URL = f"https://download.qt.io/official_releases/qt/6.12/{QT_VERSION}/single/"
+QT_SOURCE_ARCHIVE = f"qt-everywhere-src-{QT_VERSION}.tar.xz"
+QT_SOURCE_ARCHIVE_URL = f"{QT_SOURCE_URL}{QT_SOURCE_ARCHIVE}"
 PYSIDE_SOURCE_URL = "https://code.qt.io/cgit/pyside/pyside-setup.git/"
+PYSIDE_SOURCE_ARCHIVE = f"pyside-setup-everywhere-src-{QT_VERSION}.tar.xz"
+PYSIDE_SOURCE_ARCHIVE_URL = (
+    f"https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-{QT_VERSION}-src/{PYSIDE_SOURCE_ARCHIVE}"
+)
+PYSIDE_SOURCE_GIT_TAG = f"v{QT_VERSION}"
+WRITTEN_OFFER_VALIDITY_YEARS = 3
+
+# Exact unmodified canonical license texts bundled under <prefix>/licenses/ on all 4 platforms.
+# Verification enforces immutable SHA-256 and byte-length identity against these digests so
+# absent, truncated, or altered license texts fail closed even if SBOM.json is forged.
+REQUIRED_BUNDLED_LICENSES: dict[str, dict[str, Any]] = {
+    "GPL-3.0-only.txt": {
+        "id": "GPL-3.0-only",
+        "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
+        "size_bytes": 35149,
+        "applies_to": "Not Another POS (GPL-3.0-or-later) and required companion text for LGPL-3.0-only Section 4(c)",
+    },
+    "LGPL-3.0-only.txt": {
+        "id": "LGPL-3.0-only",
+        "sha256": "e3a994d82e644b03a792a930f574002658412f62407f5fee083f2555c5f23118",
+        "size_bytes": 7652,
+        "applies_to": "Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 runtime libraries",
+    },
+    "Apache-2.0.txt": {
+        "id": "Apache-2.0",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "size_bytes": 11358,
+        "applies_to": "OpenSSL (statically linked by sqlcipher3) and Argon2 reference implementation",
+    },
+    "BSD-3-Clause-pyserial.txt": {
+        "id": "BSD-3-Clause (pyserial)",
+        "sha256": "39a457010d512b12b61f8cd8124b7e112ceaa6403c2eb7f3f2d27ec1af691702",
+        "size_bytes": 1571,
+        "applies_to": "pyserial 3.5",
+    },
+    "BSD-3-Clause-SQLCipher.txt": {
+        "id": "BSD-3-Clause (SQLCipher)",
+        "sha256": "81e8ea9a56d5dee2453ee71e455b980d06afb35caff6e773a473aed1df6af506",
+        "size_bytes": 1520,
+        "applies_to": "SQLCipher Community Edition (statically linked by sqlcipher3)",
+    },
+}
 
 ALLOWED_PYSIDE_MODULES: frozenset[str] = frozenset(
     {
@@ -935,49 +982,193 @@ def _collect_bundled_fonts(site_packages: Path, prefix: Path) -> list[dict[str, 
     return result
 
 
+def _corresponding_source_manifest() -> dict[str, Any]:
+    """Return structured corresponding-source metadata with distributor-controlled mechanism."""
+    return {
+        "qt_version": QT_VERSION,
+        "pyside_version": QT_VERSION,
+        "shiboken_version": QT_VERSION,
+        "archives": [
+            {
+                "component": "Qt 6",
+                "version": QT_VERSION,
+                "archive_filename": QT_SOURCE_ARCHIVE,
+                "upstream_reference_url": QT_SOURCE_ARCHIVE_URL,
+            },
+            {
+                "component": "PySide6-Essentials & shiboken6",
+                "version": QT_VERSION,
+                "archive_filename": PYSIDE_SOURCE_ARCHIVE,
+                "upstream_reference_url": PYSIDE_SOURCE_ARCHIVE_URL,
+                "upstream_git_tag": PYSIDE_SOURCE_GIT_TAG,
+            },
+        ],
+        "distributor_controlled_mechanism": "written_offer_and_release_mirror_requirement",
+        "distributor_contact_url": NAPOS_ISSUES_URL,
+        "distributor_releases_url": NAPOS_RELEASES_URL,
+        "written_offer_validity_years": WRITTEN_OFFER_VALIDITY_YEARS,
+        "upstream_links_alone_sufficient": False,
+        "status_note": (
+            "Upstream qt.io links are provided for reference only and do not by themselves satisfy "
+            "LGPL-3.0-only Section 4(d) / GPL-3.0-only Section 6 distributor-controlled corresponding-source "
+            "obligations. Recipients may request complete corresponding source under the 3-year written offer "
+            f"via {NAPOS_ISSUES_URL}; before any public binary release or Issue #479 licence migration, "
+            f"exact corresponding source archives ({QT_SOURCE_ARCHIVE} and {PYSIDE_SOURCE_ARCHIVE}) "
+            f"must be hosted under distributor control alongside the installers at {NAPOS_RELEASES_URL}."
+        ),
+    }
+
+
+def _stage_bundled_licenses(
+    out_dir: Path,
+    licenses_src_dir: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Copy exact unmodified canonical license texts into <out_dir>/licenses/ and verify SHA-256."""
+    src_dir = (licenses_src_dir or Path(__file__).resolve().parent.parent / "licenses").resolve()
+    if not src_dir.is_dir():
+        raise RuntimeError(f"Canonical license source directory not found: {src_dir}")
+
+    dest_dir = out_dir / "licenses"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    entries: list[dict[str, Any]] = []
+    texts: dict[str, str] = {}
+    for filename, spec in sorted(REQUIRED_BUNDLED_LICENSES.items()):
+        src_file = src_dir / filename
+        if not src_file.is_file():
+            raise RuntimeError(f"Missing canonical license text file: {src_file}")
+        raw_bytes = src_file.read_bytes().replace(b"\r\n", b"\n")
+        dest_file = dest_dir / filename
+        dest_file.write_bytes(raw_bytes)
+        actual_sha = _sha256_file(dest_file)
+        actual_size = dest_file.stat().st_size
+        if actual_sha != spec["sha256"] or actual_size != spec["size_bytes"]:
+            raise RuntimeError(
+                f"Canonical license file {filename} failed integrity check: "
+                f"expected sha256={spec['sha256']} ({spec['size_bytes']} B), "
+                f"got sha256={actual_sha} ({actual_size} B)"
+            )
+        entries.append(
+            {
+                "id": spec["id"],
+                "filename": filename,
+                "path": f"licenses/{filename}",
+                "sha256": actual_sha,
+                "size_bytes": actual_size,
+                "applies_to": spec["applies_to"],
+            }
+        )
+        texts[filename] = raw_bytes.decode("utf-8")
+    return entries, texts
+
+
+def _collect_wheel_license_texts(site_packages: Path) -> list[tuple[str, str, str]]:
+    """Collect third-party copyright/license texts shipped inside installed .dist-info directories."""
+    collected: list[tuple[str, str, str]] = []
+    seen_norms: set[str] = set()
+    dists = sorted(
+        importlib.metadata.distributions(path=[str(site_packages)]),
+        key=lambda d: _normalize_dist_name(d.metadata.get("Name") or ""),
+    )
+    for dist in dists:
+        raw_name = dist.metadata.get("Name") or ""
+        norm = _normalize_dist_name(raw_name)
+        if not norm or norm == "not-another-pos" or norm in seen_norms:
+            continue
+        seen_norms.add(norm)
+        dist_path = getattr(dist, "_path", None)
+        if not isinstance(dist_path, Path) or not dist_path.is_dir():
+            continue
+        candidate_files: list[Path] = []
+        lic_dir = dist_path / "licenses"
+        if lic_dir.is_dir():
+            candidate_files.extend(sorted(p for p in lic_dir.rglob("*") if p.is_file()))
+        for top in sorted(dist_path.iterdir()):
+            if top.is_file() and top.name.upper().startswith(("LICENSE", "COPYING", "NOTICE")):
+                candidate_files.append(top)
+        parts: list[str] = []
+        for lic_file in candidate_files:
+            text = lic_file.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip()
+            if text:
+                parts.append(text)
+        if parts:
+            collected.append((raw_name, dist.version, "\n\n".join(parts)))
+    return collected
+
+
 def _relinking_instructions_for(platform_name: str) -> list[str]:
     if platform_name == "deb":
         return [
             "Debian/Ubuntu (.deb, installed under /opt/napos):",
-            "  1. Qt 6, PySide6, and Shiboken6 are dynamically linked (.so) under:",
+            "  1. User-accessible license & notice files are installed at:",
+            "       /opt/napos/THIRD_PARTY_NOTICES.txt",
+            "       /opt/napos/SBOM.json",
+            "       /opt/napos/THIRD_PARTY_COMPLIANCE.md",
+            "       /opt/napos/licenses/LGPL-3.0-only.txt",
+            "       /opt/napos/licenses/GPL-3.0-only.txt",
+            "  2. Qt 6, PySide6, and Shiboken6 are dynamically linked (.so) under:",
             "       /opt/napos/python/lib/python3.15/site-packages/PySide6/Qt/lib/",
             "       /opt/napos/python/lib/python3.15/site-packages/PySide6/",
             "       /opt/napos/python/lib/python3.15/site-packages/shiboken6/",
-            "  2. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
+            "  3. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
             "     build, replace the corresponding .so file in-place or prepend your build directory",
             "     via LD_LIBRARY_PATH when invoking /usr/bin/napos or /usr/bin/napos-gui.",
-            "  3. Upstream Qt 6.12.1 and PySide6 6.12.1 corresponding source:",
-            f"       {QT_SOURCE_URL}",
-            f"       {PYSIDE_SOURCE_URL}",
+            "  4. Corresponding source versions and distributor-controlled availability are",
+            "     specified in Section 6 below.",
         ]
     if platform_name in {"arch", "fedora", "linux"}:
+        extra_paths = (
+            [
+                "       /usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt",
+                "       /usr/share/licenses/not-another-pos/licenses/LGPL-3.0-only.txt",
+                "       /usr/share/licenses/not-another-pos/licenses/GPL-3.0-only.txt",
+            ]
+            if platform_name == "arch"
+            else []
+        )
         return [
             f"Linux ({platform_name}, installed under /usr/lib/napos-runtime):",
-            "  1. Qt 6, PySide6, and Shiboken6 are dynamically linked (.so) under:",
+            "  1. User-accessible license & notice files are installed at:",
+            "       /usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt",
+            "       /usr/lib/napos-runtime/SBOM.json",
+            "       /usr/lib/napos-runtime/licenses/LGPL-3.0-only.txt",
+            "       /usr/lib/napos-runtime/licenses/GPL-3.0-only.txt",
+            *extra_paths,
+            "  2. Qt 6, PySide6, and Shiboken6 are dynamically linked (.so) under:",
             "       /usr/lib/napos-runtime/PySide6/Qt/lib/",
             "       /usr/lib/napos-runtime/PySide6/",
             "       /usr/lib/napos-runtime/shiboken6/",
-            "  2. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
+            "  3. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
             "     build, replace the corresponding .so file in-place or prepend your build directory",
             "     via LD_LIBRARY_PATH when invoking /usr/bin/napos or /usr/bin/napos-gui.",
-            "  3. Upstream Qt 6.12.1 and PySide6 6.12.1 corresponding source:",
-            f"       {QT_SOURCE_URL}",
-            f"       {PYSIDE_SOURCE_URL}",
+            "  4. Corresponding source versions and distributor-controlled availability are",
+            "     specified in Section 6 below.",
         ]
     return [
         "Windows (per-user installer under %LOCALAPPDATA%\\Programs\\Not Another POS):",
-        "  1. Qt 6, PySide6, and Shiboken6 are dynamically linked (.dll) under:",
+        "  1. User-accessible license & notice files are installed at:",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\THIRD_PARTY_NOTICES.txt",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\SBOM.json",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\THIRD_PARTY_COMPLIANCE.md",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\licenses\\LGPL-3.0-only.txt",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\licenses\\GPL-3.0-only.txt",
+        "  2. Qt 6, PySide6, and Shiboken6 are dynamically linked (.dll) under:",
         "       %LOCALAPPDATA%\\Programs\\Not Another POS\\napos-runtime\\Lib\\site-packages\\PySide6\\",
         "       %LOCALAPPDATA%\\Programs\\Not Another POS\\napos-runtime\\Lib\\site-packages\\shiboken6\\",
-        "  2. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
+        "  3. To replace an LGPL-3.0-only Qt/PySide6/Shiboken6 library with an ABI-compatible",
         "     build, close Not Another POS and replace the corresponding .dll file in-place.",
-        "  3. Upstream Qt 6.12.1 and PySide6 6.12.1 corresponding source:",
-        f"       {QT_SOURCE_URL}",
-        f"       {PYSIDE_SOURCE_URL}",
+        "  4. Corresponding source versions and distributor-controlled availability are",
+        "     specified in Section 6 below.",
     ]
 
 
-def _render_third_party_notices(sbom: dict[str, Any], site_packages: Path) -> str:
+def _render_third_party_notices(
+    sbom: dict[str, Any],
+    site_packages: Path,
+    license_texts: Mapping[str, str],
+    python_root: Path | None = None,
+) -> str:
+    corr = sbom["corresponding_source"]
     lines: list[str] = [
         "NOT ANOTHER POS - THIRD-PARTY SOFTWARE NOTICES AND LICENSING INFORMATION",
         "=" * 74,
@@ -987,11 +1178,22 @@ def _render_third_party_notices(sbom: dict[str, Any], site_packages: Path) -> st
         f"Application License: {sbom['application_license']} (unchanged)",
         f"Application Source: {NAPOS_SOURCE_URL}",
         "",
-        "This package redistributes unmodified third-party software components under",
-        "their respective original licenses. No third-party component is relicensed.",
-        "Qt 6 / PySide6 / Shiboken6 are pruned to an allowlisted LGPL-3.0-only runtime",
-        "subset (GPL-only Qt modules and Qt developer/build tools are excluded) and",
-        "remain dynamically linked so users can replace or relink LGPL libraries.",
+        "PROMINENT LGPL-3.0-ONLY NOTICE & USER RIGHTS",
+        "-" * 74,
+        f"This package uses Qt {QT_VERSION}, PySide6-Essentials {QT_VERSION}, and shiboken6 {QT_VERSION}",
+        "(Copyright (C) The Qt Company Ltd. and other contributors) under the terms",
+        "of the GNU Lesser General Public License, version 3 (LGPL-3.0-only).",
+        "No third-party component is relicensed. Qt 6 / PySide6 / Shiboken6 are pruned",
+        "to an allowlisted LGPL-3.0-only runtime subset (GPL-only Qt modules and Qt",
+        "developer/build tools are excluded) and remain dynamically linked so users",
+        "can modify, debug, and replace/relink any LGPL-3.0-only shared library with",
+        "an ABI-compatible build (LGPL-3.0-only Section 4).",
+        "",
+        "Exact unmodified copies of the GNU Lesser General Public License v3.0",
+        "(licenses/LGPL-3.0-only.txt) and GNU General Public License v3.0",
+        "(licenses/GPL-3.0-only.txt), together with third-party copyright and license",
+        "texts, are bundled in the installed licenses/ directory and reproduced",
+        "verbatim in Sections 7 and 8 of this document.",
         "",
         "1. PYTHON PACKAGES IN THIS RUNTIME",
         "-" * 74,
@@ -1001,7 +1203,7 @@ def _render_third_party_notices(sbom: dict[str, Any], site_packages: Path) -> st
         lines.append(f"  License: {pkg['license']}")
         lines.append(f"  Source:  {pkg['source_url']}")
         if "corresponding_source_url" in pkg:
-            lines.append(f"  Corresponding Qt Source: {pkg['corresponding_source_url']}")
+            lines.append(f"  Upstream Qt Reference: {pkg['corresponding_source_url']}")
         if "notes" in pkg:
             lines.append(f"  Notes:   {pkg['notes']}")
 
@@ -1056,12 +1258,98 @@ def _render_third_party_notices(sbom: dict[str, Any], site_packages: Path) -> st
         ]
     )
 
+    lines.extend(
+        [
+            "",
+            "6. CORRESPONDING SOURCE VERSIONS & DISTRIBUTOR-CONTROLLED WRITTEN OFFER",
+            "-" * 74,
+            "Exact corresponding source archives for the bundled LGPL-3.0-only Qt runtime:",
+        ]
+    )
+    for arch in corr["archives"]:
+        lines.append(f"- {arch['component']} {arch['version']}: {arch['archive_filename']}")
+        lines.append(f"  Upstream reference (informational only): {arch['upstream_reference_url']}")
+        if "upstream_git_tag" in arch:
+            lines.append(f"  Upstream git tag: {arch['upstream_git_tag']}")
+    lines.extend(
+        [
+            "",
+            "IMPORTANT: Links to upstream qt.io servers are provided for reference only",
+            "and do NOT by themselves satisfy LGPL-3.0-only Section 4(d) / GPL-3.0-only",
+            "Section 6 distributor-controlled corresponding-source obligations.",
+            "",
+            f"WRITTEN OFFER FOR CORRESPONDING SOURCE (VALID FOR {corr['written_offer_validity_years']} YEARS):",
+            f"The distributor of Not Another POS ({NAPOS_SOURCE_URL}) hereby offers, valid",
+            f"for at least {corr['written_offer_validity_years']} years from the date you received this package, to provide",
+            "any third party with a complete machine-readable copy of the Corresponding",
+            f"Source for the bundled LGPL-3.0-only components (Qt {QT_VERSION},",
+            f"PySide6-Essentials {QT_VERSION}, and shiboken6 {QT_VERSION}, matching archives",
+            f"{QT_SOURCE_ARCHIVE} and {PYSIDE_SOURCE_ARCHIVE}) at no charge beyond the",
+            "reasonable cost of physically performing source distribution (or free of",
+            "charge via electronic transfer). To request Corresponding Source under this",
+            f"offer, open a corresponding-source request at: {corr['distributor_contact_url']}",
+            "",
+            "RELEASE DISTRIBUTION REQUIREMENT:",
+            "Before any public binary release or Issue #479 licence cutover, the exact",
+            f"corresponding source archives ({QT_SOURCE_ARCHIVE} and",
+            f"{PYSIDE_SOURCE_ARCHIVE}) and their SHA-256 checksums must also be published",
+            "on distributor-controlled hosting alongside the release installers at:",
+            f"  {corr['distributor_releases_url']}",
+        ]
+    )
+
+    lines.extend(
+        [
+            "",
+            "7. THIRD-PARTY COPYRIGHT & LICENSE TEXTS",
+            "-" * 74,
+            "Bundled standalone license files under licenses/:",
+        ]
+    )
+    for lic_entry in sbom["license_files"]:
+        lines.append(
+            f"- {lic_entry['path']} ({lic_entry['id']}, {lic_entry['size_bytes']} bytes, sha256:{lic_entry['sha256']})"
+        )
+        lines.append(f"  Applies to: {lic_entry['applies_to']}")
+
+    for pkg_name, pkg_ver, lic_text in _collect_wheel_license_texts(site_packages):
+        lines.extend(["", f"--- {pkg_name} {pkg_ver} ---", lic_text])
+
+    lines.extend(
+        [
+            "",
+            "--- pyserial 3.5 (BSD-3-Clause) ---",
+            license_texts["BSD-3-Clause-pyserial.txt"].strip(),
+            "",
+            "--- SQLCipher Community Edition (BSD-3-Clause) ---",
+            license_texts["BSD-3-Clause-SQLCipher.txt"].strip(),
+            "",
+            "--- Apache License 2.0 (OpenSSL / Argon2) ---",
+            license_texts["Apache-2.0.txt"].strip(),
+        ]
+    )
+
+    if python_root is not None:
+        for cpython_lic in (
+            python_root / "LICENSE.txt",
+            python_root / "lib" / "python3.15" / "LICENSE.txt",
+            python_root / "Lib" / "LICENSE.txt",
+        ):
+            if cpython_lic.is_file():
+                lines.extend(
+                    [
+                        "",
+                        "--- Bundled CPython License (PSF-2.0) ---",
+                        cpython_lic.read_text(encoding="utf-8", errors="replace").replace("\r\n", "\n").strip(),
+                    ]
+                )
+                break
+
     if sbom.get("bundled_fonts"):
         lines.extend(
             [
                 "",
-                "6. BUNDLED FONTS",
-                "-" * 74,
+                "--- Bundled Fonts (Inter, SIL Open Font License 1.1) ---",
             ]
         )
         for font in sbom["bundled_fonts"]:
@@ -1069,11 +1357,24 @@ def _render_third_party_notices(sbom: dict[str, Any], site_packages: Path) -> st
             lines.append(f"  License: {font['license']} | Source: {font['source_url']}")
         font_license = site_packages / "napos" / "ui" / "fonts" / "LICENSE.txt"
         if font_license.is_file():
-            lines.extend(
-                ["", "--- SIL Open Font License 1.1 (Inter Font) ---", font_license.read_text(encoding="utf-8").strip()]
-            )
+            lines.extend(["", font_license.read_text(encoding="utf-8").replace("\r\n", "\n").strip()])
 
-    lines.append("")
+    lines.extend(
+        [
+            "",
+            "8. COMPLETE UNMODIFIED GNU LICENSE TEXTS (LGPL-3.0-only & GPL-3.0-only)",
+            "-" * 74,
+            "",
+            "=== BEGIN licenses/LGPL-3.0-only.txt ===",
+            license_texts["LGPL-3.0-only.txt"].rstrip("\n"),
+            "=== END licenses/LGPL-3.0-only.txt ===",
+            "",
+            "=== BEGIN licenses/GPL-3.0-only.txt ===",
+            license_texts["GPL-3.0-only.txt"].rstrip("\n"),
+            "=== END licenses/GPL-3.0-only.txt ===",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -1084,8 +1385,9 @@ def prepare_runtime(
     site_packages: Path,
     python_root: Path | None = None,
     output_dir: Path | None = None,
+    licenses_src_dir: Path | None = None,
 ) -> dict[str, Any]:
-    """Prune staged Qt runtime and generate SBOM.json and THIRD_PARTY_NOTICES.txt."""
+    """Prune staged Qt runtime and generate SBOM.json, THIRD_PARTY_NOTICES.txt, and licenses/."""
     prefix = prefix.resolve()
     site_packages = site_packages.resolve()
     out_dir = (output_dir or prefix).resolve()
@@ -1095,6 +1397,7 @@ def prepare_runtime(
     python_packages = _collect_python_packages(site_packages)
     sqlcipher_info = _query_sqlcipher_runtime(site_packages)
     bundled_fonts = _collect_bundled_fonts(site_packages, prefix)
+    license_files, license_texts = _stage_bundled_licenses(out_dir, licenses_src_dir)
 
     bundled_cpython: dict[str, str] | None = None
     if python_root is not None:
@@ -1151,6 +1454,8 @@ def prepare_runtime(
         "bundled_cpython": bundled_cpython,
         "sqlcipher_runtime": sqlcipher_info,
         "bundled_fonts": bundled_fonts,
+        "license_files": license_files,
+        "corresponding_source": _corresponding_source_manifest(),
         "qt_runtime": {
             "layout": pruned["layout"],
             "license": "LGPL-3.0-only",
@@ -1174,8 +1479,15 @@ def prepare_runtime(
 
     sbom_path = out_dir / "SBOM.json"
     notices_path = out_dir / "THIRD_PARTY_NOTICES.txt"
-    sbom_path.write_text(json.dumps(sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    notices_path.write_text(_render_third_party_notices(sbom, site_packages), encoding="utf-8")
+    notices_content = _render_third_party_notices(sbom, site_packages, license_texts, python_root=python_root)
+    notices_bytes = notices_content.encode("utf-8")
+    notices_path.write_bytes(notices_bytes)
+    sbom["notices_file"] = {
+        "path": "THIRD_PARTY_NOTICES.txt",
+        "sha256": _sha256_file(notices_path),
+        "size_bytes": len(notices_bytes),
+    }
+    sbom_path.write_bytes((json.dumps(sbom, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return sbom
 
 
@@ -1351,9 +1663,10 @@ def verify_installed_runtime(
     if violations:
         errors.append(f"Denied GPL-only Qt files or tools found in installed runtime: {violations}")
 
-    # 2. SBOM.json and THIRD_PARTY_NOTICES.txt must exist and be non-empty.
+    # 2. SBOM.json, bundled immutable canonical license texts, and THIRD_PARTY_NOTICES.txt.
     sbom_path = notices_root / "SBOM.json"
     notices_path = notices_root / "THIRD_PARTY_NOTICES.txt"
+    licenses_dir = notices_root / "licenses"
     sbom: dict[str, Any] = {}
     if not sbom_path.is_file() or sbom_path.stat().st_size == 0:
         errors.append(f"Missing or empty SBOM.json at {sbom_path}")
@@ -1363,13 +1676,135 @@ def verify_installed_runtime(
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in {sbom_path}: {exc}")
 
+    # 2a. Verify every required unmodified canonical license file exists under licenses/ with exact SHA-256 and size.
+    verified_license_texts: dict[str, str] = {}
+    for filename, spec in sorted(REQUIRED_BUNDLED_LICENSES.items()):
+        lic_path = licenses_dir / filename
+        if not lic_path.is_file():
+            errors.append(f"Missing required unmodified license text file: {lic_path}")
+            continue
+        actual_sha = _sha256_file(lic_path)
+        actual_size = lic_path.stat().st_size
+        if actual_sha != spec["sha256"] or actual_size != spec["size_bytes"]:
+            errors.append(
+                f"Bundled license file {lic_path} does not match canonical unmodified text "
+                f"(expected sha256={spec['sha256']}, {spec['size_bytes']} B; got sha256={actual_sha}, {actual_size} B)"
+            )
+        else:
+            verified_license_texts[filename] = lic_path.read_text(encoding="utf-8")
+
+    if sbom:
+        recorded_lic_raw = sbom.get("license_files")
+        if not isinstance(recorded_lic_raw, list):
+            errors.append("SBOM.json license_files section is missing or not a list")
+        else:
+            recorded_lic_by_path: dict[str, dict[str, Any]] = {}
+            for lic_entry in recorded_lic_raw:
+                if not isinstance(lic_entry, dict):
+                    errors.append(f"Malformed license_files entry in SBOM.json: {lic_entry!r}")
+                    continue
+                rel_path = lic_entry.get("path")
+                if not isinstance(rel_path, str) or not rel_path:
+                    errors.append(f"Malformed license_files entry in SBOM.json (missing path): {lic_entry!r}")
+                    continue
+                if rel_path in recorded_lic_by_path:
+                    errors.append(f"Duplicate license_files path in SBOM.json: {rel_path}")
+                    continue
+                recorded_lic_by_path[rel_path] = lic_entry
+            expected_lic_paths = {f"licenses/{name}" for name in REQUIRED_BUNDLED_LICENSES}
+            missing_lic_paths = sorted(expected_lic_paths - recorded_lic_by_path.keys())
+            if missing_lic_paths:
+                errors.append(f"Required license files missing from SBOM.json license_files: {missing_lic_paths}")
+            extra_lic_paths = sorted(recorded_lic_by_path.keys() - expected_lic_paths)
+            if extra_lic_paths:
+                errors.append(f"Unexpected license files recorded in SBOM.json license_files: {extra_lic_paths}")
+            for filename, spec in sorted(REQUIRED_BUNDLED_LICENSES.items()):
+                rel_path = f"licenses/{filename}"
+                rec = recorded_lic_by_path.get(rel_path)
+                if rec is not None and (
+                    rec.get("sha256") != spec["sha256"] or rec.get("size_bytes") != spec["size_bytes"]
+                ):
+                    errors.append(
+                        f"SBOM.json license_files identity mismatch for {rel_path}: "
+                        f"recorded=({rec.get('sha256')}, {rec.get('size_bytes')}), "
+                        f"canonical=({spec['sha256']}, {spec['size_bytes']})"
+                    )
+
+        # Verify corresponding_source metadata in SBOM.json.
+        corr = sbom.get("corresponding_source")
+        if not isinstance(corr, dict):
+            errors.append("SBOM.json corresponding_source section is missing or invalid")
+        else:
+            for key in ("qt_version", "pyside_version", "shiboken_version"):
+                if corr.get(key) != QT_VERSION:
+                    errors.append(
+                        f"SBOM.json corresponding_source.{key} mismatch: expected {QT_VERSION!r}, got {corr.get(key)!r}"
+                    )
+            if corr.get("upstream_links_alone_sufficient") is not False:
+                errors.append("SBOM.json corresponding_source.upstream_links_alone_sufficient must be False")
+            validity = corr.get("written_offer_validity_years")
+            if not isinstance(validity, int) or validity < WRITTEN_OFFER_VALIDITY_YEARS:
+                errors.append(
+                    f"SBOM.json corresponding_source.written_offer_validity_years must be >= {WRITTEN_OFFER_VALIDITY_YEARS}"
+                )
+            for url_key in ("distributor_contact_url", "distributor_releases_url"):
+                val = corr.get(url_key)
+                if not isinstance(val, str) or not val.startswith("https://"):
+                    errors.append(f"SBOM.json corresponding_source.{url_key} is missing or invalid: {val!r}")
+            archives = corr.get("archives")
+            archive_names = (
+                {a.get("archive_filename") for a in archives if isinstance(a, dict)}
+                if isinstance(archives, list)
+                else set()
+            )
+            for required_archive in (QT_SOURCE_ARCHIVE, PYSIDE_SOURCE_ARCHIVE):
+                if required_archive not in archive_names:
+                    errors.append(f"SBOM.json corresponding_source.archives missing {required_archive}")
+
+    # 2b. Verify THIRD_PARTY_NOTICES.txt identity (SBOM SHA-256 + byte length) and embedded full license texts.
     if not notices_path.is_file() or notices_path.stat().st_size == 0:
         errors.append(f"Missing or empty THIRD_PARTY_NOTICES.txt at {notices_path}")
     else:
         notices_text = notices_path.read_text(encoding="utf-8")
-        for required_phrase in ("LGPL-3.0-only", "PySide6", "SQLCipher", "RELINKING"):
+        if sbom:
+            notices_meta = sbom.get("notices_file")
+            if not isinstance(notices_meta, dict):
+                errors.append("SBOM.json notices_file section is missing or invalid")
+            else:
+                actual_notices_sha = _sha256_file(notices_path)
+                actual_notices_size = notices_path.stat().st_size
+                if (
+                    notices_meta.get("path") != "THIRD_PARTY_NOTICES.txt"
+                    or notices_meta.get("sha256") != actual_notices_sha
+                    or notices_meta.get("size_bytes") != actual_notices_size
+                ):
+                    errors.append(
+                        "THIRD_PARTY_NOTICES.txt does not match SBOM.json notices_file identity "
+                        f"(recorded sha256={notices_meta.get('sha256')}, size={notices_meta.get('size_bytes')}; "
+                        f"actual sha256={actual_notices_sha}, size={actual_notices_size})"
+                    )
+        for required_phrase in (
+            "LGPL-3.0-only",
+            "PySide6",
+            "SQLCipher",
+            "RELINKING",
+            QT_SOURCE_ARCHIVE,
+            PYSIDE_SOURCE_ARCHIVE,
+            "WRITTEN OFFER FOR CORRESPONDING SOURCE",
+            NAPOS_ISSUES_URL,
+            "GNU LESSER GENERAL PUBLIC LICENSE",
+            "GNU GENERAL PUBLIC LICENSE",
+            "Chris Liechti",
+            "ZETETIC LLC",
+        ):
             if required_phrase.lower() not in notices_text.lower():
                 errors.append(f"THIRD_PARTY_NOTICES.txt is missing required section/term: {required_phrase}")
+        for required_embedded in ("LGPL-3.0-only.txt", "GPL-3.0-only.txt"):
+            canonical_text = verified_license_texts.get(required_embedded)
+            if canonical_text is not None and canonical_text.rstrip("\n") not in notices_text:
+                errors.append(
+                    f"THIRD_PARTY_NOTICES.txt does not embed the exact unmodified full text of {required_embedded}"
+                )
 
     # 3. Verify SBOM matches the actual installed runtime.
     pyside_dir = sp / "PySide6"
@@ -1590,6 +2025,7 @@ def verify_installed_runtime(
         "site_packages": str(sp),
         "sbom": str(sbom_path),
         "notices": str(notices_path),
+        "license_files_verified": len(verified_license_texts),
         "shared_libraries_verified": len(sbom.get("qt_runtime", {}).get("shared_libraries", [])),
         "plugins_verified": len(sbom.get("qt_runtime", {}).get("plugins", [])),
         "bindings_verified": len(sbom.get("qt_runtime", {}).get("binding_files", [])),
@@ -2250,8 +2686,8 @@ def check_compliance(prefix: Path) -> None:
     print(
         f"ok: LGPL Qt runtime compliance verified ({result['shared_libraries_verified']} dynamic shared libraries, "
         f"{result['plugins_verified']} plugins, {result['bindings_verified']} bindings, "
-        f"{result['qml_files_verified']} QML files, zero denied GPL-only Qt files, "
-        "SBOM.json and THIRD_PARTY_NOTICES.txt valid)"
+        f"{result['qml_files_verified']} QML files, {result['license_files_verified']} canonical license texts, "
+        "zero denied GPL-only Qt files, SBOM.json and THIRD_PARTY_NOTICES.txt valid)"
     )
 
 

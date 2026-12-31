@@ -71,7 +71,7 @@ install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/n
 install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/applications/napos.desktop
 
 %files
-%license LICENSE
+%license LICENSE packaging/licenses/GPL-3.0-only.txt packaging/licenses/LGPL-3.0-only.txt packaging/licenses/Apache-2.0.txt packaging/licenses/BSD-3-Clause-pyserial.txt packaging/licenses/BSD-3-Clause-SQLCipher.txt
 %doc README.md packaging/THIRD_PARTY_COMPLIANCE.md
 %dir /usr/lib/napos-runtime
 /usr/lib/napos-runtime/*

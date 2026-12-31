@@ -59,6 +59,9 @@ package() {
     "${pkgdir}/usr/share/licenses/${pkgname}/SBOM.json"
   install -Dm644 "${pkgdir}/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt" \
     "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.txt"
+  install -d "${pkgdir}/usr/share/licenses/${pkgname}/licenses"
+  install -Dm644 "${pkgdir}/usr/lib/napos-runtime/licenses/"*.txt \
+    "${pkgdir}/usr/share/licenses/${pkgname}/licenses/"
   install -Dm644 packaging/THIRD_PARTY_COMPLIANCE.md \
     "${pkgdir}/usr/share/doc/${pkgname}/THIRD_PARTY_COMPLIANCE.md"
 }

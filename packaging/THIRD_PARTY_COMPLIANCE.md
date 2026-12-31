@@ -32,14 +32,24 @@ The following GPL-only Qt runtime components and GPL-3.0-only (with Qt-GPL-excep
 
 Developer/build tools (`qmllint`, `qmlformat`, etc.) are used only in CI/development environments and are never redistributed in user-facing runtime packages.
 
-## 3. Third-Party Components & Upstream Source Access
+## 3. Third-Party Components, Bundled License Texts & Corresponding Source
 
-Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES.txt` directly from the actual staged runtime contents. The packaged runtime dependencies are:
+Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES.txt` directly from the actual staged runtime contents, and bundles exact, unmodified canonical license texts under `<prefix>/licenses/`:
 
-| Component | Version | License | Upstream Source |
+- `licenses/GPL-3.0-only.txt` — GNU General Public License v3.0 (required companion text per LGPL-3.0-only Section 4(c), plus application licence text)
+- `licenses/LGPL-3.0-only.txt` — GNU Lesser General Public License v3.0 (Qt 6.12.1, PySide6-Essentials 6.12.1, shiboken6 6.12.1)
+- `licenses/Apache-2.0.txt` — Apache License 2.0 (OpenSSL statically linked by `sqlcipher3`, Argon2)
+- `licenses/BSD-3-Clause-pyserial.txt` — BSD 3-Clause License and copyright for `pyserial 3.5`
+- `licenses/BSD-3-Clause-SQLCipher.txt` — BSD 3-Clause License and copyright for SQLCipher Community Edition
+
+`THIRD_PARTY_NOTICES.txt` also embeds verbatim the full unmodified `LGPL-3.0-only.txt` and `GPL-3.0-only.txt` texts, all installed Python wheel `.dist-info/licenses/*` texts, bundled Inter font SIL OFL 1.1 text, bundled CPython `LICENSE.txt` (when present), user relinking rights, and the distributor-controlled corresponding-source written offer. `check_installed.py verify` enforces immutable SHA-256 and byte-length verification of every canonical license file and `THIRD_PARTY_NOTICES.txt`.
+
+The packaged runtime dependencies are:
+
+| Component | Version | License | Upstream Reference |
 | --- | --- | --- | --- |
-| `PySide6-Essentials` (pruned runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` & `https://download.qt.io/official_releases/qt/6.12/6.12.1/single/` |
-| `shiboken6` (runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` |
+| `PySide6-Essentials` (pruned runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` (tag `v6.12.1`) & `pyside-setup-everywhere-src-6.12.1.tar.xz` / `qt-everywhere-src-6.12.1.tar.xz` |
+| `shiboken6` (runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` (tag `v6.12.1`) |
 | `argon2-cffi` | `25.1.0` | `MIT` | `https://github.com/hynek/argon2-cffi` |
 | `argon2-cffi-bindings` | `26.2.0` | `MIT` (Argon2: `CC0-1.0 OR Apache-2.0`) | `https://github.com/hynek/argon2-cffi-bindings` |
 | `cffi` | `2.1.1` | `MIT-0` | `https://github.com/python-cffi/cffi` |
@@ -49,7 +59,17 @@ Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES
 | Bundled CPython (Debian & Windows) | `3.15.x` | `PSF-2.0` | `https://github.com/python/cpython` |
 | Inter Font (`Inter-Regular.otf`, `Inter-Bold.otf`) | bundled | `OFL-1.1` | `https://github.com/rsms/inter` |
 
-Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), and bundled Inter font, plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated during `check_installed.py verify`.
+### Distributor-Controlled Corresponding Source Availability (LGPL-3.0-only §4(d) / GPL-3.0-only §6)
+
+Upstream `qt.io` URLs are listed for reference only and **do not by themselves satisfy** distributor-controlled corresponding-source obligations under LGPL-3.0-only / GPL-3.0-only.
+
+- **Exact corresponding source archives for Qt / PySide6 / Shiboken6 `6.12.1`**:
+  - `qt-everywhere-src-6.12.1.tar.xz` (upstream reference: `https://download.qt.io/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz`)
+  - `pyside-setup-everywhere-src-6.12.1.tar.xz` (upstream reference: `https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz`, git tag `v6.12.1`)
+- **Written Offer (valid for at least 3 years)**: Every package ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer).
+- **Public Release Requirement**: Before any public binary release or Issue #479 licence cutover, the release pipeline must also host the exact corresponding source archives (`qt-everywhere-src-6.12.1.tar.xz` and `pyside-setup-everywhere-src-6.12.1.tar.xz`, with SHA-256 checksums) under distributor control alongside the installers at `https://github.com/mattmillartech/not-another-pos/releases`. Independent legal review remains required before Issue #479.
+
+Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), bundled Inter font, bundled canonical license file (`license_files`), and `THIRD_PARTY_NOTICES.txt` (`notices_file`), plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated during `check_installed.py verify`.
 
 ## 4. Clean-Environment Runtime Trace Qualification
 
@@ -66,14 +86,14 @@ Verification runs with `QML_IMPORT_TRACE=1` and `QT_DEBUG_PLUGINS=1` under both 
 
 `packaging/ci/check_installed.py trace-verify` parses the captured traces and fails if any loaded Qt plugin, QML plugin, or resolved `qmldir` path falls outside the installed prefix, violates the LGPL-3.0-only allowlist, or loads any denied GPL-only module.
 
-## 5. Per-Platform SBOM & Notice Locations
+## 5. Per-Platform SBOM, Notice & License Bundle Locations
 
-| Package | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` |
-| --- | --- | --- |
-| Debian / Ubuntu (`.deb`) | `/opt/napos/SBOM.json` | `/opt/napos/THIRD_PARTY_NOTICES.txt` |
-| Arch Linux (`.pkg.tar.*`) | `/usr/lib/napos-runtime/SBOM.json` (and `/usr/share/licenses/not-another-pos/SBOM.json`) | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` (and `/usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt`) |
-| Fedora (`.rpm`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` |
-| Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` |
+| Package | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` | Installed Unmodified `licenses/` |
+| --- | --- | --- | --- |
+| Debian / Ubuntu (`.deb`) | `/opt/napos/SBOM.json` | `/opt/napos/THIRD_PARTY_NOTICES.txt` | `/opt/napos/licenses/{GPL-3.0-only,LGPL-3.0-only,Apache-2.0,BSD-3-Clause-pyserial,BSD-3-Clause-SQLCipher}.txt` |
+| Arch Linux (`.pkg.tar.*`) | `/usr/lib/napos-runtime/SBOM.json` (and `/usr/share/licenses/not-another-pos/SBOM.json`) | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` (and `/usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt`) | `/usr/lib/napos-runtime/licenses/*.txt` (and `/usr/share/licenses/not-another-pos/licenses/*.txt`) |
+| Fedora (`.rpm`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` | `/usr/lib/napos-runtime/licenses/*.txt` (and `%license` under `/usr/share/licenses/not-another-pos/`) |
+| Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` | `%LOCALAPPDATA%\Programs\Not Another POS\licenses\*.txt` |
 
 ## 6. LGPL-3.0-only Dynamic Library Replacement / Relinking Instructions
 

@@ -129,9 +129,27 @@ test -f "$prefix/SBOM.json"
 test -f "$prefix/THIRD_PARTY_NOTICES.txt"
 as_till test -r "$prefix/SBOM.json"
 as_till test -r "$prefix/THIRD_PARTY_NOTICES.txt"
+for lic_name in \
+    GPL-3.0-only.txt \
+    LGPL-3.0-only.txt \
+    Apache-2.0.txt \
+    BSD-3-Clause-pyserial.txt \
+    BSD-3-Clause-SQLCipher.txt; do
+    test -f "$prefix/licenses/$lic_name"
+    as_till test -r "$prefix/licenses/$lic_name"
+done
 if [ "$format" = "arch" ]; then
     test -f /usr/share/licenses/not-another-pos/SBOM.json
     test -f /usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt
+    for lic_name in \
+        GPL-3.0-only.txt \
+        LGPL-3.0-only.txt \
+        Apache-2.0.txt \
+        BSD-3-Clause-pyserial.txt \
+        BSD-3-Clause-SQLCipher.txt; do
+        test -f "/usr/share/licenses/not-another-pos/licenses/$lic_name"
+        cmp -s "$prefix/licenses/$lic_name" "/usr/share/licenses/not-another-pos/licenses/$lic_name"
+    done
 fi
 
 # Launchers must ignore user site-packages (PYTHONUSERBASE) and PYTHONPATH.
