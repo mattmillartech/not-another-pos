@@ -27,6 +27,7 @@ class Draft:
     original: ShopProfile
     profile: ShopProfile
     products: tuple[Product, ...]
+    administrator: str = ""
 
 
 class Catalogue:
@@ -35,12 +36,14 @@ class Catalogue:
         self.administrator = administrator
         self.draft: Draft | None = None
 
-    def _authorize(self) -> None:
-        if self.till.needs_setup or self.administrator not in {p.name for p in self.till.admins()}:
+    def _authorize(self, administrator: str | None = None) -> str:
+        name = self.administrator if administrator is None else administrator
+        if self.till.needs_setup or name not in {p.name for p in self.till.admins()}:
             raise ValueError("Web administration is unavailable.")
+        return name
 
-    def snapshot(self) -> dict[str, object]:
-        self._authorize()
+    def snapshot(self, administrator: str | None = None) -> dict[str, object]:
+        self._authorize(administrator)
         return {
             "shop": self.till.shop_profile.name,
             "footer": self.till.shop_profile.receipt_footer,
@@ -61,8 +64,8 @@ class Catalogue:
             ],
         }
 
-    def review(self, raw: object) -> dict[str, object]:
-        self._authorize()
+    def review(self, raw: object, administrator: str | None = None) -> dict[str, object]:
+        reviewer = self._authorize(administrator)
         body = mapping(raw)
         rows = body.get("products")
         if not isinstance(rows, list) or len(rows) > MAX_PENDING:
@@ -123,13 +126,15 @@ class Catalogue:
             current,
             profile,
             tuple(updates.values()),
+            reviewer,
         )
         return {"token": self.draft.token, "summary": summary}
 
-    def approve(self, token: object) -> dict[str, object]:
-        self._authorize()
+    def approve(self, token: object, administrator: str | None = None) -> dict[str, object]:
+        name = self._authorize(administrator)
         draft = self.draft
-        if not draft or token != draft.token or monotonic() >= draft.expires:
+        # Only the administrator who reviewed the batch may approve it.
+        if not draft or token != draft.token or monotonic() >= draft.expires or draft.administrator != name:
             raise ValueError("Review this batch again.")
         self.draft = None
         till = self.till
@@ -139,9 +144,9 @@ class Catalogue:
         products = [replace(till.products[p.key], name=p.name, price=p.price) for p in draft.products]
         with transaction(till.store.db):
             for product in products:
-                till.store.put_product(product, actor=self.administrator)
+                till.store.put_product(product, actor=name)
             if draft.original != draft.profile:
-                till.store.put_shop_profile(draft.profile)
+                till.store.put_shop_profile(draft.profile, actor=name)
         till.shop_profile = draft.profile
         for product in products:
             till.products[product.key] = product
