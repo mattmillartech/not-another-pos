@@ -973,7 +973,10 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     assert r'"$app\napos-runtime\python.exe"' in script
     assert r'"$app\napos-runtime\pythonw.exe"' in script
 
-    # Separate Inno /LOG=<file> capture for every setup/uninstall invocation.
+    # Separate Inno /LOG=<file> capture for every setup/uninstall invocation, routed through
+    # Write-DiagnosticLine (Information stream) so return-value assignment never swallows diagnostics.
+    assert "function Write-DiagnosticLine" in script
+    assert "Write-Information -MessageData $Message -InformationAction Continue" in script
     assert "function Write-InnoLog" in script
     assert "function Write-SetupRefusalDiagnostic" in script
     assert 'DllImport("rstrtmgr.dll"' in script

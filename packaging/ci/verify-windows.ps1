@@ -40,6 +40,13 @@ function Assert-UserPathCount([int]$Expected, [string]$Context) {
     }
 }
 
+function Write-DiagnosticLine {
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Message
+    )
+    Write-Information -MessageData $Message -InformationAction Continue
+}
+
 function Write-InnoLog {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
@@ -48,13 +55,13 @@ function Write-InnoLog {
     )
     try {
         if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
-            Write-Output "diag: Inno Setup log not found for ${Context}: $Path"
+            Write-DiagnosticLine "diag: Inno Setup log not found for ${Context}: $Path"
             return
         }
         $item = Get-Item -LiteralPath $Path -ErrorAction Stop
-        Write-Output "diag: Inno Setup log for $Context ($($item.FullName), $($item.Length) bytes):"
+        Write-DiagnosticLine "diag: Inno Setup log for $Context ($($item.FullName), $($item.Length) bytes):"
         Get-Content -LiteralPath $Path -Tail $TailLines -ErrorAction Stop | ForEach-Object {
-            Write-Output "  $_"
+            Write-DiagnosticLine "  $_"
         }
     }
     catch {
@@ -70,11 +77,11 @@ function Write-SetupRefusalDiagnostic {
         [string]$AppDir = $app,
         [string]$DataDir = $data
     )
-    Write-Output "diag: setup refusal: $Reason"
+    Write-DiagnosticLine "diag: setup refusal: $Reason"
     $existingPaths = @()
     foreach ($item in $WaitPaths) {
         if (-not (Test-Path -LiteralPath $item -PathType Leaf)) {
-            Write-Output "diag: file lock probe: $item -> missing"
+            Write-DiagnosticLine "diag: file lock probe: $item -> missing"
             continue
         }
         $existingPaths += $item
@@ -86,10 +93,10 @@ function Write-SetupRefusalDiagnostic {
                 [System.IO.FileAccess]::ReadWrite,
                 [System.IO.FileShare]::ReadWrite
             )
-            Write-Output "diag: file lock probe: $item -> unlocked"
+            Write-DiagnosticLine "diag: file lock probe: $item -> unlocked"
         }
         catch {
-            Write-Output "diag: file lock probe: $item -> locked ($($_.Exception.GetType().Name): $($_.Exception.Message))"
+            Write-DiagnosticLine "diag: file lock probe: $item -> locked ($($_.Exception.GetType().Name): $($_.Exception.Message))"
         }
         finally {
             if ($null -ne $stream) {
@@ -241,11 +248,11 @@ public static class NaposFileLockProbe
             }
             $holders = @([NaposFileLockProbe]::GetLockingProcesses([string[]]$existingPaths))
             if ($holders.Count -eq 0) {
-                Write-Output "diag: Restart Manager holders: none"
+                Write-DiagnosticLine "diag: Restart Manager holders: none"
             }
             else {
                 foreach ($holder in $holders) {
-                    Write-Output "diag: Restart Manager holder: $holder"
+                    Write-DiagnosticLine "diag: Restart Manager holder: $holder"
                 }
             }
         }
@@ -272,11 +279,11 @@ public static class NaposFileLockProbe
                 }
         )
         if ($relevant.Count -eq 0) {
-            Write-Output "diag: relevant running processes: none"
+            Write-DiagnosticLine "diag: relevant running processes: none"
         }
         else {
             foreach ($procItem in $relevant) {
-                Write-Output "diag: proc pid=$($procItem.ProcessId) ppid=$($procItem.ParentProcessId) name=$($procItem.Name) exe=$($procItem.ExecutablePath) cmd=$($procItem.CommandLine)"
+                Write-DiagnosticLine "diag: proc pid=$($procItem.ProcessId) ppid=$($procItem.ParentProcessId) name=$($procItem.Name) exe=$($procItem.ExecutablePath) cmd=$($procItem.CommandLine)"
             }
         }
     }
@@ -506,7 +513,7 @@ function Invoke-SetupWithRetry {
         }
         Write-SetupRefusalDiagnostic -Reason "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts)" -WaitPaths $WaitPaths -LogPath $logPath -AppDir $AppDir -DataDir $DataDir
         $retryDecision = Test-CanRetrySetupExit7 -ExitCode $proc.ExitCode -Attempt $attempt -MaxAttempts $MaxAttempts -AppDir $AppDir -LogPath $logPath -ActiveTillCheck $ActiveTillCheck
-        Write-Output "diag: retry decision: $($retryDecision.Reason)"
+        Write-DiagnosticLine "diag: retry decision: $($retryDecision.Reason)"
         if ($retryDecision.CanRetry) {
             Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts; log: $logPath); no active till or supervisor process detected, waiting for file locks to clear before retrying."
             if ($RetryDelaySeconds -gt 0) {
@@ -525,7 +532,7 @@ function Write-TillDiagnostic {
         [System.Diagnostics.Process]$Child = $null,
         [string]$DataDir = $data
     )
-    Write-Output "diag: $Reason"
+    Write-DiagnosticLine "diag: $Reason"
     $processEntries = @(
         @{ Label = "supervisor"; Process = $Supervisor },
         @{ Label = "till"; Process = $Child }
@@ -534,7 +541,7 @@ function Write-TillDiagnostic {
         $label = $entry.Label
         $proc = $entry.Process
         if ($null -eq $proc) {
-            Write-Output "diag: $label process: <none>"
+            Write-DiagnosticLine "diag: $label process: <none>"
             continue
         }
         try {
@@ -546,7 +553,7 @@ function Write-TillDiagnostic {
             catch {
                 "unavailable ($($_.Exception.Message))"
             }
-            Write-Output "diag: $label process pid=$($proc.Id) state=$state title='$($proc.MainWindowTitle)' hwnd=$($proc.MainWindowHandle) cpu=$cpu"
+            Write-DiagnosticLine "diag: $label process pid=$($proc.Id) state=$state title='$($proc.MainWindowTitle)' hwnd=$($proc.MainWindowHandle) cpu=$cpu"
         }
         catch {
             Write-Warning "diag: failed to inspect $label process: $($_.Exception.Message)"
@@ -556,11 +563,11 @@ function Write-TillDiagnostic {
         try {
             $children = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId = $($Supervisor.Id)")
             if ($children.Count -eq 0) {
-                Write-Output "diag: supervisor child processes: none"
+                Write-DiagnosticLine "diag: supervisor child processes: none"
             }
             else {
                 foreach ($item in $children) {
-                    Write-Output "diag: supervisor child pid=$($item.ProcessId) name=$($item.Name) cmd=$($item.CommandLine)"
+                    Write-DiagnosticLine "diag: supervisor child pid=$($item.ProcessId) name=$($item.Name) cmd=$($item.CommandLine)"
                 }
             }
         }
@@ -602,7 +609,7 @@ function Write-TillDiagnostic {
                 }
                 $uniqueTexts = @($texts | Select-Object -Unique)
                 if ($uniqueTexts.Count -gt 0) {
-                    Write-Output "diag: $label dialog text: $($uniqueTexts -join ' | ')"
+                    Write-DiagnosticLine "diag: $label dialog text: $($uniqueTexts -join ' | ')"
                 }
             }
             catch {
@@ -620,19 +627,19 @@ function Write-TillDiagnostic {
     foreach ($dir in $logDirs) {
         try {
             if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
-                Write-Output "diag: log directory not found: $dir"
+                Write-DiagnosticLine "diag: log directory not found: $dir"
                 continue
             }
             $logFiles = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction Stop | Sort-Object -Property LastWriteTime -Descending)
             if ($logFiles.Count -eq 0) {
-                Write-Output "diag: log directory is empty: $dir"
+                Write-DiagnosticLine "diag: log directory is empty: $dir"
                 continue
             }
             foreach ($file in $logFiles) {
-                Write-Output "diag: tail of $($file.FullName) ($($file.Length) bytes):"
+                Write-DiagnosticLine "diag: tail of $($file.FullName) ($($file.Length) bytes):"
                 try {
                     Get-Content -LiteralPath $file.FullName -Tail 80 -ErrorAction Stop | ForEach-Object {
-                        Write-Output "  $_"
+                        Write-DiagnosticLine "  $_"
                     }
                 }
                 catch {
