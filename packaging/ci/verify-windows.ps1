@@ -2,7 +2,10 @@
 # Install the built Windows installer for this account and verify the installed till.
 #   verify-windows.ps1 -Installer path\to\setup.exe
 # For a throwaway machine such as a CI runner: it uninstalls at the end.
-param([Parameter(Mandatory = $true)][string]$Installer)
+param(
+    [Parameter(Mandatory = $true)][string]$Installer,
+    [string]$LogDir = ""
+)
 
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
@@ -10,6 +13,17 @@ $PSNativeCommandUseErrorActionPreference = $true
 $app = Join-Path $env:LOCALAPPDATA "Programs\Not Another POS"
 $data = Join-Path $env:LOCALAPPDATA "napos\till"
 if (Test-Path $data) { throw "$data already exists. This check is for a clean machine." }
+
+$setupLogDir = if (-not [string]::IsNullOrWhiteSpace($LogDir)) {
+    $LogDir
+}
+elseif (-not [string]::IsNullOrWhiteSpace($env:RUNNER_TEMP)) {
+    Join-Path $env:RUNNER_TEMP "napos-setup-logs"
+}
+else {
+    Join-Path $env:TEMP "napos-setup-logs"
+}
+New-Item -ItemType Directory -Force -Path $setupLogDir | Out-Null
 
 function Get-UserPathEntry {
     $raw = [Environment]::GetEnvironmentVariable("Path", "User")
@@ -25,6 +39,249 @@ function Assert-UserPathCount([int]$Expected, [string]$Context) {
     $count = @((Get-UserPathEntry) | Where-Object { $_ -ieq $app }).Count
     if ($count -ne $Expected) {
         throw "Expected HKCU\Environment\Path to contain $app $Expected time(s) $Context, found $count."
+    }
+}
+
+function Write-InnoLog {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Context,
+        [int]$TailLines = 200
+    )
+    try {
+        if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+            Write-Output "diag: Inno Setup log not found for ${Context}: $Path"
+            return
+        }
+        $item = Get-Item -LiteralPath $Path -ErrorAction Stop
+        Write-Output "diag: Inno Setup log for $Context ($($item.FullName), $($item.Length) bytes):"
+        Get-Content -LiteralPath $Path -Tail $TailLines -ErrorAction Stop | ForEach-Object {
+            Write-Output "  $_"
+        }
+    }
+    catch {
+        Write-Warning "diag: failed to read Inno Setup log ${Path}: $($_.Exception.Message)"
+    }
+}
+
+function Write-SetupRefusalDiagnostic {
+    param(
+        [Parameter(Mandatory = $true)][string]$Reason,
+        [string[]]$WaitPaths = @(),
+        [string]$LogPath = "",
+        [string]$AppDir = $app,
+        [string]$DataDir = $data
+    )
+    Write-Output "diag: setup refusal: $Reason"
+    $existingPaths = @()
+    foreach ($item in $WaitPaths) {
+        if (-not (Test-Path -LiteralPath $item -PathType Leaf)) {
+            Write-Output "diag: file lock probe: $item -> missing"
+            continue
+        }
+        $existingPaths += $item
+        $stream = $null
+        try {
+            $stream = [System.IO.File]::Open(
+                $item,
+                [System.IO.FileMode]::Open,
+                [System.IO.FileAccess]::ReadWrite,
+                [System.IO.FileShare]::ReadWrite
+            )
+            Write-Output "diag: file lock probe: $item -> unlocked"
+        }
+        catch {
+            Write-Output "diag: file lock probe: $item -> locked ($($_.Exception.GetType().Name): $($_.Exception.Message))"
+        }
+        finally {
+            if ($null -ne $stream) {
+                $stream.Dispose()
+            }
+        }
+    }
+
+    if ($existingPaths.Count -gt 0) {
+        try {
+            if (-not ([System.Management.Automation.PSTypeName]"NaposFileLockProbe").Type) {
+                Add-Type -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+public static class NaposFileLockProbe
+{
+    private const int RmRebootReasonNone = 0;
+    private const int CCH_RM_MAX_APP_NAME = 255;
+    private const int CCH_RM_MAX_SVC_NAME = 63;
+    private const int ERROR_MORE_DATA = 234;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RM_UNIQUE_PROCESS
+    {
+        public int dwProcessId;
+        public FILETIME ProcessStartTime;
+    }
+
+    private enum RM_APP_TYPE
+    {
+        RmUnknownApp = 0,
+        RmMainWindow = 1,
+        RmOtherWindow = 2,
+        RmService = 3,
+        RmExplorer = 4,
+        RmConsole = 5,
+        RmCritical = 1000
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct RM_PROCESS_INFO
+    {
+        public RM_UNIQUE_PROCESS Process;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_APP_NAME + 1)]
+        public string strAppName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = CCH_RM_MAX_SVC_NAME + 1)]
+        public string strServiceShortName;
+        public RM_APP_TYPE ApplicationType;
+        public uint AppStatus;
+        public uint TSSessionId;
+        [MarshalAs(UnmanagedType.Bool)]
+        public bool bRestartable;
+    }
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    private static extern int RmStartSession(out uint pSessionHandle, int dwSessionFlags, StringBuilder strSessionKey);
+
+    [DllImport("rstrtmgr.dll")]
+    private static extern int RmEndSession(uint pSessionHandle);
+
+    [DllImport("rstrtmgr.dll", CharSet = CharSet.Unicode)]
+    private static extern int RmRegisterResources(
+        uint pSessionHandle,
+        uint nFiles,
+        string[] rgsFilenames,
+        uint nApplications,
+        IntPtr rgApplications,
+        uint nServices,
+        string[] rgsServiceNames);
+
+    [DllImport("rstrtmgr.dll")]
+    private static extern int RmGetList(
+        uint dwSessionHandle,
+        out uint pnProcInfoNeeded,
+        ref uint pnProcInfo,
+        [In, Out] RM_PROCESS_INFO[] rgAffectedApps,
+        ref uint lpdwRebootReasons);
+
+    public static string[] GetLockingProcesses(string[] paths)
+    {
+        var results = new List<string>();
+        if (paths == null || paths.Length == 0)
+        {
+            return results.ToArray();
+        }
+
+        uint handle = 0;
+        var key = new StringBuilder(64);
+        int res = RmStartSession(out handle, 0, key);
+        if (res != 0)
+        {
+            results.Add("RmStartSession failed with code " + res);
+            return results.ToArray();
+        }
+
+        try
+        {
+            res = RmRegisterResources(handle, (uint)paths.Length, paths, 0, IntPtr.Zero, 0, null);
+            if (res != 0)
+            {
+                results.Add("RmRegisterResources failed with code " + res);
+                return results.ToArray();
+            }
+
+            uint pnProcInfoNeeded = 0;
+            uint pnProcInfo = 0;
+            uint lpdwRebootReasons = RmRebootReasonNone;
+            res = RmGetList(handle, out pnProcInfoNeeded, ref pnProcInfo, null, ref lpdwRebootReasons);
+            if (res == ERROR_MORE_DATA && pnProcInfoNeeded > 0)
+            {
+                var processInfo = new RM_PROCESS_INFO[pnProcInfoNeeded];
+                pnProcInfo = pnProcInfoNeeded;
+                res = RmGetList(handle, out pnProcInfoNeeded, ref pnProcInfo, processInfo, ref lpdwRebootReasons);
+                if (res == 0)
+                {
+                    for (int i = 0; i < pnProcInfo; i++)
+                    {
+                        var info = processInfo[i];
+                        results.Add(
+                            "pid=" + info.Process.dwProcessId +
+                            " app=" + info.strAppName +
+                            " svc=" + info.strServiceShortName +
+                            " type=" + info.ApplicationType);
+                    }
+                }
+                else
+                {
+                    results.Add("RmGetList(2) failed with code " + res);
+                }
+            }
+            else if (res != 0)
+            {
+                results.Add("RmGetList(1) failed with code " + res);
+            }
+        }
+        finally
+        {
+            RmEndSession(handle);
+        }
+
+        return results.ToArray();
+    }
+}
+'@
+            }
+            $holders = @([NaposFileLockProbe]::GetLockingProcesses([string[]]$existingPaths))
+            if ($holders.Count -eq 0) {
+                Write-Output "diag: Restart Manager holders: none"
+            }
+            else {
+                foreach ($holder in $holders) {
+                    Write-Output "diag: Restart Manager holder: $holder"
+                }
+            }
+        }
+        catch {
+            Write-Warning "diag: Restart Manager lookup failed: $($_.Exception.Message)"
+        }
+    }
+
+    try {
+        $appPattern = [regex]::Escape($AppDir)
+        $dataPattern = [regex]::Escape($DataDir)
+        $relevant = @(
+            Get-CimInstance -ClassName Win32_Process |
+                Where-Object {
+                    $_.Name -match '^(pythonw?|napos|unins000|not-another-pos|MsMpEng|WerFault)' -or
+                    (-not [string]::IsNullOrWhiteSpace($_.ExecutablePath) -and $_.ExecutablePath -match "($appPattern|$dataPattern|napos|not-another-pos)") -or
+                    (-not [string]::IsNullOrWhiteSpace($_.CommandLine) -and $_.CommandLine -match "($appPattern|$dataPattern|napos|not-another-pos)")
+                }
+        )
+        if ($relevant.Count -eq 0) {
+            Write-Output "diag: relevant running processes: none"
+        }
+        else {
+            foreach ($procItem in $relevant) {
+                Write-Output "diag: proc pid=$($procItem.ProcessId) ppid=$($procItem.ParentProcessId) name=$($procItem.Name) exe=$($procItem.ExecutablePath) cmd=$($procItem.CommandLine)"
+            }
+        }
+    }
+    catch {
+        Write-Warning "diag: failed to enumerate running processes: $($_.Exception.Message)"
+    }
+
+    if (-not [string]::IsNullOrWhiteSpace($LogPath)) {
+        Write-InnoLog -Path $LogPath -Context $Reason
     }
 }
 
@@ -66,7 +323,9 @@ function Wait-FileUnlocked {
             return
         }
         if ((Get-Date) -ge $deadline) {
-            throw "Timed out after ${TimeoutSeconds}s waiting for file lock release on: $($locked -join ', ')."
+            $message = "Timed out after ${TimeoutSeconds}s waiting for file lock release on: $($locked -join ', ')."
+            Write-SetupRefusalDiagnostic -Reason $message -WaitPaths $Path
+            throw $message
         }
         Start-Sleep -Milliseconds 250
     }
@@ -78,20 +337,25 @@ function Invoke-SetupWithRetry {
         [Parameter(Mandatory = $true)][string[]]$ArgumentList,
         [Parameter(Mandatory = $true)][string[]]$WaitPaths,
         [Parameter(Mandatory = $true)][string]$Context,
+        [Parameter(Mandatory = $true)][string]$LogDir,
+        [Parameter(Mandatory = $true)][string]$LogPrefix,
         [int]$MaxAttempts = 3
     )
     for ($attempt = 1; $attempt -le $MaxAttempts; $attempt++) {
         Wait-FileUnlocked -Path $WaitPaths
-        $proc = Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $ArgumentList
+        $logPath = Join-Path $LogDir "$LogPrefix-attempt-$attempt.log"
+        $attemptArgs = @($ArgumentList) + "/LOG=`"$logPath`""
+        $proc = Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $attemptArgs
         if ($proc.ExitCode -eq 0) {
             return $proc
         }
+        Write-SetupRefusalDiagnostic -Reason "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts)" -WaitPaths $WaitPaths -LogPath $logPath
         if ($proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts) {
-            Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts); waiting for file locks to clear before retrying."
+            Write-Warning "$Context exited with 7 (attempt $attempt/$MaxAttempts; log: $logPath); waiting for file locks to clear before retrying."
             Start-Sleep -Seconds 2
             continue
         }
-        throw "$Context exited with $($proc.ExitCode)."
+        throw "$Context exited with $($proc.ExitCode) (log: $logPath)."
     }
 }
 
@@ -303,8 +567,12 @@ function Wait-ChildTillWindow {
 
 $setupFile = (Resolve-Path $Installer).Path
 $quiet = "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"
-$setup = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/TASKS=kiosk")
-if ($setup.ExitCode -ne 0) { throw "The installer exited with $($setup.ExitCode)." }
+$initialSetupLog = Join-Path $setupLogDir "setup-initial.log"
+$setup = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/TASKS=kiosk" + "/LOG=`"$initialSetupLog`"")
+if ($setup.ExitCode -ne 0) {
+    Write-InnoLog -Path $initialSetupLog -Context "Initial setup"
+    throw "The installer exited with $($setup.ExitCode) (log: $initialSetupLog)."
+}
 
 if (-not (Test-Path "$app\napos-kiosk-watch.pyw")) { throw "Missing $app\napos-kiosk-watch.pyw after install." }
 if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
@@ -369,12 +637,18 @@ try {
     Write-Output "ok: the installed till opened its window"
 
     # With the till open, neither uninstalling nor setting up again may touch it.
-    Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList $quiet
+    $runningUninsLog = Join-Path $setupLogDir "unins-while-running.log"
+    Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$runningUninsLog`"")
     if (-not (Test-Path "$app\unins000.exe") -or -not (Test-Path "$app\napos-runtime\Lib\os.py")) {
+        Write-InnoLog -Path $runningUninsLog -Context "Uninstall while till running"
         throw "Uninstalling went ahead while the till was running."
     }
-    $again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList $quiet
-    if ($again.ExitCode -eq 0) { throw "Setup went ahead while the till was running." }
+    $runningSetupLog = Join-Path $setupLogDir "setup-while-running.log"
+    $again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/LOG=`"$runningSetupLog`"")
+    if ($again.ExitCode -eq 0) {
+        Write-InnoLog -Path $runningSetupLog -Context "Setup while till running"
+        throw "Setup went ahead while the till was running."
+    }
     $supervisor.Refresh()
     $till.Refresh()
     if ($supervisor.HasExited -or $till.HasExited) { throw "Setup or uninstalling closed the running till." }
@@ -427,18 +701,19 @@ $runtimeBinaries = @(
 )
 
 # Setting up again with the kiosk box unticked removes the Startup shortcut.
-$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again"
+$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again" -LogDir $setupLogDir -LogPrefix "setup-repeat-no-kiosk"
 if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }
 Assert-UserPathCount 1 "after repeat install without kiosk"
 # Put it back, so that uninstalling is seen to remove it.
-$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk"
+$null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk" -LogDir $setupLogDir -LogPrefix "setup-repeat-kiosk"
 if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }
 Assert-UserPathCount 1 "after repeat install with kiosk"
 
 # Uninstalling must leave the till's data alone. The uninstaller hands over to a copy of
 # itself, so wait for that copy too.
 Wait-FileUnlocked -Path $runtimeBinaries
-Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList $quiet
+$finalUninsLog = Join-Path $setupLogDir "unins-final.log"
+Start-Process -FilePath "$app\unins000.exe" -Wait -ArgumentList ($quiet + "/LOG=`"$finalUninsLog`"")
 if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
 if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }
 if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }

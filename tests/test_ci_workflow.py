@@ -913,6 +913,9 @@ def test_install_windows_excludes_paths_from_windows_defender() -> None:
     defender_text = ""
     download_idx: int | None = None
     verify_idx: int | None = None
+    verify_text = ""
+    upload_idx: int | None = None
+    upload_text = ""
 
     for idx, step in enumerate(steps):
         text = _step_text(step)
@@ -923,13 +926,19 @@ def test_install_windows_excludes_paths_from_windows_defender() -> None:
             download_idx = idx
         if "verify-windows.ps1" in text:
             verify_idx = idx
+            verify_text = text
+        if "actions/upload-artifact@" in text:
+            upload_idx = idx
+            upload_text = text
 
     assert defender_idx is not None, "install-windows is missing a Windows Defender exclusion step"
     assert download_idx is not None, "install-windows is missing an actions/download-artifact step"
     assert verify_idx is not None, "install-windows is missing a verify-windows.ps1 step"
-    assert defender_idx < download_idx < verify_idx, (
-        "install-windows must exclude paths from Windows Defender before downloading artifacts and running "
-        f"verify-windows.ps1 (defender={defender_idx}, download={download_idx}, verify={verify_idx})"
+    assert upload_idx is not None, "install-windows is missing a setup-log upload step"
+    assert defender_idx < download_idx < verify_idx < upload_idx, (
+        "install-windows must exclude paths from Windows Defender before downloading artifacts, running "
+        f"verify-windows.ps1, and uploading logs (defender={defender_idx}, download={download_idx}, "
+        f"verify={verify_idx}, upload={upload_idx})"
     )
     assert "shell: pwsh" in defender_text
     assert "Add-MpPreference -ExclusionPath" in defender_text
@@ -944,31 +953,90 @@ def test_install_windows_excludes_paths_from_windows_defender() -> None:
         assert expected_path in defender_text, (
             f"Expected install-windows Defender exclusions to include {expected_path!r}"
         )
+    assert '-LogDir (Join-Path $env:RUNNER_TEMP "napos-setup-logs")' in verify_text
+    assert "if: always()" in upload_text
+    assert "name: install-windows-setup-logs" in upload_text
+    assert "path: ${{ runner.temp }}/napos-setup-logs" in upload_text
+    assert "retention-days: 7" in upload_text
+    assert "compression-level: 0" in upload_text
 
 
 def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -> None:
     script = VERIFY_WINDOWS_PS1.read_text(encoding="utf-8")
 
-    # Wait-FileUnlocked matches Inno Setup's read-write share check on both runtime binaries.
+    # Wait-FileUnlocked matches Inno Setup's read-write share check on both runtime binaries
+    # and emits holder/process diagnostics before throwing on timeout.
     assert "function Wait-FileUnlocked" in script
     assert "[System.IO.FileAccess]::ReadWrite" in script
     assert "[System.IO.FileShare]::ReadWrite" in script
     assert r'"$app\napos-runtime\python.exe"' in script
     assert r'"$app\napos-runtime\pythonw.exe"' in script
 
-    # Invoke-SetupWithRetry retries only exit code 7 up to 3 attempts on post-shutdown repeat installs.
+    # Separate Inno /LOG=<file> capture for every setup/uninstall invocation.
+    assert "function Write-InnoLog" in script
+    assert "function Write-SetupRefusalDiagnostic" in script
+    assert 'DllImport("rstrtmgr.dll"' in script
+    assert "RmStartSession" in script
+    assert "RmRegisterResources" in script
+    assert "RmGetList" in script
+    assert "Get-CimInstance -ClassName Win32_Process" in script
+    for expected_log_name in (
+        '"setup-initial.log"',
+        '"unins-while-running.log"',
+        '"setup-while-running.log"',
+        '"$LogPrefix-attempt-$attempt.log"',
+        '"setup-repeat-no-kiosk"',
+        '"setup-repeat-kiosk"',
+        '"unins-final.log"',
+    ):
+        assert expected_log_name in script, (
+            f"Expected separate Inno log identifier {expected_log_name} in verify-windows.ps1"
+        )
+    # 5 /LOG= templates: 1 inside Invoke-SetupWithRetry (shared by both repeat installs) + 4 direct calls
+    # (initial install, while-running uninstall, while-running setup, final uninstall).
+    assert script.count('/LOG=`"') == 5, "Expected /LOG= on every setup and uninstaller invocation"
+
+    # Invoke-SetupWithRetry logs holder/process diagnostics + Inno log on refusal and retries only exit 7.
     assert "function Invoke-SetupWithRetry" in script
     assert "[int]$MaxAttempts = 3" in script
     assert "$proc.ExitCode -eq 7 -and $attempt -lt $MaxAttempts" in script
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk")' in script
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk")' in script
-    assert re.search(
-        r"Wait-FileUnlocked\s+-Path\s+\$runtimeBinaries\s+Start-Process\s+-FilePath\s+\"\$app\\unins000\.exe\"",
+    retry_match = re.search(
+        r"function Invoke-SetupWithRetry\s*\{(?P<body>.*?)^\}",
         script,
-    ), "Expected Wait-FileUnlocked before unins000.exe"
+        re.MULTILINE | re.DOTALL,
+    )
+    assert retry_match is not None, "Could not locate Invoke-SetupWithRetry in verify-windows.ps1"
+    retry_body = retry_match.group("body")
+    assert "Write-SetupRefusalDiagnostic" in retry_body
+    assert "-LogPath $logPath" in retry_body
 
-    # Active-till rejection check must remain direct (no retry helper).
-    assert "$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList $quiet" in script
+    wait_lock_match = re.search(
+        r"function Wait-FileUnlocked\s*\{(?P<body>.*?)^\}",
+        script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert wait_lock_match is not None, "Could not locate Wait-FileUnlocked in verify-windows.ps1"
+    assert "Write-SetupRefusalDiagnostic" in wait_lock_match.group("body")
+
+    assert re.search(
+        r'Wait-FileUnlocked\s+-Path\s+\$runtimeBinaries\s+\$finalUninsLog\s*=.*?Start-Process\s+-FilePath\s+"\$app\\unins000\.exe"',
+        script,
+        re.DOTALL,
+    ), "Expected Wait-FileUnlocked before final unins000.exe"
+
+    # Active-till refusal check must remain direct (no retry helper), and no-kiosk/re-enable/data assertions must remain.
+    assert (
+        '$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/LOG=`"$runningSetupLog`"")'
+        in script
+    )
+    assert (
+        'if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }'
+        in script
+    )
+    assert 'if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }' in script
+    assert 'if (-not (Test-Path "$data\\till.db")) { throw "Uninstalling removed the till\'s data." }' in script
 
     # Write-TillDiagnostic captures UI Automation dialog text, process state, and log tails
     # using PSScriptAnalyzer-safe cmdlets and non-empty catch blocks.

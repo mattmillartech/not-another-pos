@@ -476,7 +476,16 @@ jobs:
             }
           }
       - name: Install and verify
-        run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName
+        run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName -LogDir (Join-Path $env:RUNNER_TEMP "napos-setup-logs")
+      - name: Upload Windows setup logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-windows-setup-logs
+          path: ${{ runner.temp }}/napos-setup-logs
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
 
   attest-deb:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
