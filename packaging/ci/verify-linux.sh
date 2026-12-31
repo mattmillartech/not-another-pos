@@ -29,8 +29,10 @@ cp "$here/check_installed.py" "$work/"
 cd "$work"
 useradd -m tilltest
 as_till() { runuser -u tilltest -- "$@"; }
-as_till_clean() {
-    as_till env \
+as_till_clean_timeout() {
+    limit="$1"
+    shift
+    timeout -k 10 "$limit" runuser -u tilltest -- env \
         -u QT_PLUGIN_PATH \
         -u QML_IMPORT_PATH \
         -u QML2_IMPORT_PATH \
@@ -70,11 +72,11 @@ assert_no_system_qt_packages() {
 run_check_installed() {
     case "$format" in
         deb)
-            timeout -k 10 90 as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            as_till_clean_timeout 90 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                 "$python_bin" -I "$work/check_installed.py" "$prefix" "$@"
             ;;
         arch | fedora)
-            timeout -k 10 90 as_till_clean QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
+            as_till_clean_timeout 90 QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software \
                 "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
                 "$prefix" "$work/check_installed.py" "$prefix" "$@"
             ;;
@@ -87,11 +89,11 @@ run_trace_verify() {
     shift 3
     case "$format" in
         deb)
-            timeout -k 10 90 as_till_clean "$@" "$python_bin" -I "$work/check_installed.py" "$prefix" \
+            as_till_clean_timeout 90 "$@" "$python_bin" -I "$work/check_installed.py" "$prefix" \
                 trace-verify --backend "$backend" --cache-mode "$cache_mode" --expected-plugin "$expected_plugin"
             ;;
         arch | fedora)
-            timeout -k 10 90 as_till_clean "$@" "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
+            as_till_clean_timeout 90 "$@" "$python_bin" -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); sys.argv.pop(0); runpy.run_path(sys.argv[0], run_name="__main__")' \
                 "$prefix" "$work/check_installed.py" "$prefix" \
                 trace-verify --backend "$backend" --cache-mode "$cache_mode" --expected-plugin "$expected_plugin"
             ;;
@@ -254,11 +256,11 @@ esac
 XCBTRACE
 chmod 755 "$work/run-xcb-trace.sh"
 
-timeout -k 10 90 as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" normal
-timeout -k 10 90 as_till_clean xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" cold
+as_till_clean_timeout 90 xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" normal
+as_till_clean_timeout 90 xvfb-run -a "$work/run-xcb-trace.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" cold
 
 # 2. Real installed /usr/bin/napos startup on X11 (normal + cold QML cache) with trace validation.
-timeout -k 10 100 as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
+as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
     xvfb-run -a "$work/start-x11.sh" "$home/till" "$home/napos.log"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
     echo "The installed till reported errors on X11 (normal)" >&2
@@ -266,7 +268,7 @@ if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos.log"; then
 fi
 validate_trace_file xcb normal libqxcb.so "$home/napos.log"
 
-timeout -k 10 100 as_till_clean QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
+as_till_clean_timeout 100 QT_QPA_PLATFORM=xcb QT_QUICK_BACKEND=software QML_IMPORT_TRACE=1 QT_DEBUG_PLUGINS=1 \
     QML_DISABLE_DISK_CACHE=1 XDG_CACHE_HOME="$home/cold-cache-xcb" \
     xvfb-run -a "$work/start-x11.sh" "$home/till-cold-xcb" "$home/napos-cold-xcb.log"
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-cold-xcb.log"; then
@@ -395,7 +397,7 @@ fi
 WLSUITE
 chmod 755 "$work/run-wayland-suite.sh"
 
-timeout -k 10 240 as_till_clean XDG_RUNTIME_DIR="$xdg_runtime" \
+as_till_clean_timeout 240 XDG_RUNTIME_DIR="$xdg_runtime" \
     "$work/run-wayland-suite.sh" "$python_bin" "$work/check_installed.py" "$prefix" "$format" "$home"
 
 if grep -E 'Traceback|\.qml:[0-9]+' "$home/napos-wayland.log"; then
