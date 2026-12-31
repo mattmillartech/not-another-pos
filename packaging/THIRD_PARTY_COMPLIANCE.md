@@ -1,0 +1,94 @@
+# Third-Party Runtime Compliance & LGPL Qt Relinking Guide
+
+> **License status**: Not Another POS remains licensed under **`GPL-3.0-or-later`** (see `LICENSE` and `pyproject.toml`). This document and the accompanying packaging tooling (`packaging/runtime_compliance.py`) qualify a minimal, allowlisted LGPL-3.0-only Qt runtime and third-party notice/SBOM inventory as a prerequisite for Issue #479 (see Issue #480). No third-party component is relicensed.
+
+## 1. Allowlisted LGPL-Compatible Qt Runtime
+
+Not Another POS imports only 5 PySide6 modules (`QtCore`, `QtGui`, `QtQml`, `QtQuick`, `QtWidgets`) and 4 QML module trees (`QtQuick`, `QtQuick.Controls`, `QtQuick.Controls.Basic`, `QtQuick.Layouts`). The application uses its own QML on-screen keyboard (`NameScreen.qml` and `Keypad.qml`) rather than Qt Virtual Keyboard.
+
+During package staging (`packaging/runtime_compliance.py prepare`), the staged `PySide6-Essentials==6.12.1` and `shiboken6==6.12.1` wheels are pruned to an explicit, minimal LGPL-3.0-only allowlist:
+
+- **PySide6 Python bindings (7)**: `QtCore`, `QtGui`, `QtQml`, `QtQuick`, `QtWidgets` (directly imported by NAPOS), plus `QtNetwork` and `QtOpenGL` (transitively imported by `PySide6.QtQml` / `PySide6.QtQuick` via `libshiboken`).
+- **QML modules**: `QtQml` (root, `Models`, `WorkerScript`), `QtQuick` (root, `Controls` [root, `impl`, `Basic`, `Basic/impl`, `Fusion`, `FluentWinUI3`, `Windows`], `Layouts`, `Templates`, `Window`).
+- **Qt plugins**:
+  - **Linux**: `platforms` (`libqxcb.so`, `libqwayland.so`, `libqoffscreen.so`, `libqminimal.so`), `xcbglintegrations` (`libqxcb-egl-integration.so`, `libqxcb-glx-integration.so`), `wayland-graphics-integration-client` (`libqt-plugin-wayland-egl.so`, `libshm-emulation-server.so`), `wayland-shell-integration` (`libxdg-shell.so`), `wayland-decoration-client` (`libbradient.so`, `libadwaita.so`), `platforminputcontexts` (`libcomposeplatforminputcontextplugin.so`, `libibusplatforminputcontextplugin.so`), `imageformats` (`libqgif.so`, `libqico.so`, `libqjpeg.so`, `libqsvg.so`, `libqwebp.so`), `iconengines` (`libqsvgicon.so`).
+  - **Windows**: `platforms` (`qwindows.dll`, `qoffscreen.dll`, `qminimal.dll`), `imageformats` (`qgif.dll`, `qico.dll`, `qjpeg.dll`, `qsvg.dll`, `qwebp.dll`), `iconengines` (`qsvgicon.dll`), `styles` (`qmodernwindowsstyle.dll`, `qwindowsvistastyle.dll`).
+- **Dynamically linked shared libraries**:
+  - **Linux ELF `DT_NEEDED` transitive closure (28 libraries)**: `libQt6Core`, `libQt6DBus`, `libQt6Gui`, `libQt6Network`, `libQt6OpenGL`, `libQt6Qml`, `libQt6QmlMeta`, `libQt6QmlModels`, `libQt6QmlWorkerScript`, `libQt6Quick`, `libQt6QuickControls2`, `libQt6QuickControls2Basic`, `libQt6QuickControls2BasicStyleImpl`, `libQt6QuickControls2Fusion`, `libQt6QuickControls2FusionStyleImpl`, `libQt6QuickControls2Impl`, `libQt6QuickLayouts`, `libQt6QuickTemplates2`, `libQt6Svg`, `libQt6WaylandClient`, `libQt6Widgets`, `libQt6XcbQpa`, `libicudata`, `libicui18n`, `libicuuc`, `libpyside6`, `libpyside6qml`, `libshiboken6`.
+  - **Windows PE import closure + runtime support DLLs**: Equivalent `Qt6*.dll`, `pyside6*.dll`, `shiboken6*.dll`, and dynamically loaded rendering/MSVC support DLLs (`opengl32sw.dll`, `d3dcompiler_47.dll`, `msvcp140*.dll`, `vcruntime140*.dll`, `concrt140.dll`).
+
+## 2. Excluded GPL-Only Qt Modules & Build-Tool Separation
+
+The following GPL-only Qt runtime components and GPL-3.0-only (with Qt-GPL-exception-1.0) developer/build tools shipped in upstream `PySide6-Essentials` are **explicitly excluded** during package staging and **rejected** during installed-package verification (`packaging/runtime_compliance.py verify`):
+
+| Category | Excluded Components |
+| --- | --- |
+| Qt Virtual Keyboard | `platforminputcontexts/*virtualkeyboard*`, `qml/QtQuick/VirtualKeyboard` |
+| Qt Wayland Compositor | `libQt6WaylandCompositor*`, `libQt6WaylandEglCompositorHwIntegration*`, `plugins/wayland-graphics-integration-server`, `qml/QtWayland/Compositor` |
+| Qt Quick Timeline | `libQt6QuickTimeline*`, `qml/QtQuick/Timeline` |
+| Qt Lottie | `libQt6Lottie*`, `plugins/vectorimageformats/*lottie*` |
+| Qt QML Compiler | `libQt6QmlCompiler*` / `Qt6QmlCompiler.dll` |
+| Qt Developer / Build Tools | `Qt/libexec/{qmlcachegen,qmlimportscanner,qmltyperegistrar,rcc,uic}`, `PySide6/{assistant,designer,linguist,lrelease,lupdate,qmlformat,qmllint,qmlls,svgtoqml}` (and `.exe` equivalents), `plugins/designer`, `plugins/qmltooling`, `doc/`, `include/`, `typesystems/`, `glue/`, `scripts/`, `lib/cmake/` |
+
+Developer/build tools (`qmllint`, `qmlformat`, etc.) are used only in CI/development environments and are never redistributed in user-facing runtime packages.
+
+## 3. Third-Party Components & Upstream Source Access
+
+Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES.txt` directly from the actual staged runtime contents. The packaged runtime dependencies are:
+
+| Component | Version | License | Upstream Source |
+| --- | --- | --- | --- |
+| `PySide6-Essentials` (pruned runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` & `https://download.qt.io/official_releases/qt/6.12/6.12.1/single/` |
+| `shiboken6` (runtime subset) | `6.12.1` | `LGPL-3.0-only` | `https://code.qt.io/cgit/pyside/pyside-setup.git/` |
+| `argon2-cffi` | `25.1.0` | `MIT` | `https://github.com/hynek/argon2-cffi` |
+| `argon2-cffi-bindings` | `26.2.0` | `MIT` (Argon2: `CC0-1.0 OR Apache-2.0`) | `https://github.com/hynek/argon2-cffi-bindings` |
+| `cffi` | `2.1.1` | `MIT-0` | `https://github.com/python-cffi/cffi` |
+| `pycparser` | `3.12` | `BSD-3-Clause` | `https://github.com/eliben/pycparser` |
+| `pyserial` | `3.5` | `BSD-3-Clause` | `https://github.com/pyserial/pyserial` |
+| `sqlcipher3` (+ bundled SQLCipher, OpenSSL, SQLite) | `0.7.0` | `zlib` (bindings); `BSD-3-Clause` (SQLCipher); `Apache-2.0` (OpenSSL); Public Domain (SQLite) | `https://github.com/coleifer/sqlcipher3`, `https://github.com/sqlcipher/sqlcipher`, `https://github.com/openssl/openssl` |
+| Bundled CPython (Debian & Windows) | `3.15.x` | `PSF-2.0` | `https://github.com/python/cpython` |
+| Inter Font (`Inter-Regular.otf`, `Inter-Bold.otf`) | bundled | `OFL-1.1` | `https://github.com/rsms/inter` |
+
+Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library and plugin, plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json`.
+
+## 4. Per-Platform SBOM & Notice Locations
+
+| Package | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` |
+| --- | --- | --- |
+| Debian / Ubuntu (`.deb`) | `/opt/napos/SBOM.json` | `/opt/napos/THIRD_PARTY_NOTICES.txt` |
+| Arch Linux (`.pkg.tar.*`) | `/usr/lib/napos-runtime/SBOM.json` (and `/usr/share/licenses/not-another-pos/SBOM.json`) | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` (and `/usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt`) |
+| Fedora (`.rpm`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` |
+| Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` |
+
+## 5. LGPL-3.0-only Dynamic Library Replacement / Relinking Instructions
+
+Qt 6, PySide6, and Shiboken6 are shipped as distinct dynamically linked shared libraries (`.so` on Linux, `.dll` on Windows). Users may replace any LGPL-3.0-only shared library with an ABI-compatible modified build without rebuilding Not Another POS.
+
+### Debian / Ubuntu (`.deb`, `/opt/napos`)
+1. Obtain the corresponding Qt 6.12.1 / PySide6 6.12.1 source from the upstream URLs in Section 3 and build ABI-compatible x86_64 shared libraries.
+2. Either replace the target `.so` file under `/opt/napos/python/lib/python3.15/site-packages/PySide6/Qt/lib/`, `.../PySide6/`, or `.../shiboken6/` (with `sudo`), **or** launch Not Another POS with `LD_LIBRARY_PATH` pointing to your replacement library directory:
+   ```sh
+   LD_LIBRARY_PATH=/path/to/custom-qt-libs /usr/bin/napos --trial "$HOME/.local/share/napos/till"
+   ```
+
+### Arch Linux (`.pkg.tar.*`, `/usr/lib/napos-runtime`)
+1. Build ABI-compatible x86_64 Qt 6.12.1 / PySide6 6.12.1 shared libraries from the upstream source in Section 3.
+2. Either replace the target `.so` file under `/usr/lib/napos-runtime/PySide6/Qt/lib/`, `/usr/lib/napos-runtime/PySide6/`, or `/usr/lib/napos-runtime/shiboken6/` (with `sudo`), **or** run with `LD_LIBRARY_PATH`:
+   ```sh
+   LD_LIBRARY_PATH=/path/to/custom-qt-libs /usr/bin/napos --trial "$HOME/.local/share/napos/till"
+   ```
+
+### Fedora (`.rpm`, `/usr/lib/napos-runtime`)
+1. Build ABI-compatible x86_64 Qt 6.12.1 / PySide6 6.12.1 shared libraries from the upstream source in Section 3.
+2. Either replace the target `.so` file under `/usr/lib/napos-runtime/PySide6/Qt/lib/`, `/usr/lib/napos-runtime/PySide6/`, or `/usr/lib/napos-runtime/shiboken6/` (with `sudo`), **or** run with `LD_LIBRARY_PATH`:
+   ```sh
+   LD_LIBRARY_PATH=/path/to/custom-qt-libs /usr/bin/napos --trial "$HOME/.local/share/napos/till"
+   ```
+
+### Windows 10 / 11 (`%LOCALAPPDATA%\Programs\Not Another POS`)
+1. Close Not Another POS (and its kiosk supervisor if running).
+2. Build ABI-compatible x64 Qt 6.12.1 / PySide6 6.12.1 DLLs from the upstream source in Section 3.
+3. Replace the target `.dll` file in:
+   - `%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\Lib\site-packages\PySide6\`
+   - `%LOCALAPPDATA%\Programs\Not Another POS\napos-runtime\Lib\site-packages\shiboken6\`
+4. Restart Not Another POS via the Start menu shortcut or `napos.cmd`.

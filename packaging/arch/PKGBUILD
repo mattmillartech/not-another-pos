@@ -49,10 +49,16 @@ package() {
   depends+=("python>=${python_major}.${python_minor}" "python<${python_major}.$((python_minor + 1))")
 
   cd "${srcdir}/${pkgname}-${pkgver}"
-  sh packaging/linux/install-runtime.sh /usr/bin/python3 "${pkgdir}" packaging/wheelhouse dist/*.whl
+  sh packaging/linux/install-runtime.sh /usr/bin/python3 "${pkgdir}" packaging/wheelhouse dist/*.whl arch
   install -Dm644 packaging/linux/napos-kiosk.service \
     "${pkgdir}/usr/lib/systemd/user/napos-kiosk.service"
   install -Dm644 packaging/linux/napos.desktop \
     "${pkgdir}/usr/share/applications/napos.desktop"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 "${pkgdir}/usr/lib/napos-runtime/SBOM.json" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/SBOM.json"
+  install -Dm644 "${pkgdir}/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt" \
+    "${pkgdir}/usr/share/licenses/${pkgname}/THIRD_PARTY_NOTICES.txt"
+  install -Dm644 packaging/THIRD_PARTY_COMPLIANCE.md \
+    "${pkgdir}/usr/share/doc/${pkgname}/THIRD_PARTY_COMPLIANCE.md"
 }

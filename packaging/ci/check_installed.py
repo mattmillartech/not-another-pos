@@ -104,18 +104,89 @@ def check_driver() -> None:
         print("ok: the fixture row reads back")
 
 
+def check_devices() -> None:
+    from napos.devices import ReceiptPrinterSimulator
+    from napos.devices.serial_scale import reading_of
+
+    printer = ReceiptPrinterSimulator()
+    printer.print_receipt(["Package check receipt", "Total: 1.00"])
+    require(
+        len(printer.printed) == 1 and "Package check receipt" in printer.printed[0].text,
+        "simulated receipt printer did not capture receipt",
+    )
+
+    body = b"S 001.25kg"
+    checksum = 0
+    for byte in body:
+        checksum ^= byte
+    frame = b"\x01\x02" + body + bytes([checksum]) + b"\x03\x04"
+    reading = reading_of(frame, 1.0)
+    require(
+        reading is not None and reading.weight == 1250 and reading.unit == "kg" and reading.stable,
+        "simulated serial scale frame did not parse",
+    )
+    print("ok: simulated printer and scale pathways work")
+
+
 def check_screens() -> None:
     from PySide6.QtCore import QUrl
     from PySide6.QtGui import QGuiApplication
+    from PySide6.QtQml import QQmlComponent
+    from PySide6.QtQuick import QQuickView
 
     from napos.ui.controller import Controller
-    from napos.ui.window import make_view
+    from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider
+    from napos.ui.window import CUSTOMER_QML, QML, make_view
 
     app = QGuiApplication(sys.argv[:1])
-    view = make_view(Controller(), mode="demo")  # raises with the QML errors if a screen will not load
+    controller = Controller()
+    view = make_view(controller, mode="demo")  # raises with the QML errors if a screen will not load
+
+    customer = QQuickView()
+    customer.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
+    customer.setInitialProperties({"app": controller})
+    customer.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
+    require(
+        customer.status() == QQuickView.Status.Ready,
+        f"CustomerScreen.qml failed to load: {'; '.join(e.toString() for e in customer.errors())}",
+    )
+
+    qml_dir = QML.parent
+    for component_name in ("NameScreen.qml", "Keypad.qml"):
+        component = QQmlComponent(view.engine(), QUrl.fromLocalFile(str(qml_dir / component_name)))
+        require(
+            component.status() == QQmlComponent.Status.Ready,
+            f"{component_name} failed to compile: {'; '.join(e.toString() for e in component.errors())}",
+        )
+        obj = component.createWithInitialProperties({"app": controller})
+        require(
+            obj is not None and not component.isError(),
+            f"{component_name} failed to instantiate: {'; '.join(e.toString() for e in component.errors())}",
+        )
+        del obj, component
+
+    customer.setSource(QUrl())
     view.setSource(QUrl())
-    del view, app
-    print("ok: the installed screens load")
+    del customer, view, controller, app
+    print("ok: main view, customer display, and on-screen keyboard components load")
+
+
+def check_compliance(prefix: Path) -> None:
+    here = Path(__file__).resolve().parent
+    candidates = [here / "runtime_compliance.py", here.parent / "runtime_compliance.py"]
+    module_path = next((p for p in candidates if p.is_file()), None)
+    require(module_path is not None, f"runtime_compliance.py not found near {here}")
+    assert module_path is not None
+    spec = importlib.util.spec_from_file_location("napos_runtime_compliance", str(module_path))
+    require(spec is not None and spec.loader is not None, f"could not load {module_path}")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    result = module.verify_installed_runtime(prefix=prefix)
+    print(
+        f"ok: LGPL Qt runtime compliance verified ({result['shared_libraries_verified']} dynamic shared libraries, "
+        "zero denied GPL-only Qt files, SBOM.json and THIRD_PARTY_NOTICES.txt valid)"
+    )
 
 
 def main(arguments: list[str]) -> None:
@@ -123,7 +194,9 @@ def main(arguments: list[str]) -> None:
     require_installed(prefix)
     if mode == "driver":
         check_driver()
+        check_devices()
         check_screens()
+        check_compliance(prefix)
         require_compiled(prefix)
     elif mode == "till":
         folder = Path(arguments[2])

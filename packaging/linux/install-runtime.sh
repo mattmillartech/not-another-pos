@@ -7,6 +7,8 @@ python="$1"
 staging_root="$2"
 wheelhouse="$3"
 app_wheel="$4"
+platform="${5:-linux}"
+packaging_dir=$(cd "$(dirname "$0")/.." && pwd)
 runtime_dir=/usr/lib/napos-runtime
 launcher_dir="$staging_root/usr/bin"
 
@@ -19,6 +21,11 @@ test -f "$wheelhouse/requirements.txt"
 
 # pip's own scripts name the build's Python, and the agent connector's extra is not packaged.
 rm -rf "${staging_root:?}$runtime_dir/bin"
+# Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
+"$python" "$packaging_dir/runtime_compliance.py" prepare \
+    --platform "$platform" \
+    --prefix "$staging_root$runtime_dir" \
+    --site-packages "$staging_root$runtime_dir"
 # Compile now, since the till cannot write under /usr. Record installed paths, not staging ones.
 # PySide6 ships *.tmpl.py templates that are not Python until it fills them in.
 "$python" -m compileall -q -x '\.tmpl\.py$' -s "$staging_root" -p / "$staging_root$runtime_dir"

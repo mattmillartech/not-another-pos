@@ -4,6 +4,7 @@
 set -eu
 
 staging_root="$1"
+packaging_dir=$(cd "$(dirname "$0")/.." && pwd)
 prefix="$staging_root/opt/napos"
 
 mkdir -p "$prefix"
@@ -20,6 +21,12 @@ rm -f "$prefix/python/lib/python3.15/EXTERNALLY-MANAGED"
 
 # Installed scripts name the staging Python, and nothing but the interpreter is needed here.
 find "$prefix/python/bin" -mindepth 1 ! -name 'python*' -delete
+# Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
+"$python" -I "$packaging_dir/runtime_compliance.py" prepare \
+    --platform deb \
+    --prefix "$prefix" \
+    --site-packages "$prefix/python/lib/python3.15/site-packages" \
+    --python-root "$prefix/python"
 # Compile now, standard library and all, since the till cannot write under /opt and would
 # otherwise compile at every start. -f replaces what pip's own run left with staging paths.
 # PySide6 ships *.tmpl.py templates that are not Python until it fills them in.

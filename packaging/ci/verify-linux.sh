@@ -25,7 +25,7 @@ esac
 # Away from the checkout, with a copy of the check an unprivileged user can read.
 work=$(mktemp -d)
 chmod 755 "$work"
-cp "$here/check_installed.py" "$work/"
+cp "$here/check_installed.py" "$here/../runtime_compliance.py" "$work/"
 cd "$work"
 useradd -m tilltest
 as_till() { runuser -u tilltest -- "$@"; }
@@ -65,6 +65,15 @@ grep -Fqx 'StartupNotify=true' "$desktop_entry"
 grep -Fqx 'Categories=Office;Finance;' "$desktop_entry"
 grep -Fq '/usr/bin/napos-gui --trial' "$desktop_entry"
 as_till /usr/bin/napos --help
+
+test -f "$prefix/SBOM.json"
+test -f "$prefix/THIRD_PARTY_NOTICES.txt"
+as_till test -r "$prefix/SBOM.json"
+as_till test -r "$prefix/THIRD_PARTY_NOTICES.txt"
+if [ "$format" = "arch" ]; then
+    test -f /usr/share/licenses/not-another-pos/SBOM.json
+    test -f /usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt
+fi
 
 # Launchers must ignore user site-packages (PYTHONUSERBASE) and PYTHONPATH.
 poison="$work/poison"
