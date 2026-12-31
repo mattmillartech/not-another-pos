@@ -71,21 +71,19 @@ Item {
                 spacing: 8
                 Repeater {
                     model: deliveryRoot.d.products || []
-                    Rectangle {
+                    FocusableCard {
                         id: prodRow
                         required property var modelData
                         width: 500
                         height: 106
                         radius: Theme.radiusLg
-                        color: rowArea.pressed ? Theme.surfacePressed : Theme.surface
+                        baseColor: Theme.surface
+                        pressedColor: Theme.surfacePressed
+                        borderColor: prodRow.modelData.inBatch ? Theme.primary : Theme.border
                         border.width: prodRow.modelData.inBatch ? 2 : 1
-                        border.color: prodRow.modelData.inBatch ? Theme.primary : Theme.border
-
-                        MouseArea {
-                            id: rowArea
-                            anchors.fill: parent
-                            onClicked: deliveryRoot.app.delivery.editDeliveryQty(prodRow.modelData.key)
-                        }
+                        accessibleName: prodRow.modelData.name || ""
+                        accessibleDescription: (prodRow.modelData.stockText || "") + ", " + (prodRow.modelData.costText || "")
+                        onTapped: deliveryRoot.app.delivery.editDeliveryQty(prodRow.modelData.key)
 
                         Label {
                             x: 14
