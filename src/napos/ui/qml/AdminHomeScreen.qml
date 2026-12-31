@@ -28,6 +28,12 @@ Item {
         section: true
         title: ""
     }
+    Message {
+        app: screen.app
+        x: 8; y: 596; width: 1008
+        horizontalAlignment: Text.AlignHCenter
+        visible: text !== ""
+    }
     Repeater {
         model: screen.sections
         ListRow {

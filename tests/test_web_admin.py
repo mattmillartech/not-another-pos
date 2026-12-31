@@ -58,7 +58,7 @@ def test_failed_settings_save_rolls_back_product_and_audit(editor, monkeypatch) 
     review = editor.review(batch(editor))
     before = store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()
 
-    def fail(profile):
+    def fail(profile, *, actor=""):
         raise OSError
 
     monkeypatch.setattr(store, "put_shop_profile", fail)
@@ -162,7 +162,7 @@ def test_approved_batch_invalidates_previous_basket_undo(app) -> None:
         draft = portal.catalogue.review(batch(portal.catalogue))
         controller._undo = ([], {})
         reply = Future()
-        portal.requests.put(("/approve", {"token": draft["token"]}, reply))
+        portal.requests.put(("/approve", {"token": draft["token"]}, demo.ADMIN, reply))
         portal.dispatch()
         assert reply.result()["saved"]
         assert controller._undo is None
@@ -489,9 +489,9 @@ def test_portal_uses_queued_qt_dispatch_without_qtimer_and_drains_batch(app) -> 
         cancelled: Future = Future()
         third: Future = Future()
         cancelled.cancel()
-        portal.requests.put(("/catalogue", {}, first))
-        portal.requests.put(("/catalogue", {}, cancelled))
-        portal.requests.put(("/catalogue", {}, third))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, first))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, cancelled))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, third))
         portal.dispatch()
         assert portal.requests.empty()
         assert "products" in first.result()
@@ -562,7 +562,7 @@ def test_portal_host_boundary_and_fake_host_rejection(app) -> None:
         portal = web_server.Portal(host, demo.ADMIN)
         draft = portal.catalogue.review(batch(portal.catalogue))
         reply: Future = Future()
-        portal.requests.put(("/approve", {"token": draft["token"]}, reply))
+        portal.requests.put(("/approve", {"token": draft["token"]}, demo.ADMIN, reply))
         portal.dispatch()
         with pytest.raises(ValueError, match="Sign in"):
             reply.result()
@@ -674,20 +674,20 @@ def test_portal_dispatch_bounds_turn_under_replenishing_producer(app) -> None:
         def enqueue_available() -> None:
             nonlocal next_to_enqueue
             while next_to_enqueue < total and not portal.requests.full():
-                portal.requests.put_nowait(("/catalogue", {}, replies[next_to_enqueue]))
+                portal.requests.put_nowait(("/catalogue", {}, demo.ADMIN, replies[next_to_enqueue]))
                 next_to_enqueue += 1
 
         real_snapshot = portal.catalogue.snapshot
         consumed = 0
 
-        def replenishing_snapshot():
+        def replenishing_snapshot(administrator=None):
             nonlocal consumed
             consumed += 1
             events.append(f"op:{consumed}")
             if consumed == 1:
                 QTimer.singleShot(0, lambda: events.append("qt_turn"))
             enqueue_available()
-            return real_snapshot()
+            return real_snapshot(administrator)
 
         portal.catalogue.snapshot = replenishing_snapshot  # type: ignore[method-assign]
         enqueue_available()
@@ -856,7 +856,7 @@ def test_portal_held_server_stop_reports_timeout_closes_listener_and_blocks_disp
 
         # No further dispatch or controller/till access is permitted once stopping/stopped.
         canary: Future = Future()
-        portal.requests.put_nowait(("/approve", {"token": "synthetic"}, canary))
+        portal.requests.put_nowait(("/approve", {"token": "synthetic"}, demo.ADMIN, canary))
         portal.dispatch()
         assert canary.cancelled()
         assert host.apply_threads == []
@@ -879,6 +879,155 @@ def test_portal_held_server_stop_reports_timeout_closes_listener_and_blocks_disp
         release.set()
         if worker is not None:
             worker.join(timeout=2.0)
+        till.close()
+
+
+def test_portal_startup_readiness_and_failure_transitions(app, tmp_path, monkeypatch) -> None:
+    import asyncio
+    import socket
+    import threading
+    import time
+
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    from napos.web import server as web_server
+
+    class _FakeSocket:
+        def __init__(self, family, socktype) -> None:
+            self.closed = False
+
+        def setsockopt(self, level, optname, value) -> None:
+            pass
+
+        def bind(self, addr) -> None:
+            pass
+
+        def getsockname(self) -> tuple[str, int]:
+            return ("127.0.0.1", 8443)
+
+        def close(self) -> None:
+            self.closed = True
+
+    class _FakeConfig:
+        def __init__(self, asgi_app, **kwargs) -> None:
+            self.host = kwargs["host"]
+            self.port = kwargs["port"]
+            self.backlog = 128
+            self.callback_notify = kwargs.get("callback_notify")
+
+        def load(self) -> None:
+            pass
+
+    # 1. Idle portal reports not ready immediately without blocking.
+    till = demo_till()
+    try:
+        portal = web_server.Portal(_FakePortalHost(till), demo.ADMIN)
+        assert portal.is_ready is False
+        t0 = time.monotonic()
+        assert portal.wait_until_ready(timeout=2.0) is False
+        assert time.monotonic() - t0 < 0.5
+    finally:
+        till.close()
+
+    # 2. Readiness unblocks deterministically once uvicorn invokes callback_notify.
+    allow_notify = threading.Event()
+    release_server = threading.Event()
+
+    class _NotifyServer:
+        def __init__(self, config) -> None:
+            self.config = config
+            self.should_exit = False
+
+        def run(self, sockets=None) -> None:
+            allow_notify.wait(timeout=2.0)
+            if self.config.callback_notify is not None:
+                asyncio.run(self.config.callback_notify())
+            while not self.should_exit and not release_server.is_set():
+                release_server.wait(0.01)
+
+    till = demo_till()
+    try:
+        portal = web_server.Portal(_FakePortalHost(till), demo.ADMIN)
+        with monkeypatch.context() as mp:
+            mp.setattr(socket, "socket", _FakeSocket)
+            mp.setattr(web_server.uvicorn, "Config", _FakeConfig)
+            mp.setattr(web_server.uvicorn, "Server", _NotifyServer)
+            portal.start(tmp_path)
+        assert portal.is_ready is False
+        allow_notify.set()
+        assert portal.wait_until_ready(timeout=2.0) is True
+        assert portal.is_ready is True
+        assert portal.startup_error is None
+        assert portal.stop() is True
+        assert portal.is_ready is False
+        assert portal.state == "stopped"
+    finally:
+        allow_notify.set()
+        release_server.set()
+        till.close()
+
+    # 3. Early background startup failure unblocks wait_until_ready immediately and sets state="failed".
+    class _FailingServer:
+        def __init__(self, config) -> None:
+            self.config = config
+            self.should_exit = False
+
+        def run(self, sockets=None) -> None:
+            raise RuntimeError("synthetic startup failure")
+
+    till = demo_till()
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(socket, "socket", _FakeSocket)
+            mp.setattr(web_server.uvicorn, "Config", _FakeConfig)
+            mp.setattr(web_server.uvicorn, "Server", _FailingServer)
+            portal = web_server.Portal(_FakePortalHost(till), demo.ADMIN)
+            portal.start(tmp_path)
+            t0 = time.monotonic()
+            assert portal.wait_until_ready(timeout=2.0) is False
+            assert time.monotonic() - t0 < 1.0
+            assert portal.state == "failed"
+            assert portal.is_ready is False
+            assert isinstance(portal.startup_error, RuntimeError)
+            assert "synthetic startup failure" in str(portal.startup_error)
+            assert portal.stop() is True
+            assert portal.state == "stopped"
+    finally:
+        till.close()
+
+    # 4. Concurrent stop() unblocks wait_until_ready immediately with False.
+    entered = threading.Event()
+    stop_release = threading.Event()
+
+    class _BlockedStartupServer:
+        def __init__(self, config) -> None:
+            self.config = config
+            self.should_exit = False
+
+        def run(self, sockets=None) -> None:
+            entered.set()
+            while not self.should_exit and not stop_release.is_set():
+                stop_release.wait(0.01)
+
+    till = demo_till()
+    try:
+        with monkeypatch.context() as mp:
+            mp.setattr(socket, "socket", _FakeSocket)
+            mp.setattr(web_server.uvicorn, "Config", _FakeConfig)
+            mp.setattr(web_server.uvicorn, "Server", _BlockedStartupServer)
+            portal = web_server.Portal(_FakePortalHost(till), demo.ADMIN)
+            portal.start(tmp_path)
+            assert entered.wait(timeout=2.0)
+            wait_result: list[bool] = []
+            waiter = threading.Thread(target=lambda: wait_result.append(portal.wait_until_ready(timeout=5.0)))
+            waiter.start()
+            t0 = time.monotonic()
+            assert portal.stop() is True
+            waiter.join(timeout=2.0)
+            assert time.monotonic() - t0 < 1.0
+            assert wait_result == [False]
+    finally:
+        stop_release.set()
         till.close()
 
 
@@ -1010,6 +1159,7 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
     import ssl
     import threading
     import time
+    from contextlib import suppress
 
     pytest.importorskip("uvicorn")
     pytest.importorskip("starlette")
@@ -1032,23 +1182,33 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
         bound_port = portal.port
         assert bound_port > 0
 
-        # Wait for uvicorn to finish startup on the background thread.
-        ready_deadline = time.monotonic() + 5.0
-        while (portal.server is None or not portal.server.started) and time.monotonic() < ready_deadline:
-            app.processEvents()
-            time.sleep(0.01)
-        assert portal.server is not None and portal.server.started
+        def portal_diagnostics() -> str:
+            return (
+                f"state={portal.state!r}, is_ready={portal.is_ready}, "
+                f"thread_alive={portal.thread is not None and portal.thread.is_alive()}, "
+                f"server_started={portal.server is not None and portal.server.started}, "
+                f"startup_error={portal.startup_error!r}"
+            )
+
+        # Wait deterministically for uvicorn to finish startup and enter its serving loop.
+        assert portal.wait_until_ready(timeout=10.0), f"Portal failed to become ready ({portal_diagnostics()})"
+        assert portal.is_ready
 
         def https_request(
             method: str, path: str, payload: dict[str, object] | None = None
         ) -> tuple[int, dict[str, str], bytes]:
             box: list[tuple[int, dict[str, str], bytes]] = []
             err: list[BaseException] = []
+            phase = ["init"]
+            active_conn: list[http.client.HTTPSConnection] = []
             done = threading.Event()
+            socket_timeout = 4.0
+            request_timeout = 10.0
 
             def call() -> None:
                 try:
-                    conn = http.client.HTTPSConnection("127.0.0.1", bound_port, context=ssl_ctx, timeout=5.0)
+                    conn = http.client.HTTPSConnection("127.0.0.1", bound_port, context=ssl_ctx, timeout=socket_timeout)
+                    active_conn.append(conn)
                     try:
                         req_headers = {"Host": f"localhost:{bound_port}"}
                         body_bytes: bytes | None = None
@@ -1056,10 +1216,17 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
                             req_headers["Origin"] = f"https://localhost:{bound_port}"
                             req_headers["Content-Type"] = "application/json"
                             body_bytes = json.dumps(payload).encode("utf-8")
+                        phase[0] = "connect"
+                        conn.connect()
+                        phase[0] = "request"
                         conn.request(method, path, body=body_bytes, headers=req_headers)
+                        phase[0] = "getresponse"
                         resp = conn.getresponse()
+                        phase[0] = "read"
                         resp_headers = {k.lower(): v for k, v in resp.getheaders()}
-                        box.append((resp.status, resp_headers, resp.read()))
+                        body_data = resp.read()
+                        box.append((resp.status, resp_headers, body_data))
+                        phase[0] = "done"
                     finally:
                         conn.close()
                 except BaseException as exc:  # noqa: BLE001
@@ -1069,14 +1236,29 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
 
             thread = threading.Thread(target=call, daemon=True)
             thread.start()
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + request_timeout
             while not done.is_set() and time.monotonic() < deadline:
                 app.processEvents()
                 done.wait(0.005)
+            timed_out = not done.is_set()
+            if timed_out and active_conn:
+                sock = active_conn[0].sock
+                if sock is not None:
+                    with suppress(OSError):
+                        sock.close()
+                with suppress(OSError):
+                    active_conn[0].close()
             thread.join(timeout=2.0)
+            if timed_out:
+                pytest.fail(
+                    f"HTTPS {method} {path} timed out after {request_timeout:.1f}s "
+                    f"(phase={phase[0]!r}, done={done.is_set()}, err={err!r}, {portal_diagnostics()})"
+                )
             if err:
-                raise err[0]
-            assert done.is_set()
+                raise AssertionError(
+                    f"HTTPS {method} {path} failed during phase={phase[0]!r} ({portal_diagnostics()})"
+                ) from err[0]
+            assert done.is_set(), f"HTTPS {method} {path} did not complete (phase={phase[0]!r}, {portal_diagnostics()})"
             return box[0]
 
         # 1. Static asset over real localhost mTLS.
