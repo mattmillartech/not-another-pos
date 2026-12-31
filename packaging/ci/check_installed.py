@@ -143,6 +143,9 @@ ALLOWED_QML_IMPORT_MODULES: frozenset[str] = frozenset(
         "QtQuick.Controls.impl",
         "QtQuick.Layouts",
         "QtQuick.NativeStyle",
+        "QtQuick.NativeStyle.controls",
+        "QtQuick.NativeStyle.impl",
+        "QtQuick.NativeStyle.util",
         "QtQuick.Templates",
         "QtQuick.Window",
     }
@@ -519,6 +522,15 @@ def _prune_qml_tree(qml_dir: Path, *, is_windows: bool) -> list[str]:
         else:
             _remove_path(entry)
 
+    # Prune any nested QML submodule directory whose module name is not in ALLOWED_QML_IMPORT_MODULES
+    # so prepare_runtime() and verify_installed_runtime() enforce the exact same QML module allowlist.
+    for qmldir_file in sorted(qml_dir.rglob("qmldir"), key=lambda p: len(p.parts), reverse=True):
+        if not qmldir_file.exists():
+            continue
+        mod_name = qmldir_file.parent.relative_to(qml_dir).as_posix().replace("/", ".")
+        if mod_name not in ALLOWED_QML_IMPORT_MODULES:
+            _remove_path(qmldir_file.parent)
+
     retained_modules: list[str] = []
     for qmldir_file in sorted(qml_dir.rglob("qmldir")):
         rel = qmldir_file.parent.relative_to(qml_dir).as_posix()
@@ -730,7 +742,17 @@ def prune_qt_runtime(site_packages: Path, platform_name: str) -> dict[str, Any]:
             ):
                 qml_plugin_binaries.append(candidate)
 
-    roots = [*retained_bindings, *retained_plugins, *qml_plugin_binaries]
+    # Collect retained Shiboken6 extension module alongside PySide6 bindings for closure and hashing.
+    retained_shiboken_bindings: list[Path] = []
+    if shiboken_dir.is_dir():
+        for entry in sorted(shiboken_dir.iterdir()):
+            if entry.is_file() and (
+                (is_windows and entry.suffix.lower() == ".pyd")
+                or (not is_windows and entry.name.startswith("Shiboken.") and ".so" in entry.name)
+            ):
+                retained_shiboken_bindings.append(entry)
+
+    roots = [*retained_bindings, *retained_shiboken_bindings, *retained_plugins, *qml_plugin_binaries]
 
     # 4. Prune shared libraries using transitive binary dependency closure.
     if is_windows:
@@ -766,15 +788,7 @@ def prune_qt_runtime(site_packages: Path, platform_name: str) -> dict[str, Any]:
     if denied_in_closure:
         raise RuntimeError(f"Denied GPL-only Qt libraries appeared in runtime closure: {sorted(denied_in_closure)}")
 
-    # Collect retained Shiboken6 extension module alongside PySide6 bindings for complete closure hashing.
-    retained_binding_files: list[Path] = list(retained_bindings)
-    if shiboken_dir.is_dir():
-        for entry in sorted(shiboken_dir.iterdir()):
-            if entry.is_file() and (
-                (is_windows and entry.suffix.lower() == ".pyd")
-                or (not is_windows and entry.name.startswith("Shiboken.") and ".so" in entry.name)
-            ):
-                retained_binding_files.append(entry)
+    retained_binding_files: list[Path] = [*retained_bindings, *retained_shiboken_bindings]
 
     # Collect all retained QML module files (qmldir, QML plugin binaries, .qml, .qmltypes) for SHA-256 inventory.
     retained_qml_files: list[Path] = []
