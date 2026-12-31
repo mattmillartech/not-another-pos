@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
@@ -12,11 +13,51 @@ from ..domain.sale import Product
 from ..domain.shop import ShopProfile
 from ..services.till import Till
 
+ErrorCode = Literal[
+    "stale_revision",
+    "invalid_input",
+    "invalid_row",
+    "batch_limit",
+    "no_changes",
+    "review_expired",
+    "unavailable",
+]
+ErrorField = Literal["name", "price"]
+
+
+class CatalogueError(ValueError):
+    """Validation or conflict error with structured metadata for HTTP 409 responses."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: ErrorCode,
+        key: str | None = None,
+        field: ErrorField | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code: ErrorCode = code
+        self.key: str | None = key
+        self.field: ErrorField | None = field
+
+    def to_payload(self) -> dict[str, object]:
+        payload: dict[str, object] = {"error": str(self), "code": self.code}
+        if self.key is not None:
+            payload["key"] = self.key
+        if self.field is not None:
+            payload["field"] = self.field
+        return payload
+
 
 def _edited(value: object, original: str, label: str, *, optional: bool = False) -> str:
     if value == original:
         return original
     return text(value, label, 40, optional=optional)
+
+
+def _product_label(product: Product) -> str:
+    return f"{product.display_name} ({product.key})"
 
 
 @dataclass(frozen=True)
@@ -27,6 +68,7 @@ class Draft:
     original: ShopProfile
     profile: ShopProfile
     products: tuple[Product, ...]
+    administrator: str = ""
 
 
 class Catalogue:
@@ -35,12 +77,14 @@ class Catalogue:
         self.administrator = administrator
         self.draft: Draft | None = None
 
-    def _authorize(self) -> None:
-        if self.till.needs_setup or self.administrator not in {p.name for p in self.till.admins()}:
-            raise ValueError("Web administration is unavailable.")
+    def _authorize(self, administrator: str | None = None) -> str:
+        name = self.administrator if administrator is None else administrator
+        if self.till.needs_setup or name not in {p.name for p in self.till.admins()}:
+            raise CatalogueError("Web administration is unavailable.", code="unavailable")
+        return name
 
-    def snapshot(self) -> dict[str, object]:
-        self._authorize()
+    def snapshot(self, administrator: str | None = None) -> dict[str, object]:
+        self._authorize(administrator)
         return {
             "shop": self.till.shop_profile.name,
             "footer": self.till.shop_profile.receipt_footer,
@@ -61,15 +105,15 @@ class Catalogue:
             ],
         }
 
-    def review(self, raw: object) -> dict[str, object]:
-        self._authorize()
+    def review(self, raw: object, administrator: str | None = None) -> dict[str, object]:
+        reviewer = self._authorize(administrator)
         body = mapping(raw)
         rows = body.get("products")
         if not isinstance(rows, list) or len(rows) > MAX_PENDING:
-            raise ValueError("Review up to 16 products together.")
+            raise CatalogueError("Review up to 16 products together.", code="batch_limit")
         current = self.till.shop_profile
         if body.get("previous") != [current.name, current.receipt_footer]:
-            raise ValueError("Settings changed. Reload first.")
+            raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
         profile = replace(
             current,
             name=_edited(body.get("shop"), current.name, "shop name", optional=not current.name.strip()),
@@ -89,14 +133,29 @@ class Catalogue:
             record = mapping(row)
             key, cents = record.get("key"), record.get("cents")
             if not isinstance(key, str) or key in seen or key not in self.till.products:
-                raise ValueError("Unknown or repeated product.")
+                if isinstance(key, str) and key in seen and key in self.till.products:
+                    raise CatalogueError(
+                        f"{_product_label(self.till.products[key])}: Unknown or repeated product.",
+                        code="invalid_row",
+                        key=key,
+                    )
+                raise CatalogueError("Unknown or repeated product.", code="invalid_row")
             seen.add(key)
             old = self.till.products[key]
+            label = _product_label(old)
             if old.hidden or record.get("revision") != self.till.catalog_revisions[key]:
-                raise ValueError("Product changed. Reload first.")
+                raise CatalogueError(f"{label}: Product changed. Reload first.", code="stale_revision", key=key)
             if type(cents) is not int or not (1 <= cents <= MAX_PRICE or cents == old.price):
-                raise ValueError("Enter a positive price in whole cents.")
-            name = _edited(record.get("name"), old.name, "name")
+                raise CatalogueError(
+                    f"{label}: Enter a positive price in whole cents.",
+                    code="invalid_input",
+                    key=key,
+                    field="price",
+                )
+            try:
+                name = _edited(record.get("name"), old.name, "name")
+            except ValueError as error:
+                raise CatalogueError(f"{label}: {error}", code="invalid_input", key=key, field="name") from error
             changed = replace(old, name=name, price=cents)
             if changed != old:
                 updates[key] = changed
@@ -113,9 +172,14 @@ class Catalogue:
                 other != key and updates.get(other, product).display_name.casefold() == updated.display_name.casefold()
                 for other, product in self.till.products.items()
             ):
-                raise ValueError("Choose a distinct product and size.")
+                raise CatalogueError(
+                    f"{_product_label(updated)}: Choose a distinct product and size.",
+                    code="invalid_input",
+                    key=key,
+                    field="name",
+                )
         if not summary:
-            raise ValueError("There are no changes to review.")
+            raise CatalogueError("There are no changes to review.", code="no_changes")
         self.draft = Draft(
             uuid4().hex,
             monotonic() + 120,
@@ -123,25 +187,27 @@ class Catalogue:
             current,
             profile,
             tuple(updates.values()),
+            reviewer,
         )
         return {"token": self.draft.token, "summary": summary}
 
-    def approve(self, token: object) -> dict[str, object]:
-        self._authorize()
+    def approve(self, token: object, administrator: str | None = None) -> dict[str, object]:
+        name = self._authorize(administrator)
         draft = self.draft
-        if not draft or token != draft.token or monotonic() >= draft.expires:
-            raise ValueError("Review this batch again.")
+        # Only the administrator who reviewed the batch may approve it.
+        if not draft or token != draft.token or monotonic() >= draft.expires or draft.administrator != name:
+            raise CatalogueError("Review this batch again.", code="review_expired")
         self.draft = None
         till = self.till
         if draft.revisions != till.catalog_revisions or draft.original != till.shop_profile:
-            raise ValueError("Catalogue or settings changed. Reload first.")
+            raise CatalogueError("Catalogue or settings changed. Reload first.", code="stale_revision")
         # Preserve stock counts which may have changed since the preview.
         products = [replace(till.products[p.key], name=p.name, price=p.price) for p in draft.products]
         with transaction(till.store.db):
             for product in products:
-                till.store.put_product(product, actor=self.administrator)
+                till.store.put_product(product, actor=name)
             if draft.original != draft.profile:
-                till.store.put_shop_profile(draft.profile)
+                till.store.put_shop_profile(draft.profile, actor=name)
         till.shop_profile = draft.profile
         for product in products:
             till.products[product.key] = product

@@ -8,6 +8,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from .base import PrinterReadiness
+from .receipt_logo import MonochromeBitmap, dither_logo_for_receipt
 
 DLE = b"\x10"
 EOT = b"\x04"
@@ -215,8 +216,25 @@ def code128(data: str) -> bytes:
     )
 
 
-def receipt(lines: Sequence[str], columns: int, *, barcode: str = "") -> bytes:
+def raster_image(bitmap: MonochromeBitmap) -> bytes:
+    """Centered ESC/POS GS v 0 raster bit-image command for a 1-bit monochrome bitmap."""
+    width_bytes = bitmap.width_bytes
+    height = bitmap.height
+    if width_bytes <= 0 or height <= 0 or len(bitmap.data) != width_bytes * height:
+        return b""
+    if width_bytes > 0xFFFF or height > 0xFFFF:
+        return b""
+    header = GS + b"v0" + bytes((0, width_bytes & 0xFF, width_bytes >> 8, height & 0xFF, height >> 8))
+    return ALIGN_CENTER + header + bitmap.data + b"\n" + ALIGN_LEFT
+
+
+def receipt(lines: Sequence[str], columns: int, *, barcode: str = "", logo: bytes = b"") -> bytes:
+    head = b""
+    if logo:
+        bitmap = dither_logo_for_receipt(logo, columns=columns)
+        if bitmap is not None:
+            head = raster_image(bitmap)
     rows = [row for line in lines for row in lay_out(line, columns)]
     body = "".join(row + "\n" for row in rows).encode("cp437")
     tail = code128(barcode) if barcode else b""
-    return RESET + TABLE_437 + body + tail + FEED_AND_CUT
+    return RESET + TABLE_437 + head + body + tail + FEED_AND_CUT

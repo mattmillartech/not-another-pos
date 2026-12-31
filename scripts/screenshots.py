@@ -229,6 +229,7 @@ def devices(folder: Path) -> None:
         app.start("Alex")
         shop.admin("settings")
         app.go("devices")
+        shop.wait(lambda: app._device_scan is None)
         app.nextPrinter()
         app.toggleDrawerPluggedIn()
         app.nextScalePort()

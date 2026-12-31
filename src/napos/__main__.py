@@ -178,7 +178,9 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         action="store_true",
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
-    parser.add_argument("--web-admin", type=Path, metavar="CONFIG", help="enable the local client-certificate portal")
+    parser.add_argument(
+        "--web-admin", type=Path, metavar="CONFIG", help="enable the client-certificate web administration portal"
+    )
     chosen = parser.parse_args(arguments)
     if chosen.web_admin is not None and (chosen.trial is None or chosen.restore or chosen.sample_payouts):
         parser.error("--web-admin requires a running trial")
@@ -430,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     from .web.server import Portal
 
-                    administrator = (options.web_admin / "administrator.txt").read_text(encoding="utf-8").strip()
+                    name_file = options.web_admin / "administrator.txt"
+                    administrator = name_file.read_text(encoding="utf-8").strip() if name_file.exists() else ""
                     portal = Portal(controller, administrator)
                     portal.start(options.web_admin)
                     app.aboutToQuit.connect(portal.stop)

@@ -11,6 +11,8 @@ override_dh_auto_install:
 	sh packaging/debian/install-payload.sh $(CURDIR)/debian/not-another-pos
 	install -Dm644 packaging/debian/napos-kiosk.service \
 		debian/not-another-pos/usr/lib/systemd/user/napos-kiosk.service
+	install -Dm644 packaging/linux/napos.desktop \
+		debian/not-another-pos/usr/share/applications/napos.desktop
 
 # The vendored binaries ship as their publishers built them. The libraries they load from
 # the system are listed by hand in control and checked on a clean install.

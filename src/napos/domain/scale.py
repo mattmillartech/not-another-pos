@@ -28,6 +28,9 @@ TARE_SOURCES = (TARE_NONE, TARE_PRESET, TARE_SCALE, TARE_MANUAL)
 
 MAX_READING_AGE = 5.0  # seconds before a scale reading is considered stale
 
+# Exact nanograms per unit. Integer ratios preserve the definition of the pound and ounce.
+_WEIGHT_NANOGRAMS = {"kg": 1_000_000_000_000, "lb": 453_592_370_000, "g": 1_000_000_000, "oz": 28_349_523_125}
+
 
 def tare_source_label(source: str) -> str:
     """Plain label for a tare source shown on screen and receipts."""
@@ -65,7 +68,7 @@ def check_reading(
     now: float,
     max_age: float = MAX_READING_AGE,
 ) -> tuple[int | None, str]:
-    """Validate freshness, stability, unit match and positivity of a scale reading.
+    """Validate freshness, stability and positivity, then convert to the pricing unit.
 
     Returns `(weight, "")` when usable, or `(None, plain_explanation)` when refused.
     """
@@ -78,11 +81,17 @@ def check_reading(
         return None, "Too heavy for the scale."
     if not reading.stable:
         return None, "Wait for the scale to settle."
-    if expected_unit and reading.unit.lower() != expected_unit.lower():
-        return None, f"Scale is in {reading.unit}, expected {expected_unit}."
+    source = _WEIGHT_NANOGRAMS.get(reading.unit.lower())
+    target = _WEIGHT_NANOGRAMS.get(expected_unit.lower() if expected_unit else reading.unit.lower())
+    if source is None or target is None:
+        return None, "Unsupported weight unit."
     if reading.weight <= 0:
         return None, "Place item on the scale."
-    return reading.weight, ""
+    # Both values are thousandths of their unit. Round exactly once, halves up.
+    weight = (2 * reading.weight * source + target) // (2 * target)
+    if weight <= 0:
+        return None, "Place item on the scale."
+    return weight, ""
 
 
 class Scale(Protocol):
