@@ -12,8 +12,12 @@ Rectangle {
     width: 1024
     height: 768
     color: Theme.windowBg
+    readonly property var activeTheme: screen.app.theme
+    onActiveThemeChanged: Theme.applyPalette(screen.activeTheme)
+    Component.onCompleted: Theme.applyPalette(screen.activeTheme)
 
     Rectangle {
+        objectName: "customerCanvas"
         anchors.centerIn: parent
         width: 1024
         height: 768
@@ -22,10 +26,40 @@ Rectangle {
         clip: true
 
         Rectangle {
+            objectName: "customerHeaderBar"
             width: parent.width
             height: 96
             color: Theme.selected
-            Label { anchors.centerIn: parent; width: 976; horizontalAlignment: Text.AlignHCenter; font.pixelSize: 40; font.bold: true; color: Theme.textOnDark; text: screen.c.shop }
+            Row {
+                anchors.centerIn: parent
+                spacing: 16
+                Rectangle {
+                    visible: !!(screen.c.logoSource)
+                    width: 120
+                    height: 72
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    anchors.verticalCenter: parent.verticalCenter
+                    Image {
+                        objectName: "customerBrandLogo"
+                        anchors.fill: parent
+                        anchors.margins: 6
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: screen.c.logoSource || ""
+                    }
+                }
+                Label {
+                    width: screen.c.logoSource ? 820 : 976
+                    anchors.verticalCenter: parent.verticalCenter
+                    horizontalAlignment: screen.c.logoSource ? Text.AlignLeft : Text.AlignHCenter
+                    font.pixelSize: 40
+                    font.bold: true
+                    elide: Text.ElideRight
+                    color: Theme.textOnDark
+                    text: screen.c.shop
+                }
+            }
         }
 
         Label {

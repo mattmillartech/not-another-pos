@@ -217,6 +217,17 @@ Item {
                     width: previewFlick.width - 16
                     spacing: 12
 
+                    Image {
+                        objectName: "shopReceiptLogo"
+                        visible: !!(screen.s.receiptLogoSource)
+                        width: Math.min(parent.width, 280)
+                        height: visible ? 84 : 0
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: screen.s.receiptLogoSource || ""
+                    }
+
                     Text {
                         id: previewText
                         objectName: "shopReceiptPaper"

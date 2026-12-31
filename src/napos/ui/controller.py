@@ -33,8 +33,10 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.escpos import lay_out
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
+from ..devices.receipt_logo import monochrome_preview_png
 from ..devices.serial_scale import SerialScale
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
+from ..domain.branding import DEFAULT_THEME_KEY, THEME_PRESETS, BrandingSettings, resolve_theme, valid_theme_key
 from ..domain.catalog_csv import (
     MAX_COUNT,
     MAX_CSV_BYTES,
@@ -146,10 +148,15 @@ from .picking import UNGROUPED, Choosing, Picking, counted
 from .pictures import (
     PICTURES_PER_PAGE,
     decode_picture,
+    find_logos,
     find_pictures,
+    logo_picker_url,
+    logo_picture_url,
     picker_picture_url,
     product_picture_url,
     read_csv_picture,
+    read_logo,
+    receipt_logo_preview_url,
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
 from .reporting import Reporting
@@ -207,6 +214,7 @@ ADMIN_SCREENS = (
     "settings",
     "tax",
     "shop",
+    "branding",
     "devices",
     "methods",
     "staff",
@@ -507,6 +515,7 @@ class Controller(
     adminChanged = Signal()
     statusChanged = Signal()
     customerChanged = Signal()
+    themeChanged = Signal()
 
     def __init__(
         self,
@@ -635,6 +644,13 @@ class Controller(
         self._past_reprint: dict[str, Any] = {}
         self._refund_print: dict[str, Any] = {}
         self._receipt_preview: dict[str, Any] = {}
+        self._branding_preview_theme: str | None = None
+        self._logo_picker_open = False
+        self._logo_picker_busy = False
+        self._logo_picker_choices: list[tuple[str, bytes]] = []
+        self._logo_picker_batch_id = 0
+        self._logo_picker_page = 0
+        self._logo_picker_error = ""
         self._message = ""
         self._admin = next(iter(self.products), "")
         self._admin_page = 0
@@ -704,6 +720,7 @@ class Controller(
         self._last_weighing = False
         self._last_nav: tuple[Any, ...] | None = None
         self._last_status: tuple[str, bool] = ("", False)
+        self._last_theme_key: str = self.till.branding.theme
         self._last_notified_customer: dict[str, Any] | None = None
         self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
@@ -999,6 +1016,11 @@ class Controller(
             self._last_status = status_now
             self.statusChanged.emit()
 
+        theme_now = self._active_theme_key()
+        if theme_now != self._last_theme_key:
+            self._last_theme_key = theme_now
+            self.themeChanged.emit()
+
         if not cart_only:
             self._invalidate_sell_cache()
         if self._screen in ("sell", "pay") or prev_screen in ("sell", "pay"):
@@ -1038,6 +1060,9 @@ class Controller(
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
+        if self._screen != "branding" or not self._elevated:
+            self._branding_preview_theme = None
+            self._logo_picker_open = False
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
         if self.till.switched_off:
@@ -1939,6 +1964,8 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._clear_receipt_preview()
+        self._branding_preview_theme = None
+        self._logo_picker_open = False
         self._editing_staff_limit = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
@@ -2300,7 +2327,11 @@ class Controller(
         passcode, cost, report or other customer can reach it.
         """
         sale = self.sale
-        view: dict[str, Any] = {"shop": self.till.shop_profile.name or "Not Another POS", "mode": "idle"}
+        view: dict[str, Any] = {
+            "shop": self.till.shop_profile.name or "Not Another POS",
+            "logoSource": logo_picture_url(self.till.branding.logo_png),
+            "mode": "idle",
+        }
         if self._screen == "saved" and self._saved:
             return view | {
                 "mode": "done",
@@ -2347,6 +2378,7 @@ class Controller(
         sale = self.sale
         inputs = (
             self.till.shop_profile.name,
+            self.till.branding.logo_hash,
             tuple(self._saved.items()) if self._screen == "saved" and self._saved else None,
             self._screen == "pay" and self._pay == "cash",
             sale._pricing_inputs(),
@@ -2463,6 +2495,22 @@ class Controller(
                 return b""
             if batch_id == self._picture_batch_id and 0 <= index < len(self._picture_choices):
                 return self._picture_choices[index][1]
+        if kind == "logo":
+            return self.till.branding.logo_png
+        if kind == "receipt_logo" and len(parts) >= 3:
+            try:
+                columns = int(parts[1])
+            except ValueError:
+                return b""
+            return monochrome_preview_png(self.till.branding.logo_png, columns=columns)
+        if kind == "logo_picker" and len(parts) >= 3:
+            try:
+                batch_id = int(parts[1])
+                index = int(parts[2])
+            except ValueError:
+                return b""
+            if batch_id == self._logo_picker_batch_id and 0 <= index < len(self._logo_picker_choices):
+                return self._logo_picker_choices[index][1]
         return b""
 
     def can_apply_web_changes(self) -> bool:
@@ -2625,6 +2673,10 @@ class Controller(
     def admin(self) -> dict[str, Any]:
         return self._admin_view() if self._screen == "admin" and self._elevated else {}
 
+    @Property(dict, notify=themeChanged)
+    def theme(self) -> dict[str, str]:
+        return dict(resolve_theme(self._active_theme_key()).tokens)
+
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
         sale = self.sale
@@ -2693,6 +2745,8 @@ class Controller(
             "methods": self._methods_ctrl.build_view() if self._screen == "methods" and self._elevated else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
+            "branding": self._branding_view() if self._screen == "branding" and self._elevated else {},
+            "themeName": resolve_theme(self.till.branding.theme).name,
             "hasHardware": self.hardware is not None,
             "devices": (
                 devices_view(
@@ -4072,6 +4126,8 @@ class Controller(
         self._admin_export_picker, self._admin_export_kind = None, ""
         self._drawer_action = None
         self._receipt_preview = {}
+        self._branding_preview_theme = None
+        self._logo_picker_open = False
         self._confirming_close = False
         self._reset_close_typing()
         if screen == "close" and self._screen != "close":
@@ -5886,6 +5942,7 @@ class Controller(
             ],
             "preview": "\n".join(preview_rows),
             "printerNote": spec.escpos_note,
+            "receiptLogoSource": self._receipt_logo_preview_source(),
             "barcode": barcode,
             "barcodeBars": bars,
             "barcodeModules": modules,
@@ -6003,11 +6060,225 @@ class Controller(
         gate = self._printer_gate()
         barcode = sample_receipt_barcode()
         currency = active_currency()
+        logo = self._active_receipt_logo()
         self._emit()
         self._run_off_thread(
-            lambda: self._send_receipt(printer, gate, lines, barcode=barcode, currency=currency),
+            lambda: self._send_receipt(printer, gate, lines, barcode=barcode, currency=currency, logo=logo),
             done,
         )
+
+    # ----- theme & merchant branding -----
+
+    def _active_theme_key(self) -> str:
+        if self._elevated and self._screen == "branding" and self._branding_preview_theme:
+            return self._branding_preview_theme
+        return self.till.branding.theme
+
+    def _active_receipt_logo(self) -> bytes:
+        branding = self.till.branding
+        return branding.logo_png if branding.receipt_logo and branding.logo_png else b""
+
+    def _receipt_logo_preview_source(self) -> str:
+        branding = self.till.branding
+        if not (branding.receipt_logo and branding.logo_png):
+            return ""
+        return receipt_logo_preview_url(branding.logo_png, self.till.devices.columns)
+
+    def _branding_view(self) -> dict[str, Any]:
+        branding = self.till.branding
+        active_key = self._active_theme_key()
+        previewing = self._branding_preview_theme is not None and self._branding_preview_theme != branding.theme
+        start = self._logo_picker_page * PICTURES_PER_PAGE
+        pages = max(1, (len(self._logo_picker_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
+        columns = self.till.devices.columns
+        headers = self.till.shop_profile.header_lines
+        header_preview = [self.till.shop_profile.name or demo.SHOP, *headers]
+        return {
+            "savedTheme": branding.theme,
+            "activeTheme": active_key,
+            "savedThemeName": resolve_theme(branding.theme).name,
+            "activeThemeName": resolve_theme(active_key).name,
+            "previewing": previewing,
+            "isDefault": branding.theme == DEFAULT_THEME_KEY and not previewing,
+            "presets": [
+                {
+                    "key": preset.key,
+                    "name": preset.name,
+                    "description": preset.description,
+                    "swatches": list(preset.swatches),
+                    "saved": preset.key == branding.theme,
+                    "active": preset.key == active_key,
+                }
+                for preset in THEME_PRESETS
+            ],
+            "hasLogo": branding.has_logo,
+            "logoSource": logo_picture_url(branding.logo_png),
+            "receiptLogo": branding.receipt_logo,
+            "receiptLogoSource": (receipt_logo_preview_url(branding.logo_png, columns) if branding.has_logo else ""),
+            "receiptColumns": columns,
+            "headerPreview": "\n".join(line for line in header_preview if line),
+            "pickerOpen": self._logo_picker_open,
+            "picker": {
+                "busy": self._logo_picker_busy,
+                "error": self._logo_picker_error,
+                "page": self._logo_picker_page,
+                "pages": pages,
+                "choices": [
+                    {
+                        "name": name,
+                        "source": logo_picker_url(self._logo_picker_batch_id, index, data),
+                        "index": index,
+                    }
+                    for index, (name, data) in enumerate(
+                        self._logo_picker_choices[start : start + PICTURES_PER_PAGE], start
+                    )
+                ],
+            },
+        }
+
+    def _save_branding(self, settings: BrandingSettings, *, ok_message: str = "") -> bool:
+        try:
+            self.till.set_branding(settings)
+        except (SaveFailed, ValueError) as error:
+            self._emit(f"Not saved: {error}")
+            return False
+        self._emit(Good(ok_message) if ok_message else "")
+        return True
+
+    @Slot(str)
+    def previewTheme(self, key: str) -> None:
+        if not (self._elevated and self._screen == "branding") or not valid_theme_key(key):
+            return
+        self._branding_preview_theme = None if key == self.till.branding.theme else key
+        self._emit()
+
+    @Slot()
+    def saveTheme(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        chosen = self._branding_preview_theme or self.till.branding.theme
+        if not valid_theme_key(chosen):
+            return
+        updated = replace(self.till.branding, theme=chosen)
+        self._branding_preview_theme = None
+        self._save_branding(updated, ok_message=f"Theme saved: {resolve_theme(chosen).name}.")
+
+    @Slot()
+    def cancelThemePreview(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        self._branding_preview_theme = None
+        self._emit()
+
+    @Slot()
+    def resetTheme(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        self._branding_preview_theme = None
+        updated = replace(self.till.branding, theme=DEFAULT_THEME_KEY)
+        self._save_branding(updated, ok_message="Theme reset to Classic NAPOS.")
+
+    @Slot()
+    def openLogoPicker(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        self._logo_picker_open = True
+        self._logo_picker_choices = []
+        self._logo_picker_batch_id += 1
+        self._logo_picker_page = 0
+        self._logo_picker_error = ""
+        self.lookForLogos()
+
+    @Slot()
+    def lookForLogos(self) -> None:
+        if not (self._elevated and self._screen == "branding" and self._logo_picker_open):
+            return
+        if self._logo_picker_busy:
+            self._emit()
+            return
+        self._logo_picker_busy = True
+        self._logo_picker_choices = []
+        self._logo_picker_batch_id += 1
+        self._logo_picker_page = 0
+        self._logo_picker_error = ""
+        self._emit()
+
+        def done(result: Any, error: Exception | None) -> None:
+            self._logo_picker_busy = False
+            if self._elevated and self._screen == "branding" and self._logo_picker_open:
+                if error is None:
+                    self._logo_picker_choices = result
+                    self._logo_picker_batch_id += 1
+                else:
+                    self._logo_picker_error = "Could not look for logo images."
+                self._emit()
+
+        self._run_off_thread(lambda: find_logos(picture_roots()), done)
+
+    @Slot()
+    def closeLogoPicker(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        self._logo_picker_open = False
+        self._emit()
+
+    @Slot(int)
+    def turnLogos(self, step: int) -> None:
+        if not (self._elevated and self._screen == "branding" and self._logo_picker_open):
+            return
+        pages = max(1, (len(self._logo_picker_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
+        self._logo_picker_page = max(0, min(self._logo_picker_page + step, pages - 1))
+        self._emit()
+
+    @Slot(int)
+    def chooseLogo(self, index: int) -> None:
+        if not (
+            self._elevated
+            and self._screen == "branding"
+            and self._logo_picker_open
+            and 0 <= index < len(self._logo_picker_choices)
+        ):
+            return
+        _, logo_png = self._logo_picker_choices[index]
+        updated = replace(self.till.branding, logo_png=logo_png)
+        if self._save_branding(updated, ok_message="Merchant logo saved."):
+            self._logo_picker_open = False
+            self._emit(Good("Merchant logo saved."))
+
+    def import_logo_file(self, path_text: str) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        cleaned = path_text.strip()
+        if not cleaned:
+            self._emit("Choose a logo file.")
+            return
+        try:
+            logo_png = read_logo(Path(cleaned))
+        except ValueError as error:
+            self._emit(str(error))
+            return
+        updated = replace(self.till.branding, logo_png=logo_png)
+        if self._save_branding(updated, ok_message="Merchant logo saved."):
+            self._logo_picker_open = False
+
+    @Slot()
+    def removeLogo(self) -> None:
+        if not (self._elevated and self._screen == "branding") or not self.till.branding.has_logo:
+            return
+        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False)
+        self._save_branding(updated, ok_message="Merchant logo removed.")
+
+    @Slot()
+    def toggleReceiptLogo(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        if not self.till.branding.has_logo:
+            self._emit("Add a merchant logo first.")
+            return
+        want = not self.till.branding.receipt_logo
+        updated = replace(self.till.branding, receipt_logo=want)
+        note = "Receipt header logo enabled." if want else "Receipt header logo disabled."
+        self._save_branding(updated, ok_message=note)
 
     # ----- scanner, receipt printer -----
 
@@ -6506,6 +6777,7 @@ class Controller(
                 self._emit(message)
 
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
+        logo = self._active_receipt_logo()
         self._dispatch_print(
             printer=printer,
             gate=gate,
@@ -6516,6 +6788,7 @@ class Controller(
             on_done=on_done,
             reprint=reprint,
             barcode=barcode,
+            logo=logo,
         )
 
     def _clear_past_reprint(self) -> None:
@@ -6562,6 +6835,7 @@ class Controller(
             "title": str(self._receipt_preview["title"]),
             "mode": mode,
             "text": str(self._receipt_preview[text_key]),
+            "receiptLogoSource": self._receipt_logo_preview_source(),
             "barcode": str(self._receipt_preview.get("barcode", "")),
             "barcodeBars": self._receipt_preview.get("barcodeBars", []),
             "barcodeModules": int(self._receipt_preview.get("barcodeModules", 0)),
@@ -6636,6 +6910,7 @@ class Controller(
         gate = self._printer_gate()
         barcode = receipt_barcode(number)
         currency = active_currency()
+        logo = self._active_receipt_logo()
         self._emit()
         self._dispatch_print(
             printer=printer,
@@ -6648,6 +6923,7 @@ class Controller(
             reprint=reprint_flag,
             barcode=barcode,
             currency=currency,
+            logo=logo,
         )
 
     def _printer_gate(self) -> Patience:
@@ -6666,6 +6942,16 @@ class Controller(
             return False
         return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
+    @staticmethod
+    def _printer_accepts_logo(printer: ReceiptPrinter) -> bool:
+        if not getattr(printer, "supports_raster_logo", True):
+            return False
+        try:
+            params = inspect.signature(printer.print_receipt).parameters
+        except (TypeError, ValueError):
+            return False
+        return "logo" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
     def _send_receipt(
         self,
         printer: ReceiptPrinter,
@@ -6675,18 +6961,21 @@ class Controller(
         reprint: bool = False,
         barcode: str = "",
         currency: CurrencySpec | str | None = None,
+        logo: bytes = b"",
     ) -> None:
         if not isinstance(printer, EscposPrinter):
+            kwargs: dict[str, Any] = {"reprint": reprint}
             if barcode and self._printer_accepts_barcode(printer):
-                gate.call(lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode))
-            else:
-                gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
+                kwargs["barcode"] = barcode
+            if logo and self._printer_accepts_logo(printer):
+                kwargs["logo"] = logo
+            gate.call(lambda: printer.print_receipt(lines, **kwargs))
             return
         deadline = monotonic() + PRINTER_WAIT
         try:
             gate.call(
                 lambda: printer.print_receipt(
-                    lines, reprint=reprint, barcode=barcode, deadline=deadline, currency=currency
+                    lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline, currency=currency
                 ),
                 deadline=deadline,
             )
@@ -6711,6 +7000,7 @@ class Controller(
         reprint: bool = False,
         barcode: str | None = None,
         currency: CurrencySpec | str | None = None,
+        logo: bytes = b"",
     ) -> None:
         def done(_: Any, error: Exception | None) -> None:
             problem = ""
@@ -6723,12 +7013,18 @@ class Controller(
             on_done(problem, unconfirmed)
 
         captured_currency = active_currency() if currency is None else currency
-        self._run_off_thread(
-            lambda: self._send_receipt(
-                printer, gate, lines, reprint=reprint, barcode=barcode or "", currency=captured_currency
-            ),
-            done,
-        )
+
+        def send() -> None:
+            if logo:
+                self._send_receipt(
+                    printer, gate, lines, reprint=reprint, barcode=barcode or "", currency=captured_currency, logo=logo
+                )
+            else:
+                self._send_receipt(
+                    printer, gate, lines, reprint=reprint, barcode=barcode or "", currency=captured_currency
+                )
+
+        self._run_off_thread(send, done)
 
     def _print(self, reprint: bool) -> None:
         """Print the last receipt away from the screen thread. The sale is saved whatever happens."""
@@ -6760,6 +7056,7 @@ class Controller(
                     self._emit(f"The receipt for sale {number} did not print. The sale is saved.")
 
         barcode = receipt_barcode(int(number)) if number.isdigit() and int(number) > 0 else ""
+        logo = self._active_receipt_logo()
         self._dispatch_print(
             printer=printer,
             lines=receipt,
@@ -6770,6 +7067,7 @@ class Controller(
             gate=gate,
             reprint=reprint,
             barcode=barcode,
+            logo=logo,
         )
 
     def _finish_or_stay(self, change: int) -> None:

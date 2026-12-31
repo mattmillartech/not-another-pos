@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Mapping, Sequence
 
 from ..domain.money import CURRENCIES, CurrencySpec, currency_spec
+from .receipt_logo import MonochromeBitmap, dither_logo_for_receipt
 
 ESC = b"\x1b"
 GS = b"\x1d"
@@ -146,18 +147,36 @@ def code128(data: str) -> bytes:
     )
 
 
+def raster_image(bitmap: MonochromeBitmap) -> bytes:
+    """Centered ESC/POS GS v 0 raster bit-image command for a 1-bit monochrome bitmap."""
+    width_bytes = bitmap.width_bytes
+    height = bitmap.height
+    if width_bytes <= 0 or height <= 0 or len(bitmap.data) != width_bytes * height:
+        return b""
+    if width_bytes > 0xFFFF or height > 0xFFFF:
+        return b""
+    header = GS + b"v0" + bytes((0, width_bytes & 0xFF, width_bytes >> 8, height & 0xFF, height >> 8))
+    return ALIGN_CENTER + header + bitmap.data + b"\n" + ALIGN_LEFT
+
+
 def receipt(
     lines: Sequence[str],
     columns: int,
     *,
     currency: CurrencySpec | str | None = None,
     barcode: str = "",
+    logo: bytes = b"",
 ) -> bytes:
     spec = currency_spec(currency)
     encoding = spec.escpos_codepage if spec.escpos_codepage in CODEPAGE_TABLES else "cp437"
     table = CODEPAGE_TABLES[encoding]
     fallbacks = {**CURRENCY_FALLBACKS, spec.symbol: spec.escpos_fallback}
+    head = b""
+    if logo:
+        bitmap = dither_logo_for_receipt(logo, columns=columns)
+        if bitmap is not None:
+            head = raster_image(bitmap)
     rows = [row for line in lines for row in lay_out(line, columns, encoding=encoding, fallbacks=fallbacks)]
     body = "".join(row + "\n" for row in rows).encode(encoding)
     tail = code128(barcode) if barcode else b""
-    return RESET + table + body + tail + FEED_AND_CUT
+    return RESET + table + head + body + tail + FEED_AND_CUT
