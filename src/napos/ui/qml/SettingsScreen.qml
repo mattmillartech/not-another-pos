@@ -31,13 +31,13 @@ Item {
         Btn {
             width: 246; height: 56; size: Theme.fontMd
             selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin)
-            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin) ? "Manual weight: admin" : "Manual weight: anyone"
             onTapped: componentRoot.app.toggleManualWeightAdmin()
         }
         Btn {
             width: 246; height: 56; size: Theme.fontMd
             selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin)
-            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin) ? "Manual tare: admin" : "Manual tare: anyone"
             onTapped: componentRoot.app.toggleManualTareAdmin()
         }
     }
@@ -56,7 +56,7 @@ Item {
             width: 246; height: 64; size: Theme.fontMd
             selected: !!componentRoot.v.drawerPasscode
             text: componentRoot.v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
-            onTapped: componentRoot.app.toggleDrawerPasscode()
+            onTapped: componentRoot.app.closing.toggleDrawerPasscode()
         }
     }
     Btn {

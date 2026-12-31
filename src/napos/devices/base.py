@@ -9,6 +9,18 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from time import monotonic
+from typing import Literal
+
+ReadinessState = Literal[
+    "ready",
+    "paper_out",
+    "cover_open",
+    "offline",
+    "busy",
+    "missing",
+    "permission_denied",
+    "unknown",
+]
 
 
 class DeviceError(Exception):
@@ -20,6 +32,57 @@ class DeviceError(Exception):
     def __init__(self, message: str, *, code: str = "device_error") -> None:
         super().__init__(message)
         self.code = code
+
+
+@dataclass(frozen=True)
+class PrinterReadiness:
+    """Structured readiness state returned by a transport pre-flight probe."""
+
+    state: ReadinessState
+    message: str = ""
+    drawer_open: bool | None = None
+
+    @property
+    def ok(self) -> bool:
+        return self.state == "ready"
+
+
+_READINESS_ERROR_CODES: dict[ReadinessState, tuple[str, str]] = {
+    "paper_out": ("printer_paper_out", "The printer is out of paper."),
+    "cover_open": ("printer_cover_open", "The printer cover is open."),
+    "offline": ("printer_offline", "Check the printer cover and connection."),
+    "busy": ("printer_busy", "The printer is busy."),
+    "missing": ("printer_missing", "The printer was not found. It may be unplugged."),
+    "permission_denied": ("printer_permission", "Permission denied for the printer."),
+}
+
+
+def readiness_error(readiness: PrinterReadiness) -> DeviceError | None:
+    """Return a specific DeviceError for a fault readiness state, or None when ready/unknown."""
+    spec = _READINESS_ERROR_CODES.get(readiness.state)
+    if spec is None:
+        return None
+    code, default_message = spec
+    return DeviceError(readiness.message or default_message, code=code)
+
+
+def readiness_from_error(error: DeviceError) -> PrinterReadiness:
+    """Map a DeviceError raised during send/probe into a cached PrinterReadiness."""
+    code = error.code
+    message = str(error)
+    if code in ("printer_paper_out", "printer_paper"):
+        return PrinterReadiness("paper_out", message)
+    if code == "printer_cover_open":
+        return PrinterReadiness("cover_open", message)
+    if code == "printer_missing":
+        return PrinterReadiness("missing", message)
+    if code == "printer_permission":
+        return PrinterReadiness("permission_denied", message)
+    if code in ("printer_busy", "busy"):
+        return PrinterReadiness("busy", message)
+    if code in ("printer_status_unknown", "printer_cancel_unconfirmed", "printer_status"):
+        return PrinterReadiness("unknown", message)
+    return PrinterReadiness("offline", message)
 
 
 @dataclass(frozen=True)

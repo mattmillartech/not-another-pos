@@ -5,8 +5,8 @@ import QtQuick
 Item {
     id: screen
     required property Controller app
-    property var v: screen.app.view
-    property var p: v.promotions || ({})
+    property var s: screen.app.status
+    property var p: screen.app.promotions.view
     readonly property string backTarget: topBar.backText
 
     Header {
@@ -41,7 +41,7 @@ Item {
                 required property var modelData
                 width: 496; height: 112
                 selected: !!promoCard.modelData.selected
-                onTapped: screen.app.promoPick(promoCard.modelData.id)
+                onTapped: screen.app.promotions.promoPick(promoCard.modelData.id)
                 Label {
                     x: 14; y: 14; width: 392
                     font.pixelSize: Theme.fontLg; font.bold: true
@@ -80,8 +80,8 @@ Item {
         verticalAlignment: Text.AlignBottom
         wrapMode: Text.WordWrap
         font.bold: true
-        color: screen.v.messageGood ? Theme.successText : Theme.danger
-        text: screen.v.message || ""
+        color: screen.s.messageGood ? Theme.successText : Theme.danger
+        text: screen.s.message || ""
     }
     Row {
         x: 8; y: 696; spacing: 8
@@ -89,20 +89,20 @@ Item {
             width: 112; height: 64; size: Theme.fontMd
             text: "Previous"
             enabled: (screen.p.page || 0) > 0
-            onTapped: screen.app.promoTurn(-1)
+            onTapped: screen.app.promotions.promoTurn(-1)
         }
         Btn {
             width: 96; height: 64; size: Theme.fontMd
             text: "Next"
             enabled: (screen.p.page || 0) + 1 < (screen.p.pages || 1)
-            onTapped: screen.app.promoTurn(1)
+            onTapped: screen.app.promotions.promoTurn(1)
         }
         Btn {
             objectName: "newPromotionBtn"
             width: 272; height: 64; size: Theme.fontBody
             primary: true
             text: "+ New promotion"
-            onTapped: screen.app.promoNew()
+            onTapped: screen.app.promotions.promoNew()
         }
     }
 
@@ -135,14 +135,14 @@ Item {
                     objectName: "promoNameBtn"
                     width: 344; height: 48; size: Theme.fontBody
                     text: screen.p.editTitle || ""
-                    onTapped: screen.app.promoEditName()
+                    onTapped: screen.app.promotions.promoEditName()
                 }
                 Btn {
                     objectName: "promoActiveBtn"
                     width: 116; height: 48; size: Theme.fontMd
                     selected: !!screen.p.active
                     text: screen.p.active ? "Active" : "Paused"
-                    onTapped: screen.app.promoToggleActive()
+                    onTapped: screen.app.promotions.promoToggleActive()
                 }
             }
 
@@ -157,25 +157,25 @@ Item {
                     width: 112; height: 48; size: 14
                     selected: screen.p.ruleType === "percent"
                     text: "Percent off"
-                    onTapped: screen.app.promoRuleType("percent")
+                    onTapped: screen.app.promotions.promoRuleType("percent")
                 }
                 Btn {
                     width: 112; height: 48; size: 14
                     selected: screen.p.ruleType === "amount"
                     text: "Amount off"
-                    onTapped: screen.app.promoRuleType("amount")
+                    onTapped: screen.app.promotions.promoRuleType("amount")
                 }
                 Btn {
                     width: 112; height: 48; size: 14
                     selected: screen.p.ruleType === "threshold"
                     text: "Threshold"
-                    onTapped: screen.app.promoRuleType("threshold")
+                    onTapped: screen.app.promotions.promoRuleType("threshold")
                 }
                 Btn {
                     width: 114; height: 48; size: 14
                     selected: screen.p.ruleType === "bxgy"
                     text: "Buy X Get Y"
-                    onTapped: screen.app.promoRuleType("bxgy")
+                    onTapped: screen.app.promotions.promoRuleType("bxgy")
                 }
             }
 
@@ -189,23 +189,23 @@ Item {
                     objectName: "promoDiscountValueBtn"
                     x: 0; y: 20; width: 230; height: 50; size: Theme.fontBody
                     text: screen.p.discountDisplay || ""
-                    onTapped: screen.app.promoOpenKeypad("discount")
+                    onTapped: screen.app.promotions.promoOpenKeypad("discount")
                 }
                 Btn {
                     objectName: "promoTargetBtn"
                     x: 238; y: 20; width: 230; height: 50; size: 15
                     text: screen.p.targetDisplay || ""
-                    onTapped: screen.app.promoOpenPicker("target")
+                    onTapped: screen.app.promotions.promoOpenPicker("target")
                 }
                 Btn {
                     x: 0; y: 78; width: 230; height: 48; size: 15
                     text: "Min spend: " + (screen.p.minSpendDisplay || "None")
-                    onTapped: screen.app.promoOpenKeypad("min_spend")
+                    onTapped: screen.app.promotions.promoOpenKeypad("min_spend")
                 }
                 Btn {
                     x: 238; y: 78; width: 230; height: 48; size: 15
                     text: "Min qty: " + (screen.p.minQtyDisplay || "None")
-                    onTapped: screen.app.promoOpenKeypad("min_qty")
+                    onTapped: screen.app.promotions.promoOpenKeypad("min_qty")
                 }
             }
 
@@ -217,28 +217,28 @@ Item {
                 Btn {
                     x: 0; y: 20; width: 148; height: 50; size: 15
                     text: screen.p.discountDisplay || ""
-                    onTapped: screen.app.promoOpenKeypad("discount")
+                    onTapped: screen.app.promotions.promoOpenKeypad("discount")
                 }
                 Btn {
                     x: 156; y: 20; width: 74; height: 50; size: 15
                     selected: screen.p.discountMode === "percent"
                     text: screen.p.discountMode === "percent" ? "% off" : "$ off"
-                    onTapped: screen.app.promoToggleDiscountMode()
+                    onTapped: screen.app.promotions.promoToggleDiscountMode()
                 }
                 Btn {
                     x: 238; y: 20; width: 230; height: 50; size: 15
                     text: screen.p.targetDisplay || ""
-                    onTapped: screen.app.promoOpenPicker("target")
+                    onTapped: screen.app.promotions.promoOpenPicker("target")
                 }
                 Btn {
                     x: 0; y: 78; width: 230; height: 48; size: 15
                     text: "Min spend: " + (screen.p.minSpendDisplay || "None")
-                    onTapped: screen.app.promoOpenKeypad("min_spend")
+                    onTapped: screen.app.promotions.promoOpenKeypad("min_spend")
                 }
                 Btn {
                     x: 238; y: 78; width: 230; height: 48; size: 15
                     text: "Min qty: " + (screen.p.minQtyDisplay || "None")
-                    onTapped: screen.app.promoOpenKeypad("min_qty")
+                    onTapped: screen.app.promotions.promoOpenKeypad("min_qty")
                 }
             }
 
@@ -250,33 +250,33 @@ Item {
                 Btn {
                     x: 0; y: 20; width: 112; height: 50; size: 15
                     text: "Buy: " + (screen.p.buyQtyDisplay || "2")
-                    onTapped: screen.app.promoOpenKeypad("buy_qty")
+                    onTapped: screen.app.promotions.promoOpenKeypad("buy_qty")
                 }
                 Btn {
                     x: 120; y: 20; width: 348; height: 50; size: 15
                     text: "Buy: " + (screen.p.targetDisplay || "")
-                    onTapped: screen.app.promoOpenPicker("target")
+                    onTapped: screen.app.promotions.promoOpenPicker("target")
                 }
                 Btn {
                     x: 0; y: 78; width: 112; height: 48; size: 15
                     text: "Get: " + (screen.p.getQtyDisplay || "1")
-                    onTapped: screen.app.promoOpenKeypad("get_qty")
+                    onTapped: screen.app.promotions.promoOpenKeypad("get_qty")
                 }
                 Btn {
                     x: 120; y: 78; width: 176; height: 48; size: 14
                     text: screen.p.rewardDisplay || ""
-                    onTapped: screen.app.promoOpenPicker("reward")
+                    onTapped: screen.app.promotions.promoOpenPicker("reward")
                 }
                 Btn {
                     x: 304; y: 78; width: 100; height: 48; size: 15
                     text: screen.p.discountDisplay || ""
-                    onTapped: screen.app.promoOpenKeypad("discount")
+                    onTapped: screen.app.promotions.promoOpenKeypad("discount")
                 }
                 Btn {
                     x: 412; y: 78; width: 56; height: 48; size: 15
                     selected: screen.p.discountMode === "percent"
                     text: screen.p.discountMode === "percent" ? "%" : "$"
-                    onTapped: screen.app.promoToggleDiscountMode()
+                    onTapped: screen.app.promotions.promoToggleDiscountMode()
                 }
             }
 
@@ -296,7 +296,7 @@ Item {
                         width: 61; height: 48; size: 14
                         selected: !!dayBtn.modelData.on
                         text: dayBtn.modelData.label
-                        onTapped: screen.app.promoToggleDay(dayBtn.modelData.day)
+                        onTapped: screen.app.promotions.promoToggleDay(dayBtn.modelData.day)
                     }
                 }
             }
@@ -305,12 +305,12 @@ Item {
                 Btn {
                     width: 230; height: 48; size: Theme.fontMd
                     text: screen.p.startTimeDisplay || "Start: Any"
-                    onTapped: screen.app.promoOpenKeypad("start_time")
+                    onTapped: screen.app.promotions.promoOpenKeypad("start_time")
                 }
                 Btn {
                     width: 230; height: 48; size: Theme.fontMd
                     text: screen.p.endTimeDisplay || "End: Any"
-                    onTapped: screen.app.promoOpenKeypad("end_time")
+                    onTapped: screen.app.promotions.promoOpenKeypad("end_time")
                 }
             }
             Row {
@@ -326,12 +326,12 @@ Item {
                 Btn {
                     width: 106; height: 48; size: 14
                     text: "Start date"
-                    onTapped: screen.app.promoEditDate("start")
+                    onTapped: screen.app.promotions.promoEditDate("start")
                 }
                 Btn {
                     width: 102; height: 48; size: 14
                     text: "End date"
-                    onTapped: screen.app.promoEditDate("end")
+                    onTapped: screen.app.promotions.promoEditDate("end")
                 }
             }
 
@@ -361,19 +361,19 @@ Item {
                 danger: true
                 visible: !!screen.p.canDelete
                 text: "Delete"
-                onTapped: screen.app.promoDelete()
+                onTapped: screen.app.promotions.promoDelete()
             }
             Btn {
                 x: 164; y: 560; width: 112; height: 64; size: Theme.fontMd
                 text: "Cancel"
-                onTapped: screen.app.promoCancel()
+                onTapped: screen.app.promotions.promoCancel()
             }
             Btn {
                 objectName: "promoSaveBtn"
                 x: 284; y: 560; width: 184; height: 64; size: Theme.fontBody
                 primary: true
                 text: "Save promotion"
-                onTapped: screen.app.promoSave()
+                onTapped: screen.app.promotions.promoSave()
             }
         }
 
@@ -390,7 +390,7 @@ Item {
             Label {
                 x: 0; y: 40; width: 468
                 font.pixelSize: Theme.fontDisplayMd; font.bold: true
-                text: screen.v.entry || "0"
+                text: screen.p.entry || "0"
             }
             Keypad {
                 app: screen.app
@@ -403,20 +403,20 @@ Item {
                 Btn {
                     width: 112; height: 64; size: Theme.fontMd
                     text: "Cancel"
-                    onTapped: screen.app.promoCloseSubpanel()
+                    onTapped: screen.app.promotions.promoCloseSubpanel()
                 }
                 Btn {
                     width: 112; height: 64; size: Theme.fontMd
                     visible: !!screen.p.keypadClearable
                     text: "Clear"
-                    onTapped: screen.app.promoClearKeypad()
+                    onTapped: screen.app.promotions.promoClearKeypad()
                 }
                 Btn {
                     width: screen.p.keypadClearable ? 228 : 348; height: 64; size: Theme.fontBody
                     primary: true
                     text: "Apply"
-                    enabled: (screen.v.entry || "") !== ""
-                    onTapped: screen.app.promoApplyKeypad()
+                    enabled: (screen.p.entry || "") !== ""
+                    onTapped: screen.app.promotions.promoApplyKeypad()
                 }
             }
         }
@@ -437,7 +437,7 @@ Item {
                 Btn {
                     width: 116; height: 48; size: Theme.fontMd
                     text: "Cancel"
-                    onTapped: screen.app.promoCloseSubpanel()
+                    onTapped: screen.app.promotions.promoCloseSubpanel()
                 }
             }
             Row {
@@ -445,19 +445,19 @@ Item {
                 Btn {
                     width: 150; height: 48; size: 15
                     text: "All items"
-                    onTapped: screen.app.promoChooseScope("all", "")
+                    onTapped: screen.app.promotions.promoChooseScope("all", "")
                 }
                 Btn {
                     width: 150; height: 48; size: 15
                     selected: screen.p.pickerTab === "category"
                     text: "Categories"
-                    onTapped: screen.app.promoPickerTab("category")
+                    onTapped: screen.app.promotions.promoPickerTab("category")
                 }
                 Btn {
                     width: 152; height: 48; size: 15
                     selected: screen.p.pickerTab === "product"
                     text: "Products"
-                    onTapped: screen.app.promoPickerTab("product")
+                    onTapped: screen.app.promotions.promoPickerTab("product")
                 }
             }
             Column {
@@ -469,7 +469,7 @@ Item {
                         required property var modelData
                         width: 468; height: 56; size: Theme.fontMd
                         text: pickItem.modelData.label
-                        onTapped: screen.app.promoChooseScope(pickItem.modelData.kind, pickItem.modelData.value)
+                        onTapped: screen.app.promotions.promoChooseScope(pickItem.modelData.kind, pickItem.modelData.value)
                     }
                 }
             }
@@ -477,7 +477,7 @@ Item {
                 x: 0; y: 560; buttonWidth: 148; labelWidth: 156; barHeight: 64
                 page: screen.p.pickerPage || 0
                 pages: screen.p.pickerPages || 1
-                onTurned: function(delta) { screen.app.promoTurnPicker(delta) }
+                onTurned: function(delta) { screen.app.promotions.promoTurnPicker(delta) }
             }
         }
     }

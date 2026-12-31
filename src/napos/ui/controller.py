@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 import logging
 import math
 import re
 import threading
 from collections.abc import Callable, Iterable, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -23,38 +22,22 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
-from ..agent.exchange import ExchangeBusy
-from ..agent.protocol import Proposal
 from ..data.invoices import InvoiceStore
 from ..data.reports import ReportStore
-from ..data.reports import local as local_time
-from ..data.store import MAX_DRAWER_CASH, SavedReceipt, SavedRefundReceipt
+from ..data.store import SavedReceipt, SavedRefundReceipt
 from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, ReceiptPrinter
 from ..devices.hardware import Devices, Hardware
-from ..devices.printer import EscposPrinter
 from ..devices.receipt_logo import monochrome_preview_png
-from ..devices.serial_scale import SerialScale
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
 from ..domain.branding import DEFAULT_THEME_KEY, THEME_PRESETS, BrandingSettings, resolve_theme, valid_theme_key
-from ..domain.catalog_csv import (
-    MAX_COUNT,
-    MAX_CSV_BYTES,
-    MAX_PRICE,
-    ImportMode,
-    PresetName,
-    parse_csv_bytes,
-    validate_import,
-)
-from ..domain.corrections import blocked as correction_blocked
-from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
+from ..domain.catalog_csv import MAX_COUNT, MAX_PRICE
+from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import TERM_DAYS, TERMS, WAYS
+from ..domain.invoices import WAYS
 from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
-    code128b_bars,
-    format_gift_receipt,
     format_gift_receipt_lines,
     format_receipt,
     format_receipt_line,
@@ -64,11 +47,8 @@ from ..domain.receipt import (
     is_sample_receipt_barcode,
     parse_receipt_barcode,
     receipt_barcode,
-    sample_receipt,
-    sample_receipt_barcode,
 )
 from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
-from ..domain.reports import Corrected
 from ..domain.sale import (
     CUSTOM_LABEL,
     MAX_CUSTOM,
@@ -95,43 +75,45 @@ from ..domain.scale import (
     tare_source_label,
 )
 from ..domain.shop import ShopProfile
-from ..domain.stored_value import StoredValueSummary, mask_code
-from ..domain.tax import NO_TAX, TaxRate, TaxSettings, tax_on
+from ..domain.stored_value import mask_code
+from ..domain.tax import NO_TAX, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length, lockout_remaining
-from ..services.agent import AgentDesk
 from ..services.catalog import filter_products
 from ..services.day_close import (
-    DENOMINATIONS,
     DayCloseService,
     DaySummary,
-    corrections_listed,
-    corrections_text,
-    denomination_label,
-    denomination_lines,
-    denomination_total,
-    format_x_report,
-    format_z_report,
 )
 from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
-from .agent_review import AgentReview
+from .agent_ctrl import AgentController
 from .backing_up import BackupController
+from .closing import CloseController, DrawerAction
 from .configuring import ConfigController
-from .correcting import Correcting
-from .customers import ManagingCustomers
-from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
-from .gift_cards import GiftCards
-from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_errors_file, write_template_file
-from .invoicing import Invoicing
+from .correcting import CorrectionController
+from .customers import CustomerController
+from .devices import (
+    ScaleLifecycle,
+    build_gift_receipt,
+    build_receipt_preview,
+    build_saved_gift_receipt,
+    build_saved_receipt,
+    receipt_preview_view,
+    scale_line,
+    send_receipt,
+)
+from .devices_ctrl import DevicesController
+from .gift_cards import GiftCardController
+from .importing import CatalogImportDesk, FolderPicker, write_catalog_file, write_template_file
+from .importing_ctrl import MAX_IMPORT_PICTURE_BYTES, MAX_IMPORT_PICTURES, ImportController
+from .invoicing import InvoiceController
 from .methods import MethodsController
 from .models import CartListModel, CategoryListModel, TileListModel
 from .paying import PayingController, split_error
-from .paying_out import PayingOut, demo_payees
-from .picking import UNGROUPED, Choosing, Picking, counted
+from .paying_out import PayoutController, demo_payees
+from .picking import UNGROUPED, PickerController, Picking, counted
 from .pictures import (
     PICTURES_PER_PAGE,
-    decode_picture,
     find_logos,
     find_pictures,
     logo_picker_url,
@@ -143,32 +125,35 @@ from .pictures import (
     receipt_logo_preview_url,
 )
 from .pictures import picture_roots as picture_roots  # noqa: PLC0414 - re-exported for tests and scripts
-from .promotions import SettingUpPromotions
-from .reporting import Reporting
+from .promotions import PromotionController
+from .refunding import REFUND_PRINTER_FAILED, RefundController
+from .reporting import ReportController
+from .setup_ctrl import SetupController
+from .shop_ctrl import ShopController
 from .staff import StaffController
-from .state import AdminPanel, Good, InputMode, Naming, SellPanel
+from .state import (
+    ADMIN_KEYPAD_PANELS,
+    ADMIN_QUANTITY_PANELS,
+    ADMIN_SCREENS,
+    SELL_KEYPAD_PANELS,
+    AdminPanel,
+    Good,
+    InputMode,
+    Lock,
+    Naming,
+    SellPanel,
+)
+from .tax_ctrl import TaxController
 from .workers import DaemonPool
 
-SELL_KEYPAD_PANELS = frozenset({SellPanel.WEIGH, SellPanel.DISCOUNT, SellPanel.CUSTOM, SellPanel.GIFT_CARD_SELL})
-ADMIN_KEYPAD_PANELS = frozenset(
-    {
-        AdminPanel.PRICING,
-        AdminPanel.COST,
-        AdminPanel.RECEIVING,
-        AdminPanel.CORRECTING,
-        AdminPanel.TARE,
-        AdminPanel.THRESHOLD,
-        AdminPanel.SELLING,
-    }
-)
-ADMIN_QUANTITY_PANELS = frozenset(
-    {
-        AdminPanel.CORRECTING,
-        AdminPanel.RECEIVING,
-        AdminPanel.TARE,
-        AdminPanel.THRESHOLD,
-    }
-)
+if TYPE_CHECKING:
+    from ..services.corrections import CorrectionDesk
+    from ..services.customers import CustomerDesk, CustomerService
+    from ..services.invoices import InvoiceDesk, InvoiceService
+    from ..services.methods import MethodDesk
+    from ..services.payouts import PayoutDesk, PayoutService
+    from ..services.reports import ReportDesk
+    from .agent_review import AgentReview
 
 PAGE = 16  # product tiles on one page
 CLERK_PAGE = 6  # active clerks on one page of the start screen
@@ -191,46 +176,12 @@ _MOVEMENT_LABELS = {
     "corrected": "Corrected",
     "thrown out": "Thrown out",
 }
-# Those that need the admin passcode.
-ADMIN_SCREENS = (
-    "admin_home",
-    "admin",
-    "agent",
-    "settings",
-    "promotions",
-    "tax",
-    "shop",
-    "branding",
-    "devices",
-    "methods",
-    "staff",
-    "refund",
-    "customers",
-    "correction",
-    "invoices",
-    "close",
-    "close_done",
-    "import",
-    "payouts",
-    "reports",
-    "backups",
-    "config",
-    "gift_cards",
-)
-CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
-MOST_OF_A_DENOMINATION = 9999  # notes or coins of one kind in a drawer count
-CLOSE_DONE_METHOD_ROWS = 5  # payment methods on one page of CloseDoneScreen
-AGENT_POLL = 2000  # milliseconds between checks for newly submitted proposals
 SCALE_POLL = 250  # milliseconds between looks at the scale while something is weighed
 PRINTER_FAILED = "The receipt did not print. The sale is saved."
-REFUND_PRINTER_FAILED = "The refund receipt did not print. The refund is saved."
 _UNCONFIRMED_PRINT_CODES = ("printer_status_unknown", "printer_cancel_unconfirmed")
 PRINTER_WAIT = 5.0  # seconds before the clerk is told that the printer does not answer
 RECEIPT_ROWS = 6  # lines listed on the saved screen
 IDLE_SECONDS = 120  # an unattended admin screen locks after this
-MAX_IMPORT_PICTURES = 512  # bound decoder calls per CSV preview, including failed reads
-MAX_IMPORT_PICTURE_MIB = 16  # bound the JPEG data retained across the preview and commit
-MAX_IMPORT_PICTURE_BYTES = MAX_IMPORT_PICTURE_MIB * 1024 * 1024
 STAFF_DISCOUNTS_CLEARED = "Staff discounts cleared because they exceed the limit."
 
 
@@ -240,58 +191,9 @@ class _BgBridge(QObject):
     done = Signal(int, object, object)
 
 
-def _over_short(cents: int) -> str:
-    """How far a count is from the cash expected, in words: a minus sign is easily missed."""
-    return money(abs(cents)) + (" over" if cents > 0 else " short" if cents < 0 else "")
-
-
 def _percent(points: int) -> str:
     whole, part = divmod(points, 100)
     return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
-
-
-@dataclass
-class Lock:
-    """A passcode being asked for or set."""
-
-    kind: str  # "clerk", "admin", "payout" or "set"
-    name: str = ""
-    then: str = ""  # the screen to open once it is right
-    entry: str = ""
-    first: str = ""  # when setting: the first typing, to compare the second with
-    message: str = ""
-    act: Callable[[str], None] | None = None  # done once it is right, given who allowed it, in place of `then`
-    instead: Callable[[], None] | None = None  # done when it is cancelled
-    cancel: str = ""  # what the Cancel button says when it does that
-    record: Callable[[tuple[Attempt, str]], tuple[Attempt, str]] | None = (
-        None  # the till checks the passcode as it does this
-    )
-    busy: bool = False  # Argon2id hashing or verification is running off the UI thread
-    token: int = 0  # identifies the active background job so stale callbacks are ignored
-
-
-DRAWER_TITLES = {
-    "no_sale": "No-Sale",
-    "cash_drop": "Cash Drop",
-    "float_top_up": "Float Top-Up",
-}
-DRAWER_REASONS = {
-    "no_sale": ["Make change", "Check drawer", "Mistake"],
-    "cash_drop": ["Safe drop", "Bank deposit", "Excess cash"],
-    "float_top_up": ["Add change", "Mid-shift float", "Manager top-up"],
-}
-
-
-@dataclass
-class DrawerAction:
-    """A no-sale, cash drop or float top-up being entered. It holds no approval: the till checks that."""
-
-    kind: str  # "no_sale", "cash_drop", or "float_top_up"
-    reason: str = ""
-    message: str = ""
-    asking: str = ""  # a question to answer before going on
-    done: str = ""  # what was recorded, shown until the clerk taps Done
-    request: str = field(default_factory=lambda: uuid4().hex)  # so a retry cannot record it twice
 
 
 NAME_LENGTH = 40
@@ -351,6 +253,9 @@ class _ShellBridge:
 
     def now(self) -> float:
         return self._controller.now()
+
+    def monotonic(self) -> float:
+        return self._controller.monotonic()
 
     def screen(self) -> str:
         return self._controller._screen
@@ -486,17 +391,7 @@ QML_IMPORT_MAJOR_VERSION = 1
 
 @QmlElement
 @QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
-class Controller(
-    GiftCards,
-    PayingOut,
-    Invoicing,
-    ManagingCustomers,
-    Correcting,
-    Reporting,
-    SettingUpPromotions,
-    Choosing,
-    QObject,
-):
+class Controller(QObject):
     changed = Signal()
     weighingChanged = Signal()  # apart from `changed`, so a moving scale does not redraw the cart
     navigationChanged = Signal()
@@ -523,24 +418,17 @@ class Controller(
         self._backup_executor = DaemonPool(max_workers=1, thread_name_prefix="backup")
         self._retired_backup_executors: list[DaemonPool] = []
         self._drawer_executor = DaemonPool(max_workers=1, thread_name_prefix="drawer")
-        self._scale_executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
-        self._scale_lock = threading.Lock()
-        self._scale_generation = 0
-        self._opened_scale: SerialScale | None = None
+        self._scale_lifecycle = ScaleLifecycle()
         self.till = till or demo_till()
         self.scale = scale
         self.printer = printer
         self.hardware = hardware  # this computer's ports and printers; None where stand-ins are used
         self._devices: Devices | None = None
-        self._found_printers: list[str] = []
-        self._found_ports: list[str] = []
-        self._devices_scanned = False
         if hardware is not None:
             self._open_devices()
         self._simulated = self.till.drawer_simulated or (self.printer is not None and self.printer.status().simulated)
         self._test_print: object | None = None
         self._printer_calls: dict[str, Patience] = {}  # by printer name, kept while the till runs
-        self._device_scan: object | None = None
         self.scanner = scanner
         self._last_receipt: tuple[str, ...] = ()
         self._last_gift_receipt: tuple[str, ...] = ()
@@ -572,18 +460,8 @@ class Controller(
         self._restored = False  # the sale on screen was being paid when the till last stopped
         self._settling = ""  # the admin finishing it in place of its clerk
         self._screen = "setup" if self.till.needs_setup else "start"
-        self._setup_confirmed = False
-        self._setup_first = ""
-        self._setup_entry = ""
-        self._setup_message = ""
-        self._setup_shop_name = self.till.shop_profile.name
-        self._setup_cash_step = self.till.shop_profile.cash_step
-        self._setup_busy = False
-        self._setup_token = 0
         self._clashes, self._clash_until = 0, 0.0  # refused passcodes that someone else has
         self._passcode_verifying = False
-        self._rate: str | None = None  # tax rate whose percentage is being typed
-        self._rate_added = False  # it was added just now, so Cancel takes it away again
         self._clerk = ""
         self._clerk_page = 0
         self._owner = ""  # the clerk whose basket is on screen, also after a switch of clerks
@@ -627,10 +505,20 @@ class Controller(
         self._reversal_page = 0
         self._shell = _ShellBridge(self)
         self._paying_ctrl = PayingController(self._shell, _PayingBridge(self), parent=self)
-        self._init_gift_cards()
+        self._gift_cards_ctrl = GiftCardController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            active_parked=lambda: self._active,
+            checkout_id=lambda: self._checkout,
+            get_sell_panel=lambda: self._sell_panel,
+            set_sell_panel=self._set_sell_panel,
+            parent=self,
+        )
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
-        self._refund_print: dict[str, Any] = {}
         self._receipt_preview: dict[str, Any] = {}
         self._branding_preview_theme: str | None = None
         self._logo_picker_open = False
@@ -646,7 +534,6 @@ class Controller(
         self._admin_category = ""
         self._admin_low_stock = False
         self._admin_group = ""  # a group to show, or UNGROUPED
-        self._choosing: Picking | None = None
         self._bulk_mode = False
         self._bulk_keys: set[str] = set()
         self._bulk_category: str | None = None
@@ -657,22 +544,104 @@ class Controller(
         self._bulk_price_percent = 0
         self._bulk_price_delta_cents = 0
         self._bulk_confirming = False
+        self._picker_ctrl = PickerController(
+            self._shell,
+            products=lambda: self.products,
+            get_admin=lambda: self._admin,
+            get_admin_category=lambda: self._admin_category,
+            set_admin_category=self._set_admin_category,
+            get_admin_group=lambda: self._admin_group,
+            set_admin_group=self._set_admin_group,
+            reset_admin_page=self._reset_admin_page,
+            get_known_categories=lambda: self._known_categories,
+            set_known_categories=self._set_known_categories,
+            supplier_names=self._supplier_names,
+            save=self._save,
+            change_product=self._change_product,
+            new_category=self.newCategory,
+            edit_supplier=lambda new: self.editSupplier(new=new),
+            get_message=lambda: self._message,
+            get_admin_panel=lambda: self._admin_panel,
+            set_admin_panel=self._set_admin_panel,
+            set_admin_panel_raw=self._set_admin_panel_raw,
+            get_bulk_category=lambda: self._bulk_category,
+            set_bulk_category=self._set_bulk_category,
+            get_bulk_supplier=lambda: self._bulk_supplier,
+            set_bulk_supplier=self._set_bulk_supplier,
+            clear_bulk_confirming=self._clear_bulk_confirming,
+            parent=self,
+        )
         self._picture_for = ""
         self._picture_busy = False
         self._picture_choices: list[tuple[str, bytes]] = []
         self._picture_batch_id = 0
         self._picture_page = 0
         self._picture_error = ""
-        self._desk = self._new_desk()
-        self._refund_return = ""  # "customers" when a receipt was opened from CustomersScreen
-        self._importer = CatalogImportDesk()
-        self._admin_export_picker: FolderPicker | None = None
-        self._admin_export_kind = ""
-        self._start_paying_out(self.till.cash_step)
-        self._start_invoicing(self.till.cash_step)
-        self._start_customers()
-        self._start_correcting()
-        self._new_promotions()
+        self._import_ctrl = ImportController(
+            self._shell,
+            products=lambda: self.products,
+            tax=lambda: self.tax,
+            set_admin_notice=self._set_admin_notice,
+            go=self.go,
+            write_template=lambda folder: write_template_file(folder),
+            write_catalog=lambda folder, products, methods: write_catalog_file(folder, products, methods),
+            read_picture=lambda folder, name: read_csv_picture(folder, name),
+            max_pictures=lambda: MAX_IMPORT_PICTURES,
+            max_picture_bytes=lambda: MAX_IMPORT_PICTURE_BYTES,
+            parent=self,
+        )
+        self._payouts_ctrl = PayoutController(
+            self._shell,
+            self.till.cash_step,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            get_clerk_payouts=lambda: self._clerk_payouts,
+            day=self._day,
+            ask_payout=self._ask_payout,
+            bump_drawer_activity=self._note_drawer_activity,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            get_message=lambda: self._message,
+            get_import_default_folder=lambda: self._importer.default_folder,
+            get_import_folder=lambda: self._importer.folder,
+            browse_import_folder=self._importer.browse,
+            parent=self,
+        )
+        self._invoices_ctrl = InvoiceController(
+            self._shell,
+            cash_step=self.till.cash_step,
+            clear_past_reprint=self._clear_past_reprint,
+            clear_receipt_preview=self._clear_receipt_preview,
+            open_receipt_preview=self._open_receipt_preview,
+            reprint_past=self._reprint_past,
+            past_reprint_view=self._past_reprint_view,
+            note_drawer_activity=self._note_drawer_activity,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            current_message=lambda: self._message,
+            parent=self,
+        )
+        self._customers_ctrl = CustomerController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_sell_panel=lambda: self._sell_panel,
+            set_sell_panel=self._set_sell_panel,
+            open_sale_from_customers=self._open_sale_from_customers,
+            parent=self,
+        )
+        self._corrections_ctrl = CorrectionController(
+            self._shell,
+            refund_desk=lambda: self._desk,
+            set_screen=self._set_screen,
+            parent=self,
+        )
+        self._promotions_ctrl = PromotionController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            parent=self,
+        )
         self._methods_ctrl = MethodsController(
             self._shell,
             sale=lambda: self.sale,
@@ -681,14 +650,22 @@ class Controller(
             take_marks=self._take_marks,
             parent=self,
         )
-        self.changed.connect(self._methods_ctrl.changed)
         self._staff_ctrl = StaffController(
             self._shell,
             pending_owner=lambda: self._owner if self._restored and self.sale.lines else "",
             rename_owner=self._rename_pending_owner,
             parent=self,
         )
-        self._new_reports()
+        self._reports_ctrl = ReportController(
+            self._shell,
+            method_name=self._method_name,
+            unfinished=self._unfinished,
+            open_close_history=self._open_close_history,
+            default_folder=lambda: self._importer.default_folder,
+            current_folder=lambda: self._importer.folder,
+            browse_folder=self._importer.browse,
+            parent=self,
+        )
         self._backups = BackupController(
             self._shell,
             clear_good_message=self._clear_good_message,
@@ -706,9 +683,102 @@ class Controller(
             on_applied=self._on_config_applied,
             parent=self,
         )
-        self.changed.connect(self._staff_ctrl.changed)
-        self.changed.connect(self._backups.changed)
-        self.changed.connect(self._config.changed)
+        self._tax_ctrl = TaxController(
+            self._shell,
+            sale=lambda: self.sale,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            clear_new_code=self._clear_new_code,
+            save=self._save,
+            parent=self,
+        )
+        self._shop_ctrl = ShopController(
+            self._shell,
+            seller=lambda: self._seller,
+            printer=lambda: self.printer,
+            get_test_print=lambda: self._test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            apply_cash_step=self._apply_cash_step,
+            parent=self,
+        )
+        self._devices_ctrl = DevicesController(
+            self._shell,
+            hardware=lambda: self.hardware,
+            printer=lambda: self.printer,
+            drawer=lambda: self._devices.drawer if self._devices is not None else None,
+            reopen_printer=self._reopen_printer,
+            reopen_scale=self._reopen_scale,
+            save=self._save,
+            get_message=lambda: self._message,
+            get_test_print=lambda: self._test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            parent=self,
+        )
+        self._refunds_ctrl = RefundController(
+            self._shell,
+            corrections=lambda: self._corrections,
+            method_name=self._method_name,
+            printer=lambda: self.printer,
+            printer_gate=self._printer_gate,
+            past_reprint=lambda: self._past_reprint,
+            past_reprint_view=self._past_reprint_view,
+            clear_past_reprint=self._clear_past_reprint,
+            clear_receipt_preview=self._clear_receipt_preview,
+            open_receipt_preview=self._open_receipt_preview,
+            refund_receipt_for_saved=self._refund_receipt_for_saved,
+            print_refund_receipt=self._print_refund_receipt,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            set_screen=self._set_screen,
+            get_approver=lambda: self._approver,
+            get_message=lambda: self._message,
+            note_drawer_activity=self._note_drawer_activity,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            parent=self,
+        )
+        self._closing_ctrl = CloseController(
+            self._shell,
+            day=lambda: self._day(),
+            unfinished=lambda: self._unfinished(),
+            method_name=self._method_name,
+            reports=lambda: self._reports,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            get_drawer_activity=lambda: self._drawer_activity,
+            note_drawer_activity=self._note_drawer_activity,
+            can_open_drawer=lambda: not self._ask and not self._notice,
+            sale_pending=lambda: bool(self.sale.pending),
+            prepare_drawer_open=self._prepare_drawer_open,
+            get_approver=lambda: self._approver,
+            get_message=lambda: self._message,
+            save=self._save,
+            printer=lambda: self.printer,
+            printer_gate=self._printer_gate,
+            dispatch_print=self._dispatch_print,
+            has_hardware=lambda: self.hardware is not None,
+            is_simulated=lambda: self._simulated,
+            dispatch_drawer=self._dispatch_drawer,
+            emit_drawer_fallback=self._emit_drawer_fallback,
+            set_screen=self._set_screen,
+            go=self.go,
+            parent=self,
+        )
+        self._setup_ctrl = SetupController(
+            self._shell,
+            passcode_executor=lambda: self._passcode_executor,
+            clear_locked_monotonic=self._locked_monotonic.clear,
+            apply_cash_step=self._apply_cash_step,
+            set_screen=self._set_screen,
+            hash_passcode_fn=lambda code: hash_passcode(code),
+            parent=self,
+        )
         self._emitting = False
         self._sell_rev = 0
         self._sell_cache_rev = -1
@@ -722,6 +792,25 @@ class Controller(
         self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
         self.changed.connect(self._config.note_told)
+        self.changed.connect(self._backups.changed)
+        self.changed.connect(self._config.changed)
+        self.changed.connect(self._staff_ctrl.changed)
+        self.changed.connect(self._corrections_ctrl.changed)
+        self.changed.connect(self._methods_ctrl.changed)
+        self.changed.connect(self._invoices_ctrl.changed)
+        self.changed.connect(self._reports_ctrl.changed)
+        self.changed.connect(self._customers_ctrl.changed)
+        self.changed.connect(self._payouts_ctrl.changed)
+        self.changed.connect(self._picker_ctrl.changed)
+        self.changed.connect(self._gift_cards_ctrl.changed)
+        self.changed.connect(self._import_ctrl.changed)
+        self.changed.connect(self._tax_ctrl.changed)
+        self.changed.connect(self._shop_ctrl.changed)
+        self.changed.connect(self._devices_ctrl.changed)
+        self.changed.connect(self._refunds_ctrl.changed)
+        self.changed.connect(self._closing_ctrl.changed)
+        self.changed.connect(self._setup_ctrl.changed)
+        self.changed.connect(self._promotions_ctrl.changed)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -753,26 +842,7 @@ class Controller(
         self._correction_reason = ""
         self._recorded = False  # the sale on screen is saved, so its cash is already in the day's total
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
-        self._drawer_action: DrawerAction | None = None
         self._admin_home_scan_key = ""
-        self._day_close = DayCloseService(self.till)
-        saved_denoms = self._day_close.denominations
-        self._close_mode = "denominations" if saved_denoms is not None else "lump_sum"
-        self._close_denominations: dict[int, int] = {
-            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in DENOMINATIONS
-        }
-        self._close_saved_counts = dict(self._close_denominations)  # as they were at the last Save count
-        self._close_typing = 0  # the denomination whose count is being typed, or 0
-        self._close_typing_fresh = False  # the next digit replaces the count
-        self._close_typing_prior: int | None = None  # count before row typing began, for Cancel
-        self._close_confirm_clear = False  # second tap on Clear zeroes all 12 rows
-        self._close_method_page = 0
-        self._confirming_close = False
-        self._x_report_printing = False
-        self._close_done: dict[str, Any] = {}
-        self._last_z_report: tuple[str, ...] = ()
-        self._close_done_method_page = 0
-        self._close_done_from_history = False
         self._undo: tuple[list[Line], dict[str, Any]] | None = None  # basket before the last removal
         self._parked_page = 0
         self._active: int | None = None  # the parked cart that the sale on screen was resumed from
@@ -785,15 +855,14 @@ class Controller(
         self._note_for: int | None = None
         self._note_line: int | None = None
 
-        self._agent = AgentReview(AgentDesk(self.till, self.till.agent_dir)) if self.till.agent_dir else None
-        self._agent_error = ""
-        self._agent_reset_needed = self._agent is not None
-        self._agent_poll = QTimer(self)
-        self._agent_poll.setInterval(AGENT_POLL)
-        self._agent_poll.timeout.connect(self.pollAgent)
-        self.pollAgent()
-        if self._agent is not None and QCoreApplication.instance() is not None:
-            self._agent_poll.start()
+        self._agent_ctrl = AgentController(
+            self._shell,
+            products=lambda: self.products,
+            is_locked=lambda: self._lock is not None,
+            notify_changed=self.changed.emit,
+            parent=self,
+        )
+        self.changed.connect(self._agent_ctrl.changed)
         self._tile_model = TileListModel(self)
         self._cart_model = CartListModel(self)
         self._category_model = CategoryListModel(self)
@@ -816,10 +885,58 @@ class Controller(
         def staff(self) -> StaffController: ...
 
         @property
+        def paying(self) -> PayingController: ...
+
+        @property
+        def corrections(self) -> CorrectionController: ...
+
+        @property
         def methods(self) -> MethodsController: ...
 
         @property
-        def paying(self) -> PayingController: ...
+        def invoices(self) -> InvoiceController: ...
+
+        @property
+        def reports(self) -> ReportController: ...
+
+        @property
+        def customers(self) -> CustomerController: ...
+
+        @property
+        def payouts(self) -> PayoutController: ...
+
+        @property
+        def picker(self) -> PickerController: ...
+
+        @property
+        def giftCards(self) -> GiftCardController: ...
+
+        @property
+        def agent(self) -> AgentController: ...
+
+        @property
+        def importing(self) -> ImportController: ...
+
+        @property
+        def taxSettings(self) -> TaxController: ...
+
+        @property
+        def shop(self) -> ShopController: ...
+
+        @property
+        def devices(self) -> DevicesController: ...
+
+        @property
+        def refunds(self) -> RefundController: ...
+
+        @property
+        def closing(self) -> CloseController: ...
+
+        @property
+        def setup(self) -> SetupController: ...
+
+        @property
+        def promotions(self) -> PromotionController: ...
 
         @property
         def tileModel(self) -> TileListModel: ...
@@ -843,13 +960,77 @@ class Controller(
         def staff(self) -> StaffController:
             return self._staff_ctrl
 
+        @Property(PayingController, constant=True)
+        def paying(self) -> PayingController:
+            return self._paying_ctrl
+
+        @Property(CorrectionController, constant=True)
+        def corrections(self) -> CorrectionController:
+            return self._corrections_ctrl
+
         @Property(MethodsController, constant=True)
         def methods(self) -> MethodsController:
             return self._methods_ctrl
 
-        @Property(PayingController, constant=True)
-        def paying(self) -> PayingController:
-            return self._paying_ctrl
+        @Property(InvoiceController, constant=True)
+        def invoices(self) -> InvoiceController:
+            return self._invoices_ctrl
+
+        @Property(ReportController, constant=True)
+        def reports(self) -> ReportController:
+            return self._reports_ctrl
+
+        @Property(CustomerController, constant=True)
+        def customers(self) -> CustomerController:
+            return self._customers_ctrl
+
+        @Property(PayoutController, constant=True)
+        def payouts(self) -> PayoutController:
+            return self._payouts_ctrl
+
+        @Property(PickerController, constant=True)
+        def picker(self) -> PickerController:
+            return self._picker_ctrl
+
+        @Property(GiftCardController, constant=True)
+        def giftCards(self) -> GiftCardController:
+            return self._gift_cards_ctrl
+
+        @Property(AgentController, constant=True)
+        def agent(self) -> AgentController:
+            return self._agent_ctrl
+
+        @Property(ImportController, constant=True)
+        def importing(self) -> ImportController:
+            return self._import_ctrl
+
+        @Property(TaxController, constant=True)
+        def taxSettings(self) -> TaxController:
+            return self._tax_ctrl
+
+        @Property(ShopController, constant=True)
+        def shop(self) -> ShopController:
+            return self._shop_ctrl
+
+        @Property(DevicesController, constant=True)
+        def devices(self) -> DevicesController:
+            return self._devices_ctrl
+
+        @Property(RefundController, constant=True)
+        def refunds(self) -> RefundController:
+            return self._refunds_ctrl
+
+        @Property(CloseController, constant=True)
+        def closing(self) -> CloseController:
+            return self._closing_ctrl
+
+        @Property(SetupController, constant=True)
+        def setup(self) -> SetupController:
+            return self._setup_ctrl
+
+        @Property(PromotionController, constant=True)
+        def promotions(self) -> PromotionController:
+            return self._promotions_ctrl
 
         @Property(TileListModel, constant=True)
         def tileModel(self) -> TileListModel:
@@ -863,15 +1044,420 @@ class Controller(
         def categoryModel(self) -> CategoryListModel:
             return self._category_model
 
+    _DELEGATED_SUBCONTROLLERS: tuple[str, ...] = (
+        "_corrections_ctrl",
+        "_methods_ctrl",
+        "_invoices_ctrl",
+        "_reports_ctrl",
+        "_customers_ctrl",
+        "_payouts_ctrl",
+        "_picker_ctrl",
+        "_gift_cards_ctrl",
+        "_agent_ctrl",
+        "_import_ctrl",
+        "_tax_ctrl",
+        "_shop_ctrl",
+        "_devices_ctrl",
+        "_refunds_ctrl",
+        "_closing_ctrl",
+        "_setup_ctrl",
+        "_promotions_ctrl",
+    )
+
+    if not TYPE_CHECKING:
+
+        def __getattr__(self, name: str) -> Any:
+            if not name.startswith("__") and name not in self._DELEGATED_SUBCONTROLLERS:
+                for attr in self._DELEGATED_SUBCONTROLLERS:
+                    sub = self.__dict__.get(attr)
+                    if sub is not None and hasattr(sub, name):
+                        return getattr(sub, name)
+            raise AttributeError(f"{type(self).__name__!r} object has no attribute {name!r}")
+
+    def _set_screen(self, screen: str) -> None:
+        self._screen = screen
+
+    def _set_entry(self, value: str) -> None:
+        self._entry = value
+
+    def _note_drawer_activity(self) -> None:
+        self._drawer_activity += 1
+
+    def _set_admin_category(self, value: str) -> None:
+        self._admin_category = value
+
+    def _set_admin_group(self, value: str) -> None:
+        self._admin_group = value
+
+    def _reset_admin_page(self) -> None:
+        self._admin_page = 0
+
+    def _set_known_categories(self, value: list[str]) -> None:
+        self._known_categories = value
+
+    def _set_bulk_category(self, value: str | None) -> None:
+        self._bulk_category = value
+
+    def _set_bulk_supplier(self, value: str | None) -> None:
+        self._bulk_supplier = value
+
+    def _clear_bulk_confirming(self) -> None:
+        self._bulk_confirming = False
+
+    def _set_admin_notice(self, value: str) -> None:
+        self._admin_notice = value
+
+    def _clear_new_code(self) -> None:
+        self._new_code = None
+
+    def _set_test_print(self, value: object | None) -> None:
+        self._test_print = value
+
+    def _prepare_drawer_open(self) -> None:
+        self._set_sell_panel(SellPanel.GRID)  # the panel uses the same keypad
+        self._entry = ""
+
+    def _set_admin_panel_raw(self, panel: AdminPanel) -> None:
+        self._admin_panel = panel
+
+    @property
+    def _found_printers(self) -> list[str]:
+        return self._devices_ctrl.found_printers
+
+    @_found_printers.setter
+    def _found_printers(self, value: list[str]) -> None:
+        self._devices_ctrl.found_printers = value
+
+    @property
+    def _found_ports(self) -> list[str]:
+        return self._devices_ctrl.found_ports
+
+    @_found_ports.setter
+    def _found_ports(self, value: list[str]) -> None:
+        self._devices_ctrl.found_ports = value
+
+    @property
+    def _device_scan(self) -> object | None:
+        return self._devices_ctrl.scan_token
+
+    @_device_scan.setter
+    def _device_scan(self, value: object | None) -> None:
+        self._devices_ctrl.scan_token = value
+
+    def _scan_devices(self, *, keep_message: bool = False) -> None:
+        self._devices_ctrl.scan_devices(keep_message=keep_message)
+
+    @property
+    def _desk(self) -> RefundDesk:
+        return self._refunds_ctrl.desk
+
+    @_desk.setter
+    def _desk(self, value: RefundDesk) -> None:
+        self._refunds_ctrl.desk = value
+
+    @property
+    def _refund_print(self) -> dict[str, Any]:
+        return self._refunds_ctrl.refund_print
+
+    @_refund_print.setter
+    def _refund_print(self, value: dict[str, Any]) -> None:
+        self._refunds_ctrl.refund_print = value
+
+    @property
+    def _refund_return(self) -> str:
+        return self._refunds_ctrl.refund_return
+
+    @_refund_return.setter
+    def _refund_return(self, value: str) -> None:
+        self._refunds_ctrl.refund_return = value
+
+    def _open_sale_from_customers(self, number: int) -> None:
+        self._refunds_ctrl.open_sale_from_customers(number)
+
+    @property
+    def _drawer_action(self) -> DrawerAction | None:
+        return self._closing_ctrl.drawer_action
+
+    @_drawer_action.setter
+    def _drawer_action(self, value: DrawerAction | None) -> None:
+        self._closing_ctrl.drawer_action = value
+
+    @property
+    def _day_close(self) -> DayCloseService:
+        return self._closing_ctrl.day_close
+
+    @property
+    def _close_denominations(self) -> dict[int, int]:
+        return self._closing_ctrl.close_denominations
+
+    @property
+    def _close_typing(self) -> int:
+        return self._closing_ctrl.close_typing
+
+    @_close_typing.setter
+    def _close_typing(self, value: int) -> None:
+        self._closing_ctrl.close_typing = value
+
+    @property
+    def _close_method_page(self) -> int:
+        return self._closing_ctrl.close_method_page
+
+    @_close_method_page.setter
+    def _close_method_page(self, value: int) -> None:
+        self._closing_ctrl.close_method_page = value
+
+    @property
+    def _confirming_close(self) -> bool:
+        return self._closing_ctrl.confirming_close
+
+    @_confirming_close.setter
+    def _confirming_close(self, value: bool) -> None:
+        self._closing_ctrl.confirming_close = value
+
+    @property
+    def _close_done(self) -> dict[str, Any]:
+        return self._closing_ctrl.close_done
+
+    @_close_done.setter
+    def _close_done(self, value: dict[str, Any]) -> None:
+        self._closing_ctrl.close_done = value
+
+    @property
+    def _last_z_report(self) -> tuple[str, ...]:
+        return self._closing_ctrl.last_z_report
+
+    @_last_z_report.setter
+    def _last_z_report(self, value: tuple[str, ...]) -> None:
+        self._closing_ctrl.last_z_report = value
+
+    @property
+    def _close_done_method_page(self) -> int:
+        return self._closing_ctrl.close_done_method_page
+
+    @_close_done_method_page.setter
+    def _close_done_method_page(self, value: int) -> None:
+        self._closing_ctrl.close_done_method_page = value
+
+    @property
+    def _close_done_from_history(self) -> bool:
+        return self._closing_ctrl.close_done_from_history
+
+    @_close_done_from_history.setter
+    def _close_done_from_history(self, value: bool) -> None:
+        self._closing_ctrl.close_done_from_history = value
+
+    @property
+    def _x_report_printing(self) -> bool:
+        return self._closing_ctrl.x_report_printing
+
+    @_x_report_printing.setter
+    def _x_report_printing(self, value: bool) -> None:
+        self._closing_ctrl.x_report_printing = value
+
+    def _record_drawer(self, code: str, *, verified: tuple[Attempt, str] | None = None) -> tuple[Attempt, str]:
+        return self._closing_ctrl.record_drawer(code, verified=verified)
+
+    def _reset_close_typing(self) -> None:
+        self._closing_ctrl.reset_close_typing()
+
+    def _open_close_history(self, close_id: int) -> str:
+        return self._closing_ctrl.open_close_history(close_id)
+
+    @property
+    def _setup_confirmed(self) -> bool:
+        return self._setup_ctrl.confirmed
+
+    @_setup_confirmed.setter
+    def _setup_confirmed(self, value: bool) -> None:
+        self._setup_ctrl.confirmed = value
+
+    @property
+    def _setup_first(self) -> str:
+        return self._setup_ctrl.first
+
+    @_setup_first.setter
+    def _setup_first(self, value: str) -> None:
+        self._setup_ctrl.first = value
+
+    @property
+    def _setup_entry(self) -> str:
+        return self._setup_ctrl.entry
+
+    @_setup_entry.setter
+    def _setup_entry(self, value: str) -> None:
+        self._setup_ctrl.entry = value
+
+    @property
+    def _setup_busy(self) -> bool:
+        return self._setup_ctrl.busy
+
+    @_setup_busy.setter
+    def _setup_busy(self, value: bool) -> None:
+        self._setup_ctrl.busy = value
+
+    @property
+    def _agent(self) -> AgentReview | None:
+        return self._agent_ctrl.review
+
+    @property
+    def _agent_error(self) -> str:
+        return self._agent_ctrl.error
+
+    @_agent_error.setter
+    def _agent_error(self, value: str) -> None:
+        self._agent_ctrl.error = value
+
+    @property
+    def _agent_poll(self) -> QTimer:
+        return self._agent_ctrl.poll_timer
+
+    @property
+    def _importer(self) -> CatalogImportDesk:
+        return self._import_ctrl.desk
+
+    @property
+    def _admin_export_picker(self) -> FolderPicker | None:
+        return self._import_ctrl.admin_export_picker
+
+    @_admin_export_picker.setter
+    def _admin_export_picker(self, value: FolderPicker | None) -> None:
+        self._import_ctrl.admin_export_picker = value
+
+    @property
+    def _admin_export_kind(self) -> str:
+        return self._import_ctrl.admin_export_kind
+
+    @_admin_export_kind.setter
+    def _admin_export_kind(self, value: str) -> None:
+        self._import_ctrl.admin_export_kind = value
+
+    @property
+    def _rate(self) -> str | None:
+        return self._tax_ctrl.rate
+
+    @_rate.setter
+    def _rate(self, value: str | None) -> None:
+        self._tax_ctrl.rate = value
+
+    @property
+    def _rate_added(self) -> bool:
+        return self._tax_ctrl.rate_added
+
+    @_rate_added.setter
+    def _rate_added(self, value: bool) -> None:
+        self._tax_ctrl.rate_added = value
+
+    def _drop_new_rate(self) -> None:
+        self._tax_ctrl.drop_new_rate()
+
+    def set_import_folder(self, folder: Path) -> None:
+        self._import_ctrl.set_import_folder(folder)
+
+    @property
+    def _customer_service(self) -> CustomerService:
+        return self._customers_ctrl.service
+
+    @property
+    def _customer_desk(self) -> CustomerDesk:
+        return self._customers_ctrl.desk
+
+    def _reset_sell_customer(self) -> None:
+        self._customers_ctrl.reset_sell_customer()
+
+    @property
+    def _payout_service(self) -> PayoutService:
+        return self._payouts_ctrl._payout_service
+
+    @property
+    def _payouts(self) -> PayoutDesk:
+        return self._payouts_ctrl._payouts
+
+    @property
+    def _payout_saving_to(self) -> FolderPicker | None:
+        return self._payouts_ctrl._payout_saving_to
+
+    @_payout_saving_to.setter
+    def _payout_saving_to(self, value: FolderPicker | None) -> None:
+        self._payouts_ctrl._payout_saving_to = value
+
+    @property
+    def _payout_busy(self) -> bool:
+        return self._payouts_ctrl.busy
+
+    def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
+        return self._payouts_ctrl.record_payout(verified)
+
+    @property
+    def _choosing(self) -> Picking | None:
+        return self._picker_ctrl._choosing
+
+    @_choosing.setter
+    def _choosing(self, value: Picking | None) -> None:
+        self._picker_ctrl._choosing = value
+
+    def _members(self, group: str) -> list[Product]:
+        return self._picker_ctrl.members(group)
+
+    @property
+    def _gc_sell_code(self) -> str:
+        return self._gift_cards_ctrl.sell_code
+
+    @_gc_sell_code.setter
+    def _gc_sell_code(self, value: str) -> None:
+        self._gift_cards_ctrl.sell_code = value
+
+    @property
+    def _gc_adjust_open(self) -> bool:
+        return self._gift_cards_ctrl.adjust_open
+
+    @_gc_adjust_open.setter
+    def _gc_adjust_open(self, value: bool) -> None:
+        self._gift_cards_ctrl.adjust_open = value
+
+    def _gc_guess(self, code: str) -> str:
+        return self._gift_cards_ctrl.guess(code)
+
+    @property
+    def _corrections(self) -> CorrectionDesk:
+        return self._corrections_ctrl.desk
+
+    @property
+    def _methods(self) -> MethodDesk:
+        return self._methods_ctrl.desk
+
+    def _sync_methods(self) -> None:
+        self._methods_ctrl.sync_methods()
+
+    @property
+    def _invoices(self) -> InvoiceDesk:
+        return self._invoices_ctrl.desk
+
+    @property
+    def _invoice_service(self) -> InvoiceService:
+        return self._invoices_ctrl.service
+
+    @property
+    def _reports(self) -> ReportDesk:
+        return self._reports_ctrl.desk
+
+    @property
+    def _saving_to(self) -> FolderPicker | None:
+        return self._reports_ctrl.saving_to
+
+    @_saving_to.setter
+    def _saving_to(self, value: FolderPicker | None) -> None:
+        self._reports_ctrl.saving_to = value
+
+    @property
+    def _report_busy(self) -> bool:
+        return self._reports_ctrl.busy
+
     @Property(int, constant=True)
     def doubleClickInterval(self) -> int:
         app = QGuiApplication.instance()
         if isinstance(app, QGuiApplication):
             return app.styleHints().mouseDoubleClickInterval()
         return 400
-
-    def _set_entry(self, value: str) -> None:
-        self._entry = value
 
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
@@ -881,7 +1467,7 @@ class Controller(
         self._apply_cash_step()
         self.sale.tax = self.till.tax
         self._methods_ctrl.sync_methods()
-        self._new_reports()
+        self._reports_ctrl.reset()
 
     def _rename_pending_owner(self, old: str, new: str) -> None:
         if new != old and old in self._locked_monotonic:
@@ -942,14 +1528,14 @@ class Controller(
         )
 
     def _new_desk(self) -> RefundDesk:
-        return RefundDesk(self.till, lambda: datetime.fromtimestamp(self.now()).date())
+        return self._refunds_ctrl.new_desk()
 
     def _apply_cash_step(self) -> None:
         """Refresh services and any unpaid sale after cash rounding changes; leave paid checkouts untouched."""
         step = self.till.shop_profile.cash_step
         self._desk = self._new_desk()
-        self._start_paying_out(step)
-        self._start_invoicing(step)
+        self._payouts_ctrl.start(step)
+        self._invoices_ctrl.start(step)
         if not self.sale.frozen and not self._restored:
             self.sale.cash_step = step
 
@@ -1098,6 +1684,7 @@ class Controller(
             self._logo_picker_open = False
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
+            self._devices_ctrl.probe_token = None
         if self._admin_home_scan_key:
             if not self._admin_home_scan_prompt_active():
                 self._clear_admin_home_scan()
@@ -1271,161 +1858,6 @@ class Controller(
                 then()
 
         self._run_off_thread(work, done, executor=self._drawer_executor)
-
-    # ----- first-run setup -----
-
-    def _setup_view(self) -> dict[str, Any]:
-        if not self.till.needs_setup:
-            return {}
-        groups = self.till.recovery_key.split()
-        digit_count = len(self._setup_entry)
-        return {
-            "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
-            "confirmed": self._setup_confirmed,
-            "confirming": bool(self._setup_first),
-            "shopName": self._setup_shop_name,
-            "cashStep": self._setup_cash_step,
-            "prompt": "Type the admin passcode again"
-            if self._setup_first
-            else "Choose an admin passcode (4 to 8 digits)",
-            "dots": "\u25cf " * digit_count,
-            "digitCount": digit_count,
-            "busy": self._setup_busy,
-            "canSubmit": digit_count > 0 and not self._setup_busy,
-            "message": self._setup_message,
-        }
-
-    @Slot()
-    def setupEditShopName(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-
-        def done(text: str) -> str:
-            self._setup_shop_name = text
-            self._setup_message = ""
-            return ""
-
-        self._naming = Naming(
-            "setup_shop_name",
-            self._setup_shop_name,
-            title="Shop name",
-            hint="Shown on the till screens and printed receipts.",
-            done=done,
-        )
-        self._emit()
-
-    @Slot(int)
-    def setupCashStep(self, step: int) -> None:
-        if not self.till.needs_setup or self._setup_busy or step not in CASH_STEPS:
-            return
-        self._setup_cash_step = step
-        self._setup_message = ""
-        self._emit()
-
-    @Slot()
-    def setupRestart(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-        if not self._setup_first and not self._setup_entry:
-            return
-        self._setup_first = ""
-        self._setup_entry = ""
-        self._setup_message = ""
-        self._emit()
-
-    @Slot()
-    def setupToggleConfirm(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-        self._setup_confirmed = not self._setup_confirmed
-        self._setup_message = ""
-        self._emit()
-
-    def setupKey(self, digit: str) -> None:
-        if (
-            self.till.needs_setup
-            and not self._setup_busy
-            and digit in "0123456789"
-            and len(digit) == 1
-            and len(self._setup_entry) < DIGITS[-1]
-        ):
-            self._setup_entry += digit
-            self._setup_message = ""
-            self._emit()
-
-    @Slot(str)
-    def setupTap(self, digit: str) -> None:
-        """A digit tapped on the screen: the one that completes a passcode sends it."""
-        self.setupKey(digit)
-        if len(self._setup_entry) == (len(self._setup_first) or DIGITS[-1]):
-            self.setupOk()
-
-    @Slot()
-    def setupBack(self) -> None:
-        if self.till.needs_setup and not self._setup_busy:
-            self._setup_entry = self._setup_entry[:-1]
-            self._setup_message = ""
-            self._emit()
-
-    @Slot()
-    def setupOk(self) -> None:
-        if not self.till.needs_setup or self._setup_busy:
-            return
-        if not self._setup_confirmed:
-            self._setup_message = "Confirm that you have recorded the recovery key first."
-            self._emit()
-            return
-        code, self._setup_entry = self._setup_entry, ""
-        if not usable(code):
-            self._setup_message = "Use 4 to 8 digits."
-            self._emit()
-            return
-        if not self._setup_first:
-            self._setup_first = code
-            self._setup_message = ""
-            self._emit()
-            return
-        if code != self._setup_first:
-            self._setup_first = ""
-            self._setup_message = "They did not match. Start again."
-            self._emit()
-            return
-        profile = replace(
-            self.till.shop_profile,
-            name=self._setup_shop_name,
-            cash_step=self._setup_cash_step,
-        )
-        self._setup_busy = True
-        self._setup_token += 1
-        token = self._setup_token
-        self._setup_message = ""
-        self._emit()
-
-        def done(hashed: Any, error: Exception | None) -> None:
-            if token != self._setup_token or not self.till.needs_setup:
-                return
-            self._setup_busy = False
-            if error is not None:
-                self._setup_first = ""
-                self._setup_message = f"Not saved: {error}"
-                self._emit()
-                return
-            try:
-                self.till.complete_setup(code, shop=profile, hashed=hashed)
-            except (SaveFailed, ValueError) as save_error:
-                self._setup_first = ""
-                self._setup_message = f"Not saved: {save_error}"
-                self._emit()
-                return
-            self._locked_monotonic.clear()
-            self._setup_confirmed = False
-            self._setup_first = ""
-            self._setup_message = ""
-            self._apply_cash_step()
-            self._screen = "start"
-            self._emit()
-
-        self._run_off_thread(lambda: hash_passcode(code), done, executor=self._passcode_executor)
 
     # ----- passcodes -----
 
@@ -1989,35 +2421,6 @@ class Controller(
             and (naming.purpose != "drawer_reason" or self._elevated),
         }
 
-    def _drawer_view(self) -> dict[str, Any]:
-        action = self._drawer_action
-        if action is None:
-            return {}
-        needs_amount = action.kind != "no_sale"
-        cents = self._typed_cents() or 0
-        hint = ""
-        if needs_amount and cents <= 0:
-            hint = "Type an amount above zero."
-        elif needs_amount and cents > MAX_DRAWER_CASH:
-            hint = f"The most for one is {money(MAX_DRAWER_CASH)}."
-        elif not action.reason:
-            hint = "Pick or type a reason."
-        verb = {"no_sale": "Record no-sale", "cash_drop": "Record drop", "float_top_up": "Record top-up"}[action.kind]
-        return {
-            "kind": action.kind,
-            "title": DRAWER_TITLES[action.kind],
-            "needsAmount": needs_amount,
-            "reason": action.reason,
-            "reasons": DRAWER_REASONS[action.kind],
-            "canConfirm": not hint,
-            "confirmText": f"{verb} {money(cents)}" if needs_amount and cents and not hint else verb,
-            "hint": hint,
-            "message": action.message,
-            "asking": action.asking,
-            "done": action.done,
-            "admin": self._elevated,
-        }
-
     def _custom_view(self) -> dict[str, Any]:
         if self._sell_panel != SellPanel.CUSTOM:
             return {}
@@ -2462,7 +2865,7 @@ class Controller(
         return {
             "screen": self._screen,
             "adminScreen": self._screen in ADMIN_SCREENS,
-            "drawer": self._drawer_view(),
+            "drawer": self._closing_ctrl.build_drawer_view(),
             "receiptPreview": self._receipt_preview_view(),
             "adminHomeScan": self._admin_home_scan_view(),
             "lock": self._lock_view(),
@@ -2553,12 +2956,12 @@ class Controller(
             "pages": pages,
             "tiles": [self._tile(entry, visible_groups) for entry in shown[page * PAGE : (page + 1) * PAGE]],
             "sizes": self._sizes_view(),
-            "sellCustomer": self._sell_customer_view(),
+            "sellCustomer": self._customers_ctrl.sell_customer_view(),
             "discount": self._discount_view(),
             "weigh": self._entry_view(),
             "custom": self._custom_view(),
             "taxExemptPanel": self._tax_exempt_view(),
-            "giftCardSell": self._gc_sell_view(),
+            "giftCardSell": self._gift_cards_ctrl.sell_view(),
             "notice": self._notice_view(),
             "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "entry": "" if self._discounting == "code" else self._entry,
@@ -2614,7 +3017,7 @@ class Controller(
             **self._status_view(),
             **self._cart_view(),
             **self._sell_view(),
-            "setup": self._setup_view(),
+            "setup": self._setup_ctrl.build_view(),
             **self._backups.shell_view(),
             "unfinished": self._unfinished_view(),
             "clerks": clerks,
@@ -2624,7 +3027,7 @@ class Controller(
             "drawerPasscode": self.till.drawer_passcode,
             "people": [{"name": p.name, "set": bool(p.passcode), "admin": p.admin} for p in self.till.people.values()],
             "adminNotice": self._admin_notice,
-            "giftCards": self._gift_cards_view(),
+            "giftCards": self._gift_cards_ctrl.build_view(),
             "customPasscode": self.till.custom_passcode,
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
@@ -2637,7 +3040,7 @@ class Controller(
             "customerId": sale.customer_id or 0,
             "taxAdded": money(sale.tax_added),
             "taxIncluded": money(sale.tax_included),
-            "taxSettings": self._tax_view(),
+            "taxSettings": self._tax_ctrl.build_view(),
             "weighSettings": {
                 "manualWeightAdmin": self.till.weigh.manual_weight_admin,
                 "manualTareAdmin": self.till.weigh.manual_tare_admin,
@@ -2657,36 +3060,32 @@ class Controller(
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
-            "refund": self._refund_view() if self._screen == "refund" and self._elevated else {},
-            "correction": self._corrections.view() if self._screen == "correction" and self._elevated else {},
-            "close": self._close_view() if self._screen == "close" and self._elevated else {},
-            "closeDone": self._close_done_view() if self._screen == "close_done" and self._elevated else {},
-            "payouts": (
-                self._payouts_view() if self._screen == "payouts" and (self._elevated or self._clerk_payouts) else {}
+            "refund": self._refunds_ctrl.build_view() if self._screen == "refund" and self._elevated else {},
+            "correction": self._corrections_ctrl.build_view()
+            if self._screen == "correction" and self._elevated
+            else {},
+            "close": self._closing_ctrl.build_close_view() if self._screen == "close" and self._elevated else {},
+            "closeDone": (
+                self._closing_ctrl.build_close_done_view() if self._screen == "close_done" and self._elevated else {}
             ),
-            "reports": self._reports_view() if self._screen == "reports" and self._elevated else {},
-            "invoices": self._invoices_view() if self._screen == "invoices" and self._elevated else {},
-            "customers": self._customers_view() if self._screen == "customers" and self._elevated else {},
+            "payouts": (
+                self._payouts_ctrl.payouts_view()
+                if self._screen == "payouts" and (self._elevated or self._clerk_payouts)
+                else {}
+            ),
+            "reports": self._reports_ctrl.build_view() if self._screen == "reports" and self._elevated else {},
+            "invoices": self._invoices_ctrl.build_view() if self._screen == "invoices" and self._elevated else {},
+            "customers": self._customers_ctrl.build_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_ctrl.build_view() if self._screen == "methods" and self._elevated else {},
             "promoCount": len(self.till.promotions),
-            "promotions": self._promotions_view() if self._screen == "promotions" and self._elevated else {},
+            "promotions": self._promotions_ctrl.build_view() if self._screen == "promotions" and self._elevated else {},
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
-            "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
+            "shopSettings": self._shop_ctrl.build_view() if self._screen == "shop" and self._elevated else {},
             "branding": self._branding_view() if self._screen == "branding" and self._elevated else {},
             "config": self._config.build_view() if self._screen == "config" and self._elevated else {},
             "themeName": resolve_theme(self.till.branding.theme).name,
             "hasHardware": self.hardware is not None,
-            "devices": (
-                devices_view(
-                    self.till.devices,
-                    self.till.weigh.unit,
-                    printing=self._test_print is not None and self._screen == "devices",
-                    scanning=self._device_scan is not None and self._screen == "devices",
-                    scanned=self._devices_scanned,
-                )
-                if self._screen == "devices" and self._elevated
-                else {}
-            ),
+            "devices": self._devices_ctrl.build_view() if self._screen == "devices" and self._elevated else {},
         }
 
     def _unfinished_view(self) -> dict[str, Any]:
@@ -3565,8 +3964,8 @@ class Controller(
             "groupName": p.group_name,
             "sizeLabel": p.size_label,
             "supplier": p.supplier,
-            "picker": self._picker_view(),
-            "groupEdit": self._group_view(),
+            "picker": self._picker_ctrl.picker_view(),
+            "groupEdit": self._picker_ctrl.group_view(),
             "receiving": self._admin_panel == AdminPanel.RECEIVING,
             "correcting": self._admin_panel == AdminPanel.CORRECTING,
             "correctionReason": self._correction_reason,
@@ -3751,22 +4150,6 @@ class Controller(
         name = next((r.name + " " + _percent(r.points) for r in self.tax.rates if r.key == key), "none")
         return name if choice else f"default ({name})"
 
-    def _tax_view(self) -> dict[str, Any]:
-        rate_typed = self._typed_cents() if self._rate is not None else None
-        rate_invalid = self._rate is not None and self._entry != "" and (rate_typed is None or rate_typed > 10000)
-        return {
-            "enabled": self.tax.enabled,
-            "included": self.tax.included,
-            "noDefault": not self.tax.default,
-            "editing": next((r.name for r in self.tax.rates if r.key == self._rate), ""),
-            "canSaveRate": self._rate is not None and rate_typed is not None and 0 <= rate_typed <= 10000,
-            "rateHint": "Type a percentage from 0 to 100, such as 7.25." if rate_invalid else "",
-            "rates": [
-                {"key": r.key, "name": r.name, "percent": _percent(r.points), "isDefault": r.key == self.tax.default}
-                for r in self.tax.rates
-            ],
-        }
-
     def _day(self) -> DaySummary:
         """The day so far. Cash taken for the sale on screen is in the drawer before that sale is saved."""
         return self._day_close.summary(0 if self._recorded else self.sale.cash_taken)
@@ -3774,138 +4157,6 @@ class Controller(
     def _unfinished(self) -> bool:
         """Whether a checkout has taken money, or may have, that no saved sale has yet."""
         return self.till.pending is not None or (self.sale.frozen and not self._recorded)
-
-    def _close_view(self) -> dict[str, Any]:
-        day, close = self._day(), self._day_close
-        counted = close.counted
-        stale = close.is_stale(self._drawer_activity)
-        blocked = self._close_blocked()
-        refunds = dict(day.totals.refunds_by_method)
-        methods = dict.fromkeys([*dict(day.sales_by_method), *refunds])
-        by_method = [
-            {
-                "method": self._method_name(method),
-                "sales": money(dict(day.sales_by_method).get(method, 0)),
-                "refunds": money(refunds.get(method, 0)),
-            }
-            for method in methods
-        ]
-        method_pages = max((len(by_method) - 1) // CLOSE_METHOD_ROWS + 1, 1)
-        method_page = min(self._close_method_page, method_pages - 1)
-        paged_methods = by_method[method_page * CLOSE_METHOD_ROWS : (method_page + 1) * CLOSE_METHOD_ROWS]
-        diff = 0 if counted is None or stale else counted - day.expected
-        since = day.totals.since and datetime.fromisoformat(day.totals.since).astimezone()
-        denom_total = denomination_total(self._close_denominations)
-        denom_diff = denom_total - day.expected
-        denom_status = (
-            "Matches expected"
-            if denom_diff == 0
-            else f"Over by {money(denom_diff)}"
-            if denom_diff > 0
-            else f"Short by {money(abs(denom_diff))}"
-        )
-        denom_rows = [
-            {
-                "cents": denom,
-                "label": denomination_label(denom),
-                "count": self._close_denominations[denom],
-                "subtotal": money(denom * self._close_denominations[denom]),
-            }
-            for denom in DENOMINATIONS
-        ]
-        return {
-            "since": f"Since the last close, {since:%b} {since.day}, {since:%H:%M}" if since else "Not closed before",
-            "float": money(day.opening_float),
-            "sales": money(day.cash_sales),
-            "topUps": money(day.totals.top_ups),
-            "refunds": money(day.totals.cash_refunds),
-            "payouts": money(day.payouts),
-            "drops": money(day.totals.drops),
-            "invoiceCash": money(day.totals.invoice_cash) if day.totals.invoice_cash else "",
-            "invoicesPaid": ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way),
-            "cashCorrections": money(day.totals.drawer_corrections) if day.totals.drawer_corrections else "",
-            **self._corrections_view(
-                day.totals.corrections,
-                day.totals.drawer_corrections,
-                self._reports.book.corrections(self._reports.book.between_closes(0)),
-            ),
-            "expected": money(day.expected),
-            "byMethod": by_method,
-            "pagedMethods": paged_methods,
-            "methodPage": method_page,
-            "methodPages": method_pages,
-            "totalSales": money(day.total_sales),
-            "totalRefunds": money(day.total_refunds),
-            "drawerEvents": day.totals.events,
-            "counted": "" if counted is None else money(counted),
-            "countedLabel": "Previous count" if stale else "Counted",
-            "difference": "" if counted is None or stale else _over_short(diff),
-            "hasVariance": diff != 0,
-            "stale": stale,
-            "mode": self._close_mode,
-            "denominations": denom_rows,
-            "denominationTotal": money(denom_total),
-            "denominationStatus": denom_status,
-            "denominationDiff": denom_diff,
-            "typing": self._close_typing,
-            "typingLabel": denomination_label(self._close_typing) if self._close_typing else "",
-            "typingCount": self._close_denominations.get(self._close_typing, 0),
-            "confirmClear": self._close_confirm_clear,
-            "hasDenominations": denom_total > 0,
-            "unsaved": self._close_unsaved(),
-            "canSave": True if self._close_mode == "denominations" else self._typed_cents() is not None,
-            "canFinish": not blocked,
-            "finishReason": blocked,
-            "confirming": self._confirming_close and not blocked,
-            "canPrint": self.printer is not None,
-            "printingXReport": self._x_report_printing,
-            "parkedCount": len(self.till.parked),
-            "storedValue": (
-                f"Gift cards & store credit  \u00b7  Liability {money(day.totals.stored_value.outstanding)}"
-                if day.totals.stored_value.any_activity
-                else ""
-            ),
-        }
-
-    def _corrections_view(
-        self,
-        corrections: Sequence[tuple[str, int]],
-        drawer_cash: int,
-        entries: Sequence[Corrected] = (),
-    ) -> dict[str, Any]:
-        note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
-        items = [
-            {
-                "sale": f"Sale {each.sale}",
-                "when": f"{each.at:%b} {each.at.day}, {each.at:%H:%M}",
-                "change": (
-                    f"{self._method_name(each.old_method)} {money(each.old_amount)}"
-                    f" to {self._method_name(each.new_method)} {money(each.new_amount)}"
-                ),
-                "reason": each.reason,
-                "by": f"By {each.clerk}, allowed by {each.authorised_by}",
-            }
-            for each in reversed(entries)
-        ]
-        return {
-            "corrections": corrections_text(corrections, drawer_cash, self._method_name),
-            "correctionNote": note,
-            "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
-            "correctionEntries": items,
-        }
-
-    def _close_done_view(self) -> dict[str, Any]:
-        if not self._close_done:
-            return {}
-        by_method = self._close_done.get("byMethod", [])
-        pages = max((len(by_method) - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
-        page = min(self._close_done_method_page, pages - 1)
-        return {
-            **self._close_done,
-            "pagedMethods": by_method[page * CLOSE_DONE_METHOD_ROWS : (page + 1) * CLOSE_DONE_METHOD_ROWS],
-            "methodPage": page,
-            "methodPages": pages,
-        }
 
     # ----- what the screens do -----
 
@@ -3952,7 +4203,7 @@ class Controller(
         what = self.till.admin_reason(owner, clerk, self.sale) if self.sale.lines else ""
         if not what:
             self._clerk, self._owner, self._screen = clerk, clerk, "sell"
-            self._sync_promotions()
+            self._promotions_ctrl.sync_promotions()
             return
 
         def allowed(by: str) -> None:
@@ -4067,7 +4318,7 @@ class Controller(
         if screen != "refund" or self._screen != "refund":
             self._refund_return = ""
         if screen == "reports" and self._screen != "reports":
-            self._new_reports()  # before the passcode, so that an old report never comes back as today's
+            self._reports_ctrl.reset()  # before the passcode, so that an old report never comes back as today's
         entering_devices = screen == "devices" and self._screen != "devices"
         if entering_devices and self.hardware is None:
             return
@@ -4086,16 +4337,16 @@ class Controller(
         if screen == "refund" and self._screen != "refund":
             self._desk = self._new_desk()
         if screen == "payouts" and self._screen != "payouts":
-            self._new_payouts()
+            self._payouts_ctrl.reset()
             self._payouts.clerk_only = self._clerk_payouts
         if screen == "invoices" and self._screen != "invoices":
-            self._new_invoices()
+            self._invoices_ctrl.reset()
         if screen == "customers" and self._screen != "customers":
-            self._new_customers()
+            self._customers_ctrl.reset()
         if screen == "methods" and self._screen != "methods":
             self._methods_ctrl.reset()
         if screen == "promotions" and self._screen != "promotions":
-            self._new_promotions()
+            self._promotions_ctrl.reset()
         if screen != "staff":
             self._payout_panel = False
         if screen == "staff" and self._screen != "staff":
@@ -5547,8 +5798,7 @@ class Controller(
         assert self.hardware is not None
         self._close_devices()
         self._devices = self.hardware.open(self.till.devices)
-        with self._scale_lock:
-            self._opened_scale = self._devices.scale
+        self._scale_lifecycle.set_opened(self._devices.scale)
         self.printer, self.scale = self._devices.printer, self._devices.scale
         self.till.use_drawer(self._devices.drawer)
 
@@ -5563,44 +5813,13 @@ class Controller(
 
     def _reopen_scale(self, settings: DeviceSettings) -> None:
         """Close the previous scale and open the new one on a serialized background worker."""
-        hardware = self.hardware
-        assert hardware is not None
-        with self._scale_lock:
-            self._scale_generation += 1
-            generation = self._scale_generation
+        assert self.hardware is not None
         if self._devices is not None:
             self._devices = Devices(self._devices.printer, self._devices.drawer, None)
         self.scale = None
         self._line_shown = ""
 
-        def swap() -> SerialScale | None:
-            with self._scale_lock:
-                previous = self._opened_scale
-                self._opened_scale = None
-            if previous is not None:
-                previous.close()
-            with self._scale_lock:
-                if self._closed or self._scale_generation != generation:
-                    return None
-            opened = hardware.open_scale(settings)
-            if opened is None:
-                return None
-            with self._scale_lock:
-                if self._closed or self._scale_generation != generation:
-                    keep = False
-                else:
-                    self._opened_scale = opened
-                    keep = True
-            if not keep:
-                opened.close()
-                return None
-            return opened
-
-        def done(opened: Any, error: Exception | None) -> None:
-            with self._scale_lock:
-                stale = self._closed or self._scale_generation != generation
-            if stale:
-                return
+        def on_done(opened: Any, error: Exception | None) -> None:
             if error is not None:
                 logging.getLogger(__name__).warning("Could not open the scale: %s", error)
                 self.scale = None
@@ -5611,14 +5830,14 @@ class Controller(
             self._sync_scale_poll()
             self.refreshScale()
 
-        self._run_off_thread(swap, done, executor=self._scale_executor)
+        self._scale_lifecycle.reopen(self.hardware, settings, run_off_thread=self._run_off_thread, on_done=on_done)
 
     def stop_timers(self) -> None:
         """Stop the UI timers so a closed window does not leave active timers behind."""
         self._idle.stop()
         self._poll.stop()
         self._lockout_timer.stop()
-        self._agent_poll.stop()
+        self._agent_ctrl.stop()
         self._backups.stop_timer()
 
     def close(self) -> None:
@@ -5626,8 +5845,7 @@ class Controller(
         if self._closed:
             return
         self._closed = True
-        with self._scale_lock:
-            self._scale_generation += 1
+        self._scale_lifecycle.mark_closed()
         self.stop_timers()
         self._cancel_pending_bg_jobs()
         self._backups.take_last_copy()
@@ -5644,10 +5862,10 @@ class Controller(
             retired.shutdown(wait=False, cancel_futures=True)
         self._retired_backup_executors.clear()
         self._drawer_executor.shutdown(wait=False, cancel_futures=False)
-        self._scale_executor.shutdown(wait=False, cancel_futures=True)
+        self._scale_lifecycle.executor.shutdown(wait=False, cancel_futures=True)
         # Wait under a single shared deadline so healthy pulses/jobs drain cleanly while hung I/O is given up on.
         deadline = monotonic() + BG_CLOSE_WAIT
-        pools = [self._drawer_executor, self._scale_executor, self._passcode_executor, self._bg_executor]
+        pools = [self._drawer_executor, self._scale_lifecycle.executor, self._passcode_executor, self._bg_executor]
         if not self._backups.timed_out:
             pools.append(self._backup_executor)
         for pool in pools:
@@ -5660,17 +5878,10 @@ class Controller(
         self._close_devices()
 
     def _close_devices(self) -> None:
-        with self._scale_lock:
-            self._scale_generation += 1
-            opened_scale = self._opened_scale
-            self._opened_scale = None
         devices = self._devices
         self._devices = None
         self.scale = None
-        if opened_scale is not None:
-            opened_scale.close()
-        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
-            devices.close()
+        self._scale_lifecycle.close_all(devices)
 
     def _scale_line(self) -> str:
         if self.scale is None:
@@ -5684,258 +5895,6 @@ class Controller(
     @Property(str, notify=weighingChanged)
     def scaleLine(self) -> str:
         return self._scale_line() if self._screen == "devices" else ""
-
-    def _set_devices(self, **changes: Any) -> None:
-        if not (self._elevated and self._screen == "devices"):
-            return
-        before = self.till.devices
-        settings = replace(before, **changes)
-        printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
-        printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
-        scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
-        if self._save(lambda: self.till.set_devices(settings)):
-            if printer_changed:
-                self._test_print = None
-            if printer_or_drawer_changed:
-                self._reopen_printer(settings)
-            if scale_changed:
-                self._reopen_scale(settings)
-            self._emit()
-
-    @Slot()
-    def nextPrinter(self) -> None:
-        if not self._devices_scanned or self._device_scan is not None:
-            return
-        self._set_devices(printer=after(self.till.devices.printer, ["", *self._found_printers]))
-
-    @Slot()
-    def togglePaper(self) -> None:
-        self._set_devices(columns=after(self.till.devices.columns, PAPER_COLUMNS))
-
-    @Slot()
-    def toggleDrawerPluggedIn(self) -> None:
-        self._set_devices(drawer=not self.till.devices.drawer)
-
-    @Slot()
-    def nextScalePort(self) -> None:
-        if not self._devices_scanned or self._device_scan is not None:
-            return
-        self._set_devices(scale_port=after(self.till.devices.scale_port, ["", *self._found_ports]))
-
-    @Slot()
-    def nextScaleSpeed(self) -> None:
-        self._set_devices(scale_baud=after(self.till.devices.scale_baud, SCALE_SPEEDS))
-
-    @Slot()
-    def toggleWeightUnit(self) -> None:
-        if not (self._elevated and self._screen == "devices"):
-            return
-        changed = replace(self.till.weigh, unit=after(self.till.weigh.unit, ("kg", "lb")))
-        if self._save(lambda: self.till.set_weigh(changed)):
-            self._emit()
-
-    @Slot()
-    def rescanDevices(self) -> None:
-        self._scan_devices()
-
-    def _scan_devices(self, *, keep_message: bool = False) -> None:
-        hardware = self.hardware
-        if not (self._elevated and self._screen == "devices") or hardware is None or self._device_scan is not None:
-            return
-        carried = self._message if keep_message else ""
-        request = self._device_scan = object()
-
-        def scan() -> tuple[list[str], list[str], str]:
-            try:
-                printers = list(hardware.printers())
-            except DeviceError as problem:
-                return [], list(hardware.ports()), str(problem)
-            return printers, list(hardware.ports()), ""
-
-        def done(result: Any, error: Exception | None) -> None:
-            if self._device_scan is not request:
-                return
-            self._device_scan = None
-            if not (self._elevated and self._screen == "devices"):
-                return
-            keep = carried if carried and self._message == carried else ""
-            if error is not None:
-                problem = str(error) if isinstance(error, DeviceError) else "Could not scan for devices."
-                self._emit(f"{keep} {problem}" if keep else problem)
-                return
-            printers, ports, warning = result
-            self._found_printers = list(printers)
-            self._found_ports = list(ports)
-            self._devices_scanned = True
-            if warning:
-                self._emit(f"{keep} {warning}" if keep else warning)
-                return
-            summary = scan_summary(len(self._found_printers), len(self._found_ports))
-            self._emit(f"{keep} {summary}" if keep else Good(summary))
-
-        self._emit(carried)
-        self._run_off_thread(scan, done)
-
-    @Slot()
-    def testPrinter(self) -> None:
-        printer = self.printer
-        if not (self._elevated and self._screen == "devices") or printer is None or self._test_print is not None:
-            return
-
-        request = self._test_print = object()
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._test_print is not request:
-                return
-            self._test_print = None
-            if error is None:
-                self._emit(Good("Sent to the printer. Check the paper."))
-            else:
-                self._emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
-
-        gate = self._printer_gate()
-        self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
-
-    # ----- shop & receipts -----
-
-    def _shop_preview_lines(self) -> tuple[str, ...]:
-        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
-        clerk = self._seller or next(iter(self.till.clerks()), "Alex")
-        return sample_receipt(self.till.shop_profile, when=when, clerk=clerk)
-
-    def _shop_view(self) -> dict[str, Any]:
-        profile = self.till.shop_profile
-        headers = profile.header_lines
-        barcode = sample_receipt_barcode()
-        bars, modules = code128b_bars(barcode)
-        return {
-            "name": profile.name,
-            "headerLine1": headers[0] if len(headers) > 0 else "",
-            "headerLine2": headers[1] if len(headers) > 1 else "",
-            "footer": profile.receipt_footer,
-            "cashStep": profile.cash_step,
-            "terms": [
-                {"key": key, "label": label, "on": key == self.till.invoice_default_terms} for key, label, _ in TERMS
-            ],
-            "preview": "\n".join(self._shop_preview_lines()),
-            "receiptLogoSource": self._receipt_logo_preview_source(),
-            "barcode": barcode,
-            "barcodeBars": bars,
-            "barcodeModules": modules,
-            "hasPrinter": self.printer is not None,
-            "printing": self._test_print is not None and self._screen == "shop",
-        }
-
-    def _save_shop_profile(self, profile: ShopProfile) -> str:
-        before_step = self.till.shop_profile.cash_step
-        try:
-            self.till.set_shop_profile(profile)
-        except (SaveFailed, ValueError) as error:
-            return f"Not saved: {error}"
-        if self.till.shop_profile.cash_step != before_step:
-            self._apply_cash_step()
-        return ""
-
-    def _edit_shop_profile_field(
-        self,
-        text: str,
-        *,
-        title: str,
-        hint: str,
-        update: Callable[[ShopProfile, str], ShopProfile],
-        empty_error: str = "",
-    ) -> None:
-        if not (self._elevated and self._screen == "shop"):
-            return
-
-        def done(value: str) -> str:
-            if empty_error and not value:
-                return empty_error
-            return self._save_shop_profile(update(self.till.shop_profile, value))
-
-        self._open_naming("shop_profile", text, title=title, hint=hint, done=done)
-
-    @Slot()
-    def editShopName(self) -> None:
-        self._edit_shop_profile_field(
-            self.till.shop_profile.name,
-            title="Shop name",
-            hint="Shown on the till screens and printed receipts.",
-            update=lambda profile, text: replace(profile, name=text),
-            empty_error="Type a shop name.",
-        )
-
-    @Slot(int)
-    def editReceiptHeader(self, line_index: int) -> None:
-        if line_index not in (0, 1):
-            return
-        headers = list(self.till.shop_profile.header_lines)
-        while len(headers) < 2:
-            headers.append("")
-
-        def update(profile: ShopProfile, text: str) -> ShopProfile:
-            updated = list(headers)
-            updated[line_index] = text
-            header = "\n".join(line for line in updated if line)
-            return replace(profile, receipt_header=header)
-
-        self._edit_shop_profile_field(
-            headers[line_index],
-            title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
-            hint="Optional address, phone number, or tax ID. Leave blank to remove.",
-            update=update,
-        )
-
-    @Slot()
-    def editReceiptFooter(self) -> None:
-        self._edit_shop_profile_field(
-            self.till.shop_profile.receipt_footer,
-            title="Receipt footer",
-            hint="Optional return policy or thank-you note. Leave blank to remove.",
-            update=lambda profile, text: replace(profile, receipt_footer=text),
-        )
-
-    @Slot(int)
-    def setCashStep(self, step: int) -> None:
-        if not (self._elevated and self._screen == "shop") or step not in CASH_STEPS:
-            return
-        problem = self._save_shop_profile(replace(self.till.shop_profile, cash_step=step))
-        self._emit(problem)
-
-    @Slot(str)
-    def setDefaultInvoiceTerm(self, term: str) -> None:
-        if not (self._elevated and self._screen == "shop") or term not in TERM_DAYS:
-            return
-        problem = ""
-        try:
-            self.till.set_invoice_default_terms(term)
-        except (SaveFailed, ValueError) as error:
-            problem = f"Not saved: {error}"
-        self._emit(problem)
-
-    @Slot()
-    def printTestReceipt(self) -> None:
-        printer = self.printer
-        if not (self._elevated and self._screen == "shop") or printer is None or self._test_print is not None:
-            return
-        lines = self._shop_preview_lines()
-        request = self._test_print = object()
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._test_print is not request:
-                return
-            self._test_print = None
-            if error is None:
-                self._emit(Good("Test receipt sent to printer."))
-            else:
-                self._emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
-
-        gate = self._printer_gate()
-        barcode = sample_receipt_barcode()
-        logo = self._active_receipt_logo()
-        self._emit()
-        self._run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode, logo=logo), done)
 
     # ----- theme & merchant branding -----
 
@@ -6249,7 +6208,7 @@ class Controller(
                 and (sale_number := parse_receipt_barcode(code, allow_plain_number=True)) is not None
             ):
                 self._naming = None
-                self.refundOpen(sale_number)
+                self._refunds_ctrl.refundOpen(sale_number)
             else:
                 naming.text = code[:NAME_LENGTH]
                 self.nameOk()
@@ -6451,14 +6410,14 @@ class Controller(
             return
         if self._elevated:
             self.go("refund")
-            self.refundOpen(number)
+            self._refunds_ctrl.refundOpen(number)
             return
 
         def open_sale(by: str) -> None:
             self._unknown_code = ""
             self._elevated, self._approver = True, by
             self.go("refund")
-            self.refundOpen(number)
+            self._refunds_ctrl.refundOpen(number)
 
         self._ask_admin("refund", f"To open receipt {receipt_barcode(number)} in Sales & refunds.", open_sale)
 
@@ -6490,7 +6449,7 @@ class Controller(
             and not self._lock
             and not self._naming
         ):
-            self._emit(self._set_gc_sell_code(code))
+            self._emit(self._gift_cards_ctrl.set_sell_code(code))
             return
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
@@ -6520,14 +6479,7 @@ class Controller(
             self._select_scanned_admin_product(product)
             return
         if self._refund_scan_active():
-            if is_sample_receipt_barcode(code):
-                self._emit("That is a sample test receipt barcode, not a real sale.")
-                return
-            sale_number = parse_receipt_barcode(code)
-            if sale_number is None:
-                self._emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
-                return
-            self.refundOpen(sale_number)
+            self._refunds_ctrl.handle_scan(code)
             return
         if self._refund_sale_scan_active():
             if is_sample_receipt_barcode(code):
@@ -6639,69 +6591,26 @@ class Controller(
 
     def _gift_receipt(self, number: int, lines: Sequence[str]) -> tuple[str, ...]:
         """The price-hidden gift receipt for the sale on screen, for the printer."""
-        when = datetime.fromtimestamp(self.now()).strftime("%Y-%m-%d %H:%M")
-        prefix = ("TRIAL: not a real sale",) if self.hardware is not None else ()
-        return format_gift_receipt(
+        return build_gift_receipt(
             self.till.shop_profile,
             number=number,
             clerk=self._seller,
-            when=when,
+            now_ts=self.now(),
             lines=lines,
-            prefix=prefix,
+            trial=self.hardware is not None,
         )
 
     def _gift_receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
         """Format a price-hidden gift receipt for a persisted sale with the current shop header."""
-        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
-        prefix = ("TRIAL: not a real sale",) if self.hardware is not None else ()
-        return format_gift_receipt(
-            self.till.shop_profile,
-            number=saved.number,
-            clerk=saved.clerk,
-            when=when,
-            lines=format_gift_receipt_lines(saved.lines),
-            prefix=prefix,
-        )
+        return build_saved_gift_receipt(self.till.shop_profile, saved, trial=self.hardware is not None)
 
     def _receipt_for_saved(self, saved: SavedReceipt) -> tuple[str, ...]:
         """Reprint persisted transaction values with the current shop header and method names."""
-        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
-        payments = []
-        for payment in saved.payments:
-            name = self._method_name(payment.method)
-            if payment.method == INVOICE:
-                name = f"Invoice to {payment.customer}, not paid yet"
-            payments.append((name, payment.received or payment.applied, payment.note))
-        exempt_lines = (
-            ()
-            if saved.tax_exempt
-            else tuple(
-                (line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt
-            )
-        )
-        return format_receipt(
+        return build_saved_receipt(
             self.till.shop_profile,
-            number=saved.number,
-            clerk=saved.clerk,
-            when=when,
-            lines=format_receipt_lines(saved.lines),
-            total=saved.total,
-            payments=payments,
-            discounts=saved.discount,
-            discount_label=saved.discount_label,
-            tax_total=saved.tax_total,
-            tax_exempt=saved.tax_exempt,
-            tax_exempt_reason=saved.tax_exempt_reason,
-            tax_exempt_ref=saved.tax_exempt_ref,
-            exempt_lines=exempt_lines,
-            rounding=saved.rounding,
-            change=saved.change,
-            sale_note=saved.note,
-            prefix=(
-                *(("TRIAL: not a real sale",) if self.hardware is not None else ()),
-                *(("Way of paying corrected after the sale",) if saved.corrected else ()),
-            ),
-            customer=saved.customer_name,
+            saved,
+            method_name=self._method_name,
+            trial=self.hardware is not None,
         )
 
     def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
@@ -6752,8 +6661,7 @@ class Controller(
         )
 
     def _clear_refund_print(self) -> None:
-        if not self._refund_print.get("printing"):
-            self._refund_print = {}
+        self._refunds_ctrl.clear_refund_print()
 
     def _showing_refund_print(self, mode: str, sale_number: int, refund_id: int) -> bool:
         if self._screen != "refund":
@@ -6836,19 +6744,7 @@ class Controller(
             return
         lines = self._receipt_for_saved(saved)
         gift_lines = self._gift_receipt_for_saved(saved)
-        barcode = receipt_barcode(number)
-        bars, modules = code128b_bars(barcode)
-        self._receipt_preview = {
-            "screen": screen,
-            "number": number,
-            "title": f"Receipt #{number}",
-            "mode": "standard",
-            "standardText": "\n".join(lines),
-            "giftText": "\n".join(gift_lines),
-            "barcode": barcode,
-            "barcodeBars": bars,
-            "barcodeModules": modules,
-        }
+        self._receipt_preview = build_receipt_preview(screen, number, lines, gift_lines)
         self._emit()
 
     def _receipt_preview_view(self) -> dict[str, Any]:
@@ -6856,20 +6752,11 @@ class Controller(
             return {"open": False}
         screen = str(self._receipt_preview["screen"])
         number = int(self._receipt_preview["number"])
-        mode = str(self._receipt_preview.get("mode", "standard"))
-        text_key = "giftText" if mode == "gift" else "standardText"
-        return {
-            "open": True,
-            "number": number,
-            "title": str(self._receipt_preview["title"]),
-            "mode": mode,
-            "text": str(self._receipt_preview[text_key]),
-            "receiptLogoSource": self._receipt_logo_preview_source(),
-            "barcode": str(self._receipt_preview.get("barcode", "")),
-            "barcodeBars": self._receipt_preview.get("barcodeBars", []),
-            "barcodeModules": int(self._receipt_preview.get("barcodeModules", 0)),
-            **self._past_reprint_view(screen, number),
-        }
+        return receipt_preview_view(
+            self._receipt_preview,
+            self._past_reprint_view(screen, number),
+            receipt_logo_source=self._receipt_logo_preview_source(),
+        )
 
     def _past_reprint_view(self, screen: str, number: int | None) -> dict[str, Any]:
         same = (
@@ -6961,24 +6848,6 @@ class Controller(
         """
         return self._printer_calls.setdefault(self.till.devices.printer, Patience("printer", PRINTER_WAIT))
 
-    @staticmethod
-    def _printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
-        try:
-            params = inspect.signature(printer.print_receipt).parameters
-        except (TypeError, ValueError):
-            return False
-        return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-
-    @staticmethod
-    def _printer_accepts_logo(printer: ReceiptPrinter) -> bool:
-        if not getattr(printer, "supports_raster_logo", True):
-            return False
-        try:
-            params = inspect.signature(printer.print_receipt).parameters
-        except (TypeError, ValueError):
-            return False
-        return "logo" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
-
     def _send_receipt(
         self,
         printer: ReceiptPrinter,
@@ -6989,27 +6858,7 @@ class Controller(
         barcode: str = "",
         logo: bytes = b"",
     ) -> None:
-        if not isinstance(printer, EscposPrinter):
-            kwargs: dict[str, Any] = {"reprint": reprint}
-            if barcode and self._printer_accepts_barcode(printer):
-                kwargs["barcode"] = barcode
-            if logo and self._printer_accepts_logo(printer):
-                kwargs["logo"] = logo
-            gate.call(lambda: printer.print_receipt(lines, **kwargs))
-            return
-        deadline = monotonic() + PRINTER_WAIT
-        try:
-            gate.call(
-                lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline),
-                deadline=deadline,
-            )
-        except DeviceError as error:
-            if error.code == "timeout":
-                raise DeviceError(
-                    "The printer did not answer. Check the printer and its queue before retrying.",
-                    code="printer_status_unknown",
-                ) from error
-            raise
+        send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode, logo=logo, wait=PRINTER_WAIT)
 
     def _dispatch_print(
         self,
@@ -7192,121 +7041,6 @@ class Controller(
         self._screen = "sell" if self._clerk else "start"  # nobody is signed in after an admin settled a checkout
         self._staged_card, self._reversing, self._note_for = "", False, None
         self._emit()
-
-    # ----- agent connector -----
-
-    @Slot()
-    def pollAgent(self) -> None:
-        if self._agent is None:
-            return
-        old_error, changed = self._agent_error, False
-        try:
-            if self._agent_reset_needed:
-                with suppress(ExchangeBusy):  # access is revoked; refresh() clears the files later
-                    self._agent.desk.reset()
-                self._agent_reset_needed = False
-            changed = self._agent.desk.refresh()
-            self._agent_error = self._agent.desk.problem
-        except (ValueError, OSError, SaveFailed) as error:
-            self._agent_error = str(error)
-        if changed or old_error != self._agent_error:
-            self.changed.emit()  # an agent cannot extend the administrator's idle timer
-
-    def _agent_admin(self) -> AgentReview | None:
-        if self._screen == "agent" and self._elevated and not self._lock and not self._agent_reset_needed:
-            return self._agent
-        return None
-
-    @Slot()
-    def toggleAgent(self) -> None:
-        panel = self._agent_admin()
-        if panel is None:
-            return
-        try:
-            if panel.desk.epoch:
-                self._agent_reset_needed = True
-                self.pollAgent()
-                if not panel.desk.epoch:
-                    later = " Cleanup is pending." if panel.desk.cleanup_pending else ""
-                    self._emit(Good(f"Agent access is off.{later}"))
-            else:
-                panel.desk.enable()
-                self._emit(Good("Agent access is on."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not change agent access: {error}")
-
-    @Slot()
-    def askAgentPictures(self) -> None:
-        panel = self._agent_admin()
-        if panel is None or not panel.desk.epoch:
-            return
-        try:
-            panel.desk.ask()
-            self._emit(Good(f"Asked for pictures for {len(panel.desk.requested)} products."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not request pictures: {error}")
-
-    @Slot()
-    def cancelAgentRequest(self) -> None:
-        panel = self._agent_admin()
-        if panel is None or not panel.desk.epoch or not panel.desk.request:
-            return
-        try:
-            panel.desk.cancel_request()
-            self._emit(Good("Cancelled the open picture request."))
-        except (ValueError, OSError, SaveFailed) as error:
-            self._emit(f"Could not cancel the picture request: {error}")
-
-    @Slot(int)
-    def turnAgent(self, step: int) -> None:
-        panel = self._agent_admin()
-        if panel is not None:
-            panel.turn(step)
-            self._emit()
-
-    @Slot(str, bool)
-    def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
-        panel = self._agent_admin()
-        if panel is not None and (item := panel.reviewed(ticket)) is not None:
-            self._authorize_agent_decision([item], approve)
-
-    @Slot()
-    def approveAgentPictures(self) -> None:
-        panel = self._agent_admin()
-        if panel is not None:
-            pictures = panel.valid_pictures()
-            if pictures:
-                self._authorize_agent_decision(pictures, True)
-
-    def _authorize_agent_decision(self, items: list[Proposal], approve: bool) -> None:
-        action = "Approve" if approve else "Reject"
-        if len(items) == 1:
-            item = items[0]
-            product = self.products.get(item.product_key)
-            name = product.display_name if product else str(item.fields.get("name", "unavailable product"))
-            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
-            target = f"{kind} {name}"
-        else:
-            target = f"{len(items)} picture proposals"
-        self._ask_admin("agent", f"{action} {target}.", act=lambda actor: self._decide_agent(items, approve, actor))
-
-    def _decide_agent(self, items: list[Proposal], approve: bool, actor: str) -> None:
-        panel = self._agent_admin()
-        if panel is None:
-            return
-        try:
-            count, problems = panel.desk.decide(items, approve, actor, decode_picture)
-        except (ValueError, OSError, SaveFailed) as error:
-            self.pollAgent()
-            self._emit(f"Could not finish the review: {error}")
-            return
-        self.pollAgent()
-        action = "Approved" if approve else "Rejected"
-        if problems:
-            failed = len(items) - count or len(problems)
-            self._emit(f"{action} {count}, {failed} failed. {problems[0]}")
-        else:
-            self._emit(Good(f"{action} {count} proposal(s)."))
 
     # ----- admin, refund, close -----
 
@@ -8582,23 +8316,7 @@ class Controller(
         if self._elevated and self._save(lambda: self.till.put_code(code, None)):
             self._emit()
 
-    # ----- tax settings -----
-
-    def _set_tax(self, **changes: object) -> None:
-        if not self._elevated:
-            return
-        settings = replace(self.tax, **changes)  # type: ignore[arg-type]
-        if self._save(lambda: self.till.set_tax(settings)):
-            self.sale.tax = self.tax  # lines already in the basket keep their rate
-            self._emit()
-
-    @Slot()
-    def toggleTax(self) -> None:
-        self._set_tax(enabled=not self.tax.enabled)
-
-    @Slot()
-    def toggleTaxIncluded(self) -> None:
-        self._set_tax(included=not self.tax.included)
+    # ----- weigh & stock settings -----
 
     @Slot()
     def toggleManualWeightAdmin(self) -> None:
@@ -8616,57 +8334,6 @@ class Controller(
         if self._save(lambda: self.till.set_weigh(changed)):
             self._emit()
 
-    @Slot(str)
-    def defaultRate(self, key: str) -> None:
-        self._set_tax(default=key)
-
-    @Slot(str)
-    def editRate(self, key: str) -> None:
-        self._rate, self._rate_added, self._entry, self._new_code = key, False, "", None
-        self._emit()
-
-    @Slot()
-    def cancelRate(self) -> None:
-        """Leave the rate as it was. One added just now goes again, unless it is the default already."""
-        key, added = self._rate, self._rate_added
-        self._rate, self._rate_added, self._entry = None, False, ""
-        if added and key != self.tax.default:
-            self._set_tax(rates=tuple(r for r in self.tax.rates if r.key != key))
-        else:
-            self._emit()
-
-    def _drop_new_rate(self) -> None:
-        """Stop typing a rate. One added just now and never saved goes again, as with Cancel."""
-        key, added = self._rate, self._rate_added
-        self._rate, self._rate_added = None, False
-        if key is None or not added or key == self.tax.default:
-            return
-        settings = replace(self.tax, rates=tuple(r for r in self.tax.rates if r.key != key))
-        if self._save(lambda: self.till.set_tax(settings)):
-            self.sale.tax = self.tax
-
-    @Slot()
-    def saveRate(self) -> None:
-        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
-        if self._rate is None:
-            return
-        if typed is None or typed > 10000:
-            self._emit("Type a percentage from 0 to 100, such as 7.25.")
-            return
-        key, self._rate, self._entry = self._rate, None, ""
-        self._set_tax(rates=tuple(replace(r, points=typed) if r.key == key else r for r in self.tax.rates))
-
-    @Slot()
-    def addRate(self) -> None:
-        if not self._elevated:
-            return
-        number = len(self.tax.rates) + 1
-        if number > 5:
-            return
-        rate = TaxRate(f"rate{number}", f"Rate {number}", 0)
-        self._rate, self._rate_added, self._entry, self._new_code = rate.key, True, "", None
-        self._set_tax(rates=(*self.tax.rates, rate))
-
     @Slot()
     def toggleCounted(self) -> None:
         if not self._elevated:
@@ -8683,70 +8350,6 @@ class Controller(
             ):
                 self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
-
-    # ----- past sales and refunds -----
-
-    def _correction_eligibility(self, number: int) -> tuple[bool, str]:
-        """Whether any payment on `number` can be corrected, and a short inline reason when not."""
-        book = self._corrections.book
-        try:
-            book.check(number)
-        except ValueError as error:
-            if book.history(number):
-                return True, ""
-            return False, "Sale has a refund" if "refund" in str(error).lower() else "Cannot be corrected"
-        standing = book.standing(number)
-        if not standing:
-            return False, "Cannot be corrected"
-        if any(not correction_blocked(p, self._method_name(p.method)) for p in standing):
-            return True, ""
-        if all(p.method == INVOICE for p in standing):
-            return False, "Use Invoices screen"
-        return False, "Cannot be corrected"
-
-    def _refund_view(self) -> dict[str, Any]:
-        view = self._desk.view()
-        mode = view.get("mode")
-        if mode == "done":
-            refund_id = self._desk.done_refund_id
-            same = (
-                refund_id is not None
-                and self._refund_print.get("mode") == "done"
-                and self._refund_print.get("refundId") == refund_id
-            )
-            view.update(
-                {
-                    "canReprint": self.printer is not None and refund_id is not None,
-                    "printing": bool(self._refund_print.get("printing") or self._past_reprint.get("printing")),
-                    "printerAlert": str(self._refund_print.get("printerAlert", "")) if same else "",
-                    "reprintStatus": str(self._refund_print.get("reprintStatus", "")) if same else "",
-                }
-            )
-            return view
-        number = self._desk.number if mode == "sale" else None
-        reprint = self._past_reprint_view("refund", number)
-        if mode == "sale":
-            same_refund = (
-                number is not None
-                and self._refund_print.get("mode") == "sale"
-                and self._refund_print.get("saleNumber") == number
-            )
-            reprint["printing"] = bool(reprint["printing"] or self._refund_print.get("printing"))
-            if same_refund and (self._refund_print.get("printerAlert") or self._refund_print.get("reprintStatus")):
-                reprint["printerAlert"] = str(self._refund_print.get("printerAlert", ""))
-                reprint["reprintStatus"] = str(self._refund_print.get("reprintStatus", ""))
-        view.update(reprint)
-        has_tenders = number is not None and bool(self._desk.past and self._desk.past.tenders)
-        can_correct, correct_reason = (
-            self._correction_eligibility(number) if has_tenders and number is not None else (False, "")
-        )
-        view["showCorrect"] = has_tenders
-        view["canCorrect"] = can_correct
-        view["correctReason"] = correct_reason
-        view["fromCustomers"] = self._refund_return == "customers"
-        if number is not None and self._corrections.book.history(number):
-            view["paid"] += " (corrected)"
-        return view
 
     def _set_sell_panel(self, panel: SellPanel) -> None:
         """Switch the active Sell left-hand panel, clearing outgoing panel payloads."""
@@ -8771,7 +8374,7 @@ class Controller(
         elif previous == SellPanel.CUSTOMER:
             self._reset_sell_customer()
         elif previous == SellPanel.GIFT_CARD_SELL:
-            self._reset_gc_sell()
+            self._gift_cards_ctrl.reset_sell()
         if previous != panel:
             self._entry = ""
         if panel == SellPanel.WEIGH:
@@ -8809,73 +8412,6 @@ class Controller(
         """Close every left-hand panel on the Sell screen before opening another."""
         self._set_sell_panel(SellPanel.GRID)
 
-    def _open_sale_from_customers(self, number: int) -> None:
-        self._desk = self._new_desk()
-        self._entry = ""
-        self._clear_past_reprint()
-        self._clear_refund_print()
-        self._clear_receipt_preview()
-        problem = self._desk.open(number)
-        if problem:
-            self._emit(problem)
-            return
-        self._refund_return = "customers"
-        self._screen = "refund"
-        self._emit()
-
-    def _desk_does(self, act: Callable[[], str | None]) -> None:
-        """Run one action on the Sales screen, which needs the admin passcode."""
-        if self._elevated and self._screen == "refund":
-            self._emit(act() or "")
-
-    @Slot(str)
-    def refundDatePreset(self, preset: str) -> None:
-        self._desk_does(lambda: self._desk.set_date_preset(preset))
-
-    @Slot()
-    def refundSearch(self) -> None:
-        if self._elevated and self._screen == "refund" and self._desk.number is None:
-
-            def take(query: str) -> str:
-                self._desk.set_query(query)
-                return ""
-
-            self._naming = Naming(
-                "refund_search",
-                self._desk.query,
-                title="Search sales",
-                hint="Customer, clerk, payment method, product or amount",
-                done=take,
-            )
-            self._emit()
-
-    @Slot()
-    def refundResetFilters(self) -> None:
-        self._desk_does(self._desk.reset_filters)
-
-    @Slot(int)
-    def refundTurn(self, by: int) -> None:
-        self._desk_does(lambda: self._desk.turn(by))
-
-    @Slot(int)
-    def refundOpen(self, number: int) -> None:
-        self._entry = ""
-        self._clear_past_reprint()
-        self._clear_refund_print()
-        self._clear_receipt_preview()
-        self._desk_does(lambda: self._desk.open(number))
-
-    @Slot()
-    def refundViewReceipt(self) -> None:
-        if (
-            self._elevated
-            and self._screen == "refund"
-            and self._desk.number is not None
-            and not self._desk.reviewing
-            and self._desk.done is None
-        ):
-            self._open_receipt_preview(self._desk.number, "refund")
-
     @Slot()
     def closeReceiptPreview(self) -> None:
         if self._receipt_preview:
@@ -8901,1228 +8437,3 @@ class Controller(
         gift = str(self._receipt_preview.get("mode", "standard")) == "gift"
         if self._showing_past_sale(screen, number):
             self._reprint_past(number, screen, gift=gift)
-
-    @Slot(int)
-    def refundReprintSlip(self, refund_id: int = 0) -> None:
-        """Rebuild and reprint a saved refund receipt off-thread. Never opens the drawer or alters records."""
-        printer = self.printer
-        if (
-            not self._elevated
-            or self._screen != "refund"
-            or printer is None
-            or self._refund_print.get("printing")
-            or self._past_reprint.get("printing")
-        ):
-            return
-        if self._desk.done is not None:
-            mode = "done"
-            target_id = refund_id if refund_id > 0 else (self._desk.done_refund_id or 0)
-            sale_number = self._desk.number
-        elif self._desk.number is not None and not self._desk.reviewing:
-            mode = "sale"
-            sale_number = self._desk.number
-            sale_refunds = self.till.sale_refund_ids(sale_number)
-            if not sale_refunds:
-                return
-            target_id = refund_id if refund_id > 0 else sale_refunds[0]
-            if target_id not in sale_refunds:
-                return
-        else:
-            return
-        if target_id <= 0 or sale_number is None:
-            return
-        try:
-            saved_refund = self.till.refund_receipt(target_id)
-        except KeyError:
-            self._emit(f"There is no refund {target_id}.")
-            return
-        receipt = self._refund_receipt_for_saved(saved_refund)
-        self._clear_past_reprint()
-        token = object()
-        self._refund_print = {
-            "token": token,
-            "mode": mode,
-            "saleNumber": sale_number,
-            "refundId": target_id,
-            "printing": True,
-            "printerAlert": "",
-            "reprintStatus": "",
-        }
-        gate = self._printer_gate()
-        self._emit()
-        self._print_refund_receipt(printer, gate, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
-
-    @Slot()
-    def refundOpenTyped(self) -> None:
-        if self._entry.isdigit():
-            self.refundOpen(int(self._entry))
-        else:
-            self._desk_does(lambda: "Type a whole receipt number.")
-
-    @Slot()
-    def refundBack(self) -> None:
-        self._entry = ""
-        self._clear_past_reprint()
-        self._clear_refund_print()
-        self._clear_receipt_preview()
-        if (
-            self._elevated
-            and self._screen == "refund"
-            and self._refund_return == "customers"
-            and self._desk.number is not None
-            and not self._desk.reviewing
-            and self._desk.done is None
-        ):
-            self._refund_return = ""
-            self._desk = self._new_desk()
-            self._screen = "customers"
-            self._emit()
-            return
-        self._desk_does(self._desk.leave_sale)
-
-    @Slot(int, int)
-    def refundStep(self, row: int, by: int) -> None:
-        self._desk_does(lambda: self._desk.step(row, by))
-
-    @Slot(int)
-    def refundLineAll(self, row: int) -> None:
-        self._desk_does(lambda: self._desk.all(row))
-
-    @Slot(bool)
-    def refundAll(self, everything: bool) -> None:
-        self._desk_does(lambda: self._desk.everything(everything))
-
-    @Slot(int)
-    def refundType(self, row: int) -> None:
-        self._entry = ""
-        self._desk_does(lambda: self._desk.type_for(row))
-
-    @Slot()
-    def refundTyped(self) -> None:
-        def act() -> str:
-            problem = self._desk.typed(self._entry)
-            if not problem:
-                self._entry = ""
-            return problem
-
-        self._desk_does(act)
-
-    @Slot()
-    def refundTypeCancel(self) -> None:
-        self._entry = ""
-        self._desk_does(lambda: self._desk.type_for(-1))
-
-    @Slot(int)
-    def refundRestock(self, row: int) -> None:
-        self._desk_does(lambda: self._desk.toggle_restock(row))
-
-    @Slot()
-    def refundCashInstead(self) -> None:
-        self._desk_does(self._desk.toggle_cash)
-
-    @Slot()
-    def refundStoreCredit(self) -> None:
-        self._desk_does(self._desk.toggle_store_credit)
-
-    @Slot()
-    def refundStoreCreditNewCode(self) -> None:
-        self._desk_does(self._desk.new_store_credit_code)
-
-    @Slot()
-    def refundStoreCreditEnterCode(self) -> None:
-        if not self._elevated or self._screen != "refund":
-            return
-
-        def take(text: str) -> str:
-            return self._desk.set_store_credit_code(text)
-
-        self._open_naming(
-            "refund_sc_code",
-            self._desk.store_credit_code,
-            title="Store credit card code",
-            hint="Enter an existing gift card code to reload, or a new code.",
-            done=take,
-        )
-
-    @Slot(int)
-    def refundChoose(self, index: int) -> None:
-        self._desk_does(lambda: self._desk.choose(index))
-
-    @Slot(str)
-    def refundReason(self, reason: str) -> None:
-        self._desk_does(lambda: self._desk.set_reason(reason))
-
-    @Slot()
-    def refundReview(self) -> None:
-        self._desk_does(self._desk.review)
-
-    @Slot()
-    def refundConfirm(self) -> None:
-        pulses: list[Callable[[], str]] = []
-        just_saved: list[tuple[int, int]] = []
-
-        def act() -> str:
-            saved = self._desk.done
-            with self.till.defer_drawer(pulses.append):
-                problem = self._desk.confirm(self._clerk or self._approver or demo.ADMIN)
-            if saved is None and self._desk.done is not None:
-                if self._desk.done.cash:
-                    self._drawer_activity += 1
-                if self._desk.done_refund_id is not None and self._desk.number is not None:
-                    just_saved.append((self._desk.done_refund_id, self._desk.number))
-            return problem
-
-        self._desk_does(act)
-        start_print: Callable[[], None] | None = None
-        if just_saved and self.printer is not None:
-            refund_id, sale_number = just_saved[0]
-            printer, gate = self.printer, self._printer_gate()
-            token = object()
-            self._refund_print = {
-                "token": token,
-                "mode": "done",
-                "saleNumber": sale_number,
-                "refundId": refund_id,
-                "printing": True,
-                "printerAlert": "",
-                "reprintStatus": "",
-            }
-            self._emit(self._message)
-
-            def _start() -> None:
-                try:
-                    receipt = self._refund_receipt_for_saved(self.till.refund_receipt(refund_id))
-                except Exception:
-                    logging.getLogger(__name__).exception("the refund receipt could not be made")
-                    self._refund_print = {**self._refund_print, "printing": False}
-                    self._refund_print["printerAlert"] = REFUND_PRINTER_FAILED
-                    self._emit(self._message)
-                    return
-                self._print_refund_receipt(
-                    printer, gate, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
-                )
-
-            start_print = _start
-        self._dispatch_drawer(pulses, self._emit_drawer_fallback, then=start_print)
-
-    # ----- cash drawer actions -----
-
-    @Slot()
-    def toggleDrawerPasscode(self) -> None:
-        """The till asks for the admin passcode again, so an open settings screen is not enough."""
-        if self._elevated:
-            self._ask_admin("drawer_passcode")
-
-    @Slot(str)
-    def openDrawer(self, kind: str) -> None:
-        if kind not in DRAWER_TITLES or self._screen not in ("sell", "close") or self._ask or self._notice:
-            return
-        if self._screen == "close" and not self._elevated:
-            return
-        if self.sale.pending:
-            self._emit("Settle the card payment first.")
-            return
-        self._set_sell_panel(SellPanel.GRID)  # the panel uses the same keypad
-        self._entry = ""
-        self._confirming_close = False
-        self._reset_close_typing()
-        self._drawer_action = DrawerAction(kind)
-        self._emit()
-
-    @Slot(str)
-    def drawerKind(self, kind: str) -> None:
-        """Start again as another kind. Nothing typed for the first one carries over."""
-        action = self._drawer_action
-        if action and not action.done and kind in DRAWER_TITLES and kind != action.kind:
-            self._drawer_action, self._entry = DrawerAction(kind), ""
-            self._emit()
-
-    @Slot(str)
-    def drawerReason(self, reason: str) -> None:
-        action = self._drawer_action
-        if action and not action.done:
-            action.reason, action.message = " ".join(reason.split()), ""
-            self._emit()
-
-    @Slot()
-    def drawerTypeReason(self) -> None:
-        action = self._drawer_action
-        if action and not action.done:
-            self._naming = Naming(
-                "drawer_reason", "" if action.reason in DRAWER_REASONS[action.kind] else action.reason
-            )
-            self._emit()
-
-    @Slot()
-    def drawerCancel(self) -> None:
-        """Leave the panel, also once the event is recorded."""
-        if self._drawer_action:
-            self._drawer_action, self._entry = None, ""
-            self._emit()
-
-    @Slot()
-    def drawerConfirm(self) -> None:
-        action = self._drawer_action
-        if action is None or action.done or action.asking or not self._drawer_view()["canConfirm"]:
-            return
-        day = self._day()
-        if action.kind == "cash_drop" and (self._typed_cents() or 0) > day.expected:
-            action.asking = f"That is more than the {money(max(day.expected, 0))} expected in the drawer."
-            if self.till.saves and not day.totals.since:
-                action.asking += " An opening float counts only once it is recorded as a Float Top-Up."
-            self._emit()
-            return
-        self._ask_or_record_drawer()
-
-    @Slot(bool)
-    def drawerAnswer(self, yes: bool) -> None:
-        action = self._drawer_action
-        if action and action.asking:
-            action.asking = ""
-            if yes:
-                self._ask_or_record_drawer()
-            else:
-                self._emit()
-
-    def _ask_or_record_drawer(self) -> None:
-        if self.till.drawer_passcode:
-            self._ask_admin("drawer", self._drawer_view()["confirmText"])
-            return
-        try:
-            self._record_drawer("")
-        except (SaveFailed, ValueError) as error:
-            assert self._drawer_action
-            self._drawer_action.message = f"Not recorded: {error}"
-        self._emit()
-
-    def _record_drawer(self, code: str, *, verified: tuple[Attempt, str] | None = None) -> tuple[Attempt, str]:
-        """Have the till record what the panel shows, with the passcode typed for it."""
-        action = self._drawer_action
-        if action is None or action.done:
-            raise ValueError("there is nothing to record")
-        cents = 0 if action.kind == "no_sale" else (self._typed_cents() or 0)
-        clerk = self._clerk or self.till.admins()[0].name
-        pulses: list[Callable[[], str]] = []
-        with self.till.defer_drawer(pulses.append):
-            event, attempt, problem = self.till.record_drawer_event(
-                action.request, action.kind, cents, clerk, action.reason, code, self.now(), verified=verified
-            )
-        if event is None:
-            return attempt, problem
-        self._drawer_activity += 1
-        self._entry = ""
-        label = DRAWER_TITLES[event.kind]
-        action.done = f"{label} of {money(abs(event.amount))} recorded." if event.amount else f"{label} recorded."
-        action.message = problem or ("" if self.till.has_drawer else "Open the drawer with its key.")
-        if self.till.drawer_simulated and not problem:
-            action.message = "The demo has a simulated drawer, so nothing opened."
-
-        def on_drawer_problem(drawer_problem: str) -> None:
-            if self._drawer_action is action:
-                action.message = f"{problem} {drawer_problem}".strip()
-                self._emit(self._message)
-            else:
-                self._emit_drawer_fallback(drawer_problem)
-
-        self._dispatch_drawer(pulses, on_drawer_problem)
-        return attempt, ""
-
-    def _reset_close_typing(self) -> None:
-        self._close_typing = 0
-        self._close_typing_fresh = False
-        self._close_typing_prior = None
-        self._close_confirm_clear = False
-
-    @Slot(str)
-    def setCloseMode(self, mode: str) -> None:
-        if not self._elevated or self._screen != "close" or mode not in ("lump_sum", "denominations"):
-            return
-        if self._close_mode != mode:
-            self._close_mode = mode
-            self._reset_close_typing()
-            self._entry = ""  # nothing half typed stays out of sight
-            self._emit()
-
-    def _set_denomination(self, cents: int, count: int) -> None:
-        self._close_denominations[cents] = count
-        self._confirming_close = False
-
-    @Slot(int, int)
-    def stepDenomination(self, cents: int, delta: int) -> None:
-        if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
-            return
-        was_confirm = self._close_confirm_clear
-        self._close_confirm_clear = False
-        updated = max(0, min(self._close_denominations[cents] + delta, MOST_OF_A_DENOMINATION))
-        if updated != self._close_denominations[cents]:
-            self._set_denomination(cents, updated)
-            self._close_typing_fresh = True
-            self._emit()
-        elif was_confirm:
-            self._emit()
-
-    @Slot(int)
-    def typeDenomination(self, cents: int) -> None:
-        """Type how many there are of one denomination on the keypad."""
-        if not self._elevated or self._screen != "close" or cents not in self._close_denominations:
-            return
-        self._close_typing = cents
-        self._close_typing_fresh = True
-        self._close_typing_prior = self._close_denominations[cents]
-        self._close_confirm_clear = False
-        self._emit()
-
-    @Slot()
-    def cancelDenomination(self) -> None:
-        """Cancel row typing and restore the denomination's prior count."""
-        cents = self._close_typing
-        if not self._elevated or self._screen != "close" or not cents:
-            return
-        if self._close_typing_prior is not None and cents in self._close_denominations:
-            self._close_denominations[cents] = self._close_typing_prior
-        self._reset_close_typing()
-        self._emit()
-
-    @Slot(str)
-    def denominationKey(self, pressed: str) -> None:
-        cents = self._close_typing
-        if not self._elevated or self._screen != "close" or not cents:
-            return
-        count = self._close_denominations[cents]
-        if pressed == "OK":
-            self._reset_close_typing()
-        elif pressed == "back":
-            self._close_confirm_clear = False
-            self._set_denomination(cents, count // 10)
-            self._close_typing_fresh = False
-        elif pressed.isascii() and pressed.isdigit() and len(pressed) == 1:
-            typed = int(pressed) + (0 if self._close_typing_fresh else count * 10)
-            if typed > MOST_OF_A_DENOMINATION:
-                return
-            self._close_confirm_clear = False
-            self._set_denomination(cents, typed)
-            self._close_typing_fresh = False
-        else:
-            return
-        self._emit()
-
-    @Slot()
-    def clearDenominations(self) -> None:
-        if not self._elevated or self._screen != "close" or self._close_typing:
-            return
-        if not any(self._close_denominations.values()):
-            if self._close_confirm_clear:
-                self._close_confirm_clear = False
-                self._emit()
-            return
-        if not self._close_confirm_clear:
-            self._close_confirm_clear = True
-            self._emit()
-            return
-        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
-        self._reset_close_typing()
-        self._confirming_close = False
-        self._emit()
-
-    def _close_unsaved(self) -> bool:
-        """Whether something was counted or typed in the active mode since Save count."""
-        if self._day_close.counted is None:
-            return False
-        if self._close_mode == "denominations":
-            return self._close_denominations != self._close_saved_counts
-        return self._drawer_action is None and bool(self._entry)
-
-    def _close_blocked(self) -> str:
-        """Why the day cannot be finished from this screen, or nothing when it can."""
-        problem = self._day_close.blocked(self._drawer_activity, self._unfinished())
-        if not problem and self._close_unsaved():
-            problem = "The count changed after Save count. Save it again."
-        return problem
-
-    @Slot()
-    def saveCount(self) -> None:
-        if not self._elevated or self._screen != "close":
-            return
-        if self._close_mode == "denominations":
-            total = denomination_total(self._close_denominations)
-            counts = {denom: qty for denom, qty in self._close_denominations.items() if qty > 0}
-            if self._save(lambda: self._day_close.save_count(total, self._drawer_activity, counts)):
-                self._close_saved_counts = dict(self._close_denominations)
-                self._reset_close_typing()
-                self._entry = ""
-                self._confirming_close = False
-                self._emit()
-            return
-        typed = self._typed_cents()
-        if typed is None:
-            return
-        if self._save(lambda: self._day_close.save_count(typed, self._drawer_activity, None)):
-            self._close_saved_counts = dict(self._close_denominations)
-            self._close_confirm_clear = False
-            self._confirming_close = False
-            self._entry = ""
-            self._emit()
-
-    @Slot(int)
-    def closeTurnMethods(self, by: int) -> None:
-        if not self._elevated or self._screen != "close":
-            return
-        day = self._day()
-        count = len(dict.fromkeys([*dict(day.sales_by_method), *dict(day.totals.refunds_by_method)]))
-        pages = max((count - 1) // CLOSE_METHOD_ROWS + 1, 1)
-        self._close_method_page = max(0, min(self._close_method_page + by, pages - 1))
-        self._emit()
-
-    @Slot()
-    def finishDay(self) -> None:
-        if not self._elevated or self._screen != "close":
-            return
-        self._close_confirm_clear = False
-        problem = self._close_blocked()
-        if problem or self._day_close.counted is None:
-            self._emit(f"Not closed: {problem}")
-            return
-        day = self._day()
-        difference = self._day_close.counted - day.expected
-        if difference != 0 or self.till.parked:
-            self._confirming_close = True
-            self._emit()
-            return
-        self._commit_close()
-
-    @Slot()
-    def cancelClose(self) -> None:
-        if self._screen == "close" and self._confirming_close:
-            self._confirming_close = False
-            self._emit()
-
-    @Slot()
-    def confirmClose(self) -> None:
-        if not self._elevated or self._screen != "close" or not self._confirming_close:
-            return
-        self._confirming_close = False
-        if problem := self._close_blocked():
-            self._emit(f"Not closed: {problem}")
-            return
-        self._commit_close()
-
-    def _commit_close(self) -> None:
-        day = self._day()
-        parked = len(self.till.parked)
-        try:
-            closed = self._day_close.finish(self._approver, self._drawer_activity, self._unfinished())
-        except (SaveFailed, ValueError) as error:
-            self._emit(f"Not closed: {error}")
-            return
-        sales_map = dict(day.sales_by_method)
-        refunds_map = dict(day.totals.refunds_by_method)
-        methods = dict.fromkeys([*sales_map, *refunds_map])
-        by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
-        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
-        self._set_close_done(
-            at=closed.at,
-            closed_by=closed.closed_by,
-            by_method=by_method,
-            total_sales=day.total_sales,
-            total_refunds=day.total_refunds,
-            opening_float=day.opening_float,
-            cash_sales=day.cash_sales,
-            invoice_cash=day.totals.invoice_cash,
-            top_ups=day.totals.top_ups,
-            cash_refunds=day.totals.cash_refunds,
-            payouts=day.payouts,
-            drops=day.totals.drops,
-            expected=closed.expected,
-            counted=closed.counted,
-            denominations=closed.denominations,
-            invoices_paid=invoices_paid,
-            cash_corrections=day.totals.drawer_corrections,
-            corrections=day.totals.corrections,
-            correction_entries=self._reports.book.corrections(self._reports.book.between_closes(1)),
-            stored_value=day.totals.stored_value,
-            parked_count=parked,
-            from_history=False,
-            reprint=False,
-        )
-        self._close_denominations = dict.fromkeys(DENOMINATIONS, 0)
-        self._close_saved_counts = dict(self._close_denominations)
-        self._close_mode = "lump_sum"
-        self._reset_close_typing()
-        self._screen = "close_done"
-        self._emit()
-
-    def _open_close_history(self, close_id: int) -> str:
-        """Open a historical day_close row on CloseDoneScreen using ReportStore.between_closes()."""
-        record = self._reports.book.close_record(close_id)
-        if record is None:
-            return "That day close could not be found."
-        reach = self._reports.book.close_reach(close_id)
-        payments = self._reports.book.payments(reach)
-        by_method = [
-            (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
-        ]
-        cards = payments.stored_value
-        total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
-        total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
-        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
-        self._set_close_done(
-            at=record.at,
-            closed_by=record.closed_by,
-            by_method=by_method,
-            total_sales=total_sales,
-            total_refunds=total_refunds,
-            opening_float=record.opening_float,
-            cash_sales=record.cash_sales,
-            invoice_cash=record.invoice_cash,
-            top_ups=record.top_ups,
-            cash_refunds=record.cash_refunds,
-            payouts=record.payouts,
-            drops=record.drops,
-            expected=record.expected,
-            counted=record.counted,
-            denominations=record.denominations,
-            invoices_paid=invoices_paid,
-            cash_corrections=record.cash_corrections,
-            corrections=[(way.method, way.corrected) for way in payments.ways if way.corrected],
-            correction_entries=payments.corrections,
-            stored_value=payments.stored_value,
-            parked_count=0,
-            from_history=True,
-            reprint=True,
-        )
-        self._screen = "close_done"
-        return ""
-
-    def _set_close_done(
-        self,
-        *,
-        at: str,
-        closed_by: str,
-        by_method: list[tuple[str, int, int]],
-        total_sales: int,
-        total_refunds: int,
-        opening_float: int,
-        cash_sales: int,
-        invoice_cash: int,
-        top_ups: int,
-        cash_refunds: int,
-        payouts: int,
-        drops: int,
-        expected: int,
-        counted: int,
-        denominations: dict[int, int] | None = None,
-        invoices_paid: str,
-        cash_corrections: int,
-        corrections: Sequence[tuple[str, int]],
-        correction_entries: Sequence[Corrected] = (),
-        stored_value: StoredValueSummary | None = None,
-        parked_count: int,
-        from_history: bool,
-        reprint: bool,
-    ) -> None:
-        moment = local_time(at)
-        when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
-        diff = counted - expected
-        diff_words = _over_short(diff)
-        diff_text = f"Difference {diff_words}" if diff else "No difference"
-        self._last_z_report = format_z_report(
-            shop=self.till.shop_profile.name or demo.SHOP,
-            when=when,
-            closed_by=closed_by,
-            by_method=by_method,
-            total_sales=total_sales,
-            total_refunds=total_refunds,
-            opening_float=opening_float,
-            cash_sales=cash_sales,
-            invoice_cash=invoice_cash,
-            top_ups=top_ups,
-            cash_refunds=cash_refunds,
-            payouts=payouts,
-            drops=drops,
-            expected=expected,
-            counted=counted,
-            denominations=denominations,
-            invoices_paid=invoices_paid,
-            cash_corrections=cash_corrections,
-            corrections=corrections_text(corrections, cash_corrections, self._method_name),
-            stored_value=stored_value,
-            parked_count=parked_count,
-            trial=self.hardware is not None,
-        )
-        self._close_done_method_page = 0
-        self._close_done_from_history = from_history
-        denom_lines = denomination_lines(denominations)
-        self._close_done = {
-            "token": uuid4().hex,
-            "when": when,
-            "closedBy": closed_by,
-            "counted": money(counted),
-            "expected": money(expected),
-            "difference": diff_words,
-            "differenceText": diff_text,
-            "hasVariance": diff != 0,
-            "nextFloat": money(counted),
-            "denominations": [
-                {"label": label, "count": qty, "subtotal": money(subtotal)} for label, qty, subtotal in denom_lines
-            ],
-            "denominationSummary": ", ".join(f"{label} \u00d7 {qty}" for label, qty, _ in denom_lines),
-            "byMethod": [
-                {"method": name, "sales": money(sales), "refunds": money(refunds)} for name, sales, refunds in by_method
-            ],
-            "totalSales": money(total_sales),
-            "totalRefunds": money(total_refunds),
-            "invoicesPaid": invoices_paid,
-            "storedValue": (
-                f"Gift cards & store credit  \u00b7  Liability {money(stored_value.outstanding)}"
-                if stored_value is not None and stored_value.any_activity
-                else ""
-            ),
-            "cashCorrections": money(cash_corrections) if cash_corrections else "",
-            **self._corrections_view(corrections, cash_corrections, correction_entries),
-            "float": money(opening_float),
-            "sales": money(cash_sales),
-            "invoiceCash": money(invoice_cash) if invoice_cash else "",
-            "topUps": money(top_ups),
-            "refunds": money(cash_refunds),
-            "payouts": money(payouts),
-            "drops": money(drops),
-            "parkedCount": parked_count,
-            "fromHistory": from_history,
-            "canPrint": self.printer is not None,
-            "reprint": reprint,
-            "printing": False,
-            "printerAlert": "",
-            "printStatus": "",
-            "simulated": "Demo: the printer is simulated, so nothing prints." if self._simulated else "",
-        }
-
-    @Slot()
-    def printXReport(self) -> None:
-        """Print a non-closing mid-day X-report snapshot via ReceiptPrinter.print_receipt()."""
-        if not self._elevated or self._screen != "close" or self.printer is None or self._x_report_printing:
-            return
-        if self._unfinished():
-            self._emit("Settle the unfinished checkout first.")
-            return
-        if not self.till.day_totals_current():
-            self._emit("Could not read current totals. Try again before printing.")
-            return
-        printer = self.printer
-        day = self._day()
-        moment = datetime.fromtimestamp(self.now()).astimezone()
-        when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
-        sales_map = dict(day.sales_by_method)
-        refunds_map = dict(day.totals.refunds_by_method)
-        methods = dict.fromkeys([*sales_map, *refunds_map])
-        by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
-        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
-        lines = format_x_report(
-            shop=self.till.shop_profile.name or demo.SHOP,
-            when=when,
-            by_method=by_method,
-            total_sales=day.total_sales,
-            total_refunds=day.total_refunds,
-            tax_net=day.totals.tax_net,
-            opening_float=day.opening_float,
-            cash_sales=day.cash_sales,
-            invoice_cash=day.totals.invoice_cash,
-            top_ups=day.totals.top_ups,
-            cash_refunds=day.totals.cash_refunds,
-            payouts=day.payouts,
-            drops=day.totals.drops,
-            expected=day.expected,
-            invoices_paid=invoices_paid,
-            cash_corrections=day.totals.drawer_corrections,
-            corrections=corrections_text(day.totals.corrections, day.totals.drawer_corrections, self._method_name),
-            stored_value=day.totals.stored_value,
-            parked_count=len(self.till.parked),
-            trial=self.hardware is not None,
-        )
-        gate = self._printer_gate()
-        self._x_report_printing = True
-        self._emit()
-
-        def on_done(problem: str, _unconfirmed: bool) -> None:
-            self._x_report_printing = False
-            if self._screen != "close" or self._message:
-                self._emit(self._message)
-                return
-            if problem:
-                self._emit(problem)
-            else:
-                status = "Simulated X-report sent to printer (demo mode)." if self._simulated else "X-report printed."
-                self._emit(Good(status))
-
-        self._dispatch_print(
-            printer=printer,
-            gate=gate,
-            lines=lines,
-            log_label="the X-report",
-            fallback_problem="The X-report did not print.",
-            on_done=on_done,
-        )
-
-    @Slot()
-    def printZReport(self) -> None:
-        """Print or reprint the Z-report slip via ReceiptPrinter.print_receipt()."""
-        if (
-            not self._elevated
-            or self._screen != "close_done"
-            or self.printer is None
-            or self._close_done.get("printing")
-        ):
-            return
-        printer = self.printer
-        gate = self._printer_gate()
-        lines = self._last_z_report
-        reprint = bool(self._close_done.get("reprint"))
-        token = self._close_done.get("token")
-        self._close_done = {**self._close_done, "printing": True, "printerAlert": "", "printStatus": ""}
-        self._emit()
-
-        def on_done(problem: str, _unconfirmed: bool) -> None:
-            if self._close_done.get("token") == token:
-                if problem:
-                    self._close_done = {
-                        **self._close_done,
-                        "printing": False,
-                        "printerAlert": problem,
-                        "printStatus": "",
-                    }
-                else:
-                    status = (
-                        "Simulated Z-report sent to printer (demo mode)."
-                        if self._simulated
-                        else ("Z-report reprinted." if reprint else "Z-report printed.")
-                    )
-                    self._close_done = {
-                        **self._close_done,
-                        "printing": False,
-                        "reprint": True,
-                        "printerAlert": "",
-                        "printStatus": status,
-                    }
-                self._emit(self._message)
-
-        self._dispatch_print(
-            printer=printer,
-            gate=gate,
-            lines=lines,
-            log_label="the Z-report",
-            fallback_problem="The Z-report did not print.",
-            on_done=on_done,
-            reprint=reprint,
-        )
-
-    @Slot(int)
-    def closeDoneTurnMethods(self, by: int) -> None:
-        if not self._elevated or self._screen != "close_done" or not self._close_done:
-            return
-        count = len(self._close_done.get("byMethod", []))
-        pages = max((count - 1) // CLOSE_DONE_METHOD_ROWS + 1, 1)
-        self._close_done_method_page = max(0, min(self._close_done_method_page + by, pages - 1))
-        self._emit()
-
-    @Slot()
-    def closeDone(self) -> None:
-        """Leave CloseDoneScreen: return to StartScreen (or Reports when opened from history)."""
-        if not self._elevated or self._screen != "close_done":
-            return
-        if self._close_done_from_history:
-            self._close_done, self._last_z_report, self._close_done_method_page = {}, (), 0
-            self._close_done_from_history = False
-            self._reports.refresh_closes()
-            self._screen = "reports"
-            self._emit()
-            return
-        counted = self._close_done.get("counted", "")
-        has_var = self._close_done.get("hasVariance", False)
-        diff = self._close_done.get("difference", "")
-        self.go("start")  # clears transient close state and signs out clerk
-        off = f", {diff}" if has_var else ", as expected"
-        self._emit(Good(f"Day closed with {counted} in the drawer{off}."))
-
-    # ----- CSV catalog import and export -----
-
-    def set_import_folder(self, folder: Path) -> None:
-        """Set the starting folder for CSV import/export (used by tests and configuration)."""
-        self._importer.default_folder = folder.resolve()
-        self._importer.browse(folder)
-
-    def _open_admin_export_picker(self, kind: str) -> None:
-        if self._admin_export_busy or self._admin_export_picker is not None:
-            return
-        picker = FolderPicker(self._importer.default_folder)
-        picker.browse(self._importer.folder)
-        self._admin_export_picker = picker
-        self._admin_export_kind = kind
-        self._emit()
-
-    def _admin_export_picker_does(self, act: Callable[[FolderPicker], None]) -> None:
-        picker = self._admin_export_picker
-        if not self._elevated or self._screen != "admin" or self._admin_export_busy or picker is None:
-            return
-        act(picker)
-        self._emit()
-
-    @Slot(str)
-    def adminExportBrowse(self, folder: str) -> None:
-        self._admin_export_picker_does(lambda picker: picker.browse(Path(folder)))
-
-    @Slot()
-    def adminExportUp(self) -> None:
-        self._admin_export_picker_does(lambda picker: picker.go_up())
-
-    @Slot(int)
-    def adminExportFolderTurn(self, by: int) -> None:
-        self._admin_export_picker_does(lambda picker: picker.turn(by))
-
-    @Slot()
-    def adminExportCancel(self) -> None:
-        def cancel(_picker: FolderPicker) -> None:
-            self._admin_export_picker = None
-            self._admin_export_kind = ""
-
-        self._admin_export_picker_does(cancel)
-
-    @Slot()
-    def adminExportSaveHere(self) -> None:
-        picker = self._admin_export_picker
-        if not self._elevated or self._screen != "admin" or picker is None or picker.busy:
-            return
-        self._export_products(self._admin_export_kind, picker)
-
-    @Slot()
-    def exportTemplate(self) -> None:
-        self._export_products("template")
-
-    @Slot()
-    def exportCatalog(self) -> None:
-        self._export_products("catalogue")
-
-    def _export_products(self, kind: str, picker: FolderPicker | None = None) -> None:
-        if not self._elevated or self._screen not in ("admin", "import") or kind not in ("template", "catalogue"):
-            return
-        if picker is None and self._screen == "admin":
-            self._open_admin_export_picker(kind)
-            return
-        target = picker if picker is not None else self._importer
-        if target.busy:
-            return
-        folder = target.folder
-        snapshot = list(self.products.values()) if kind == "catalogue" else []
-        methods = self.till.for_marked
-        target.busy, target.busy_text, target.error = True, f"Exporting {kind}...", ""
-        if picker is None:
-            self._importer.notice = ""
-        self._emit()
-
-        def work() -> Path:
-            if kind == "template":
-                return write_template_file(folder)
-            return write_catalog_file(folder, snapshot, methods)
-
-        def done(dest: Any, error: Exception | None) -> None:
-            target.busy = False
-            if error is not None:
-                target.error = f"Could not export {kind}: {error}"
-            elif picker is not None:
-                self._admin_export_picker = None
-                self._admin_export_kind = ""
-                self._importer.browse(folder)
-                self._admin_notice = f"Saved {dest.name} in {dest.parent.name or dest.parent}"
-            else:
-                self._importer.refresh_entries()
-                self._importer.notice = (
-                    f"Saved template: {dest.name}"
-                    if kind == "template"
-                    else f"Exported {len(snapshot)} products to {dest.name}"
-                )
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot(str)
-    def importBrowse(self, folder_path: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.browse(Path(folder_path))
-            self._emit()
-
-    @Slot()
-    def importUp(self) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.go_up()
-            self._emit()
-
-    @Slot()
-    def importRefresh(self) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.error = ""
-            self._importer.notice = ""
-            if not self._importer.folder.is_dir() and self._importer.default_folder.is_dir():
-                self._importer.folder = self._importer.default_folder.resolve()
-                self._importer.file_page = 0
-            self._importer.refresh_entries()
-            self._emit()
-
-    @staticmethod
-    def _friendly_import_file_error(path: Path, error: OSError) -> str:
-        if isinstance(error, FileNotFoundError):
-            return f"Could not find {path.name}. Check that the file or USB drive is still connected, then tap Refresh."
-        if isinstance(error, PermissionError):
-            return (
-                f"Could not open {path.name} because permission was denied. Check the file permissions and try again."
-            )
-        if isinstance(error, IsADirectoryError):
-            return f"{path.name} is a folder, not a CSV file."
-        return f"Could not read {path.name}. Check that the file or USB drive is still connected and try again."
-
-    @Slot(str)
-    def importSelectFile(self, file_path: str) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        path = Path(file_path)
-        was_dir = any(entry["path"] == file_path and entry["isDir"] for entry in self._importer._entries_cache)
-        if path.is_dir() or was_dir:
-            self._importer.browse(path)
-            self._emit()
-            return
-        self._importer.busy = True
-        self._importer.busy_text = f"Reading {path.name}..."
-        self._importer.error = ""
-        self._importer.notice = ""
-        self._emit()
-
-        def work() -> Any:
-            with path.open("rb") as stream:
-                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                if isinstance(error, OSError):
-                    self._importer.refresh_entries()
-                    self._importer.error = self._friendly_import_file_error(path, error)
-                else:
-                    self._importer.error = str(error)
-            else:
-                self._importer.set_parsed(path, result)
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot(int)
-    def importTurn(self, by: int) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.turn(by)
-            self._emit()
-
-    @Slot(str)
-    def importSetMode(self, mode: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy and mode in ("upsert", "add_only"):
-            typed_mode: ImportMode = "add_only" if mode == "add_only" else "upsert"
-            self._importer.set_mode(typed_mode)
-            self._emit()
-
-    @Slot(str)
-    def importSetPreset(self, preset: str) -> None:
-        if (
-            self._elevated
-            and self._screen == "import"
-            and not self._importer.busy
-            and preset in ("native", "square", "shopify", "custom")
-        ):
-            typed_preset: PresetName = preset  # type: ignore[assignment]
-            self._importer.set_preset(typed_preset)
-            self._emit()
-
-    @Slot(str)
-    def importCycleColumn(self, field_name: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.cycle_column(field_name)
-            self._emit()
-
-    @Slot(str)
-    def importCycleColumnBack(self, field_name: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.cycle_column(field_name, -1)
-            self._emit()
-
-    def _start_import_preview(self) -> None:
-        parsed = self._importer.parsed
-        if parsed is None:
-            return
-        path = self._importer.file_path
-        mapping = dict(self._importer.mapping)
-        existing = dict(self.products)
-        tax_keys = tuple(r.key for r in self.tax.rates)
-        mode = self._importer.mode
-        source, methods = self._importer.source, self.till.for_marked
-        self._importer.busy = True
-        self._importer.busy_text = "Validating rows..."
-        self._importer.error = ""
-        self._emit()
-
-        def work() -> Any:
-            folder = path.resolve().parent if path else None
-            pictures: dict[str, bytes | str] = {}
-            picture_bytes = 0
-            byte_limit_reached = False
-
-            def load_picture(name: str) -> bytes:
-                nonlocal picture_bytes, byte_limit_reached
-                if folder is None:
-                    raise ValueError("Picture files need a CSV folder.")
-                too_big = f"Pictures exceed {MAX_IMPORT_PICTURE_MIB} MiB per CSV. Split the import."
-                cached = pictures.get(name)
-                if cached is None:
-                    if len(pictures) >= MAX_IMPORT_PICTURES:
-                        raise ValueError(
-                            f"Use at most {MAX_IMPORT_PICTURES} different pictures per CSV. Split the import."
-                        )
-                    if byte_limit_reached:
-                        raise ValueError(too_big)
-                    try:
-                        cached = read_csv_picture(folder, name)
-                    except ValueError as error:
-                        cached = str(error)
-                    pictures[name] = cached
-                if isinstance(cached, str):
-                    raise ValueError(cached)  # noqa: TRY004  (a remembered failure, not a wrong type)
-                # Each product stores its own copy, so a picture counts once for every row that uses it.
-                if picture_bytes + len(cached) > MAX_IMPORT_PICTURE_BYTES:
-                    byte_limit_reached = True
-                    raise ValueError(too_big)
-                picture_bytes += len(cached)
-                return cached
-
-            return validate_import(parsed, mapping, existing, tax_keys, mode, source, methods, load_picture)
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = str(error)
-            else:
-                self._importer.set_dry_run(result)
-            self._emit()
-
-        self._run_off_thread(work, done)
-
-    @Slot()
-    def importRunPreview(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.parsed is None:
-            return
-        missing = self._importer.missing_required_fields()
-        if missing:
-            self._importer.error = f"Map required fields before previewing: {', '.join(missing)}."
-            self._emit()
-            return
-        self._start_import_preview()
-
-    @Slot()
-    def importReloadFile(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy or self._importer.file_path is None:
-            return
-        path = self._importer.file_path
-        self._importer.dry_run = None
-        self._importer.parsed = None
-        self._importer.busy = True
-        self._importer.busy_text = f"Reloading {path.name}..."
-        self._importer.error = ""
-        self._importer.notice = ""
-        self._emit()
-
-        def work() -> Any:
-            with path.open("rb") as stream:
-                return parse_csv_bytes(stream.read(MAX_CSV_BYTES + 1))
-
-        def done(result: Any, error: Exception | None) -> None:
-            if error is not None:
-                self._importer.busy = False
-                if isinstance(error, OSError):
-                    self._importer.error = self._friendly_import_file_error(path, error)
-                else:
-                    self._importer.error = str(error)
-                self._emit()
-                return
-            prior = self._importer.mapping.copy()
-            old_headers = self._importer.headers
-            self._importer.set_parsed(path, result, preserve_mapping=True)
-            if prior != self._importer.mapping or old_headers != self._importer.headers:
-                self._importer.busy = False
-                self._importer.notice = "Columns changed. Check the mapping before previewing."
-                self._emit()
-                return
-            if self._importer.missing_required_fields():
-                self._importer.busy = False
-                self._emit()
-                return
-            self._start_import_preview()
-
-        self._run_off_thread(work, done)
-
-    @Slot(str)
-    def importSetFilter(self, mode: str) -> None:
-        if self._elevated and self._screen == "import" and not self._importer.busy:
-            self._importer.set_filter(mode)
-            self._emit()
-
-    @Slot()
-    def importExportErrors(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        dry = self._importer.dry_run
-        if dry is None or not dry.errors:
-            return
-        folder = self._importer.folder
-        folder_label = self._importer._folder_label()
-        self._importer.busy = True
-        self._importer.busy_text = "Saving error report..."
-        self._importer.error = ""
-        self._emit()
-
-        def done(result: Any, error: Exception | None) -> None:
-            self._importer.busy = False
-            if error is not None:
-                self._importer.error = f"Could not save error report: {error}"
-            else:
-                dest: Path = result
-                self._importer.notice = f"Saved error report: {dest.name} in {folder_label}"
-            self._emit()
-
-        self._run_off_thread(lambda: write_errors_file(folder, dry), done)
-
-    @Slot()
-    def importCommit(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        dry = self._importer.dry_run
-        if dry is None or not dry.can_commit:
-            return
-        batch, counts = dry.commit_products, dry.stock_counts
-        add_only = self._importer.mode == "add_only"
-        self._importer.busy = True
-        self._importer.busy_text = f"Importing {len(batch)} products..."
-        self._importer.error = ""
-        self._emit()
-
-        # On this thread: the database connection belongs to it, and nothing else can write meanwhile.
-        try:
-            added, updated = self.till.import_products(batch, counts, add_only=add_only)
-        except SaveFailed as error:
-            self._importer.error = f"Nothing was imported: {error}"
-        else:
-            self._importer.set_done(added, updated)
-            if off := ", ".join(self.till.switched_off):
-                self._importer.done_notice = f"{off} is now switched off: no product is marked for it."
-        self._importer.busy = False
-        self._emit()
-
-    @Slot()
-    def importBack(self) -> None:
-        if not self._elevated or self._screen != "import" or self._importer.busy:
-            return
-        if not self._importer.back_step():
-            self.go("admin")
-        else:
-            self._emit()
