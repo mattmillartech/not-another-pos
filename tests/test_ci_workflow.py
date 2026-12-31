@@ -23,6 +23,8 @@ README_MD = ROOT / "README.md"
 DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
 ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
 FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
+INSTALL_RPM_SCRIPT = ROOT / "packaging" / "ci" / "install-rpm.sh"
+VERIFY_LINUX_SCRIPT = ROOT / "packaging" / "ci" / "verify-linux.sh"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -803,7 +805,8 @@ def test_ci_install_jobs_verify_sha256sums_before_installing() -> None:
                     assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
                 verify_idx = idx
             elif any(
-                marker in text for marker in ("apt-get install", "pacman -U", "dnf install", "verify-windows.ps1")
+                marker in text
+                for marker in ("apt-get install", "pacman -U", "dnf install", "install-rpm.sh", "verify-windows.ps1")
             ):
                 install_idx = idx
 
@@ -901,3 +904,241 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
 
     agents_text = AGENTS_MD.read_text(encoding="utf-8")
     assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"
+
+
+def test_install_rpm_job_keeps_bounded_timeout_unconditional_verification_and_ci_gate() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    jobs = _parse_workflow_jobs(workflow_text)
+    assert "install-rpm" in jobs, "Expected `install-rpm` job in .github/workflows/ci.yml"
+    rpm_lines = jobs["install-rpm"]
+
+    timeout_matches = [
+        int(match.group("minutes"))
+        for line in rpm_lines
+        if (match := re.match(r"^\s*timeout-minutes:\s*(?P<minutes>\d+)\s*(?:#.*)?$", line))
+    ]
+    assert timeout_matches == [10], (
+        f"Expected `install-rpm` to keep its 10-minute timeout bound without blanket increase, got: {timeout_matches}"
+    )
+    assert not any(re.match(r"^\s*if:", line) for line in rpm_lines), (
+        "`install-rpm` must not declare conditional skip rules"
+    )
+    assert not any(re.match(r"^\s*continue-on-error:\s*true\s*(?:#.*)?$", line) for line in rpm_lines), (
+        "`install-rpm` must not ignore failures via continue-on-error"
+    )
+
+    steps = _iter_step_blocks(rpm_lines)
+    checksum_idx: int | None = None
+    install_idx: int | None = None
+    verify_idx: int | None = None
+
+    for idx, step in enumerate(steps):
+        text = _step_text(step)
+        if "Verify SHA-256 checksums" in text:
+            checksum_idx = idx
+            assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
+        elif "Install the package" in text:
+            install_idx = idx
+            assert "sh packaging/ci/install-rpm.sh" in text
+            assert "--setopt=install_weak_deps=False" in text
+            assert "./download/*.rpm" in text
+        elif "Verify the installed till" in text:
+            verify_idx = idx
+            assert "sh packaging/ci/verify-linux.sh fedora" in text
+
+    assert checksum_idx is not None and install_idx is not None and verify_idx is not None
+    assert checksum_idx < install_idx < verify_idx, (
+        f"`install-rpm` must run checksum -> install -> verify in order "
+        f"(checksum={checksum_idx}, install={install_idx}, verify={verify_idx})"
+    )
+
+    gate_needs = set(_parse_job_needs(jobs["ci-gate"]))
+    assert "install-rpm" in gate_needs, "`install-rpm` must remain required by `ci-gate`"
+    attest_rpm_needs = set(_parse_job_needs(jobs["attest-rpm"]))
+    assert "install-rpm" in attest_rpm_needs, "`install-rpm` must remain required by `attest-rpm`"
+
+    verify_linux = VERIFY_LINUX_SCRIPT.read_text(encoding="utf-8")
+    assert 'fedora) sh "$here/install-rpm.sh" xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;' in verify_linux
+
+
+def test_install_rpm_script_configures_dnf5_progress_bounds_and_preserves_gpg_checks() -> None:
+    script_text = INSTALL_RPM_SCRIPT.read_text(encoding="utf-8")
+    for required_token in (
+        "--downloadonly",
+        "--cacheonly",
+        "--refresh",
+        "--setopt=timeout=$dnf_timeout",
+        "--setopt=minrate=$dnf_minrate",
+        "--setopt=retries=$dnf_retries",
+        "--setopt=max_downloads_per_mirror=$dnf_max_per_mirror",
+        "--setopt=max_parallel_downloads=$parallel",
+        "--setopt=fastestmirror=1",
+        "--setopt=ip_resolve=4",
+        "max_download_attempts=2",
+    ):
+        assert required_token in script_text, f"Missing {required_token!r} in {INSTALL_RPM_SCRIPT}"
+
+    for forbidden_token in ("--no-gpgchecks", "--nogpgcheck", "gpgcheck=0", "pkg_gpgcheck=0"):
+        assert forbidden_token not in script_text, f"Forbidden GPG-weakening option {forbidden_token!r} in script"
+
+
+def _write_stub_dnf(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    """Create an executable stub `dnf` script that logs each invocation's argv."""
+    calls_file = tmp_path / "dnf-calls.log"
+    stub_path = tmp_path / "stub-dnf"
+    stub_path.write_text(
+        f'#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >> "{calls_file}"\n{body}\n',
+        encoding="utf-8",
+    )
+    stub_path.chmod(0o755)
+    return stub_path, calls_file
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_clean_first_attempt_succeeds(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, "echo 'Complete!'\nexit 0")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "--setopt=install_weak_deps=False", "findutils", "./download/pkg.rpm"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Expected success, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Expected 1 download call + 1 cacheonly install call, got: {calls}"
+    assert "--downloadonly" in calls[0]
+    assert "--refresh" not in calls[0]
+    assert "--setopt=max_parallel_downloads=3" in calls[0]
+    assert "--setopt=timeout=15" in calls[0]
+    assert "--setopt=minrate=16384" in calls[0]
+    assert "--setopt=retries=4" in calls[0]
+    assert "--setopt=max_downloads_per_mirror=1" in calls[0]
+    assert "--setopt=fastestmirror=1" in calls[0]
+    assert "--setopt=ip_resolve=4" in calls[0]
+    assert "--cacheonly" in calls[1]
+    assert "./download/pkg.rpm" in calls[1]
+    assert "[install-rpm] status=ok" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_retries_once_on_transient_http_500_mirror_error(tmp_path: Path) -> None:
+    state_file = tmp_path / "attempt.count"
+    stub_dnf, calls_file = _write_stub_dnf(
+        tmp_path,
+        textwrap.dedent(
+            f"""\
+            count=0
+            if [ -f "{state_file}" ]; then
+                count=$(cat "{state_file}")
+            fi
+            count=$((count + 1))
+            printf '%s\\n' "$count" > "{state_file}"
+            if [ "$count" -eq 1 ]; then
+                echo "[57/59] libgpg-error-1.51-1.fc45.x86_64 100%"
+                echo ">>> Status code: 500 for https://mirror.fcix.net/fedora/fontconfig.rpm" >&2
+                exit 1
+            fi
+            echo "Complete!"
+            exit 0
+            """
+        ),
+    )
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Expected retry recovery, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 3, f"Expected 2 download calls + 1 cacheonly install call, got: {calls}"
+    assert "--downloadonly" in calls[0] and "--setopt=max_parallel_downloads=3" in calls[0]
+    assert "--downloadonly" in calls[1] and "--refresh" in calls[1] and "--setopt=max_parallel_downloads=1" in calls[1]
+    assert "--cacheonly" in calls[2]
+    assert "classification=transient-download" in proc.stderr
+    assert "[install-rpm] status=ok" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_bounds_download_stall_to_two_attempts_no_third_retry(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, "echo '[58/59] waiting on mirror.fcix.net'\nsleep 5\nexit 0")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "1"},
+        check=False,
+    )
+    assert proc.returncode == 124, f"Expected timeout exit 124, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Expected strictly 2 download attempts (no 3rd blind retry), got {len(calls)}: {calls}"
+    assert all("--downloadonly" in call for call in calls)
+    assert not any("--cacheonly" in call for call in calls)
+    assert "classification=transient-download-stall" in proc.stderr
+    assert "aborting (no further retries)" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+@pytest.mark.parametrize(
+    ("error_output", "expected_classification"),
+    [
+        ('OpenPGP check for package "fontconfig" failed: bad signature', "checksum-or-signature"),
+        ("Checksum mismatch for package fontconfig-2.18.4-1.fc45.x86_64.rpm", "checksum-or-signature"),
+        ("Problem: conflicting requests - nothing provides libmissing.so.1", "package-or-dependency"),
+        ("Unexpected internal dnf5 state error", "unclassified-download-error"),
+    ],
+)
+def test_install_rpm_script_never_retries_non_transient_download_failures(
+    tmp_path: Path,
+    error_output: str,
+    expected_classification: str,
+) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, f"echo {shlex.quote(error_output)} >&2\nexit 1")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 1
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 1, f"Non-transient failure ({expected_classification}) must never retry, got: {calls}"
+    assert f"classification={expected_classification}" in proc.stderr
+    assert "not retrying non-transient failure" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_classifies_cacheonly_install_failure_without_retry(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(
+        tmp_path,
+        textwrap.dedent(
+            """\
+            case "$*" in
+                *--cacheonly*)
+                    echo "Transaction failed: file conflict" >&2
+                    exit 1
+                    ;;
+                *)
+                    echo "Complete!"
+                    exit 0
+                    ;;
+            esac
+            """
+        ),
+    )
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "./download/pkg.rpm"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 1
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Cacheonly install failure must not retry, got: {calls}"
+    assert "--downloadonly" in calls[0]
+    assert "--cacheonly" in calls[1]
+    assert "phase=install classification=install-transaction" in proc.stderr

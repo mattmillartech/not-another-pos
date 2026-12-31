@@ -108,7 +108,7 @@ done
 case "$format" in
     deb) apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
     arch) pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth xdotool ;;
-    fedora) dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
+    fedora) sh "$here/install-rpm.sh" xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
 esac
 
 # Start the installed launcher as the kiosk unit does, on a real X server, and wait for the
