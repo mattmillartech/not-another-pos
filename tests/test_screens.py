@@ -4604,10 +4604,15 @@ def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
     assert controller.view["pay"]["other"]["count"] == 2
     QTest.qWait(40)
 
+    # The count box, not the keypad's "2" key: same 104x72 size, but the
+    # count box sits in the left column, left of the keypad.
     box = next(
         item
         for item in shown(view, "2")
-        if item.property("text") == "2" and item.width() == 104 and item.height() == 72
+        if item.property("text") == "2"
+        and item.width() == 104
+        and item.height() == 72
+        and item.mapToScene(item.boundingRect().topLeft()).x() < 272
     )
     assert not any(child.metaObject().className() == "QQuickMouseArea" for child in box.childItems())
     before = box.property("color").name()
