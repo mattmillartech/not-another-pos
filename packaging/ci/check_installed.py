@@ -350,11 +350,19 @@ def parse_elf_dt_needed(path: Path) -> list[str]:
         sh_type = sec[1]
         if sh_type != sht_dynamic:
             continue
-        sh_offset, sh_size, sh_link = sec[4], sec[5], sec[6]
+        sh_offset, sh_size, sh_link, sh_entsize = sec[4], sec[5], sec[6], sec[9]
         if sh_link >= len(sections):
             raise BinaryMetadataError(f"Invalid ELF SHT_DYNAMIC sh_link ({sh_link}) in {path}")
         if sh_offset + sh_size > len(data):
             raise BinaryMetadataError(f"Truncated ELF SHT_DYNAMIC section in {path}")
+        if sh_entsize not in (0, dyn_size):
+            raise BinaryMetadataError(
+                f"Invalid ELF SHT_DYNAMIC entry size ({sh_entsize}, expected {dyn_size}) in {path}"
+            )
+        if sh_size == 0 or sh_size % dyn_size != 0:
+            raise BinaryMetadataError(
+                f"Malformed ELF SHT_DYNAMIC section size ({sh_size}, expected non-zero multiple of {dyn_size}) in {path}"
+            )
         str_sec = sections[sh_link]
         str_off, str_size = str_sec[4], str_sec[5]
         if str_off + str_size > len(data):
@@ -362,10 +370,12 @@ def parse_elf_dt_needed(path: Path) -> list[str]:
         strtab = data[str_off : str_off + str_size]
         pos = sh_offset
         end = sh_offset + sh_size
+        terminated = False
         while pos + dyn_size <= end:
             d_tag, d_val = struct.unpack_from(dyn_fmt, data, pos)
             pos += dyn_size
             if d_tag == dt_null:
+                terminated = True
                 break
             if d_tag == dt_needed:
                 if d_val >= len(strtab):
@@ -377,6 +387,8 @@ def parse_elf_dt_needed(path: Path) -> list[str]:
                 if not name:
                     raise BinaryMetadataError(f"Empty ELF DT_NEEDED string in {path}")
                 needed.append(name)
+        if not terminated:
+            raise BinaryMetadataError(f"Unterminated ELF SHT_DYNAMIC section (missing DT_NULL) in {path}")
     return needed
 
 
@@ -434,25 +446,38 @@ def parse_pe_imports(path: Path) -> list[str]:
     if dd_off + 16 > opt_off + opt_size:
         raise BinaryMetadataError(f"Truncated PE import data directory in {path}")
 
-    import_rva, _import_size = struct.unpack_from("<II", data, dd_off + 8)
+    import_rva, import_size = struct.unpack_from("<II", data, dd_off + 8)
     if import_rva == 0:
+        if import_size != 0:
+            raise BinaryMetadataError(
+                f"Invalid PE import directory: zero RVA with non-zero size ({import_size}) in {path}"
+            )
         return []
+    if import_size < 20:
+        raise BinaryMetadataError(f"Truncated PE import directory size ({import_size}) in {path}")
 
-    def rva_to_offset(rva: int) -> int | None:
+    def rva_section_bounds(rva: int) -> tuple[int, int] | None:
         for vaddr, span, raw_ptr, raw_size in sections:
             if vaddr <= rva < vaddr + span:
                 delta = rva - vaddr
-                if delta < raw_size:
-                    return raw_ptr + delta
+                if delta < raw_size and raw_ptr + delta < len(data):
+                    avail = min(raw_size - delta, len(data) - (raw_ptr + delta))
+                    return raw_ptr + delta, avail
         return None
 
-    desc_off = rva_to_offset(import_rva)
-    if desc_off is None:
+    import_bounds = rva_section_bounds(import_rva)
+    if import_bounds is None:
         raise BinaryMetadataError(f"Unmapped PE import directory RVA 0x{import_rva:x} in {path}")
+    desc_off, desc_avail = import_bounds
+    if import_size > desc_avail:
+        raise BinaryMetadataError(
+            f"PE import directory (size={import_size}) exceeds mapped section/file bounds ({desc_avail}) in {path}"
+        )
+    desc_end = desc_off + import_size
 
     imports: list[str] = []
     terminated = False
-    while desc_off + 20 <= len(data):
+    while desc_off + 20 <= desc_end:
         orig_first, time_stamp, fwd_chain, name_rva, first_thunk = struct.unpack_from("<IIIII", data, desc_off)
         desc_off += 20
         if orig_first == 0 and time_stamp == 0 and fwd_chain == 0 and name_rva == 0 and first_thunk == 0:
@@ -460,10 +485,11 @@ def parse_pe_imports(path: Path) -> list[str]:
             break
         if name_rva == 0:
             continue
-        name_off = rva_to_offset(name_rva)
-        if name_off is None or name_off >= len(data):
+        name_bounds = rva_section_bounds(name_rva)
+        if name_bounds is None:
             raise BinaryMetadataError(f"Unmapped PE import DLL name RVA 0x{name_rva:x} in {path}")
-        nul = data.find(b"\x00", name_off)
+        name_off, name_avail = name_bounds
+        nul = data.find(b"\x00", name_off, name_off + name_avail)
         if nul < 0:
             raise BinaryMetadataError(f"Unterminated PE import DLL name in {path}")
         dll_name = data[name_off:nul].decode("ascii", errors="replace").strip()
@@ -471,7 +497,9 @@ def parse_pe_imports(path: Path) -> list[str]:
             raise BinaryMetadataError(f"Empty PE import DLL name in {path}")
         imports.append(dll_name)
     if not terminated:
-        raise BinaryMetadataError(f"Truncated PE import descriptor table in {path}")
+        raise BinaryMetadataError(
+            f"Unterminated PE import descriptor table within declared directory extent ({import_size} bytes) in {path}"
+        )
     return imports
 
 

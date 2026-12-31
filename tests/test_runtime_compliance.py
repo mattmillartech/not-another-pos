@@ -28,13 +28,19 @@ def _load_compliance_module() -> ModuleType:
     return module
 
 
-def _make_synthetic_elf64(needed: list[str]) -> bytes:
-    """Build a minimal valid little-endian ELF64 file with ``SHT_DYNAMIC`` listing ``needed``."""
+def _make_synthetic_elf64(
+    needed: list[str],
+    *,
+    include_dt_null: bool = True,
+    trailing_dynamic_bytes: bytes = b"",
+    include_dynamic_section: bool = True,
+) -> bytes:
+    """Build a minimal valid little-endian ELF64 file with optional ``SHT_DYNAMIC`` listing ``needed``."""
     # Layout:
     # 0x000..0x040: ELF64 header (64 bytes)
     # 0x040..0x040+len(dynstr): .dynstr section (section 1)
-    # aligned..: .dynamic section (section 2)
-    # aligned..: section header table (3 entries: NULL, .dynstr, .dynamic)
+    # aligned..: .dynamic section (section 2, if include_dynamic_section)
+    # aligned..: section header table (2 or 3 entries)
     dynstr = bytearray(b"\x00")
     name_offsets: list[int] = []
     for name in needed:
@@ -44,34 +50,44 @@ def _make_synthetic_elf64(needed: list[str]) -> bytes:
     dynamic = bytearray()
     for off in name_offsets:
         dynamic.extend(struct.pack("<qQ", 1, off))  # DT_NEEDED
-    dynamic.extend(struct.pack("<qQ", 0, 0))  # DT_NULL
+    if include_dt_null:
+        dynamic.extend(struct.pack("<qQ", 0, 0))  # DT_NULL
+    dynamic.extend(trailing_dynamic_bytes)
 
     dynstr_off = 0x40
     dyn_off = (dynstr_off + len(dynstr) + 7) & ~7
-    shoff = (dyn_off + len(dynamic) + 7) & ~7
+    shoff = (dyn_off + (len(dynamic) if include_dynamic_section else 0) + 7) & ~7
     sh_fmt = "<IIQQQQIIQQ"
     sh_size = struct.calcsize(sh_fmt)  # 64
+    shnum = 3 if include_dynamic_section else 2
 
-    buf = bytearray(shoff + 3 * sh_size)
+    buf = bytearray(shoff + shnum * sh_size)
     # e_ident: magic, ELFCLASS64(2), ELFDATA2LSB(1), EV_CURRENT(1)
     buf[0:7] = b"\x7fELF\x02\x01\x01"
     # e_type=ET_DYN(3), e_machine=EM_X86_64(62), e_version=1, e_entry=0, e_phoff=0, e_shoff=shoff
     struct.pack_into("<HHIQQQ", buf, 16, 3, 62, 1, 0, 0, shoff)
-    # e_flags=0, e_ehsize=64, e_phentsize=0, e_phnum=0, e_shentsize=64, e_shnum=3, e_shstrndx=0
-    struct.pack_into("<IHHHHHH", buf, 48, 0, 64, 0, 0, sh_size, 3, 0)
+    # e_flags=0, e_ehsize=64, e_phentsize=0, e_phnum=0, e_shentsize=64, e_shnum=shnum, e_shstrndx=0
+    struct.pack_into("<IHHHHHH", buf, 48, 0, 64, 0, 0, sh_size, shnum, 0)
 
     buf[dynstr_off : dynstr_off + len(dynstr)] = dynstr
-    buf[dyn_off : dyn_off + len(dynamic)] = dynamic
+    if include_dynamic_section:
+        buf[dyn_off : dyn_off + len(dynamic)] = dynamic
 
     # Section 0: SHT_NULL (all zeroes)
     # Section 1: SHT_STRTAB (3)
     struct.pack_into(sh_fmt, buf, shoff + sh_size, 0, 3, 0, 0, dynstr_off, len(dynstr), 0, 0, 1, 0)
-    # Section 2: SHT_DYNAMIC (6), sh_link=1 (.dynstr)
-    struct.pack_into(sh_fmt, buf, shoff + 2 * sh_size, 0, 6, 0, 0, dyn_off, len(dynamic), 1, 0, 8, 16)
+    if include_dynamic_section:
+        # Section 2: SHT_DYNAMIC (6), sh_link=1 (.dynstr)
+        struct.pack_into(sh_fmt, buf, shoff + 2 * sh_size, 0, 6, 0, 0, dyn_off, len(dynamic), 1, 0, 8, 16)
     return bytes(buf)
 
 
-def _make_synthetic_pe64(imported_dlls: list[str], *, import_rva_override: int | None = None) -> bytes:
+def _make_synthetic_pe64(
+    imported_dlls: list[str],
+    *,
+    import_rva_override: int | None = None,
+    import_size_override: int | None = None,
+) -> bytes:
     """Build a minimal valid PE32+ file with an Import Directory listing ``imported_dlls``."""
     e_lfanew = 0x80
     sec_rva = 0x1000
@@ -107,7 +123,9 @@ def _make_synthetic_pe64(imported_dlls: list[str], *, import_rva_override: int |
     struct.pack_into("<I", buf, opt_off + 108, 16)  # NumberOfRvaAndSizes
     # DataDirectory[1] = Import Table (offset 112 + 8)
     import_rva = sec_rva if import_rva_override is None else import_rva_override
-    struct.pack_into("<II", buf, opt_off + 120, import_rva, num_descs * 20 if import_rva else 0)
+    default_import_size = num_descs * 20 if import_rva else 0
+    import_size = default_import_size if import_size_override is None else import_size_override
+    struct.pack_into("<II", buf, opt_off + 120, import_rva, import_size)
 
     # Section header (40 bytes)
     sec_hdr = opt_off + opt_size
@@ -282,6 +300,25 @@ def test_pe64_import_parser_extracts_dll_names(tmp_path: Path) -> None:
     pe = tmp_path / "sample.pyd"
     pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll", "pyside6.abi3.dll", "shiboken6.abi3.dll"]))
     assert rc.parse_pe_imports(pe) == ["Qt6Core.dll", "pyside6.abi3.dll", "shiboken6.abi3.dll"]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="PE real wheel check is Windows-specific")
+def test_pe_imports_real_windows_pyside6_binaries() -> None:
+    rc = _load_compliance_module()
+    pyside_dir = Path(str(PySide6.__file__)).resolve().parent
+    qtcore_pyd = next(pyside_dir.glob("QtCore*.pyd"))
+    parsed = rc.parse_pe_imports(qtcore_pyd)
+    lower = {dep.lower() for dep in parsed}
+    assert "qt6core.dll" in lower
+    assert any(dep.startswith("pyside6") for dep in lower)
+    assert any(dep.startswith("shiboken6") for dep in lower)
+
+    # Verify real Windows wheel binaries parse cleanly with strict directory-extent bounds.
+    checked = 0
+    for binary in sorted(pyside_dir.glob("*.dll"))[:20]:
+        rc.parse_pe_imports(binary)
+        checked += 1
+    assert checked > 0
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="ELF binary check is Linux-specific")
@@ -727,6 +764,10 @@ def test_elf_and_pe_parsers_fail_closed_and_preserve_empty_tables(tmp_path: Path
     empty_elf.write_bytes(_make_synthetic_elf64([]))
     assert rc.parse_elf_dt_needed(empty_elf) == []
 
+    no_dyn_elf = tmp_path / "no_dyn.so"
+    no_dyn_elf.write_bytes(_make_synthetic_elf64([], include_dynamic_section=False))
+    assert rc.parse_elf_dt_needed(no_dyn_elf) == []
+
     populated_elf = tmp_path / "populated.so"
     populated_elf.write_bytes(_make_synthetic_elf64(["libQt6Core.so.6", "libc.so.6"]))
     assert rc.parse_elf_dt_needed(populated_elf) == ["libQt6Core.so.6", "libc.so.6"]
@@ -757,6 +798,25 @@ def test_elf_and_pe_parsers_fail_closed_and_preserve_empty_tables(tmp_path: Path
     with pytest.raises(rc.BinaryMetadataError, match="Truncated ELF section header table"):
         rc.parse_elf_dt_needed(truncated_elf)
 
+    unterminated_elf = tmp_path / "unterminated.so"
+    unterminated_elf.write_bytes(_make_synthetic_elf64(["libQt6Core.so.6"], include_dt_null=False))
+    with pytest.raises(rc.BinaryMetadataError, match=r"Unterminated ELF SHT_DYNAMIC section \(missing DT_NULL\)"):
+        rc.parse_elf_dt_needed(unterminated_elf)
+
+    partial_elf = tmp_path / "partial_dyn.so"
+    partial_elf.write_bytes(
+        _make_synthetic_elf64(["libQt6Core.so.6"], include_dt_null=True, trailing_dynamic_bytes=b"\x01\x00\x00\x00")
+    )
+    with pytest.raises(rc.BinaryMetadataError, match="Malformed ELF SHT_DYNAMIC section size"):
+        rc.parse_elf_dt_needed(partial_elf)
+
+    partial_no_null_elf = tmp_path / "partial_no_null.so"
+    partial_no_null_elf.write_bytes(
+        _make_synthetic_elf64(["libQt6Core.so.6"], include_dt_null=False, trailing_dynamic_bytes=b"\x00" * 8)
+    )
+    with pytest.raises(rc.BinaryMetadataError, match="Malformed ELF SHT_DYNAMIC section size"):
+        rc.parse_elf_dt_needed(partial_no_null_elf)
+
     # Malformed / truncated PE inputs fail closed.
     bad_pe = tmp_path / "bad.dll"
     bad_pe.write_bytes(b"not-a-pe")
@@ -765,8 +825,38 @@ def test_elf_and_pe_parsers_fail_closed_and_preserve_empty_tables(tmp_path: Path
 
     truncated_pe = tmp_path / "truncated.dll"
     truncated_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"])[:0x208])
-    with pytest.raises(rc.BinaryMetadataError, match="Truncated PE import descriptor table"):
+    with pytest.raises(rc.BinaryMetadataError, match="exceeds mapped section/file bounds"):
         rc.parse_pe_imports(truncated_pe)
+
+    short_dir_pe = tmp_path / "short_dir.dll"
+    short_dir_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_size_override=12))
+    with pytest.raises(rc.BinaryMetadataError, match="Truncated PE import directory size"):
+        rc.parse_pe_imports(short_dir_pe)
+
+    # A valid zero terminator exists in the file right after descriptor 0, but outside declared import_size=20.
+    term_outside_pe = tmp_path / "term_outside.dll"
+    term_outside_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_size_override=20))
+    with pytest.raises(
+        rc.BinaryMetadataError, match="Unterminated PE import descriptor table within declared directory extent"
+    ):
+        rc.parse_pe_imports(term_outside_pe)
+
+    term_partial_pe = tmp_path / "term_partial.dll"
+    term_partial_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_size_override=36))
+    with pytest.raises(
+        rc.BinaryMetadataError, match="Unterminated PE import descriptor table within declared directory extent"
+    ):
+        rc.parse_pe_imports(term_partial_pe)
+
+    oversized_dir_pe = tmp_path / "oversized_dir.dll"
+    oversized_dir_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_size_override=0x400))
+    with pytest.raises(rc.BinaryMetadataError, match="exceeds mapped section/file bounds"):
+        rc.parse_pe_imports(oversized_dir_pe)
+
+    zero_rva_nonzero_size_pe = tmp_path / "zero_rva_nonzero_size.dll"
+    zero_rva_nonzero_size_pe.write_bytes(_make_synthetic_pe64([], import_rva_override=0, import_size_override=20))
+    with pytest.raises(rc.BinaryMetadataError, match="zero RVA with non-zero size"):
+        rc.parse_pe_imports(zero_rva_nonzero_size_pe)
 
     unmapped_pe = tmp_path / "unmapped.dll"
     unmapped_pe.write_bytes(_make_synthetic_pe64(["Qt6Core.dll"], import_rva_override=0x9000))
@@ -787,6 +877,16 @@ def test_closure_collectors_fail_closed_on_corrupt_unreadable_and_unresolved_qt_
             platform_name="windows", prefix=prefix_trunc, site_packages=sp_trunc, python_root=py_root_trunc
         )
 
+    # 1b. Windows: required plugin whose import terminator sits outside declared directory extent fails prepare_runtime.
+    prefix_ext, sp_ext, py_root_ext = _create_synthetic_windows_prefix(tmp_path / "win-term-outside")
+    (sp_ext / "PySide6" / "plugins" / "imageformats" / "qjpeg.dll").write_bytes(
+        _make_synthetic_pe64(["Qt6Gui.dll"], import_size_override=20)
+    )
+    with pytest.raises(
+        rc.BinaryMetadataError, match="Unterminated PE import descriptor table within declared directory extent"
+    ):
+        rc.prepare_runtime(platform_name="windows", prefix=prefix_ext, site_packages=sp_ext, python_root=py_root_ext)
+
     # 2. Windows: unreadable required binding (QtQuick.pyd, not just QtCore) fails closure.
     unreadable_pyd = tmp_path / "missing-binding" / "QtQuick.pyd"
     with pytest.raises(rc.BinaryMetadataError, match="Unable to read PE binary"):
@@ -805,7 +905,8 @@ def test_closure_collectors_fail_closed_on_corrupt_unreadable_and_unresolved_qt_
         )
 
     # 4. Linux ELF closure: legitimate empty-table library succeeds, while truncated plugin,
-    #    unreadable binding, and unresolved bundled Qt dependency all fail closed.
+    #    missing DT_NULL terminator, partial SHT_DYNAMIC metadata, unreadable binding, and
+    #    unresolved bundled Qt dependency all fail closed.
     elf_dir = tmp_path / "elf-closure"
     lib_dir = elf_dir / "lib"
     lib_dir.mkdir(parents=True)
@@ -821,6 +922,18 @@ def test_closure_collectors_fail_closed_on_corrupt_unreadable_and_unresolved_qt_
     trunc_plugin.write_bytes(_make_synthetic_elf64(["libQt6Gui.so.6"])[:-16])
     with pytest.raises(rc.BinaryMetadataError, match="Truncated ELF"):
         rc._collect_linux_lib_closure([trunc_plugin], [lib_dir])
+
+    missing_null_plugin = elf_dir / "libqjpeg_no_null.so"
+    missing_null_plugin.write_bytes(_make_synthetic_elf64(["libQt6Gui.so.6"], include_dt_null=False))
+    with pytest.raises(rc.BinaryMetadataError, match=r"Unterminated ELF SHT_DYNAMIC section \(missing DT_NULL\)"):
+        rc._collect_linux_lib_closure([missing_null_plugin], [lib_dir])
+
+    partial_meta_plugin = elf_dir / "libqjpeg_partial.so"
+    partial_meta_plugin.write_bytes(
+        _make_synthetic_elf64(["libQt6Gui.so.6"], include_dt_null=False, trailing_dynamic_bytes=b"\x01\x00\x00\x00")
+    )
+    with pytest.raises(rc.BinaryMetadataError, match="Malformed ELF SHT_DYNAMIC section size"):
+        rc._collect_linux_lib_closure([partial_meta_plugin], [lib_dir])
 
     unreadable_binding = elf_dir / "QtQuick.abi3.so"
     with pytest.raises(rc.BinaryMetadataError, match="Unable to read ELF binary"):
