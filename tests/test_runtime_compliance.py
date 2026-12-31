@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def _load_compliance_module() -> ModuleType:
-    path = ROOT / "packaging" / "runtime_compliance.py"
+    path = ROOT / "packaging" / "ci" / "check_installed.py"
     spec = importlib.util.spec_from_file_location("napos_runtime_compliance_test", str(path))
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -432,11 +432,11 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
         assert required in doc_text
 
     install_runtime = (ROOT / "packaging" / "linux" / "install-runtime.sh").read_text(encoding="utf-8")
-    assert "runtime_compliance.py" in install_runtime
+    assert "ci/check_installed.py" in install_runtime
     assert "prepare" in install_runtime
 
     install_payload = (ROOT / "packaging" / "debian" / "install-payload.sh").read_text(encoding="utf-8")
-    assert "runtime_compliance.py" in install_payload
+    assert "ci/check_installed.py" in install_payload
     assert "--platform deb" in install_payload
 
     pkgbuild = (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
@@ -449,16 +449,16 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     assert "THIRD_PARTY_COMPLIANCE.md" in spec
 
     build_win = (ROOT / "packaging" / "ci" / "build-windows.ps1").read_text(encoding="utf-8")
-    assert "runtime_compliance.py" in build_win
+    assert r"ci\check_installed.py" in build_win
     assert "--platform windows" in build_win
 
     verify_linux = (ROOT / "packaging" / "ci" / "verify-linux.sh").read_text(encoding="utf-8")
-    assert "runtime_compliance.py" in verify_linux
+    assert "check_installed.py" in verify_linux
     assert "SBOM.json" in verify_linux
     assert "THIRD_PARTY_NOTICES.txt" in verify_linux
 
     verify_win = (ROOT / "packaging" / "ci" / "verify-windows.ps1").read_text(encoding="utf-8")
-    assert "runtime_compliance.py" in verify_win
+    assert "check_installed.py" in verify_win
     assert "SBOM.json" in verify_win
     assert "THIRD_PARTY_NOTICES.txt" in verify_win
 

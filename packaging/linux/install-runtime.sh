@@ -22,7 +22,7 @@ test -f "$wheelhouse/requirements.txt"
 # pip's own scripts name the build's Python, and the agent connector's extra is not packaged.
 rm -rf "${staging_root:?}$runtime_dir/bin"
 # Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
-"$python" "$packaging_dir/runtime_compliance.py" prepare \
+"$python" "$packaging_dir/ci/check_installed.py" prepare \
     --platform "$platform" \
     --prefix "$staging_root$runtime_dir" \
     --site-packages "$staging_root$runtime_dir"

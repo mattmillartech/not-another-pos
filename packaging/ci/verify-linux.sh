@@ -25,7 +25,7 @@ esac
 # Away from the checkout, with a copy of the check an unprivileged user can read.
 work=$(mktemp -d)
 chmod 755 "$work"
-cp "$here/check_installed.py" "$here/../runtime_compliance.py" "$work/"
+cp "$here/check_installed.py" "$work/"
 cd "$work"
 useradd -m tilltest
 as_till() { runuser -u tilltest -- "$@"; }

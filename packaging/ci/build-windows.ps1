@@ -37,7 +37,7 @@ $wheel = (Get-Item "$build\wheel\*.whl").FullName
 # pip's .exe launchers name this build folder. The shortcuts call pythonw.exe and napos.cmd calls python.exe.
 Remove-Item -Recurse -Force "$runtime\Scripts"
 # Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
-& $python -I "$root\packaging\runtime_compliance.py" prepare `
+& $python -I "$root\packaging\ci\check_installed.py" prepare `
     --platform windows `
     --prefix $payload `
     --site-packages "$runtime\Lib\site-packages" `

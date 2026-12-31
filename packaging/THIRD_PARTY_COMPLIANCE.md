@@ -1,12 +1,12 @@
 # Third-Party Runtime Compliance & LGPL Qt Relinking Guide
 
-> **License status**: Not Another POS remains licensed under **`GPL-3.0-or-later`** (see `LICENSE` and `pyproject.toml`). This document and the accompanying packaging tooling (`packaging/runtime_compliance.py`) qualify a minimal, allowlisted LGPL-3.0-only Qt runtime and third-party notice/SBOM inventory as a prerequisite for Issue #479 (see Issue #480). No third-party component is relicensed.
+> **License status**: Not Another POS remains licensed under **`GPL-3.0-or-later`** (see `LICENSE` and `pyproject.toml`). This document and the accompanying packaging tooling (`packaging/ci/check_installed.py`) qualify a minimal, allowlisted LGPL-3.0-only Qt runtime and third-party notice/SBOM inventory as a prerequisite for Issue #479 (see Issue #480). No third-party component is relicensed.
 
 ## 1. Allowlisted LGPL-Compatible Qt Runtime
 
 Not Another POS imports only 5 PySide6 modules (`QtCore`, `QtGui`, `QtQml`, `QtQuick`, `QtWidgets`) and 4 QML module trees (`QtQuick`, `QtQuick.Controls`, `QtQuick.Controls.Basic`, `QtQuick.Layouts`). The application uses its own QML on-screen keyboard (`NameScreen.qml` and `Keypad.qml`) rather than Qt Virtual Keyboard.
 
-During package staging (`packaging/runtime_compliance.py prepare`), the staged `PySide6-Essentials==6.12.1` and `shiboken6==6.12.1` wheels are pruned to an explicit, minimal LGPL-3.0-only allowlist:
+During package staging (`packaging/ci/check_installed.py prepare`), the staged `PySide6-Essentials==6.12.1` and `shiboken6==6.12.1` wheels are pruned to an explicit, minimal LGPL-3.0-only allowlist:
 
 - **PySide6 Python bindings (7)**: `QtCore`, `QtGui`, `QtQml`, `QtQuick`, `QtWidgets` (directly imported by NAPOS), plus `QtNetwork` and `QtOpenGL` (transitively imported by `PySide6.QtQml` / `PySide6.QtQuick` via `libshiboken`).
 - **QML modules**: `QtQml` (root, `Models`, `WorkerScript`), `QtQuick` (root, `Controls` [root, `impl`, `Basic`, `Basic/impl`, `Fusion`, `FluentWinUI3`, `Windows`], `Layouts`, `Templates`, `Window`).
@@ -19,7 +19,7 @@ During package staging (`packaging/runtime_compliance.py prepare`), the staged `
 
 ## 2. Excluded GPL-Only Qt Modules & Build-Tool Separation
 
-The following GPL-only Qt runtime components and GPL-3.0-only (with Qt-GPL-exception-1.0) developer/build tools shipped in upstream `PySide6-Essentials` are **explicitly excluded** during package staging and **rejected** during installed-package verification (`packaging/runtime_compliance.py verify`):
+The following GPL-only Qt runtime components and GPL-3.0-only (with Qt-GPL-exception-1.0) developer/build tools shipped in upstream `PySide6-Essentials` are **explicitly excluded** during package staging and **rejected** during installed-package verification (`packaging/ci/check_installed.py verify`):
 
 | Category | Excluded Components |
 | --- | --- |

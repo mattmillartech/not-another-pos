@@ -22,7 +22,7 @@ rm -f "$prefix/python/lib/python3.15/EXTERNALLY-MANAGED"
 # Installed scripts name the staging Python, and nothing but the interpreter is needed here.
 find "$prefix/python/bin" -mindepth 1 ! -name 'python*' -delete
 # Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
-"$python" -I "$packaging_dir/runtime_compliance.py" prepare \
+"$python" -I "$packaging_dir/ci/check_installed.py" prepare \
     --platform deb \
     --prefix "$prefix" \
     --site-packages "$prefix/python/lib/python3.15/site-packages" \

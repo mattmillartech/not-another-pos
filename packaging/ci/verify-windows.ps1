@@ -767,7 +767,6 @@ if ($MyInvocation.InvocationName -ne '.') {
     $work = Join-Path $env:TEMP "napos-check"
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     Copy-Item "$PSScriptRoot\check_installed.py" $work
-    Copy-Item "$PSScriptRoot\..\runtime_compliance.py" $work
     $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
     $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$userPath"
     Set-Location $work
