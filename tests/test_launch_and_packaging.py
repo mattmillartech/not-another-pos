@@ -23,7 +23,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
-from PySide6.QtCore import QSocketNotifier, QTimer, QUrl
+from PySide6.QtCore import QRect, QSocketNotifier, Qt, QTimer, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
@@ -37,6 +37,82 @@ from napos.ui.controller import Controller
 from napos.ui.window import make_view
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_clerk_fullscreen_covers_the_output_and_only_xcb_stays_above_the_panel() -> None:
+    """Issue #428: request the full output. Stay-on-top is X11 only, and it drops when leaving fullscreen."""
+    from napos.ui.window import clerk_fullscreen_flags
+
+    plain = Qt.WindowType.Window
+    above = plain | Qt.WindowType.WindowStaysOnTopHint
+    assert clerk_fullscreen_flags("xcb", plain, fullscreen=True) & Qt.WindowType.WindowStaysOnTopHint
+    assert not (clerk_fullscreen_flags("wayland", plain, fullscreen=True) & Qt.WindowType.WindowStaysOnTopHint)
+    assert not (clerk_fullscreen_flags("offscreen", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint)
+    assert not (clerk_fullscreen_flags("xcb", above, fullscreen=False) & Qt.WindowType.WindowStaysOnTopHint)
+
+
+def test_present_clerk_window_covers_output_and_raises_only_on_xcb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The shipped presenter uses full-screen geometry and never raises the customer path."""
+    from napos.ui import window as window_mod
+
+    class Screen:
+        def geometry(self) -> QRect:
+            return QRect(10, 20, 1920, 1080)
+
+    class View:
+        def __init__(self) -> None:
+            self._flags = Qt.WindowType.Window
+            self.geometry: QRect | None = None
+            self.shown = ""
+
+        def screen(self) -> Screen:
+            return Screen()
+
+        def flags(self) -> Qt.WindowType:
+            return self._flags
+
+        def setFlags(self, flags: Qt.WindowType) -> None:
+            self._flags = flags
+
+        def setGeometry(self, rect: QRect) -> None:
+            self.geometry = QRect(rect)
+
+        def showFullScreen(self) -> None:
+            self.shown = "full"
+
+        def showMaximized(self) -> None:
+            self.shown = "max"
+
+    monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: None))
+    before_app = View()
+    window_mod.present_clerk_window(before_app, fullscreen=True)
+    assert before_app.geometry == QRect(10, 20, 1920, 1080)
+    assert before_app.shown == "full"
+    assert not (before_app.flags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    class Named:
+        pass
+
+    def use_platform(name: str) -> None:
+        monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: Named()))
+        monkeypatch.setattr(window_mod.QGuiApplication, "platformName", staticmethod(lambda: name))
+
+    use_platform("xcb")
+    xcb = View()
+    window_mod.present_clerk_window(xcb, fullscreen=True)
+    assert xcb.geometry == QRect(10, 20, 1920, 1080)
+    assert xcb.shown == "full"
+    assert xcb.flags() & Qt.WindowType.WindowStaysOnTopHint
+    window_mod.present_clerk_window(xcb, fullscreen=False)
+    assert xcb.shown == "max"
+    assert not (xcb.flags() & Qt.WindowType.WindowStaysOnTopHint)
+
+    use_platform("wayland")
+    wayland = View()
+    window_mod.present_clerk_window(wayland, fullscreen=True)
+    assert wayland.geometry == QRect(10, 20, 1920, 1080)
+    assert wayland.shown == "full"
+    assert not (wayland.flags() & Qt.WindowType.WindowStaysOnTopHint)
 
 
 def test_parse_args_demo_windowed_and_fullscreen() -> None:
@@ -148,7 +224,14 @@ def test_main_dispatches_show_vs_show_fullscreen(
             calls.append("exec")
             return 0
 
+    class FakeScreen:
+        def geometry(self) -> QRect:
+            return QRect(0, 0, 1920, 1080)
+
     class FakeView:
+        def __init__(self) -> None:
+            self._flags = Qt.WindowType.Window
+
         def show(self) -> None:
             calls.append("show")
 
@@ -157,6 +240,19 @@ def test_main_dispatches_show_vs_show_fullscreen(
 
         def showFullScreen(self) -> None:
             calls.append("showFullScreen")
+
+        def screen(self) -> FakeScreen:
+            return FakeScreen()
+
+        def setGeometry(self, rect: QRect) -> None:
+            calls.append(f"setGeometry:{rect.x()},{rect.y()},{rect.width()}x{rect.height()}")
+
+        def flags(self) -> Qt.WindowType:
+            return self._flags
+
+        def setFlags(self, flags: Qt.WindowType) -> None:
+            self._flags = flags
+            calls.append("setFlags")
 
         def setSource(self, url: QUrl) -> None:
             calls.append(f"setSource:{url.toString()}")
@@ -177,6 +273,18 @@ def test_main_dispatches_show_vs_show_fullscreen(
     monkeypatch.setattr(start, "open_till", fake_open_till)
     monkeypatch.setattr(start, "make_view", fake_make_view)
 
+    # present_clerk_window reads napos.ui.window.QGuiApplication, not the fake app
+    # installed on napos.__main__. Pin the platform the same way as
+    # test_present_clerk_window so a live xcb or offscreen app cannot change
+    # the recorded order. On xcb the shipped function sets flags before geometry.
+    from napos.ui import window as window_mod
+
+    class _PinnedPlatform:
+        pass
+
+    monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: _PinnedPlatform()))
+    monkeypatch.setattr(window_mod.QGuiApplication, "platformName", staticmethod(lambda: "xcb"))
+
     argv = ["--demo", *extra_args] if mode == "demo" else ["--trial", str(tmp_path), *extra_args]
     try:
         code = start.main(argv)
@@ -189,7 +297,16 @@ def test_main_dispatches_show_vs_show_fullscreen(
     assert code == 0
     assert seen_modes == [mode]
     assert len(quit_callbacks) == 1
-    assert calls == [expected_method, "exec", "setSource:"]
+    if expected_method == "showFullScreen":
+        assert calls == [
+            "setFlags",
+            "setGeometry:0,0,1920x1080",
+            "showFullScreen",
+            "exec",
+            "setSource:",
+        ]
+    else:
+        assert calls == ["showMaximized", "exec", "setSource:"]
 
 
 def test_starter_packaging_templates_exist_and_match_pyproject() -> None:

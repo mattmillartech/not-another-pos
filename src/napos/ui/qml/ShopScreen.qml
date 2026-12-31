@@ -6,8 +6,8 @@ import QtQuick.Controls.Basic as Controls
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var s: v.shopSettings || ({})
+    property var st: screen.app.status
+    property var s: screen.app.shop.view
     property bool ready: false
     readonly property string receiptFooter: screen.s.footer || ""
 
@@ -43,13 +43,13 @@ Item {
             label: "Shop name"
             value: screen.s.name || ""
             boldWhenSet: true
-            onClicked: screen.app.editShopName()
+            onClicked: screen.app.shop.editShopName()
         }
 
         SettingRow {
             label: "Receipt header"
             value: screen.s.headerLine1 || ""
-            onClicked: screen.app.editReceiptHeader(0)
+            onClicked: screen.app.shop.editReceiptHeader(0)
         }
 
         SettingRow {
@@ -58,13 +58,13 @@ Item {
             label: "Receipt header (line 2)"
             value: screen.s.headerLine2 || ""
             placeholder: "Optional"
-            onClicked: screen.app.editReceiptHeader(1)
+            onClicked: screen.app.shop.editReceiptHeader(1)
         }
 
         SettingRow {
             label: "Receipt footer"
             value: screen.s.footer || ""
-            onClicked: screen.app.editReceiptFooter()
+            onClicked: screen.app.shop.editReceiptFooter()
         }
 
         Item { width: 1; height: 14 }
@@ -73,9 +73,9 @@ Item {
 
         Row {
             spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.shop.setCashStep(1) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.shop.setCashStep(5) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.shop.setCashStep(10) }
         }
 
         Label {
@@ -92,7 +92,7 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
@@ -215,7 +215,7 @@ Item {
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing
             text: screen.s.printing ? "Printing..." : "Print test receipt"
-            onTapped: screen.app.printTestReceipt()
+            onTapped: screen.app.shop.printTestReceipt()
         }
 
         Label {
@@ -233,8 +233,8 @@ Item {
         y: 720
         width: 984
         wrapMode: Text.WordWrap
-        color: screen.v.messageGood ? Theme.primary : Theme.danger
+        color: screen.st.messageGood ? Theme.primary : Theme.danger
         font.bold: true
-        text: screen.v.message
+        text: screen.st.message
     }
 }

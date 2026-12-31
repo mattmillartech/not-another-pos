@@ -24,7 +24,7 @@ from napos.ui.controller import Controller, demo_till
 from napos.ui.paying import PayingController
 from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider, decode_picture
 from napos.ui.staff import StaffController
-from napos.ui.state import ControllerHost, Naming
+from napos.ui.state import Naming, SellPanel
 from napos.ui.window import CUSTOMER_QML, make_view
 from napos.ui.workers import DaemonPool
 
@@ -258,11 +258,17 @@ class FakeShellHost:
     def now(self) -> float:
         return self.timestamp
 
+    def monotonic(self) -> float:
+        return self.timestamp
+
     def screen(self) -> str:
         return self._screen
 
     def elevated(self) -> bool:
         return self._elevated
+
+    def admin_actor(self) -> str:
+        return self._clerk if self._elevated else ""
 
     def clerk(self) -> str:
         return self._clerk
@@ -314,10 +320,10 @@ class FakeShellHost:
 def test_wave1_subcontrollers_are_composed_qobjects_without_controller_host(tmp_path: Path) -> None:
     QGuiApplication.instance() or QGuiApplication([])
 
-    # Verify none of the Wave 1 sub-controllers inherit ControllerHost or are base classes of Controller.
+    # Verify none of the Wave 1 sub-controllers are base classes of Controller.
+    assert Controller.__bases__ == (QObject,)
     for cls in (BackupController, StaffController, PayingController):
         assert issubclass(cls, QObject)
-        assert not issubclass(cls, ControllerHost)
         assert not issubclass(Controller, cls)
 
     # 1. StaffController works standalone with ShellHost.
@@ -512,6 +518,64 @@ def test_scoped_properties_match_controller_view_for_all_shared_keys() -> None:
             controller.editPrice()
             controller.key("5")
             assert_parity()
+        finally:
+            controller.close()
+    finally:
+        till.close()
+
+
+def test_controller_shell_architecture_guardrails() -> None:
+    """Enforce composed QObject sub-controller boundaries and ratcheted Controller size."""
+    import napos.ui.state as state_module
+
+    QGuiApplication.instance() or QGuiApplication([])
+
+    # 1. Controller inherits solely from QObject — zero mixin base classes.
+    assert Controller.__bases__ == (QObject,)
+
+    # 2. Legacy ControllerHost mixin protocol is permanently removed; ShellHost is the contract.
+    assert not hasattr(state_module, "ControllerHost")
+    assert hasattr(state_module, "ShellHost")
+
+    # 3. Ratcheted line-count ceiling on src/napos/ui/controller.py (originally 8,391 lines;
+    #    upstream later added bulk product edit, selling-workflow, Caps Lock, gift receipt, _dispatch_print,
+    #    themes/merchant branding, admin-home product barcode prompt, and refund barcode feedback).
+    controller_path = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "controller.py"
+    line_count = len(controller_path.read_text(encoding="utf-8").splitlines())
+    assert line_count <= 8400, f"controller.py grew to {line_count} lines (ceiling: 8400)"
+
+    # 4. Every composed sub-controller exposed on Controller is a QObject and absent from Controller.__mro__.
+    expected_subcontrollers = (
+        "backups",
+        "config",
+        "staff",
+        "paying",
+        "corrections",
+        "methods",
+        "invoices",
+        "reports",
+        "customers",
+        "payouts",
+        "picker",
+        "giftCards",
+        "agent",
+        "importing",
+        "taxSettings",
+        "shop",
+        "devices",
+        "refunds",
+        "closing",
+        "setup",
+    )
+    till = demo_till()
+    try:
+        controller = Controller(till)
+        try:
+            mro = set(Controller.__mro__)
+            for prop_name in expected_subcontrollers:
+                sub = getattr(controller, prop_name)
+                assert isinstance(sub, QObject), f"Controller.{prop_name} must be a QObject"
+                assert type(sub) not in mro, f"{type(sub).__name__} must not be in Controller.__mro__"
         finally:
             controller.close()
     finally:
@@ -837,3 +901,128 @@ def test_sell_view_scan_count_caching_and_uncounted_tap_signals(monkeypatch) -> 
             controller.close()
     finally:
         till.close()
+
+
+def test_extracted_subcontrollers_work_standalone_with_fake_shell_host(tmp_path: Path) -> None:
+    """Extracted Wave 2-4 sub-controllers run cleanly against FakeShellHost without Controller."""
+    from napos.ui.customers import CustomerController
+    from napos.ui.devices_ctrl import DevicesController
+    from napos.ui.setup_ctrl import SetupController
+    from napos.ui.shop_ctrl import ShopController
+    from napos.ui.tax_ctrl import TaxController
+
+    QGuiApplication.instance() or QGuiApplication([])
+
+    till = demo_till()
+    try:
+        sale = Sale(cash_step=till.cash_step, tax=till.tax, methods=till.methods)
+
+        # 1. TaxController standalone
+        tax_host = FakeShellHost(till, screen="tax")
+        entry = [""]
+
+        def _save(write: Any) -> bool:
+            write()
+            return True
+
+        tax_ctrl = TaxController(
+            tax_host,
+            sale=lambda: sale,
+            get_entry=lambda: entry[0],
+            set_entry=lambda v: entry.__setitem__(0, v),
+            typed_cents=lambda: None,
+            clear_new_code=lambda: None,
+            save=_save,
+        )
+        was_enabled = till.tax.enabled
+        tax_ctrl.toggleTax()
+        assert till.tax.enabled is (not was_enabled)
+        assert tax_ctrl.view["enabled"] is (not was_enabled)
+
+        # 2. ShopController standalone
+        shop_host = FakeShellHost(till, screen="shop")
+        applied: list[int] = []
+        shop_ctrl = ShopController(
+            shop_host,
+            seller=lambda: "Alex",
+            printer=lambda: None,
+            get_test_print=lambda: None,
+            set_test_print=lambda _v: None,
+            printer_gate=lambda: None,  # type: ignore[arg-type,return-value]
+            send_receipt=lambda *_a, **_kw: None,
+            apply_cash_step=lambda: applied.append(1),
+        )
+        shop_ctrl.setCashStep(10)
+        assert till.shop_profile.cash_step == 10
+        assert applied == [1]
+        assert shop_ctrl.view["cashStep"] == 10
+
+        # 3. CustomerController standalone
+        cust_host = FakeShellHost(till, screen="customers")
+        cust_ctrl = CustomerController(
+            cust_host,
+            sale=lambda: sale,
+            get_sell_panel=lambda: SellPanel.GRID,
+            set_sell_panel=lambda _p: None,
+            open_sale_from_customers=lambda _n: None,
+        )
+        cust_ctrl.customerNew()
+        assert len(cust_host.named) == 1 and cust_host.named[0].done is not None
+        assert cust_host.named[0].done("Morgan Lee") == ""
+        assert cust_ctrl.view["one"]["name"] == "Morgan Lee"
+
+        # 4. DevicesController standalone
+        dev_host = FakeShellHost(till, screen="devices")
+        reopened_printers: list[int] = []
+        reopened_scales: list[int] = []
+        dev_ctrl = DevicesController(
+            dev_host,
+            hardware=lambda: None,
+            printer=lambda: None,
+            reopen_printer=lambda _s: reopened_printers.append(1),
+            reopen_scale=lambda _s: reopened_scales.append(1),
+            save=_save,
+            get_message=lambda: "",
+            get_test_print=lambda: None,
+            set_test_print=lambda _v: None,
+            printer_gate=lambda: None,  # type: ignore[arg-type,return-value]
+            send_receipt=lambda *_a, **_kw: None,
+        )
+        was_drawer = till.devices.drawer
+        dev_ctrl.toggleDrawerPluggedIn()
+        assert till.devices.drawer is (not was_drawer)
+        assert reopened_printers == [1]
+        assert reopened_scales == []
+        was_unit = till.weigh.unit
+        dev_ctrl.toggleWeightUnit()
+        assert dev_ctrl.view["unit"] != was_unit
+    finally:
+        till.close()
+
+    # 5. SetupController standalone on a fresh trial needing setup
+    trial = open_trial(tmp_path / "setup_trial", demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        setup_host = FakeShellHost(trial, screen="setup", elevated=False, clerk="")
+        pool = DaemonPool(max_workers=1, thread_name_prefix="setup-test")
+        try:
+            screens: list[str] = []
+            setup_ctrl = SetupController(
+                setup_host,
+                passcode_executor=lambda: pool,
+                clear_locked_monotonic=lambda: None,
+                apply_cash_step=lambda: None,
+                set_screen=screens.append,
+            )
+            setup_ctrl.setupToggleConfirm()
+            setup_ctrl.setupCashStep(5)
+            setup_ctrl.setupKey("1")
+            setup_ctrl.setupKey("2")
+            assert setup_ctrl.view["confirmed"] is True
+            assert setup_ctrl.view["cashStep"] == 5
+            assert setup_ctrl.view["canSubmit"] is True
+            setup_ctrl.setupBack()
+            assert setup_ctrl.entry == "1"
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+    finally:
+        trial.close()

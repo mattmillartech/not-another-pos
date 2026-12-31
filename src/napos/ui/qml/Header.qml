@@ -27,6 +27,7 @@ Rectangle {
         && header.nav.screen !== "backups"
         && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.nav.screen) >= 0)
         && !(header.nav.receiptPreview && header.nav.receiptPreview.open)
+        && !(header.nav.adminHomeScan && header.nav.adminHomeScan.open)
     width: 1024
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
