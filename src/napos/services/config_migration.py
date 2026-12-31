@@ -261,16 +261,11 @@ def _cleanup_owned_staged_file(staged: _StagedExportFile) -> None:
         )
 
 
-def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
+def _link_and_unlink_noreplace(staged: _StagedExportFile, target: Path) -> None:
     """Atomically publish `staged` to `target` via hard-link + identity-checked unlink without clobbering `target`."""
+    _ensure_staged_file_identity(staged)
     try:
-        pre_info = staged.lstat()
-    except OSError as error:
-        raise OSError(errno.EIO, "staged export file changed unexpectedly before publication") from error
-    if _is_reparse_or_link(staged, pre_info) or not stat.S_ISREG(pre_info.st_mode) or pre_info.st_ino == 0:
-        raise OSError(errno.EIO, "staged export file changed unexpectedly before publication")
-    try:
-        os.link(staged, target)
+        os.link(staged.path, target)
     except FileExistsError:
         raise
     except OSError as error:
@@ -280,28 +275,22 @@ def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
                 "Destination filesystem does not support atomic non-overwriting file publication",
             ) from error
         raise
-    _cleanup_owned_staged_file(
-        _StagedExportFile(
-            path=staged,
-            st_dev=pre_info.st_dev,
-            st_ino=pre_info.st_ino,
-            size=pre_info.st_size,
-        )
-    )
+    _cleanup_owned_staged_file(staged)
 
 
-def _publish_staged_file(staged: Path, target: Path) -> None:
+def _publish_staged_file(staged: _StagedExportFile, target: Path) -> None:
     """Atomically publish `staged` to `target` without overwriting or deleting any existing file at `target`."""
+    _ensure_staged_file_identity(staged)
     if sys.platform == "win32":
         # On Windows, os.rename calls MoveFileExW(src, dst, 0) without MOVEFILE_REPLACE_EXISTING,
         # failing atomically with FileExistsError if target already exists.
-        os.rename(staged, target)
+        os.rename(staged.path, target)
         return
     if sys.platform == "linux":
         renameat2 = _get_linux_renameat2()
         if renameat2 is not None:
             ctypes.set_errno(0)
-            rc = int(renameat2(_AT_FDCWD, os.fsencode(staged), _AT_FDCWD, os.fsencode(target), _RENAME_NOREPLACE))
+            rc = int(renameat2(_AT_FDCWD, os.fsencode(staged.path), _AT_FDCWD, os.fsencode(target), _RENAME_NOREPLACE))
             if rc == 0:
                 return
             err = ctypes.get_errno()
@@ -462,7 +451,7 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
                 raise ValueError("Configuration export target cannot be a symbolic link or junction.")
             _ensure_staged_file_identity(staged)
             try:
-                _publish_staged_file(staged.path, explicit_target)
+                _publish_staged_file(staged, explicit_target)
             except FileExistsError as error:
                 raise FileExistsError(
                     f"Export file already exists and will not be overwritten: {explicit_target.name}"
@@ -475,7 +464,7 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
                 candidate = folder / default_export_filename(now, collision_index=0 if index == 0 else index + 1)
                 _ensure_staged_file_identity(staged)
                 try:
-                    _publish_staged_file(staged.path, candidate)
+                    _publish_staged_file(staged, candidate)
                 except FileExistsError:
                     continue
                 target = candidate
@@ -488,7 +477,7 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
                     )
                     _ensure_staged_file_identity(staged)
                     try:
-                        _publish_staged_file(staged.path, fallback)
+                        _publish_staged_file(staged, fallback)
                     except FileExistsError:
                         continue
                     target = fallback

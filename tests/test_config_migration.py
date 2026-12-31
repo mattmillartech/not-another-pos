@@ -1641,7 +1641,7 @@ def test_export_atomic_publish_races_preserve_unrelated_files_and_clean_only_own
         unrelated_bytes = b'{"unrelated": "keep-explicit"}'
         injected_a1 = False
 
-        def race_create_before_explicit(staged: Path, target: Path) -> None:
+        def race_create_before_explicit(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
             nonlocal injected_a1
             if not injected_a1:
                 injected_a1 = True
@@ -1670,7 +1670,7 @@ def test_export_atomic_publish_races_preserve_unrelated_files_and_clean_only_own
         unrelated_folder_bytes = b'{"unrelated": "keep-folder-slot"}'
         injected_a2 = False
 
-        def race_create_before_folder_publish(staged: Path, target: Path) -> None:
+        def race_create_before_folder_publish(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
             nonlocal injected_a2
             if not injected_a2 and target == candidate_1:
                 injected_a2 = True
@@ -1690,7 +1690,7 @@ def test_export_atomic_publish_races_preserve_unrelated_files_and_clean_only_own
         denied_target = denied_dir / "export.napos-config.json"
         unrelated_denied_bytes = b'{"unrelated": "must-not-be-unlinked"}'
 
-        def race_unrelated_and_deny(staged: Path, target: Path) -> None:
+        def race_unrelated_and_deny(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
             target.write_bytes(unrelated_denied_bytes)
             raise PermissionError(errno.EACCES, "Permission denied", str(target))
 
@@ -1827,7 +1827,7 @@ def test_export_ui_sanitizes_permission_error_without_exposing_host_path(
         assert controller.config._picker is not None
 
         # 1. Service-layer denied publish carrying absolute target path
-        def deny_publish(_staged: Path, target: Path) -> None:
+        def deny_publish(_staged: config_migration_mod._StagedExportFile, target: Path) -> None:
             raise PermissionError(errno.EACCES, "Permission denied", str(target))
 
         monkeypatch.setattr(config_migration_mod, "_publish_staged_file", deny_publish)
@@ -1887,7 +1887,7 @@ def test_export_ownership_guards_prevent_post_publish_target_chmod_and_substitut
         moved_export = post_swap_dir / "moved-real-export.json"
         unrelated_target_bytes = b'{"unrelated": "post-publish-target-must-stay-0644"}'
 
-        def swap_target_after_publish(staged: Path, target: Path) -> None:
+        def swap_target_after_publish(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
             real_publish(staged, target)
             target.rename(moved_export)
             target.write_bytes(unrelated_target_bytes)
@@ -1915,10 +1915,10 @@ def test_export_ownership_guards_prevent_post_publish_target_chmod_and_substitut
         unrelated_temp_bytes = b'{"unrelated": "substituted-temp-must-survive"}'
         captured_temp_path: list[Path] = []
 
-        def replace_temp_and_deny(staged: Path, target: Path) -> None:
-            captured_temp_path.append(staged)
-            staged.rename(original_stage_aside)
-            staged.write_bytes(unrelated_temp_bytes)
+        def replace_temp_and_deny(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
+            captured_temp_path.append(staged.path)
+            staged.path.rename(original_stage_aside)
+            staged.path.write_bytes(unrelated_temp_bytes)
             raise PermissionError(errno.EACCES, "Permission denied", str(target))
 
         monkeypatch.setattr(config_migration_mod, "_publish_staged_file", replace_temp_and_deny)
@@ -2001,5 +2001,79 @@ def test_export_ownership_guards_prevent_post_publish_target_chmod_and_substitut
             write_config_bundle(bundle, zero_ino_target)
         assert str(tmp_path) not in str(exc_zero.value)
         assert not zero_ino_target.exists()
+    finally:
+        till.close()
+
+
+def test_export_hardlink_fallback_rejects_staged_substitution_before_internal_lstat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Forced hard-link fallback checks the original fstat identity and never publishes or deletes a substitute."""
+    till = _open_clean_trial(tmp_path / "till", with_products=False)
+    try:
+        bundle, _ = export_config(till, actor="Owner")
+        real_publish = config_migration_mod._publish_staged_file
+        real_link_and_unlink = config_migration_mod._link_and_unlink_noreplace
+
+        # Force the hard-link fallback path (simulating Linux without renameat2).
+        monkeypatch.setattr(config_migration_mod, "_get_linux_renameat2", lambda: None)
+
+        # Case 1: Substitute staged pathname immediately before real _publish_staged_file runs.
+        fallback_pub_dir = tmp_path / "fallback_publish_swap"
+        fallback_pub_dir.mkdir()
+        fallback_pub_target = fallback_pub_dir / "export-pub.napos-config.json"
+        pub_original_aside = fallback_pub_dir / "original-stage-pub.tmp"
+        pub_substitute_bytes = b'{"unrelated": "fallback-publish-substitute"}'
+        pub_captured_temp: list[Path] = []
+
+        def swap_before_real_publish(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
+            pub_captured_temp.append(staged.path)
+            staged.path.rename(pub_original_aside)
+            staged.path.write_bytes(pub_substitute_bytes)
+            real_publish(staged, target)
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", swap_before_real_publish)
+        with pytest.raises(OSError, match="staged export file changed unexpectedly before publication") as exc_pub:
+            write_config_bundle(bundle, fallback_pub_target)
+
+        assert str(tmp_path) not in str(exc_pub.value)
+        assert not fallback_pub_target.exists()
+        assert len(pub_captured_temp) == 1
+        assert pub_captured_temp[0].exists()
+        assert pub_captured_temp[0].read_bytes() == pub_substitute_bytes
+        assert pub_original_aside.exists()
+
+        # Case 2: Substitute staged pathname immediately before _link_and_unlink_noreplace's internal lstat.
+        # On POSIX (including Linux with renameat2 disabled), this exercises _link_and_unlink_noreplace directly
+        # through write_config_bundle; on Windows, invoke _link_and_unlink_noreplace directly with a staged file.
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", real_publish)
+        fallback_link_dir = tmp_path / "fallback_link_swap"
+        fallback_link_dir.mkdir()
+        fallback_link_target = fallback_link_dir / "export-link.napos-config.json"
+        link_original_aside = fallback_link_dir / "original-stage-link.tmp"
+        link_substitute_bytes = b'{"unrelated": "fallback-link-substitute"}'
+        link_captured_temp: list[Path] = []
+
+        def swap_before_link_lstat(staged: config_migration_mod._StagedExportFile, target: Path) -> None:
+            link_captured_temp.append(staged.path)
+            staged.path.rename(link_original_aside)
+            staged.path.write_bytes(link_substitute_bytes)
+            real_link_and_unlink(staged, target)
+
+        if sys.platform != "win32":
+            monkeypatch.setattr(config_migration_mod, "_link_and_unlink_noreplace", swap_before_link_lstat)
+            with pytest.raises(OSError, match="staged export file changed unexpectedly before publication") as exc_link:
+                write_config_bundle(bundle, fallback_link_target)
+            assert str(tmp_path) not in str(exc_link.value)
+        else:
+            staged_ref = config_migration_mod._stage_export_file(fallback_link_dir, b'{"staged": true}')
+            with pytest.raises(OSError, match="staged export file changed unexpectedly before publication"):
+                swap_before_link_lstat(staged_ref, fallback_link_target)
+
+        assert not fallback_link_target.exists()
+        assert len(link_captured_temp) == 1
+        assert link_captured_temp[0].exists()
+        assert link_captured_temp[0].read_bytes() == link_substitute_bytes
+        assert link_original_aside.exists()
     finally:
         till.close()
