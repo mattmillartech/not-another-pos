@@ -8,7 +8,6 @@ certificates, and permission grants.
 
 from __future__ import annotations
 
-import contextlib
 import ctypes
 import errno
 import hashlib
@@ -171,8 +170,100 @@ def _get_linux_renameat2() -> Any | None:
     return _RENAMEAT2_FN
 
 
+@dataclass(frozen=True)
+class _StagedExportFile:
+    """Identity metadata for an exclusively created temporary export file."""
+
+    path: Path
+    st_ino: int
+    st_dev: int
+    size: int
+    sha256: str
+
+
+def _path_matches_staged_identity(
+    path: Path,
+    staged: _StagedExportFile,
+    *,
+    require_exact_size: bool,
+) -> bool:
+    """Return True iff `path` is a regular non-link file matching `staged`'s captured identity.
+
+    Uses `(st_ino, st_dev)` when the filesystem provides stable non-zero inode numbers
+    (POSIX filesystems and Windows NTFS/ReFS), falling back to a bounded exact-size and
+    SHA-256 content check when `st_ino == 0`.
+    """
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if _is_reparse_or_link(path, info) or not stat.S_ISREG(info.st_mode):
+        return False
+    if require_exact_size and info.st_size != staged.size:
+        return False
+    if staged.st_ino != 0 and info.st_ino != 0:
+        return (info.st_ino, info.st_dev) == (staged.st_ino, staged.st_dev)
+    if not staged.sha256 or info.st_size != staged.size:
+        return False
+    try:
+        raw, _ = _read_bounded_regular_file_with_stat(path, staged.size)
+    except ConfigValidationError:
+        return False
+    return len(raw) == staged.size and hashlib.sha256(raw).hexdigest() == staged.sha256
+
+
+def _ensure_staged_file_identity(staged: _StagedExportFile) -> None:
+    """Fail closed if the staged temp pathname no longer refers to our staged file."""
+    if not _path_matches_staged_identity(staged.path, staged, require_exact_size=True):
+        raise OSError(errno.EIO, "staged export file changed unexpectedly before publication")
+
+
+def _verify_published_target(target: Path, staged: _StagedExportFile) -> None:
+    """Fail closed if `target` does not refer to our published staged file."""
+    if not _path_matches_staged_identity(target, staged, require_exact_size=True):
+        raise OSError(errno.EIO, "published export target changed unexpectedly")
+
+
+def _cleanup_owned_staged_file(staged: _StagedExportFile) -> None:
+    """Unlink `staged.path` only if it still refers to the file we created."""
+    try:
+        info = staged.path.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "Could not stat staged configuration export temp file before cleanup (%s, errno=%s): %s",
+            type(error).__name__,
+            error.errno,
+            error,
+        )
+        return
+    if not _path_matches_staged_identity(staged.path, staged, require_exact_size=False):
+        logging.getLogger(__name__).warning(
+            "Skipping cleanup of staged configuration export path because file identity changed (ino=%s, dev=%s).",
+            info.st_ino,
+            info.st_dev,
+        )
+        return
+    try:
+        staged.path.unlink(missing_ok=True)
+    except OSError as error:
+        logging.getLogger(__name__).warning(
+            "Could not remove staged configuration export temp file (%s, errno=%s): %s",
+            type(error).__name__,
+            error.errno,
+            error,
+        )
+
+
 def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
     """Atomically publish `staged` to `target` via hard-link + unlink without clobbering `target`."""
+    try:
+        pre_info = staged.lstat()
+    except OSError as error:
+        raise OSError(errno.EIO, "staged export file changed unexpectedly before publication") from error
+    if _is_reparse_or_link(staged, pre_info) or not stat.S_ISREG(pre_info.st_mode):
+        raise OSError(errno.EIO, "staged export file changed unexpectedly before publication")
     try:
         os.link(staged, target)
     except FileExistsError:
@@ -184,15 +275,15 @@ def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
                 "Destination filesystem does not support atomic non-overwriting file publication",
             ) from error
         raise
-    try:
-        staged.unlink(missing_ok=True)
-    except OSError as error:
-        logging.getLogger(__name__).warning(
-            "Could not remove staged configuration export temp file (%s, errno=%s): %s",
-            type(error).__name__,
-            error.errno,
-            error,
+    _cleanup_owned_staged_file(
+        _StagedExportFile(
+            path=staged,
+            st_ino=pre_info.st_ino,
+            st_dev=pre_info.st_dev,
+            size=pre_info.st_size,
+            sha256="",
         )
+    )
 
 
 def _publish_staged_file(staged: Path, target: Path) -> None:
@@ -217,22 +308,48 @@ def _publish_staged_file(staged: Path, target: Path) -> None:
     _link_and_unlink_noreplace(staged, target)
 
 
-def _stage_export_file(folder: Path, content: bytes) -> Path:
+def _stage_export_file(folder: Path, content: bytes) -> _StagedExportFile:
     """Create, restrict, write, and fsync an exclusively owned temporary export file in `folder`."""
     staged = folder / f".napos-config-{uuid4().hex[:12]}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_BINARY", 0))
     fd = os.open(staged, flags, 0o600)
+    staged_ref: _StagedExportFile | None = None
     try:
         with os.fdopen(fd, "wb") as handle:
-            try_to_restrict(staged)
+            initial_stat = os.fstat(handle.fileno())
+            staged_ref = _StagedExportFile(
+                path=staged,
+                st_ino=initial_stat.st_ino,
+                st_dev=initial_stat.st_dev,
+                size=0,
+                sha256="",
+            )
+            fchmod = getattr(os, "fchmod", None)
+            if os.name != "nt" and callable(fchmod):
+                try:
+                    fchmod(handle.fileno(), 0o600)
+                except OSError as error:
+                    logging.getLogger(__name__).warning("could not restrict permissions on %s: %s", staged, error)
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
+            final_stat = os.fstat(handle.fileno())
+            staged_ref = _StagedExportFile(
+                path=staged,
+                st_ino=final_stat.st_ino,
+                st_dev=final_stat.st_dev,
+                size=len(content),
+                sha256=hashlib.sha256(content).hexdigest(),
+            )
+        if os.name == "nt":
+            _ensure_staged_file_identity(staged_ref)
+            try_to_restrict(staged)
+            _ensure_staged_file_identity(staged_ref)
     except BaseException:
-        with contextlib.suppress(OSError):
-            staged.unlink(missing_ok=True)
+        if staged_ref is not None:
+            _cleanup_owned_staged_file(staged_ref)
         raise
-    return staged
+    return staged_ref
 
 
 def _sanitize_export_os_error(error: OSError) -> OSError:
@@ -320,7 +437,7 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
     if len(content) > MAX_CONFIG_BUNDLE_BYTES:
         raise ConfigValidationError("Serialized configuration bundle exceeds maximum allowed size.")
 
-    staged: Path | None = None
+    staged: _StagedExportFile | None = None
     published = False
     target: Path | None = None
     try:
@@ -330,8 +447,9 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
         if explicit_target is not None:
             if _is_reparse_or_link(explicit_target):
                 raise ValueError("Configuration export target cannot be a symbolic link or junction.")
+            _ensure_staged_file_identity(staged)
             try:
-                _publish_staged_file(staged, explicit_target)
+                _publish_staged_file(staged.path, explicit_target)
             except FileExistsError as error:
                 raise FileExistsError(
                     f"Export file already exists and will not be overwritten: {explicit_target.name}"
@@ -342,8 +460,9 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
             now = datetime.now(UTC)
             for index in range(1000):
                 candidate = folder / default_export_filename(now, collision_index=0 if index == 0 else index + 1)
+                _ensure_staged_file_identity(staged)
                 try:
-                    _publish_staged_file(staged, candidate)
+                    _publish_staged_file(staged.path, candidate)
                 except FileExistsError:
                     continue
                 target = candidate
@@ -354,8 +473,9 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
                     fallback = (
                         folder / f"napos-config-{now.strftime(_EXPORT_STAMP)}-{uuid4().hex[:8]}{CONFIG_FILE_SUFFIX}"
                     )
+                    _ensure_staged_file_identity(staged)
                     try:
-                        _publish_staged_file(staged, fallback)
+                        _publish_staged_file(staged.path, fallback)
                     except FileExistsError:
                         continue
                     target = fallback
@@ -364,13 +484,12 @@ def write_config_bundle(bundle: ProfileConfigBundle, destination: Path) -> Path:
             if not published or target is None:
                 raise FileExistsError("Could not allocate a unique export filename without overwriting existing files.")
 
-        try_to_restrict(target)
+        _verify_published_target(target, staged)
         sync_folder(folder)
         return target
     except BaseException as error:
         if staged is not None and not published:
-            with contextlib.suppress(OSError):
-                staged.unlink(missing_ok=True)
+            _cleanup_owned_staged_file(staged)
         if isinstance(error, OSError):
             if (
                 isinstance(error, (FileExistsError, FileNotFoundError))

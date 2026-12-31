@@ -20,9 +20,11 @@ from __future__ import annotations
 import base64
 import ctypes
 import errno
+import hashlib
 import json
 import logging
 import os
+import stat
 import struct
 import sys
 import threading
@@ -1865,4 +1867,134 @@ def test_export_ui_sanitizes_permission_error_without_exposing_host_path(
         controller._idle.stop()
         controller._poll.stop()
         controller.close()
+        till.close()
+
+
+def test_export_ownership_guards_prevent_post_publish_target_chmod_and_substituted_temp_cleanup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Identity checks prevent post-publish target mutation/false success and never delete substituted temp files."""
+    till = _open_clean_trial(tmp_path / "till", with_products=False)
+    try:
+        bundle, _ = export_config(till, actor="Owner")
+        real_publish = config_migration_mod._publish_staged_file
+        real_stage = config_migration_mod._stage_export_file
+
+        # 1. Post-publish target swap: publish real export, rename it away, place unrelated 0644 JSON at target.
+        # write_config_bundle must fail closed, never chmod the unrelated file to 0600, and never report success.
+        post_swap_dir = tmp_path / "post_publish_swap"
+        post_swap_dir.mkdir()
+        target_path = post_swap_dir / "merchant.napos-config.json"
+        moved_export = post_swap_dir / "moved-real-export.json"
+        unrelated_target_bytes = b'{"unrelated": "post-publish-target-must-stay-0644"}'
+
+        def swap_target_after_publish(staged: Path, target: Path) -> None:
+            real_publish(staged, target)
+            target.rename(moved_export)
+            target.write_bytes(unrelated_target_bytes)
+            if os.name != "nt":
+                os.chmod(target, 0o644)
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", swap_target_after_publish)
+        with pytest.raises(OSError, match="published export target changed unexpectedly") as exc_post:
+            write_config_bundle(bundle, target_path)
+
+        assert str(tmp_path) not in str(exc_post.value)
+        assert target_path.read_bytes() == unrelated_target_bytes
+        if os.name != "nt":
+            assert stat.S_IMODE(target_path.lstat().st_mode) == 0o644
+            assert stat.S_IMODE(moved_export.lstat().st_mode) == 0o600
+        assert load_config_bundle(moved_export).shop == bundle.shop
+        assert list(post_swap_dir.glob("*.tmp")) == []
+
+        # 2a. Pre-publish temp replacement during publish + injected PermissionError:
+        # cleanup must NOT delete the unrelated replacement at the temp pathname.
+        temp_swap_dir = tmp_path / "temp_swap_on_deny"
+        temp_swap_dir.mkdir()
+        denied_target = temp_swap_dir / "denied.napos-config.json"
+        original_stage_aside = temp_swap_dir / "original-stage-aside.tmp"
+        unrelated_temp_bytes = b'{"unrelated": "substituted-temp-must-survive"}'
+        captured_temp_path: list[Path] = []
+
+        def replace_temp_and_deny(staged: Path, target: Path) -> None:
+            captured_temp_path.append(staged)
+            staged.rename(original_stage_aside)
+            staged.write_bytes(unrelated_temp_bytes)
+            raise PermissionError(errno.EACCES, "Permission denied", str(target))
+
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", replace_temp_and_deny)
+        with (
+            caplog.at_level(logging.WARNING, logger="napos.services.config_migration"),
+            pytest.raises(PermissionError, match="Permission denied") as exc_deny,
+        ):
+            write_config_bundle(bundle, denied_target)
+
+        assert str(tmp_path) not in str(exc_deny.value)
+        assert len(captured_temp_path) == 1
+        substituted_temp = captured_temp_path[0]
+        unrelated_replacement_survived = (
+            substituted_temp.exists() and substituted_temp.read_bytes() == unrelated_temp_bytes
+        )
+        original_stage_survived = original_stage_aside.exists()
+        assert unrelated_replacement_survived is True
+        assert original_stage_survived is True
+        assert not denied_target.exists()
+        assert any("Skipping cleanup of staged configuration export path" in rec.message for rec in caplog.records)
+
+        # 2b. Pre-publish temp replacement immediately after staging (before _publish_staged_file runs):
+        # write_config_bundle must fail closed without publishing the substituted temp or deleting it.
+        monkeypatch.setattr(config_migration_mod, "_publish_staged_file", real_publish)
+        pre_swap_dir = tmp_path / "pre_publish_temp_swap"
+        pre_swap_dir.mkdir()
+        pre_swap_target = pre_swap_dir / "never-created.napos-config.json"
+        pre_original_aside = pre_swap_dir / "pre-original-aside.tmp"
+        pre_unrelated_bytes = b'{"unrelated": "must-not-be-published-or-deleted"}'
+        pre_captured_temp: list[Path] = []
+
+        def stage_then_swap(folder: Path, content: bytes) -> config_migration_mod._StagedExportFile:
+            staged_ref = real_stage(folder, content)
+            pre_captured_temp.append(staged_ref.path)
+            staged_ref.path.rename(pre_original_aside)
+            staged_ref.path.write_bytes(pre_unrelated_bytes)
+            return staged_ref
+
+        monkeypatch.setattr(config_migration_mod, "_stage_export_file", stage_then_swap)
+        with pytest.raises(OSError, match="staged export file changed unexpectedly before publication") as exc_pre:
+            write_config_bundle(bundle, pre_swap_target)
+
+        assert str(tmp_path) not in str(exc_pre.value)
+        assert not pre_swap_target.exists()
+        assert len(pre_captured_temp) == 1
+        assert pre_captured_temp[0].read_bytes() == pre_unrelated_bytes
+        assert pre_original_aside.exists()
+
+        # 3. Filesystem without stable inode numbers (st_ino == 0) fallback:
+        # bounded content/hash check still rejects unrelated targets and preserves substituted temps.
+        no_ino_dir = tmp_path / "no_inode_fallback"
+        no_ino_dir.mkdir()
+        expected_bytes = b'{"expected": true}'
+        expected_file = no_ino_dir / "expected.tmp"
+        expected_file.write_bytes(expected_bytes)
+        expected_ref = config_migration_mod._StagedExportFile(
+            path=expected_file,
+            st_ino=0,
+            st_dev=0,
+            size=len(expected_bytes),
+            sha256=hashlib.sha256(expected_bytes).hexdigest(),
+        )
+        assert config_migration_mod._path_matches_staged_identity(expected_file, expected_ref, require_exact_size=True)
+        substituted_no_ino = no_ino_dir / "substituted.tmp"
+        substituted_no_ino.write_bytes(b'{"different": true}')
+        wrong_ref = config_migration_mod._StagedExportFile(
+            path=substituted_no_ino,
+            st_ino=0,
+            st_dev=0,
+            size=len(expected_bytes),
+            sha256=hashlib.sha256(expected_bytes).hexdigest(),
+        )
+        config_migration_mod._cleanup_owned_staged_file(wrong_ref)
+        assert substituted_no_ino.exists()
+        config_migration_mod._cleanup_owned_staged_file(expected_ref)
+        assert not expected_file.exists()
+    finally:
         till.close()
