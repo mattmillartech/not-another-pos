@@ -371,7 +371,7 @@ jobs:
           actual=$(sha256sum -- *.rpm)
           test "$actual" = "$(cat SHA256SUMS)"
       - name: Install the package
-        run: dnf install -y --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
+        run: sh packaging/ci/install-rpm.sh --setopt=install_weak_deps=False findutils gawk shadow-utils util-linux ./download/*.rpm
       - name: Verify the installed till
         run: sh packaging/ci/verify-linux.sh fedora
 
@@ -428,6 +428,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Exclude CI paths from Windows Defender
+        shell: pwsh
+        run: |
+          [string[]]$paths = @(
+            $env:GITHUB_WORKSPACE,
+            $env:RUNNER_TEMP,
+            $env:TEMP,
+            $env:TMP,
+            "$env:LOCALAPPDATA\Programs\Not Another POS",
+            "$env:LOCALAPPDATA\napos"
+          ) | Where-Object { $_ } | Select-Object -Unique
+          Add-MpPreference -ExclusionPath $paths
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: package-windows
@@ -464,7 +476,16 @@ jobs:
             }
           }
       - name: Install and verify
-        run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName
+        run: ./packaging/ci/verify-windows.ps1 -Installer (Get-Item download/*.exe).FullName -LogDir (Join-Path $env:RUNNER_TEMP "napos-setup-logs")
+      - name: Upload Windows setup logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: install-windows-setup-logs
+          path: ${{ runner.temp }}/napos-setup-logs
+          if-no-files-found: ignore
+          retention-days: 7
+          compression-level: 0
 
   attest-deb:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'

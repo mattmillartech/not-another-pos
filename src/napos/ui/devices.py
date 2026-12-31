@@ -81,6 +81,16 @@ def printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
     return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
 
 
+def printer_accepts_logo(printer: ReceiptPrinter) -> bool:
+    if not getattr(printer, "supports_raster_logo", True):
+        return False
+    try:
+        params = inspect.signature(printer.print_receipt).parameters
+    except (TypeError, ValueError):
+        return False
+    return "logo" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
 def send_receipt(
     printer: ReceiptPrinter,
     gate: Patience,
@@ -88,18 +98,21 @@ def send_receipt(
     *,
     reprint: bool = False,
     barcode: str = "",
+    logo: bytes = b"",
     wait: float = 5.0,
 ) -> None:
     if not isinstance(printer, EscposPrinter):
+        kwargs: dict[str, Any] = {"reprint": reprint}
         if barcode and printer_accepts_barcode(printer):
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode))
-        else:
-            gate.call(lambda: printer.print_receipt(lines, reprint=reprint))
+            kwargs["barcode"] = barcode
+        if logo and printer_accepts_logo(printer):
+            kwargs["logo"] = logo
+        gate.call(lambda: printer.print_receipt(lines, **kwargs))
         return
     deadline = monotonic() + wait
     try:
         gate.call(
-            lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, deadline=deadline),
+            lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline),
             deadline=deadline,
         )
     except DeviceError as error:
@@ -206,7 +219,12 @@ def build_receipt_preview(
     }
 
 
-def receipt_preview_view(preview: dict[str, Any], past_reprint: dict[str, Any]) -> dict[str, Any]:
+def receipt_preview_view(
+    preview: dict[str, Any],
+    past_reprint: dict[str, Any],
+    *,
+    receipt_logo_source: str = "",
+) -> dict[str, Any]:
     mode = str(preview.get("mode", "standard"))
     text_key = "giftText" if mode == "gift" else "standardText"
     return {
@@ -215,6 +233,7 @@ def receipt_preview_view(preview: dict[str, Any], past_reprint: dict[str, Any]) 
         "title": str(preview["title"]),
         "mode": mode,
         "text": str(preview.get(text_key, preview.get("text", ""))),
+        "receiptLogoSource": receipt_logo_source,
         "barcode": str(preview.get("barcode", "")),
         "barcodeBars": preview.get("barcodeBars", []),
         "barcodeModules": int(preview.get("barcodeModules", 0)),

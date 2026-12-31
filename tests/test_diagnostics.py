@@ -15,7 +15,7 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import qCritical, qWarning
+from PySide6.QtCore import Qt, qCritical, qWarning
 from trial import open_past_setup
 
 from napos import __main__ as start
@@ -504,6 +504,12 @@ def test_main_valid_trial_attaches_logs_after_open_till_and_closes_before_releas
 
     class FakeView:
         def showMaximized(self) -> None:
+            pass
+
+        def flags(self) -> Qt.WindowType:
+            return Qt.WindowType.Window
+
+        def setFlags(self, _flags: Qt.WindowType) -> None:
             pass
 
         def setSource(self, _url: QUrl) -> None:

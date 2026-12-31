@@ -68,6 +68,7 @@ ADMIN_SCREENS = (
     "settings",
     "tax",
     "shop",
+    "branding",
     "devices",
     "methods",
     "staff",

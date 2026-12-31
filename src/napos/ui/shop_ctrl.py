@@ -16,6 +16,7 @@ from ..domain.money import CASH_STEPS
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
 from ..domain.shop import ShopProfile
 from ..services.till import SaveFailed
+from .pictures import receipt_logo_preview_url
 from .state import Good, ShellHost
 
 QML_IMPORT_NAME = "Napos"
@@ -73,6 +74,7 @@ class ShopController(QObject):
                 for key, label, _ in TERMS
             ],
             "preview": "\n".join(self._shop_preview_lines()),
+            "receiptLogoSource": self._receipt_logo_preview_source(),
             "barcode": barcode,
             "barcodeBars": bars,
             "barcodeModules": modules,
@@ -171,6 +173,16 @@ class ShopController(QObject):
             problem = f"Not saved: {error}"
         self._host.emit(problem)
 
+    def _receipt_logo_preview_source(self) -> str:
+        branding = self._host.till.branding
+        if not (branding.receipt_logo and branding.logo_png):
+            return ""
+        return receipt_logo_preview_url(branding.logo_png, self._host.till.devices.columns)
+
+    def _active_receipt_logo(self) -> bytes:
+        branding = self._host.till.branding
+        return branding.logo_png if branding.receipt_logo and branding.logo_png else b""
+
     @Slot()
     def printTestReceipt(self) -> None:
         printer = self._printer()
@@ -193,5 +205,6 @@ class ShopController(QObject):
 
         gate = self._printer_gate()
         barcode = sample_receipt_barcode()
+        logo = self._active_receipt_logo()
         self._host.emit()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode), done)
+        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode, logo=logo), done)
