@@ -40,6 +40,35 @@ def test_an_amount_never_takes_the_sale_below_nothing() -> None:
     sale.add(TEA)
     sale.set_discount(Discount("Admin", amount=5000))
     assert sale.total == 0 and sale.discount_total == 333
+    assert sale.due == 0
+
+
+def test_a_selected_line_and_the_whole_cart_each_change_the_amount_due() -> None:
+    """Issue #429: one selected line, then the whole cart, and the amount due never goes below zero."""
+    sale = Sale()
+    sale.add(BREAD)
+    sale.add(TEA)
+    shelf = sale.due
+    assert shelf == 650 + 333
+
+    sale.set_line_discount(0, "amount", 200, "Admin")
+    after_line = sale.due
+    assert after_line == shelf - 200
+    assert after_line > 0
+
+    sale.set_discount(Discount("Admin", amount=100))
+    after_cart = sale.due
+    assert after_cart == after_line - 100
+    assert 0 < after_cart < after_line
+
+    sale.set_line_discount(1, "amount", 99999, "Admin")
+    capped = sale.due
+    assert capped == 650 - 200 - 100
+    assert capped >= 0
+
+    sale.set_discount(Discount("Admin", amount=99999))
+    assert sale.due == 0
+    assert sale.total == 0
 
 
 def test_the_basket_keeps_its_discount_when_it_changes_and_not_after_money_is_taken() -> None:

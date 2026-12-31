@@ -27,6 +27,7 @@ Rectangle {
         && header.nav.screen !== "backups"
         && (header.section ? header.exitShown : ["start", "sell"].indexOf(header.nav.screen) >= 0)
         && !(header.nav.receiptPreview && header.nav.receiptPreview.open)
+        && !(header.nav.adminHomeScan && header.nav.adminHomeScan.open)
     width: 1024
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
@@ -94,7 +95,7 @@ Rectangle {
             width: banner.width
             height: warningText.implicitHeight + 6
             radius: Theme.radiusSm
-            color: warningArea.pressed ? Theme.dangerPressed : Theme.danger
+            color: warningArea.down ? Theme.dangerPressed : Theme.danger
             border.width: header.warningTappable ? 1 : 0
             border.color: Theme.dangerBorder
             Row {
@@ -121,7 +122,7 @@ Rectangle {
             }
         }
     }
-    MouseArea {
+    FocusableCard {
         id: warningArea
         visible: header.warningTappable
         enabled: header.warningTappable
@@ -129,7 +130,12 @@ Rectangle {
         width: banner.width
         height: 48
         anchors.verticalCenter: parent.verticalCenter
-        onClicked: header.app.go("backups")
+        baseColor: "transparent"
+        pressedColor: "transparent"
+        bordered: false
+        focusRingColor: Theme.focusRingOnDark
+        accessibleName: banner.warning ? banner.warning + ", open backups" : "Open backups"
+        onTapped: header.app.go("backups")
     }
     Btn {
         x: 864; y: 4; width: 152; height: 48
