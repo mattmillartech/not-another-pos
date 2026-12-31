@@ -423,11 +423,12 @@ class Store:
 
     # ----- shop profile -----
 
-    def put_shop_profile(self, profile: ShopProfile) -> None:
+    def put_shop_profile(self, profile: ShopProfile, *, actor: str = "") -> None:
         profile.check()
         clean = profile.normalized()
         clean.check()
         with transaction(self.db):
+            before = self.shop_profile()
             for name, value in (
                 ("shop.name", clean.name),
                 ("shop.receipt_header", clean.receipt_header),
@@ -435,6 +436,19 @@ class Store:
                 ("cash.step", str(clean.cash_step)),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+            if actor and before != clean:
+                # Same durable audit as catalogue edits, in the same
+                # transaction, so a settings-only change is attributed too.
+                self.db.execute(
+                    "INSERT INTO catalog_audit (at, actor, product_key, kind, decision, before, after)"
+                    " VALUES (?, ?, '', 'shop profile', 'approved', ?, ?)",
+                    (
+                        self.clock(),
+                        actor,
+                        json.dumps(asdict(before), sort_keys=True),
+                        json.dumps(asdict(clean), sort_keys=True),
+                    ),
+                )
 
     def shop_profile(self) -> ShopProfile:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
