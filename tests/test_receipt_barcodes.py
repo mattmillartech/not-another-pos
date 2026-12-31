@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable
+from unittest.mock import patch
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
@@ -260,6 +261,84 @@ def test_refund_screen_scan_opens_sale_and_handles_missing_and_invalid_codes(qt_
     scanner.scan(f"R-{sale_number}")
     assert app.view["refund"]["mode"] == "sale"
     assert app.view["refund"]["sale"] == sale_number
+
+
+def test_admin_home_receipt_scan_opens_sale_without_second_pin(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    app = Controller(scanner=KeyboardScanner())
+    view = make_view(app)
+    view.show()
+    QTest.qWait(40)
+    try:
+        app.start("Alex")
+        sale_number = _make_cash_sale(app, "bread")
+        app.go("admin_home")
+        _unlock(app)
+        assert app.view["screen"] == "admin_home" and app._elevated
+        _scan_burst(view, "0001001")
+        assert app.view["screen"] == "admin_home"
+        assert "Open Products" in app.view["message"]
+        _scan_burst(view, "R-SAMPLE")
+        assert app.view["screen"] == "admin_home"
+        assert "sample test receipt" in app.view["message"]
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["sale"] == sale_number
+        assert app._elevated and not app.view["lock"]
+        app.go("admin_home")
+        app.idle()
+        assert app.view["screen"] == "locked" and app.view["lock"]
+        _scan_burst(view, f"R-{sale_number}")
+        assert app.view["screen"] == "locked" and app.view["lock"]
+        assert not app._elevated
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        QTest.qWait(20)
+
+
+def test_open_refund_scan_gives_feedback_without_reauth_or_mutation(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    scanner = BarcodeScannerSimulator()
+    app = Controller(scanner=scanner)
+    app.start("Alex")
+    sale_number = _make_cash_sale(app, "bread")
+    app.go("refund")
+    _unlock(app)
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["refund"]["mode"] == "sale"
+    assert app._elevated and not app.view["lock"]
+    app.refundAll(True)
+    before = app.view["refund"]
+    # A QTimer.start(msec) call changes its interval; spy on the existing
+    # restart path instead of relying on an elapsed-time threshold.
+    with patch.object(app._idle, "start", wraps=app._idle.start) as restart_idle:
+        scanner.scan("0001001")
+        restart_idle.assert_called_once_with()
+    assert app.view["message"] == "Scan products on the selling screen."
+    assert app.view["refund"]["mode"] == "sale"
+    assert app.view["refund"]["sale"] == sale_number
+    assert app.view["refund"]["rows"] == before["rows"]
+    assert app._elevated and not app.view["lock"]
+    assert app._idle.isActive()
+    scanner.scan(f"R-{sale_number}")
+    assert app.view["message"] == "Go back to Sales list to scan another receipt."
+    assert app.view["refund"]["rows"] == before["rows"]
+    assert app._elevated and not app.view["lock"]
+    scanner.scan(SAMPLE_RECEIPT_BARCODE)
+    assert app.view["message"] == "That is a sample test receipt barcode, not a real sale."
+    assert app.view["refund"]["sale"] == sale_number
+    assert app.view["refund"]["rows"] == before["rows"]
+    with patch.object(app._idle, "start", wraps=app._idle.start) as restart_idle:
+        app.scan_not_read()
+        restart_idle.assert_called_once_with()
+    assert app.view["message"] == "Not read. Scan again."
+    assert app.view["refund"]["sale"] == sale_number
+    assert app.view["refund"]["rows"] == before["rows"]
+    assert app._elevated and not app.view["lock"]
+    app.idle()
+    assert app.view["screen"] == "locked" and app.view["lock"]
+    assert not app._elevated
 
 
 def test_refund_search_modal_accepts_receipt_and_numeric_scans(qt_app: QGuiApplication) -> None:
