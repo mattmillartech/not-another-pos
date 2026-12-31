@@ -62,19 +62,28 @@ Item {
     Btn {
         x: 8
         y: 512
-        width: 500
+        width: 246
         height: 64
         text: "Theme & branding"
         note: componentRoot.v.themeName || "Classic NAPOS"
         onTapped: componentRoot.app.go("branding")
     }
     Btn {
+        x: 262
+        y: 512
+        width: 246
+        height: 64
+        text: componentRoot.v.promoCount ? "Promotions (" + componentRoot.v.promoCount + ")" : "Promotions"
+        onTapped: componentRoot.app.go("promotions")
+    }
+    Btn {
         x: 8
         y: 584
         width: 500
         height: 64
-        text: componentRoot.v.promoCount ? "Promotions (" + componentRoot.v.promoCount + ")" : "Promotions"
-        onTapped: componentRoot.app.go("promotions")
+        text: "Config export & import"
+        note: "Portable settings without sales"
+        onTapped: componentRoot.app.go("config")
     }
 
     Column {

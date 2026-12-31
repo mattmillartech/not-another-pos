@@ -7,6 +7,7 @@ Rectangle {
     property string activeBackTarget: ""
     Component { id: setupScreenComponent; SetupScreen { app: componentRoot.app } }
     Component { id: backupScreenComponent; BackupScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: configScreenComponent; ConfigScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: startScreenComponent; StartScreen { app: componentRoot.app } }
     Component { id: payScreenComponent; PayScreen { app: componentRoot.app } }
     Component { id: savedScreenComponent; SavedScreen { app: componentRoot.app } }
@@ -33,6 +34,7 @@ Rectangle {
     Component { id: giftCardScreenComponent; GiftCardScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
     Component { id: drawerScreenComponent; DrawerScreen { app: componentRoot.app } }
+    Component { id: adminHomeScanModalComponent; AdminHomeScanModal { app: componentRoot.app } }
     Component { id: receiptPreviewModalComponent; ReceiptPreviewModal { app: componentRoot.app } }
     Component { id: lockScreenComponent; LockScreen { app: componentRoot.app } }
     Component { id: nameScreenComponent; NameScreen { app: componentRoot.app } }
@@ -58,10 +60,12 @@ Rectangle {
     onAskedFromCardChanged: shieldTimer.restart()
 
     readonly property bool drawerOpen: !!componentRoot.nav.drawer.kind
+    readonly property bool adminHomeScanOpen: !!(componentRoot.nav.adminHomeScan && componentRoot.nav.adminHomeScan.open)
     readonly property bool receiptPreviewOpen: !!(componentRoot.nav.receiptPreview && componentRoot.nav.receiptPreview.open)
     readonly property bool modalOpen: !!(componentRoot.nav.lock.title || componentRoot.nav.naming.title)
-    readonly property int activeOverlayRank: componentRoot.modalOpen ? 3
-        : componentRoot.receiptPreviewOpen ? 2
+    readonly property int activeOverlayRank: componentRoot.modalOpen ? 4
+        : componentRoot.receiptPreviewOpen ? 3
+        : componentRoot.adminHomeScanOpen ? 2
         : componentRoot.drawerOpen ? 1
         : 0
 
@@ -126,6 +130,8 @@ Rectangle {
             modalScope.forceActiveFocus()
         } else if (componentRoot.receiptPreviewOpen) {
             receiptPreviewScope.forceActiveFocus()
+        } else if (componentRoot.adminHomeScanOpen) {
+            adminHomeScanScope.forceActiveFocus()
         } else if (componentRoot.drawerOpen) {
             drawerScope.forceActiveFocus()
         } else {
@@ -199,6 +205,7 @@ Rectangle {
                     case "branding": return brandingScreenComponent
                     case "devices": return devicesScreenComponent
                     case "backups": return backupScreenComponent
+                    case "config": return configScreenComponent
                     case "gift_cards": return giftCardScreenComponent
                     default: return sellScreenComponent
                     }
@@ -227,11 +234,36 @@ Rectangle {
             }
         }
         FocusScope {
+            id: adminHomeScanScope
+            objectName: "adminHomeScanFocusScope"
+            anchors.fill: parent
+            visible: componentRoot.adminHomeScanOpen
+            onActiveFocusChanged: if (!adminHomeScanScope.activeFocus && componentRoot.activeOverlayRank === 2) componentRoot.trapFocusIn(adminHomeScanScope, 2)
+            Keys.onTabPressed: function(event) {
+                componentRoot.stepFocusIn(adminHomeScanScope, 1)
+                event.accepted = true
+            }
+            Keys.onBacktabPressed: function(event) {
+                componentRoot.stepFocusIn(adminHomeScanScope, -1)
+                event.accepted = true
+            }
+            Keys.onEscapePressed: function(event) {
+                componentRoot.app.dismissAdminHomeScan()
+                event.accepted = true
+            }
+            Loader {
+                id: adminHomeScanLoader
+                anchors.fill: parent
+                sourceComponent: componentRoot.adminHomeScanOpen ? adminHomeScanModalComponent : null
+                onLoaded: Qt.callLater(componentRoot.syncOverlayFocus)
+            }
+        }
+        FocusScope {
             id: receiptPreviewScope
             objectName: "receiptPreviewFocusScope"
             anchors.fill: parent
             visible: componentRoot.receiptPreviewOpen
-            onActiveFocusChanged: if (!receiptPreviewScope.activeFocus && componentRoot.activeOverlayRank === 2) componentRoot.trapFocusIn(receiptPreviewScope, 2)
+            onActiveFocusChanged: if (!receiptPreviewScope.activeFocus && componentRoot.activeOverlayRank === 3) componentRoot.trapFocusIn(receiptPreviewScope, 3)
             Keys.onTabPressed: function(event) {
                 componentRoot.stepFocusIn(receiptPreviewScope, 1)
                 event.accepted = true
@@ -252,7 +284,7 @@ Rectangle {
             objectName: "modalFocusScope"
             anchors.fill: parent
             visible: componentRoot.modalOpen
-            onActiveFocusChanged: if (!modalScope.activeFocus && componentRoot.activeOverlayRank === 3) componentRoot.trapFocusIn(modalScope, 3)
+            onActiveFocusChanged: if (!modalScope.activeFocus && componentRoot.activeOverlayRank === 4) componentRoot.trapFocusIn(modalScope, 4)
             Keys.onTabPressed: function(event) {
                 componentRoot.stepFocusIn(modalScope, 1)
                 event.accepted = true

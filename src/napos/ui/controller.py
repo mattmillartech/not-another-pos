@@ -117,6 +117,7 @@ from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_review import AgentReview
 from .backing_up import BackupController
+from .configuring import ConfigController
 from .correcting import Correcting
 from .customers import ManagingCustomers
 from .devices import TEST_SLIP, after, devices_view, scale_line, scan_summary
@@ -213,6 +214,7 @@ ADMIN_SCREENS = (
     "payouts",
     "reports",
     "backups",
+    "config",
     "gift_cards",
 )
 CLOSE_METHOD_ROWS = 4  # payment methods on one page of CloseScreen
@@ -355,6 +357,9 @@ class _ShellBridge:
 
     def elevated(self) -> bool:
         return self._controller._elevated
+
+    def admin_actor(self) -> str:
+        return self._controller._admin_actor
 
     def clerk(self) -> str:
         return self._controller._clerk
@@ -694,8 +699,16 @@ class Controller(
             rotate_backup_executor=self._rotate_backup_executor,
             parent=self,
         )
+        self._config = ConfigController(
+            self._shell,
+            default_folder=lambda: self._importer.default_folder,
+            bg_executor=lambda: self._bg_executor,
+            on_applied=self._on_config_applied,
+            parent=self,
+        )
         self.changed.connect(self._staff_ctrl.changed)
         self.changed.connect(self._backups.changed)
+        self.changed.connect(self._config.changed)
         self._emitting = False
         self._sell_rev = 0
         self._sell_cache_rev = -1
@@ -708,6 +721,7 @@ class Controller(
         self._last_notified_customer: dict[str, Any] | None = None
         self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
+        self.changed.connect(self._config.note_told)
         self.changed.connect(self._on_external_changed)
         self._bg = _BgBridge(self)
         self._bg.done.connect(self._on_bg_done)
@@ -740,6 +754,7 @@ class Controller(
         self._recorded = False  # the sale on screen is saved, so its cash is already in the day's total
         self._drawer_activity = 0  # goes up with every change to the drawer, so a count can go stale
         self._drawer_action: DrawerAction | None = None
+        self._admin_home_scan_key = ""
         self._day_close = DayCloseService(self.till)
         saved_denoms = self._day_close.denominations
         self._close_mode = "denominations" if saved_denoms is not None else "lump_sum"
@@ -795,6 +810,9 @@ class Controller(
         def backups(self) -> BackupController: ...
 
         @property
+        def config(self) -> ConfigController: ...
+
+        @property
         def staff(self) -> StaffController: ...
 
         @property
@@ -816,6 +834,10 @@ class Controller(
         @Property(BackupController, constant=True)
         def backups(self) -> BackupController:
             return self._backups
+
+        @Property(ConfigController, constant=True)
+        def config(self) -> ConfigController:
+            return self._config
 
         @Property(StaffController, constant=True)
         def staff(self) -> StaffController:
@@ -854,6 +876,12 @@ class Controller(
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
             self._message = ""
+
+    def _on_config_applied(self) -> None:
+        self._apply_cash_step()
+        self.sale.tax = self.till.tax
+        self._methods_ctrl.sync_methods()
+        self._new_reports()
 
     def _rename_pending_owner(self, old: str, new: str) -> None:
         if new != old and old in self._locked_monotonic:
@@ -977,12 +1005,24 @@ class Controller(
         drawer = self._drawer_action
         drawer_kind = drawer.kind if drawer is not None else ""
         receipt_open = bool(self._receipt_preview)
+        admin_home_scan = self._admin_home_scan_view()
+        admin_home_scan_state = (
+            (
+                admin_home_scan["key"],
+                admin_home_scan["name"],
+                admin_home_scan["detail"],
+                admin_home_scan["addNote"],
+            )
+            if admin_home_scan
+            else None
+        )
         lock_title = str(self._lock_view().get("title", ""))
         naming_title = str(self._naming_view().get("title", ""))
         return (
             self._screen,
             drawer_kind,
             receipt_open,
+            admin_home_scan_state,
             lock_title,
             naming_title,
             self._unknown_code,
@@ -1058,6 +1098,13 @@ class Controller(
             self._logo_picker_open = False
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
+        if self._admin_home_scan_key:
+            if not self._admin_home_scan_prompt_active():
+                self._clear_admin_home_scan()
+            elif self._admin_home_scan_key not in self.products:
+                self._clear_admin_home_scan()
+                if not message:
+                    message = "That product is no longer available."
         if self.till.switched_off:
             names, self.till.switched_off = ", ".join(self.till.switched_off), []
             self._methods_ctrl.sync_methods()
@@ -1836,6 +1883,7 @@ class Controller(
         self._elevated = False
         self._admin_actor = ""
         self._clear_receipt_preview()
+        self._clear_admin_home_scan()
         self._branding_preview_theme = None
         self._logo_picker_open = False
         self._editing_staff_limit = False
@@ -2416,6 +2464,7 @@ class Controller(
             "adminScreen": self._screen in ADMIN_SCREENS,
             "drawer": self._drawer_view(),
             "receiptPreview": self._receipt_preview_view(),
+            "adminHomeScan": self._admin_home_scan_view(),
             "lock": self._lock_view(),
             "naming": self._naming_view(),
             "unknownCode": self._unknown_code,
@@ -2624,6 +2673,7 @@ class Controller(
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_view() if self._screen == "shop" and self._elevated else {},
             "branding": self._branding_view() if self._screen == "branding" and self._elevated else {},
+            "config": self._config.build_view() if self._screen == "config" and self._elevated else {},
             "themeName": resolve_theme(self.till.branding.theme).name,
             "hasHardware": self.hardware is not None,
             "devices": (
@@ -3998,6 +4048,7 @@ class Controller(
         self._admin_export_picker, self._admin_export_kind = None, ""
         self._drawer_action = None
         self._receipt_preview = {}
+        self._clear_admin_home_scan()
         self._branding_preview_theme = None
         self._logo_picker_open = False
         self._confirming_close = False
@@ -5605,6 +5656,7 @@ class Controller(
                 break
             pool.shutdown(wait=True, timeout=remaining)
         self._backups.release()
+        self._config.release()
         self._close_devices()
 
     def _close_devices(self) -> None:
@@ -6241,6 +6293,130 @@ class Controller(
             and self._admin_panel == AdminPanel.DETAIL
         )
 
+    def _clear_admin_home_scan(self) -> None:
+        self._admin_home_scan_key = ""
+
+    def _admin_home_scan_prompt_active(self) -> bool:
+        """Whether the Admin home known-product barcode choice prompt is currently active."""
+        return (
+            self._screen == "admin_home"
+            and self._elevated
+            and bool(self._admin_home_scan_key)
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        )
+
+    def _admin_home_scan_view(self) -> dict[str, Any]:
+        """Fresh view data for the three-choice product barcode prompt on Admin home."""
+        if not self._admin_home_scan_prompt_active():
+            return {}
+        product = self.products.get(self._admin_home_scan_key)
+        if product is None:
+            return {}
+        price = f"{money(product.price)} / {product.unit}" if product.weighed else money(product.price)
+        barcode = product.barcode or product.code
+        parts = [price]
+        if barcode:
+            parts.append(f"Barcode {barcode}")
+        if product.hidden:
+            parts.append("Not on sale")
+        if not self._clerk:
+            add_note = "Leave Admin and sign in first"
+        elif self.sale.frozen:
+            add_note = "Leave Admin and return to active checkout"
+        elif product.hidden:
+            add_note = "Not currently on sale"
+        elif product.weighed:
+            add_note = "Leave Admin and weigh on Sell"
+        elif self.sale.lines:
+            add_note = "Leave Admin and add to current sale"
+        else:
+            add_note = "Leave Admin and start a sale"
+        return {
+            "open": True,
+            "key": product.key,
+            "name": product.display_name,
+            "price": price,
+            "barcode": barcode,
+            "detail": "  \u00b7  ".join(parts),
+            "hidden": product.hidden,
+            "addNote": add_note,
+        }
+
+    def _select_scanned_admin_product(self, product: Product) -> None:
+        """Select a scanned product in Admin Products, clearing filters if needed to show it."""
+        keys = [item.key for item in self._admin_products()]
+        if product.key not in keys:
+            self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
+            keys = [item.key for item in self._admin_products()]
+        self._admin = product.key
+        self._admin_page = keys.index(product.key) // ADMIN_ROWS
+        self._admin_notice = f"Found {product.name}."
+        self._emit()
+
+    @Slot()
+    def addAdminHomeScanToSale(self) -> None:
+        """Leave Admin home for Sell and add the scanned product via normal sell behavior."""
+        if not self._admin_home_scan_prompt_active():
+            if self._admin_home_scan_key:
+                self._clear_admin_home_scan()
+                self._emit()
+            return
+        key = self._admin_home_scan_key
+        product = self.products.get(key)
+        self._clear_admin_home_scan()
+        if product is None:
+            self._emit("That product is no longer available.")
+            return
+        self.go("sell")
+        if self._screen == "start":
+            self._emit("Sign in first, then scan again.")
+            return
+        if self._screen == "pay" and self.sale.frozen:
+            self._emit("Not added: finish this sale first, then scan again.")
+            return
+        if self._screen == "sell" and self._scan_active():
+            self.tap(product.key)
+
+    @Slot()
+    def findAdminHomeScanInProducts(self) -> None:
+        """Open Admin Products on the scanned product while retaining Admin elevation."""
+        if not self._admin_home_scan_prompt_active():
+            if self._admin_home_scan_key:
+                self._clear_admin_home_scan()
+                self._emit()
+            return
+        key = self._admin_home_scan_key
+        product = self.products.get(key)
+        self._clear_admin_home_scan()
+        if product is None:
+            self._emit("That product is no longer available.")
+            return
+        self.go("admin")
+        if self._screen != "admin" or not self._elevated:
+            return
+        fresh = self.products.get(key)
+        if fresh is None:
+            self._emit("That product is no longer available.")
+            return
+        self._select_scanned_admin_product(fresh)
+
+    @Slot()
+    def dismissAdminHomeScan(self) -> None:
+        """Close the Admin home product scan prompt without mutating navigation, basket, or elevation."""
+        if not self._admin_home_scan_key:
+            return
+        self._clear_admin_home_scan()
+        self._emit()
+
+    def _admin_home_scan_active(self) -> bool:
+        """An unlocked Admin home accepts receipt and product scans without another passcode."""
+        return (
+            self._screen == "admin_home"
+            and self._elevated
+            and not (self._admin_home_scan_key and self._admin_home_scan_key in self.products)
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        )
+
     def _refund_scan_active(self) -> bool:
         """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
         return (
@@ -6253,7 +6429,19 @@ class Controller(
             and not self._receipt_preview
         )
 
-    def _open_scanned_receipt_from_sell(self, number: int) -> None:
+    def _refund_sale_scan_active(self) -> bool:
+        """Whether the open refund can provide feedback without changing the sale."""
+        return (
+            self._screen == "refund"
+            and self._elevated
+            and self._desk.number is not None
+            and not self._desk.reviewing
+            and self._desk.done is None
+            and self._desk.typing is None
+            and not (self._lock or self._naming or self._drawer_action or self._receipt_preview)
+        )
+
+    def _open_scanned_receipt(self, number: int) -> None:
         """Open a scanned receipt in Sales & refunds after enforcing the admin passcode gate."""
         if self._unsaved is not None:
             self._emit("Save this sale first.")
@@ -6283,8 +6471,11 @@ class Controller(
         elif self._admin_scan_active():
             self._admin_notice = message
             self._emit()
-        elif self._refund_scan_active() or (
-            self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action)
+        elif (
+            self._admin_home_scan_active()
+            or self._refund_scan_active()
+            or self._refund_sale_scan_active()
+            or (self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action))
         ):
             self._emit(message)
 
@@ -6305,20 +6496,28 @@ class Controller(
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
             return
+        if self._admin_home_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            number = parse_receipt_barcode(code)
+            if number is not None:
+                self._open_scanned_receipt(number)
+                return
+            product = scanned(self.products.values(), code)
+            if product is None:
+                self._emit("Open Products to look up a product, or scan a receipt here.")
+                return
+            self._admin_home_scan_key = product.key
+            self._emit()
+            return
         if self._admin_scan_active():
             product = scanned(self.products.values(), code)
             if product is None:
                 self._admin_notice = f"No product has the barcode {code[:20]}."
                 self._emit()
                 return
-            keys = [item.key for item in self._admin_products()]
-            if product.key not in keys:
-                self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
-                keys = [item.key for item in self._admin_products()]
-            self._admin = product.key
-            self._admin_page = keys.index(product.key) // ADMIN_ROWS
-            self._admin_notice = f"Found {product.name}."
-            self._emit()
+            self._select_scanned_admin_product(product)
             return
         if self._refund_scan_active():
             if is_sample_receipt_barcode(code):
@@ -6329,6 +6528,16 @@ class Controller(
                 self._emit("Scan a receipt barcode (for example R-104) or type the receipt number.")
                 return
             self.refundOpen(sale_number)
+            return
+        if self._refund_sale_scan_active():
+            if is_sample_receipt_barcode(code):
+                self._emit("That is a sample test receipt barcode, not a real sale.")
+                return
+            self._emit(
+                "Go back to Sales list to scan another receipt."
+                if parse_receipt_barcode(code) is not None
+                else "Scan products on the selling screen."
+            )
             return
         if not self._scan_active():
             if self._screen == "sell":
@@ -6347,7 +6556,7 @@ class Controller(
                 return
             receipt_number = parse_receipt_barcode(code)
             if receipt_number is not None:
-                self._open_scanned_receipt_from_sell(receipt_number)
+                self._open_scanned_receipt(receipt_number)
                 return
             self._unknown_code = code
             self._emit(f"No product has the barcode {code[:20]}. Nothing was added.")
