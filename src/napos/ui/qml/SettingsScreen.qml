@@ -59,6 +59,15 @@ Item {
             onTapped: componentRoot.app.toggleDrawerPasscode()
         }
     }
+    Btn {
+        x: 8
+        y: 512
+        width: 500
+        height: 64
+        text: "Theme & branding"
+        note: componentRoot.v.themeName || "Classic NAPOS"
+        onTapped: componentRoot.app.go("branding")
+    }
 
     Column {
         x: 516
