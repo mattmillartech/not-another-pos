@@ -1,16 +1,28 @@
-"""Opt-in loopback HTTPS. Only the dedicated administrator CA is trusted."""
+"""Opt-in HTTPS portal. Only the dedicated administrator CA is trusted.
+
+Loopback with a single named administrator by default. An optional
+``access.json`` in the configuration folder can bind a private LAN address
+instead and map each client certificate, by SHA-256 fingerprint, to the
+administrator it acts as, so access is attributed per person and one
+certificate can be revoked without replacing the CA.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import ipaddress
 import json
 import os
+import re
 import socket
 import ssl
 import time
 from collections.abc import Callable
 from concurrent.futures import Future
 from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Lock, RLock, Thread, current_thread
@@ -22,6 +34,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from ..agent.protocol import mapping
 from .catalogue import Catalogue, CatalogueError
@@ -46,6 +59,141 @@ DISPATCH_TIME_BUDGET = 0.05
 STOP_JOIN_TIMEOUT = 2.0
 PortalState = Literal["idle", "starting", "running", "stopping", "stopped", "stop_timed_out"]
 Reply = Future[dict[str, object]]
+
+# The client certificate fingerprint of the connection serving this request.
+# Uvicorn does not put the peer certificate in the ASGI scope, so the
+# protocol below records it here before the application task is created;
+# the task inherits it through its context.
+_client_fingerprint: ContextVar[str | None] = ContextVar("napos_web_client_fingerprint", default=None)
+
+_HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\Z")
+_FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+
+
+class _ClientCertProtocol(H11Protocol):
+    """H11 with the peer certificate fingerprint recorded per request."""
+
+    def data_received(self, data: bytes) -> None:
+        fingerprint: str | None = None
+        ssl_object = self.transport.get_extra_info("ssl_object") if self.transport is not None else None
+        if ssl_object is not None:
+            der = ssl_object.getpeercert(binary_form=True)
+            if der:
+                fingerprint = hashlib.sha256(der).hexdigest()
+        _client_fingerprint.set(fingerprint)
+        super().data_received(data)
+
+
+@dataclass(frozen=True)
+class Access:
+    """Who may reach the portal, and where it listens.
+
+    ``administrators`` maps a client certificate SHA-256 fingerprint to the
+    administrator name it acts as. ``None`` is the original arrangement:
+    every certificate from the dedicated CA acts as the single administrator
+    named in ``administrator.txt``.
+    """
+
+    bind: str = "127.0.0.1"
+    host: str = "localhost"
+    administrators: dict[str, str] | None = None
+
+
+# Loopback and the RFC 1918 private ranges, spelled out: ipaddress.is_private
+# also covers reserved, documentation and other special ranges that must
+# never be bound.
+_BIND_NETWORKS = tuple(
+    ipaddress.IPv4Network(network) for network in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def _parse_bind(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("access.json bind must be an IP address string.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
+    try:
+        address = ipaddress.ip_address(value.strip())
+    except ValueError:
+        raise ValueError("access.json bind must be an IP address, not a hostname.") from None
+    if not isinstance(address, ipaddress.IPv4Address):
+        raise ValueError("access.json bind must be an IPv4 address.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
+    if not any(address in network for network in _BIND_NETWORKS):
+        raise ValueError(
+            "access.json bind must be a loopback or RFC 1918 private LAN address, never a public or reserved one."
+        )
+    return str(address)
+
+
+def _parse_host(value: object) -> str:
+    if not isinstance(value, str):
+        raise ValueError("access.json host must be a hostname string.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
+    host = value.strip().lower()
+    try:
+        return str(ipaddress.ip_address(host))
+    except ValueError:
+        pass
+    if len(host) > 253 or not _HOSTNAME.match(host):
+        raise ValueError("access.json host must be a hostname or IP address, without a port.")
+    return host
+
+
+def _parse_administrators(value: object) -> dict[str, str]:
+    if not isinstance(value, list) or not value:
+        raise ValueError("access.json administrators must be a non-empty list.")
+    administrators: dict[str, str] = {}
+    for entry in value:
+        record = mapping(entry)
+        if set(record) != {"name", "sha256"}:
+            raise ValueError('Each access.json administrator needs exactly "name" and "sha256".')
+        name = record["name"]
+        if not isinstance(name, str) or not name.strip() or len(name) > 40 or not name.isprintable():
+            raise ValueError("access.json administrator name must be the exact active administrator name.")
+        raw = record["sha256"]
+        if not isinstance(raw, str):
+            raise ValueError("access.json sha256 must be the client certificate fingerprint string.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
+        fingerprint = re.sub(r"[:\s]", "", raw).lower()
+        if not _FINGERPRINT.match(fingerprint):
+            raise ValueError("access.json sha256 must be a SHA-256 fingerprint (64 hex digits).")
+        if fingerprint in administrators:
+            raise ValueError("access.json lists the same client certificate twice.")
+        administrators[fingerprint] = name.strip()
+    return administrators
+
+
+def parse_access(raw: object) -> Access:
+    """Parse access.json contents; unknown or unsafe values refuse startup."""
+    record = mapping(raw)
+    unknown = set(record) - {"bind", "host", "administrators"}
+    if unknown:
+        raise ValueError(f"access.json has unknown fields: {', '.join(sorted(unknown))}.")
+    access = Access(
+        bind=_parse_bind(record["bind"]) if "bind" in record else "127.0.0.1",
+        host=_parse_host(record["host"]) if "host" in record else "localhost",
+        administrators=_parse_administrators(record["administrators"]) if "administrators" in record else None,
+    )
+    if access.administrators is None and not ipaddress.IPv4Address(access.bind).is_loopback:
+        # Beyond loopback there is no legacy fallback: every certificate
+        # from the CA acting as one administrator is a same-machine
+        # arrangement only.
+        raise ValueError("access.json bind beyond loopback requires administrators listing each certificate.")
+    return access
+
+
+def _read_access_file(path: Path) -> tuple[str, tuple[int, int, int]]:
+    """Read access.json with the stamp of the exact bytes read.
+
+    Stamping a read with a later stat would bind old contents to a new
+    file's identity after an atomic replacement, so a revoked certificate
+    could stay accepted until the next edit. Stat before and after, retry
+    on change, and refuse rather than guess if it keeps changing.
+    """
+    for _ in range(3):
+        before = path.stat()
+        text = path.read_text(encoding="utf-8")
+        after = path.stat()
+        stamp = (after.st_ino, after.st_mtime_ns, after.st_size)
+        if stamp == (before.st_ino, before.st_mtime_ns, before.st_size):
+            return text, stamp
+    raise ValueError("access.json kept changing while it was read.")
 
 
 class PortalHost(Protocol):
@@ -85,11 +233,18 @@ def _configure_listener(listener: socket.socket) -> None:
 
 
 class Portal:
-    def __init__(self, host: PortalHost, administrator: str, *, port: int = DEFAULT_PORT) -> None:
+    def __init__(self, host: PortalHost, administrator: str = "", *, port: int = DEFAULT_PORT) -> None:
         self.host = host
         self.port = port
+        self.administrator = administrator
+        self.access = Access()
+        self._access_folder: Path | None = None
+        self._access_stamp: tuple[int, int, int] | None = None
+        self._access_existed = False
+        self._administrators_required = False
+        self._access_current: Access | None = Access()
         self.catalogue = Catalogue(host.till, administrator)
-        self.requests: Queue[tuple[str, object, Reply]] = Queue(maxsize=8)
+        self.requests: Queue[tuple[str, object, str, Reply]] = Queue(maxsize=8)
         self._lock = Lock()
         self._dispatch_lock = RLock()
         self._closing = False
@@ -111,10 +266,51 @@ class Portal:
             {"error": "Till unavailable. Reload and check before retrying."}, status_code=503, headers=HEADERS
         )
 
+    def _current_access(self) -> Access | None:
+        """Access for this request, reloading administrators from access.json.
+
+        Removing a certificate from access.json revokes it on the next
+        request, without restarting the till. Bind and host are fixed at
+        startup. A file that existed and then vanishes or stops parsing
+        fails closed rather than widening access back to every certificate
+        from the CA.
+        """
+        if self._access_folder is None:
+            return self._access_current
+        path = self._access_folder / "access.json"
+        try:
+            stat = path.stat()
+        except FileNotFoundError:
+            return None if self._access_existed else self._access_current
+        except OSError:
+            return None
+        stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+        if stamp == self._access_stamp:
+            return self._access_current
+        self._access_existed = True
+        try:
+            text, stamp = _read_access_file(path)
+            self._access_stamp = stamp
+            parsed = parse_access(json.loads(text))
+        except (OSError, ValueError, RecursionError):
+            self._access_current = None
+            return None
+        if parsed.administrators is not None:
+            self._administrators_required = True
+        elif self._administrators_required:
+            # Dropping the list must not widen access back to every
+            # certificate from the CA.
+            self._access_current = None
+            return None
+        self._access_current = Access(
+            bind=self.access.bind, host=self.access.host, administrators=parsed.administrators
+        )
+        return self._access_current
+
     def _drain_pending_locked(self) -> None:
         while True:
             try:
-                _, _, reply = self.requests.get_nowait()
+                _, _, _, reply = self.requests.get_nowait()
             except Empty:
                 break
             reply.cancel()
@@ -150,7 +346,7 @@ class Portal:
                     self._drain_pending_locked()
                     return
                 try:
-                    operation, data, reply = self.requests.get_nowait()
+                    operation, data, administrator, reply = self.requests.get_nowait()
                 except Empty:
                     break
             processed += 1
@@ -162,13 +358,13 @@ class Portal:
                     continue
                 try:
                     if operation == "/catalogue":
-                        result = self.catalogue.snapshot()
+                        result = self.catalogue.snapshot(administrator)
                     elif operation == "/review":
-                        result = self.catalogue.review(data)
+                        result = self.catalogue.review(data, administrator)
                     elif operation == "/approve":
                         if not self.host.can_apply_web_changes():
                             raise ValueError("Finish selling and return to Sign in before approving.")
-                        result = self.catalogue.approve(mapping(data).get("token"))
+                        result = self.catalogue.approve(mapping(data).get("token"), administrator)
                         self.host.note_web_changes_applied()
                     else:
                         raise ValueError("Unknown operation.")
@@ -194,8 +390,19 @@ class Portal:
 
     async def handle(self, request: Request) -> Response:
         path = request.url.path
-        expected_host = f"localhost:{self.port}"
+        expected_host = f"{self.access.host}:{self.port}"
         if request.url.scheme != "https" or request.headers.get("host") != expected_host:
+            return Response(status_code=403, headers=HEADERS)
+        access = self._current_access()
+        if access is None:
+            return Response(status_code=403, headers=HEADERS)
+        if access.administrators is not None:
+            administrator = access.administrators.get(_client_fingerprint.get() or "")
+            if administrator is None:
+                return Response(status_code=403, headers=HEADERS)
+        elif self.administrator:
+            administrator = self.administrator
+        else:
             return Response(status_code=403, headers=HEADERS)
         if self._closing:
             return self._unavailable()
@@ -227,7 +434,7 @@ class Portal:
             with self._lock:
                 if self._closing:
                     return self._unavailable()
-                self.requests.put_nowait((path, data, reply))
+                self.requests.put_nowait((path, data, administrator, reply))
                 self._pending_replies.add(reply)
                 tracked = True
                 if not self._dispatch_scheduled:
@@ -260,6 +467,20 @@ class Portal:
 
         listener: socket.socket | None = None
         try:
+            access_path = folder / "access.json"
+            if access_path.exists():
+                text, stamp = _read_access_file(access_path)
+                access = parse_access(json.loads(text))
+                self._access_stamp = stamp
+                self._access_existed = True
+            else:
+                access = Access()
+            if access.administrators is None and not self.administrator:
+                raise ValueError("Web administration needs administrator.txt, or administrators in access.json.")
+            self.access = access
+            self._access_folder = folder
+            self._administrators_required = access.administrators is not None
+            self._access_current = access
             app = Starlette(
                 routes=[
                     *[Route(path, self.handle, methods=["GET"]) for path in ASSETS],
@@ -268,8 +489,9 @@ class Portal:
             )
             config = uvicorn.Config(
                 app,
-                host="127.0.0.1",
+                host=access.bind,
                 port=bind_port,
+                http=_ClientCertProtocol,
                 proxy_headers=False,
                 access_log=False,
                 ssl_certfile=str(folder / "server.pem"),
