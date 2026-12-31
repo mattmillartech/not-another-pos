@@ -1010,6 +1010,9 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     assert "function Invoke-SetupWithRetry" in script
     assert "[int]$MaxAttempts = 2" in script
     assert "[int]$MaxAttempts = 3" not in script
+    assert not re.search(r"\$null\s*=\s*Invoke-SetupWithRetry", script), (
+        "verify-windows.ps1 must not discard Invoke-SetupWithRetry output with `$null =`"
+    )
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk")' in script
     assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk")' in script
     retry_match = re.search(
@@ -1019,6 +1022,9 @@ def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -
     )
     assert retry_match is not None, "Could not locate Invoke-SetupWithRetry in verify-windows.ps1"
     retry_body = retry_match.group("body")
+    assert "return $proc" not in retry_body, (
+        "Invoke-SetupWithRetry should return without emitting a Process object to the pipeline"
+    )
     assert "Write-SetupRefusalDiagnostic" in retry_body
     assert "-LogPath $logPath" in retry_body
     assert "Test-CanRetrySetupExit7" in retry_body
@@ -1141,7 +1147,7 @@ def test_verify_windows_retry_stops_after_second_exit_7_and_retains_diagnostics(
         $threw = $false
         $errorMessage = ""
         try {
-            $null = Invoke-SetupWithRetry `
+            Invoke-SetupWithRetry `
                 -FilePath "stub-setup.exe" `
                 -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
                 -WaitPaths @($env:TEST_WAIT_FILE) `
@@ -1199,7 +1205,7 @@ def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> Non
         $threw = $false
         $errorMessage = ""
         try {
-            $null = Invoke-SetupWithRetry `
+            Invoke-SetupWithRetry `
                 -FilePath "stub-setup.exe" `
                 -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
                 -WaitPaths @($env:TEST_WAIT_FILE) `

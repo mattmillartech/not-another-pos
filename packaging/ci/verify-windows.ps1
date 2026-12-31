@@ -509,7 +509,7 @@ function Invoke-SetupWithRetry {
             Start-Process -FilePath $FilePath -Wait -PassThru -ArgumentList $attemptArgs
         }
         if ($proc.ExitCode -eq 0) {
-            return $proc
+            return
         }
         Write-SetupRefusalDiagnostic -Reason "$Context exited with $($proc.ExitCode) (attempt $attempt/$MaxAttempts)" -WaitPaths $WaitPaths -LogPath $logPath -AppDir $AppDir -DataDir $DataDir
         $retryDecision = Test-CanRetrySetupExit7 -ExitCode $proc.ExitCode -Attempt $attempt -MaxAttempts $MaxAttempts -AppDir $AppDir -LogPath $logPath -ActiveTillCheck $ActiveTillCheck
@@ -884,11 +884,11 @@ if ($MyInvocation.InvocationName -ne '.') {
     )
 
     # Setting up again with the kiosk box unticked removes the Startup shortcut.
-    $null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again" -LogDir $setupLogDir -LogPrefix "setup-repeat-no-kiosk"
+    Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again" -LogDir $setupLogDir -LogPrefix "setup-repeat-no-kiosk"
     if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }
     Assert-UserPathCount 1 "after repeat install without kiosk"
     # Put it back, so that uninstalling is seen to remove it.
-    $null = Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk" -LogDir $setupLogDir -LogPrefix "setup-repeat-kiosk"
+    Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk") -WaitPaths $runtimeBinaries -Context "Setting up again with kiosk" -LogDir $setupLogDir -LogPrefix "setup-repeat-kiosk"
     if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }
     Assert-UserPathCount 1 "after repeat install with kiosk"
 
