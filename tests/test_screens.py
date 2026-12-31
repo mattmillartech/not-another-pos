@@ -4607,7 +4607,7 @@ def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
     box = next(
         item
         for item in shown(view, "2")
-        if item.property("text") == "2" and item.width() == 120 and item.height() == 72
+        if item.property("text") == "2" and item.width() == 104 and item.height() == 72
     )
     assert not any(child.metaObject().className() == "QQuickMouseArea" for child in box.childItems())
     before = box.property("color").name()
