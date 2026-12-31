@@ -172,13 +172,12 @@ def _get_linux_renameat2() -> Any | None:
 
 @dataclass(frozen=True)
 class _StagedExportFile:
-    """Identity metadata for an exclusively created temporary export file."""
+    """Identity metadata `(st_dev, st_ino)` for an exclusively created temporary export file."""
 
     path: Path
-    st_ino: int
     st_dev: int
+    st_ino: int
     size: int
-    sha256: str
 
 
 def _path_matches_staged_identity(
@@ -187,45 +186,51 @@ def _path_matches_staged_identity(
     *,
     require_exact_size: bool,
 ) -> bool:
-    """Return True iff `path` is a regular non-link file matching `staged`'s captured identity.
+    """Return True iff `path` is a regular non-link file matching `staged`'s `(st_dev, st_ino)`.
 
-    Uses `(st_ino, st_dev)` when the filesystem provides stable non-zero inode numbers
-    (POSIX filesystems and Windows NTFS/ReFS), falling back to a bounded exact-size and
-    SHA-256 content check when `st_ino == 0`.
+    Fails closed (returns False) whenever file identity cannot be determined (`st_ino == 0`),
+    the path is a symlink/junction/reparse point or non-regular file, or `(st_dev, st_ino)`
+    does not match the owned staged file created by `_stage_export_file`.
     """
+    if staged.st_ino == 0:
+        return False
     try:
         info = path.lstat()
     except OSError:
         return False
     if _is_reparse_or_link(path, info) or not stat.S_ISREG(info.st_mode):
         return False
+    if info.st_ino == 0:
+        return False
     if require_exact_size and info.st_size != staged.size:
         return False
-    if staged.st_ino != 0 and info.st_ino != 0:
-        return (info.st_ino, info.st_dev) == (staged.st_ino, staged.st_dev)
-    if not staged.sha256 or info.st_size != staged.size:
-        return False
-    try:
-        raw, _ = _read_bounded_regular_file_with_stat(path, staged.size)
-    except ConfigValidationError:
-        return False
-    return len(raw) == staged.size and hashlib.sha256(raw).hexdigest() == staged.sha256
+    return (info.st_dev, info.st_ino) == (staged.st_dev, staged.st_ino)
 
 
 def _ensure_staged_file_identity(staged: _StagedExportFile) -> None:
-    """Fail closed if the staged temp pathname no longer refers to our staged file."""
+    """Fail closed if the staged temp pathname no longer refers to our owned staged file."""
     if not _path_matches_staged_identity(staged.path, staged, require_exact_size=True):
         raise OSError(errno.EIO, "staged export file changed unexpectedly before publication")
 
 
 def _verify_published_target(target: Path, staged: _StagedExportFile) -> None:
-    """Fail closed if `target` does not refer to our published staged file."""
+    """Fail closed if `target` does not refer to our published staged file's `(st_dev, st_ino)`."""
     if not _path_matches_staged_identity(target, staged, require_exact_size=True):
         raise OSError(errno.EIO, "published export target changed unexpectedly")
 
 
 def _cleanup_owned_staged_file(staged: _StagedExportFile) -> None:
-    """Unlink `staged.path` only if it still refers to the file we created."""
+    """Unlink `staged.path` only if `lstat` confirms it still matches our owned `(st_dev, st_ino)`.
+
+    Note: standard unprivileged POSIX/Windows APIs do not provide an atomic
+    unlink-if-inode-matches syscall, so cleanup relies on bounded `lstat` identity
+    verification immediately prior to `unlink`.
+    """
+    if staged.st_ino == 0:
+        logging.getLogger(__name__).warning(
+            "Skipping cleanup of staged configuration export path because file identity could not be verified."
+        )
+        return
     try:
         info = staged.path.lstat()
     except FileNotFoundError:
@@ -240,9 +245,9 @@ def _cleanup_owned_staged_file(staged: _StagedExportFile) -> None:
         return
     if not _path_matches_staged_identity(staged.path, staged, require_exact_size=False):
         logging.getLogger(__name__).warning(
-            "Skipping cleanup of staged configuration export path because file identity changed (ino=%s, dev=%s).",
-            info.st_ino,
+            "Skipping cleanup of staged configuration export path because file identity changed (dev=%s, ino=%s).",
             info.st_dev,
+            info.st_ino,
         )
         return
     try:
@@ -257,12 +262,12 @@ def _cleanup_owned_staged_file(staged: _StagedExportFile) -> None:
 
 
 def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
-    """Atomically publish `staged` to `target` via hard-link + unlink without clobbering `target`."""
+    """Atomically publish `staged` to `target` via hard-link + identity-checked unlink without clobbering `target`."""
     try:
         pre_info = staged.lstat()
     except OSError as error:
         raise OSError(errno.EIO, "staged export file changed unexpectedly before publication") from error
-    if _is_reparse_or_link(staged, pre_info) or not stat.S_ISREG(pre_info.st_mode):
+    if _is_reparse_or_link(staged, pre_info) or not stat.S_ISREG(pre_info.st_mode) or pre_info.st_ino == 0:
         raise OSError(errno.EIO, "staged export file changed unexpectedly before publication")
     try:
         os.link(staged, target)
@@ -278,10 +283,9 @@ def _link_and_unlink_noreplace(staged: Path, target: Path) -> None:
     _cleanup_owned_staged_file(
         _StagedExportFile(
             path=staged,
-            st_ino=pre_info.st_ino,
             st_dev=pre_info.st_dev,
+            st_ino=pre_info.st_ino,
             size=pre_info.st_size,
-            sha256="",
         )
     )
 
@@ -309,7 +313,11 @@ def _publish_staged_file(staged: Path, target: Path) -> None:
 
 
 def _stage_export_file(folder: Path, content: bytes) -> _StagedExportFile:
-    """Create, restrict, write, and fsync an exclusively owned temporary export file in `folder`."""
+    """Create, restrict, write, and fsync an exclusively owned temporary export file in `folder`.
+
+    Captures `(st_dev, st_ino)` via `os.fstat(fd)` at creation and fails closed if the
+    destination filesystem does not provide verifiable file identity (`st_ino == 0`).
+    """
     staged = folder / f".napos-config-{uuid4().hex[:12]}.tmp"
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | int(getattr(os, "O_BINARY", 0))
     fd = os.open(staged, flags, 0o600)
@@ -319,11 +327,12 @@ def _stage_export_file(folder: Path, content: bytes) -> _StagedExportFile:
             initial_stat = os.fstat(handle.fileno())
             staged_ref = _StagedExportFile(
                 path=staged,
-                st_ino=initial_stat.st_ino,
                 st_dev=initial_stat.st_dev,
+                st_ino=initial_stat.st_ino,
                 size=0,
-                sha256="",
             )
+            if initial_stat.st_ino == 0:
+                raise OSError(errno.EIO, "unable to verify staged export file identity on destination filesystem")
             fchmod = getattr(os, "fchmod", None)
             if os.name != "nt" and callable(fchmod):
                 try:
@@ -334,12 +343,16 @@ def _stage_export_file(folder: Path, content: bytes) -> _StagedExportFile:
             handle.flush()
             os.fsync(handle.fileno())
             final_stat = os.fstat(handle.fileno())
+            if final_stat.st_ino == 0 or (final_stat.st_dev, final_stat.st_ino) != (
+                initial_stat.st_dev,
+                initial_stat.st_ino,
+            ):
+                raise OSError(errno.EIO, "unable to verify staged export file identity on destination filesystem")
             staged_ref = _StagedExportFile(
                 path=staged,
-                st_ino=final_stat.st_ino,
                 st_dev=final_stat.st_dev,
+                st_ino=final_stat.st_ino,
                 size=len(content),
-                sha256=hashlib.sha256(content).hexdigest(),
             )
         if os.name == "nt":
             _ensure_staged_file_identity(staged_ref)

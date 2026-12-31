@@ -20,7 +20,6 @@ from __future__ import annotations
 import base64
 import ctypes
 import errno
-import hashlib
 import json
 import logging
 import os
@@ -1968,33 +1967,39 @@ def test_export_ownership_guards_prevent_post_publish_target_chmod_and_substitut
         assert pre_captured_temp[0].read_bytes() == pre_unrelated_bytes
         assert pre_original_aside.exists()
 
-        # 3. Filesystem without stable inode numbers (st_ino == 0) fallback:
-        # bounded content/hash check still rejects unrelated targets and preserves substituted temps.
-        no_ino_dir = tmp_path / "no_inode_fallback"
+        # 3. Filesystem without verifiable file identity (st_ino == 0) must fail closed
+        # and never unlink an unverifiable path or publish an unverified file.
+        no_ino_dir = tmp_path / "no_inode_fail_closed"
         no_ino_dir.mkdir()
-        expected_bytes = b'{"expected": true}'
-        expected_file = no_ino_dir / "expected.tmp"
-        expected_file.write_bytes(expected_bytes)
-        expected_ref = config_migration_mod._StagedExportFile(
-            path=expected_file,
-            st_ino=0,
+        unverifiable_file = no_ino_dir / "unverifiable.tmp"
+        unverifiable_bytes = b'{"unverifiable": true}'
+        unverifiable_file.write_bytes(unverifiable_bytes)
+        unknown_ref = config_migration_mod._StagedExportFile(
+            path=unverifiable_file,
             st_dev=0,
-            size=len(expected_bytes),
-            sha256=hashlib.sha256(expected_bytes).hexdigest(),
-        )
-        assert config_migration_mod._path_matches_staged_identity(expected_file, expected_ref, require_exact_size=True)
-        substituted_no_ino = no_ino_dir / "substituted.tmp"
-        substituted_no_ino.write_bytes(b'{"different": true}')
-        wrong_ref = config_migration_mod._StagedExportFile(
-            path=substituted_no_ino,
             st_ino=0,
-            st_dev=0,
-            size=len(expected_bytes),
-            sha256=hashlib.sha256(expected_bytes).hexdigest(),
+            size=len(unverifiable_bytes),
         )
-        config_migration_mod._cleanup_owned_staged_file(wrong_ref)
-        assert substituted_no_ino.exists()
-        config_migration_mod._cleanup_owned_staged_file(expected_ref)
-        assert not expected_file.exists()
+        assert not config_migration_mod._path_matches_staged_identity(
+            unverifiable_file, unknown_ref, require_exact_size=True
+        )
+        config_migration_mod._cleanup_owned_staged_file(unknown_ref)
+        assert unverifiable_file.exists()
+        assert unverifiable_file.read_bytes() == unverifiable_bytes
+
+        # Also verify _stage_export_file / write_config_bundle fail closed when fstat reports st_ino == 0.
+        monkeypatch.setattr(config_migration_mod, "_stage_export_file", real_stage)
+        real_fstat = os.fstat
+
+        def zero_inode_fstat(fd: int) -> os.stat_result:
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, 0, st.st_dev, st.st_nlink, st.st_uid, st.st_gid, st.st_size, 0, 0, 0))
+
+        monkeypatch.setattr(config_migration_mod.os, "fstat", zero_inode_fstat)
+        zero_ino_target = no_ino_dir / "zero-inode.napos-config.json"
+        with pytest.raises(OSError, match="unable to verify staged export file identity") as exc_zero:
+            write_config_bundle(bundle, zero_ino_target)
+        assert str(tmp_path) not in str(exc_zero.value)
+        assert not zero_ino_target.exists()
     finally:
         till.close()
