@@ -1429,22 +1429,35 @@ def _path_is_within_prefix(raw_path: str, prefix: Path) -> bool:
 
 
 def _is_non_qt_os_library(raw_lib: str, *, is_windows: bool) -> bool:
-    """Return True if a QLibrary trace entry is a non-Qt OS system library (e.g. Win32 user32/uxtheme)."""
+    """Return True if a QLibrary trace entry is a non-Qt OS system library (e.g. Win32 user32, Linux Xcursor/dbus)."""
     norm = _normalize_trace_path(raw_lib)
     lower = norm.lower()
     filename = lower.rsplit("/", 1)[-1]
     qt_markers = (
         "qt6",
         "qt5",
+        "libqt",
         "pyside",
         "shiboken",
         "qml",
         "/plugins/",
         "/qt/",
+        "/qt6/",
+        "/qt5/",
         "qwindows",
         "qoffscreen",
         "qminimal",
+        "qxcb",
+        "qwayland",
         "libq",
+        "xdg-shell",
+        "bradient",
+        "adwaita",
+        "platforminputcontext",
+        "wayland-egl",
+        "wayland-shell",
+        "wayland-decoration",
+        "xcbglintegration",
     )
     if _is_denied_qt_filename(filename) or any(marker in lower for marker in qt_markers):
         return False
@@ -1452,7 +1465,9 @@ def _is_non_qt_os_library(raw_lib: str, *, is_windows: bool) -> bool:
         if "/" not in norm:
             return True
         return lower.startswith(("c:/windows/system32/", "c:/windows/syswow64/"))
-    return False
+    if "/" not in norm:
+        return True
+    return lower.startswith(("/usr/lib/", "/usr/lib64/", "/lib/", "/lib64/"))
 
 
 def parse_qt_trace(trace_text: str) -> dict[str, Any]:

@@ -697,6 +697,32 @@ def test_workflow_probe_exercises_core_journeys_and_zero_fallback(tmp_path: Path
     assert "QtQuick.Controls.Basic" in summary["qml_modules"]
 
 
+def test_validate_qt_trace_allows_linux_non_qt_os_libs_but_rejects_system_qt() -> None:
+    rc = _load_compliance_module()
+    prefix = Path("/usr/lib/napos-runtime")
+    trace = (
+        'qt.core.library: "/usr/lib/napos-runtime/PySide6/Qt/plugins/platforms/libqwayland.so" loaded library\n'
+        'qt.core.library: "/usr/lib/napos-runtime/PySide6/Qt/plugins/wayland-shell-integration/libxdg-shell.so" loaded library\n'
+        'qt.core.library: "Xcursor" loaded library\n'
+        'qt.core.library: "/usr/lib/libXcursor.so.1" loaded library\n'
+        'qt.core.library: "/usr/lib/libdbus-1.so.3" loaded library\n'
+        'qt.core.library: "/usr/lib/libcrypto.so.3" loaded library\n'
+        'qt.qml.import: addLibraryImport: qml "QtQuick" version "2.15"\n'
+        'qt.qml.import: locateLocalQmldir: QtQuick module\'s qmldir found at "/usr/lib/napos-runtime/PySide6/Qt/qml/QtQuick/qmldir"'
+    )
+    summary = rc.validate_qt_trace(trace, prefix, expected_platform_plugin="libqwayland.so", is_windows=False)
+    assert summary["platform_plugin_verified"] is True
+    assert "platforms/libqwayland.so" in summary["loaded_plugins"]
+
+    system_qt_trace = trace + '\nqt.core.library: "/usr/lib/libQt6Core.so.6" loaded library'
+    with pytest.raises(RuntimeError, match="System Qt fallback detected"):
+        rc.validate_qt_trace(system_qt_trace, prefix, expected_platform_plugin="libqwayland.so", is_windows=False)
+
+    system_plugin_trace = trace + '\nqt.core.library: "/usr/lib/qt6/plugins/platforms/libqwayland.so" loaded library'
+    with pytest.raises(RuntimeError, match="System Qt fallback detected"):
+        rc.validate_qt_trace(system_plugin_trace, prefix, expected_platform_plugin="libqwayland.so", is_windows=False)
+
+
 def test_gpl_license_declarations_remain_untouched() -> None:
     """Strict boundary for Issue #480: NAPOS remains GPL-3.0-or-later everywhere."""
     assert "GNU GENERAL PUBLIC LICENSE" in (ROOT / "LICENSE").read_text(encoding="utf-8")

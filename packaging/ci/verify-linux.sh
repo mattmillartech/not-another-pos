@@ -287,7 +287,8 @@ esac
 assert_no_system_qt_packages "after Weston install"
 
 xdg_runtime="$work/xdg-runtime"
-install -d -m 700 -o tilltest -g tilltest "$xdg_runtime"
+till_group=$(id -gn tilltest)
+install -d -m 700 -o tilltest -g "$till_group" "$xdg_runtime"
 
 # Run the headless Weston compositor and all Wayland checks inside a single foreground tilltest
 # script (avoiding backgrounded runuser PAM sessions) with an outer hard timeout.
