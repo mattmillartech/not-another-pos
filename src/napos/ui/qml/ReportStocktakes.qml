@@ -5,8 +5,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var r: v.reports || ({})
+    property var r: screen.app.reports.view
+    property var st: screen.app.status
 
     // Column headers
     Item {
@@ -47,7 +47,7 @@ Item {
                 radius: 0
                 bordered: false
                 baseColor: delegateItem.index % 2 ? Theme.surfaceRowAlt : "transparent"
-                onTapped: screen.app.reportOpenStocktake(delegateItem.modelData.id)
+                onTapped: screen.app.reports.reportOpenStocktake(delegateItem.modelData.id)
                 Label { x: 8; width: 176; height: 58; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; text: delegateItem.modelData.when }
                 Label { x: 192; width: 72; height: 58; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontBody; font.bold: true; text: delegateItem.modelData.session }
                 Label { x: 272; width: 196; height: 58; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; text: delegateItem.modelData.scope }
@@ -65,7 +65,7 @@ Item {
                     x: 876; y: 5; width: 124; height: 48
                     size: 16
                     text: "Details"
-                    onTapped: screen.app.reportOpenStocktake(delegateItem.modelData.id)
+                    onTapped: screen.app.reports.reportOpenStocktake(delegateItem.modelData.id)
                 }
             }
         }
@@ -95,16 +95,16 @@ Item {
         height: 36
         verticalAlignment: Text.AlignVCenter
         font.pixelSize: Theme.fontMd
-        font.bold: !!screen.v.message
-        color: screen.v.message ? (screen.v.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
-        text: screen.v.message || "Tap any stocktake to review item variance and export its CSV."
+        font.bold: !!screen.st.message
+        color: screen.st.message ? (screen.st.messageGood ? Theme.primary : Theme.danger) : Theme.textMuted
+        text: screen.st.message || "Tap any stocktake to review item variance and export its CSV."
     }
 
     Pager {
         x: 8; y: 696; barHeight: 64; buttonWidth: 144; labelWidth: 168
         page: screen.r.page || 0
         pages: screen.r.pages || 1
-        onTurned: function(delta) { screen.app.reportTurn(delta) }
+        onTurned: function(delta) { screen.app.reports.reportTurn(delta) }
     }
-    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reportExport() }
+    Btn { x: 696; y: 696; width: 320; height: 64; primary: true; size: 20; text: "Export CSV"; onTapped: screen.app.reports.reportExport() }
 }

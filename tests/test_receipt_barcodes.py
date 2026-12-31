@@ -275,8 +275,9 @@ def test_admin_home_receipt_scan_opens_sale_without_second_pin(qt_app: QGuiAppli
         app.go("admin_home")
         _unlock(app)
         assert app.view["screen"] == "admin_home" and app._elevated
-        _scan_burst(view, "0001001")
+        _scan_burst(view, "9999999")
         assert app.view["screen"] == "admin_home"
+        assert not app.navigation["adminHomeScan"]
         assert "Open Products" in app.view["message"]
         _scan_burst(view, "R-SAMPLE")
         assert app.view["screen"] == "admin_home"

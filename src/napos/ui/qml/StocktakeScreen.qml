@@ -5,8 +5,8 @@ import QtQuick
 Item {
     id: screen
     required property Controller app
-    property var v: screen.app.view
-    property var st: v.stocktake || ({})
+    property var st: screen.app.stocktake.view
+    property var status: screen.app.status
     property var editing: st.editing || ({})
     property var pickerData: st.picker || ({})
     readonly property string backTarget: topBar.backText
@@ -19,8 +19,8 @@ Item {
         title: "Stocktake"
         backText: screen.pickerData.open ? "Stocktake" : (screen.st.active && screen.editing.open ? "Stocktake" : "Admin")
         onBack: {
-            if (screen.pickerData.open) screen.app.closePicker()
-            else if (screen.st.active && screen.editing.open) screen.app.stocktakeCancelEdit()
+            if (screen.pickerData.open) screen.app.picker.closePicker()
+            else if (screen.st.active && screen.editing.open) screen.app.stocktake.stocktakeCancelEdit()
             else screen.app.go("admin_home")
         }
     }
@@ -81,7 +81,7 @@ Item {
                             required property int index
                             width: 496
                             height: 124
-                            onTapped: screen.app.stocktakeResume(draftRow.modelData.id)
+                            onTapped: screen.app.stocktake.stocktakeResume(draftRow.modelData.id)
                             Column {
                                 x: 14
                                 width: 320
@@ -117,7 +117,7 @@ Item {
                                 height: 64
                                 primary: draftRow.index === 0
                                 text: "Resume"
-                                onTapped: screen.app.stocktakeResume(draftRow.modelData.id)
+                                onTapped: screen.app.stocktake.stocktakeResume(draftRow.modelData.id)
                             }
                         }
                     }
@@ -133,7 +133,7 @@ Item {
                 visible: (screen.st.draftPages || 1) > 1
                 page: screen.st.draftPage || 0
                 pages: screen.st.draftPages || 1
-                onTurned: function(delta) { screen.app.stocktakeDraftTurn(delta) }
+                onTurned: function(delta) { screen.app.stocktake.stocktakeDraftTurn(delta) }
             }
         }
 
@@ -175,7 +175,7 @@ Item {
                     selected: screen.st.scopeKind === "all"
                     text: "All counted products"
                     rightText: (screen.st.countedTotal || 0) + " items"
-                    onTapped: screen.app.stocktakeSelectAll()
+                    onTapped: screen.app.stocktake.stocktakeSelectAll()
                 }
                 Btn {
                     width: 440
@@ -183,7 +183,7 @@ Item {
                     selected: screen.st.scopeKind === "category"
                     text: "By category"
                     rightText: screen.st.scopeKind === "category" ? (screen.st.scopeValue || "") : "Choose \u203a"
-                    onTapped: screen.app.stocktakePickScope("category")
+                    onTapped: screen.app.stocktake.stocktakePickScope("category")
                 }
                 Btn {
                     width: 440
@@ -191,7 +191,7 @@ Item {
                     selected: screen.st.scopeKind === "supplier"
                     text: "By supplier"
                     rightText: screen.st.scopeKind === "supplier" ? (screen.st.scopeValue || "") : "Choose \u203a"
-                    onTapped: screen.app.stocktakePickScope("supplier")
+                    onTapped: screen.app.stocktake.stocktakePickScope("supplier")
                 }
             }
 
@@ -234,8 +234,8 @@ Item {
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontMd
                 font.bold: true
-                color: screen.v.messageGood ? Theme.primary : Theme.danger
-                text: screen.v.message || ""
+                color: screen.status.messageGood ? Theme.primary : Theme.danger
+                text: screen.status.message || ""
             }
 
             Btn {
@@ -248,7 +248,7 @@ Item {
                 text: "Start stocktake"
                 enabled: !!screen.st.canStart
                 reason: screen.st.startReason || ""
-                onTapped: screen.app.stocktakeStart()
+                onTapped: screen.app.stocktake.stocktakeStart()
             }
         }
     }
@@ -290,7 +290,7 @@ Item {
                 height: 48
                 size: Theme.fontMd
                 text: "Scan barcode"
-                onTapped: screen.app.stocktakeScanInput()
+                onTapped: screen.app.stocktake.stocktakeScanInput()
             }
             Btn {
                 x: 852
@@ -299,7 +299,7 @@ Item {
                 height: 48
                 size: Theme.fontMd
                 text: "Pause draft"
-                onTapped: screen.app.stocktakePause()
+                onTapped: screen.app.stocktake.stocktakePause()
             }
         }
 
@@ -321,7 +321,7 @@ Item {
                     size: Theme.fontMd
                     selected: screen.st.filter === "all"
                     text: "All (" + (screen.st.allCount || 0) + ")"
-                    onTapped: screen.app.stocktakeFilter("all")
+                    onTapped: screen.app.stocktake.stocktakeFilter("all")
                 }
                 Btn {
                     width: 212
@@ -329,7 +329,7 @@ Item {
                     size: Theme.fontMd
                     selected: screen.st.filter === "variances"
                     text: "Variances (" + (screen.st.varianceCount || 0) + ")"
-                    onTapped: screen.app.stocktakeFilter("variances")
+                    onTapped: screen.app.stocktake.stocktakeFilter("variances")
                 }
                 Btn {
                     width: 224
@@ -337,7 +337,7 @@ Item {
                     size: Theme.fontMd
                     selected: screen.st.filter === "uncounted"
                     text: "Uncounted (" + (screen.st.uncountedCount || 0) + ")"
-                    onTapped: screen.app.stocktakeFilter("uncounted")
+                    onTapped: screen.app.stocktake.stocktakeFilter("uncounted")
                 }
             }
 
@@ -390,7 +390,7 @@ Item {
                             bordered: false
                             selected: !!(screen.editing.open && screen.editing.key === itemRow.modelData.key)
                             baseColor: itemRow.index % 2 ? Theme.surfaceMuted : Theme.surface
-                            onTapped: screen.app.stocktakeEditLine(itemRow.modelData.key)
+                            onTapped: screen.app.stocktake.stocktakeEditLine(itemRow.modelData.key)
 
                             Column {
                                 x: 12
@@ -466,7 +466,7 @@ Item {
                 labelWidth: 248
                 page: screen.st.page || 0
                 pages: screen.st.pages || 1
-                onTurned: function(delta) { screen.app.stocktakeTurn(delta) }
+                onTurned: function(delta) { screen.app.stocktake.stocktakeTurn(delta) }
             }
         }
 
@@ -575,7 +575,7 @@ Item {
                             size: Theme.fontMd
                             selected: screen.st.reason === modelData
                             text: modelData
-                            onTapped: screen.app.stocktakeReason(modelData)
+                            onTapped: screen.app.stocktake.stocktakeReason(modelData)
                         }
                     }
                 }
@@ -590,7 +590,7 @@ Item {
                     size: Theme.fontMd
                     selected: !!screen.st.reason && (screen.st.reasons || []).indexOf(screen.st.reason) < 0
                     text: (screen.st.reason && (screen.st.reasons || []).indexOf(screen.st.reason) < 0) ? ("Reason: " + screen.st.reason) : "Type reason"
-                    onTapped: screen.app.stocktakeTypeReason()
+                    onTapped: screen.app.stocktake.stocktakeTypeReason()
                 }
 
                 // Status / Feedback Message
@@ -605,8 +605,8 @@ Item {
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm
                     font.bold: true
-                    color: screen.v.messageGood ? Theme.primary : Theme.danger
-                    text: screen.v.message || ""
+                    color: screen.status.messageGood ? Theme.primary : Theme.danger
+                    text: screen.status.message || ""
                 }
 
                 // Bottom Action Buttons (64px height)
@@ -621,7 +621,7 @@ Item {
                     text: "Commit stocktake"
                     enabled: !!screen.st.canCommit
                     reason: screen.st.commitReason || ""
-                    onTapped: screen.app.stocktakeCommit()
+                    onTapped: screen.app.stocktake.stocktakeCommit()
                 }
                 Btn {
                     visible: !screen.st.askingDiscard
@@ -631,7 +631,7 @@ Item {
                     height: 64
                     size: Theme.fontLg
                     text: "Discard draft"
-                    onTapped: screen.app.stocktakeAskDiscard(true)
+                    onTapped: screen.app.stocktake.stocktakeAskDiscard(true)
                 }
 
                 // Double-tap safe Discard confirmation (Keep draft takes Discard draft's exact position)
@@ -645,7 +645,7 @@ Item {
                     selected: true
                     size: Theme.fontLg
                     text: "Confirm discard draft"
-                    onTapped: screen.app.stocktakeDiscard()
+                    onTapped: screen.app.stocktake.stocktakeDiscard()
                 }
                 Btn {
                     visible: !!screen.st.askingDiscard
@@ -655,7 +655,7 @@ Item {
                     height: 64
                     size: Theme.fontLg
                     text: "Keep draft"
-                    onTapped: screen.app.stocktakeAskDiscard(false)
+                    onTapped: screen.app.stocktake.stocktakeAskDiscard(false)
                 }
             }
 
@@ -716,14 +716,14 @@ Item {
                         width: 84
                         height: 48
                         text: "-1"
-                        onTapped: screen.app.stocktakeStepEdit(-1)
+                        onTapped: screen.app.stocktake.stocktakeStepEdit(-1)
                     }
                     Btn {
                         visible: !screen.editing.weighed
                         width: 84
                         height: 48
                         text: "+1"
-                        onTapped: screen.app.stocktakeStepEdit(1)
+                        onTapped: screen.app.stocktake.stocktakeStepEdit(1)
                     }
                     Btn {
                         width: screen.editing.weighed ? 368 : 184
@@ -731,7 +731,7 @@ Item {
                         size: Theme.fontMd
                         text: "Clear count"
                         enabled: !!screen.editing.canClear
-                        onTapped: screen.app.stocktakeClearEdit()
+                        onTapped: screen.app.stocktake.stocktakeClearEdit()
                     }
                 }
 
@@ -753,8 +753,8 @@ Item {
                     wrapMode: Text.WordWrap
                     font.pixelSize: Theme.fontSm
                     font.bold: true
-                    color: screen.v.message ? (screen.v.messageGood ? Theme.primary : Theme.danger) : Theme.warningText
-                    text: screen.v.message || screen.editing.driftNote || ""
+                    color: screen.status.message ? (screen.status.messageGood ? Theme.primary : Theme.danger) : Theme.warningText
+                    text: screen.status.message || screen.editing.driftNote || ""
                 }
 
                 Btn {
@@ -763,7 +763,7 @@ Item {
                     width: 136
                     height: 64
                     text: "Cancel"
-                    onTapped: screen.app.stocktakeCancelEdit()
+                    onTapped: screen.app.stocktake.stocktakeCancelEdit()
                 }
                 Btn {
                     x: 160
@@ -774,7 +774,7 @@ Item {
                     text: "Save count"
                     enabled: !!screen.editing.canSave
                     reason: "Enter a count"
-                    onTapped: screen.app.stocktakeSaveEdit()
+                    onTapped: screen.app.stocktake.stocktakeSaveEdit()
                 }
             }
         }
