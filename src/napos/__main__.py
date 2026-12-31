@@ -15,18 +15,26 @@ import getpass
 import json
 import logging
 import os
+import signal
+import socket
 import sys
-from contextlib import suppress
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, TextIO
+from typing import TYPE_CHECKING, Any, Literal, TextIO
 
-from PySide6.QtCore import QUrl
+from PySide6.QtCore import QCoreApplication, QSocketNotifier, QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
 
 if TYPE_CHECKING:
+    from types import FrameType
+
     from PySide6.QtQuick import QQuickView
+
+    from .web.server import Portal
 
 from . import demo
 from .data.lock import TillInUse
@@ -40,12 +48,95 @@ from .services.restore import Finished, RestoreError, Unfinished, restore, resum
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_customer_view, make_view, use_bundled_font
+from .ui.window import make_customer_view, make_view, present_clerk_window, use_bundled_font
 
 RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
 
 
 COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
+_TERMINATION_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK")
+
+
+def _ignore_signal(_signum: int, _frame: FrameType | None) -> None:
+    """Keep termination signals from killing the process or raising before Qt wakes."""
+
+
+def _format_signal_names(raw: bytes) -> str:
+    names: list[str] = []
+    for signum in raw:
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = f"signal {signum}"
+        if name not in names:
+            names.append(name)
+    return ", ".join(names) if names else "termination signal"
+
+
+@contextmanager
+def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[None]:
+    """Bridge OS termination signals into the Qt event loop via a wakeup socket."""
+    if not isinstance(app, QCoreApplication) or threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    reader, writer = socket.socketpair()
+    reader.setblocking(False)
+    writer.setblocking(False)
+    previous_wakeup_fd: int | None = None
+    previous_handlers: list[tuple[int, Any]] = []
+    installed_signals: set[int] = set()
+    notifier: QSocketNotifier | None = None
+    shutting_down = False
+
+    def _on_signal(*_args: object) -> None:
+        nonlocal shutting_down
+        received = bytearray()
+        while True:
+            try:
+                chunk = reader.recv(64)
+            except (BlockingIOError, OSError):
+                break
+            if not chunk:
+                break
+            received.extend(chunk)
+        if shutting_down:
+            return
+        termination = bytes(signum for signum in received if signum in installed_signals)
+        if not termination:
+            return
+        shutting_down = True
+        if notifier is not None:
+            notifier.setEnabled(False)
+        log.info("received %s; shutting down cleanly", _format_signal_names(termination))
+        app.quit()
+
+    try:
+        previous_wakeup_fd = signal.set_wakeup_fd(writer.fileno(), warn_on_full_buffer=False)
+        for name in _TERMINATION_SIGNALS:
+            signum = getattr(signal, name, None)
+            if not isinstance(signum, int):
+                continue
+            with suppress(OSError, ValueError):
+                previous_handlers.append((signum, signal.signal(signum, _ignore_signal)))
+                installed_signals.add(signum)
+        notifier = QSocketNotifier(reader.fileno(), QSocketNotifier.Type.Read, app)
+        notifier.activated.connect(_on_signal)
+        yield
+    finally:
+        if notifier is not None:
+            notifier.setEnabled(False)
+            notifier.setParent(None)
+        if previous_wakeup_fd is not None:
+            with suppress(OSError, ValueError):
+                signal.set_wakeup_fd(previous_wakeup_fd)
+        for signum, handler in reversed(previous_handlers):
+            with suppress(OSError, ValueError):
+                signal.signal(signum, handler)
+        with suppress(OSError):
+            writer.close()
+        with suppress(OSError):
+            reader.close()
 
 
 @dataclass(frozen=True)
@@ -87,7 +178,9 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         action="store_true",
         help="add invented payees and payouts to a --trial folder that has none, then stop",
     )
-    parser.add_argument("--web-admin", type=Path, metavar="CONFIG", help="enable the local client-certificate portal")
+    parser.add_argument(
+        "--web-admin", type=Path, metavar="CONFIG", help="enable the client-certificate web administration portal"
+    )
     chosen = parser.parse_args(arguments)
     if chosen.web_admin is not None and (chosen.trial is None or chosen.restore or chosen.sample_payouts):
         parser.error("--web-admin requires a running trial")
@@ -303,7 +396,7 @@ def main(argv: list[str] | None = None) -> int:
     if options.restore is not None and options.trial_dir is not None:
         return put_back(options.restore, options.trial_dir)
     diagnostics = bootstrap_diagnostics(defer_file_logging=True)
-    log = logging.getLogger(__name__)
+    log = logging.getLogger("napos.__main__")
     try:
         try:
             till = open_till(options)
@@ -324,6 +417,7 @@ def main(argv: list[str] | None = None) -> int:
             show_problem(str(error))
             return COULD_NOT_START
         controller: Controller | None = None
+        portal: Portal | None = None
         view: QQuickView | None = None
         customer: QQuickView | None = None
         try:
@@ -338,7 +432,8 @@ def main(argv: list[str] | None = None) -> int:
                 try:
                     from .web.server import Portal
 
-                    administrator = (options.web_admin / "administrator.txt").read_text(encoding="utf-8").strip()
+                    name_file = options.web_admin / "administrator.txt"
+                    administrator = name_file.read_text(encoding="utf-8").strip() if name_file.exists() else ""
                     portal = Portal(controller, administrator)
                     portal.start(options.web_admin)
                     app.aboutToQuit.connect(portal.stop)
@@ -346,10 +441,9 @@ def main(argv: list[str] | None = None) -> int:
                     log.error("Web administration unavailable. Check port 8443, the web extra and certificates.")
             app.aboutToQuit.connect(controller.close)
             view = make_view(controller, mode=options.mode)
-            if options.fullscreen:
-                view.showFullScreen()
-            else:
-                view.showMaximized()  # a till's own screen is no bigger than 1024x768, and the pictures scale to fit
+            # Fullscreen covers the clerk output, including a panel stacked above ordinary
+            # fullscreen windows. It does not stop or reconfigure that panel.
+            present_clerk_window(view, fullscreen=options.fullscreen)
             try:  # the till sells with or without it
                 customer = make_customer_view(controller, view)
             except RuntimeError:
@@ -358,11 +452,16 @@ def main(argv: list[str] | None = None) -> int:
                 customer.showFullScreen()
                 view.requestActivate()
                 view.visibleChanged.connect(lambda shown: None if shown else app.quit())  # it must not outlive the till
-            return app.exec()
+            with _qt_signal_shutdown(app, log):
+                return app.exec()
         except Exception:
             log.exception("till failed during startup or execution")
             raise
         finally:
+            if portal is not None and not portal.stop():
+                log.warning(
+                    "Web administration server did not stop cleanly (state=%s); continuing shutdown.", portal.state
+                )
             if customer is not None:
                 customer.close()
                 if not customer.source().isEmpty():

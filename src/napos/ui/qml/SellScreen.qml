@@ -21,13 +21,16 @@ Item {
         visible: componentRoot.v.activePanel === "grid"
         Row {
             spacing: 8
-            Rectangle {
+            FocusableCard {
                 id: scanPill
                 objectName: "scanStatusPill"
                 readonly property bool showIcon: false  // too narrow for one beside the customer button
                 width: 172; height: 56; radius: Theme.radiusMd
-                color: componentRoot.v.scannerProblem ? Theme.warningSurface : scanPillArea.pressed ? Theme.surfacePressed : Theme.surface
-                border.color: componentRoot.v.scannerProblem ? Theme.warningBorder : Theme.border
+                enabled: !componentRoot.v.scannerProblem && !componentRoot.v.search && !componentRoot.v.frozen
+                baseColor: componentRoot.v.scannerProblem ? Theme.warningSurface : Theme.surface
+                borderColor: componentRoot.v.scannerProblem ? Theme.warningBorder : Theme.border
+                accessibleName: componentRoot.v.scannerProblem || (componentRoot.v.search ? "Found: " + componentRoot.v.search : "Scan a barcode or tap an item")
+                onTapped: componentRoot.app.openSearch()
                 Row {
                     visible: scanPill.showIcon
                     x: 12
@@ -52,12 +55,6 @@ Item {
                     font.bold: !!componentRoot.v.scannerProblem
                     color: componentRoot.v.scannerProblem ? Theme.warningText : Theme.textSubtle
                     text: componentRoot.v.scannerProblem || (componentRoot.v.search ? "Found: " + componentRoot.v.search : "Scan a barcode or tap an item")
-                }
-                MouseArea {
-                    id: scanPillArea
-                    anchors.fill: parent
-                    enabled: !componentRoot.v.scannerProblem && !componentRoot.v.search && !componentRoot.v.frozen
-                    onClicked: componentRoot.app.openSearch()
                 }
             }
             Btn {
@@ -103,7 +100,8 @@ Item {
                     property bool retargeted: false
                     onPressed: retargeted = false
                     onNameChanged: if (down) retargeted = true
-                    onTapped: if (!retargeted) componentRoot.app.category(catTab.name)
+                    onPointerTapped: if (!retargeted) componentRoot.app.category(catTab.name)
+                    onKeyTapped: componentRoot.app.category(catTab.name)
                 }
             }
             Btn { visible: componentRoot.v.moreCategories !== ""; width: 113; height: 56; size: 17; text: componentRoot.v.moreCategories; onTapped: componentRoot.app.turnCategories(1) }
@@ -119,7 +117,7 @@ Item {
                 spacing: 8
                 Repeater {
                     model: componentRoot.app.tileModel
-                    Rectangle {
+                    FocusableCard {
                         id: delegateItem
                         required property string key
                         required property string picture
@@ -130,21 +128,27 @@ Item {
                         required property string unitPrice
                         required property string packPrice
                         readonly property bool hasPack: !!delegateItem.packPrice
+                        property bool retargeted: false
                         width: 144; height: 110; radius: Theme.radiusMd
-                        color: area.pressed ? Theme.surfacePressed : Theme.surface
-                        border.color: Theme.border
+                        accessibleName: delegateItem.name
+                            + (delegateItem.unitPrice || delegateItem.price ? ", " + (delegateItem.unitPrice || delegateItem.price) : "")
+                            + (delegateItem.stockLeft ? ", " + delegateItem.stockLeft : "")
+                        onPointerPressed: delegateItem.retargeted = false
+                        onKeyChanged: if (delegateItem.down) delegateItem.retargeted = true
+                        onPointerTapped: if (!delegateItem.retargeted) componentRoot.app.tap(delegateItem.key)
+                        onKeyTapped: componentRoot.app.tap(delegateItem.key)
                         // With a picture the stock sits on its corner, so the picture stays large.
                         Image {
-                            x: 4; y: 4; width: 136; height: parent.hasPack ? 42 : 60
+                            x: 4; y: 4; width: 136; height: delegateItem.hasPack ? 42 : 60
                             source: delegateItem.picture || ""
                             fillMode: Image.PreserveAspectFit
                         }
                         Text {
                             textFormat: Text.PlainText
-                            x: 6; y: delegateItem.picture ? (parent.hasPack ? 47 : 65) : 6
-                            width: 132; height: delegateItem.picture ? 20 : (parent.hasPack ? 38 : 54)
+                            x: 6; y: delegateItem.picture ? (delegateItem.hasPack ? 47 : 65) : 6
+                            width: 132; height: delegateItem.picture ? 20 : (delegateItem.hasPack ? 38 : 54)
                             text: delegateItem.name
-                            font.pixelSize: delegateItem.picture || parent.hasPack ? Theme.fontBodySm : Theme.fontBody
+                            font.pixelSize: delegateItem.picture || delegateItem.hasPack ? Theme.fontBodySm : Theme.fontBody
                             font.bold: true
                             color: Theme.textPrimary
                             wrapMode: delegateItem.picture ? Text.NoWrap : Text.WordWrap
@@ -153,14 +157,14 @@ Item {
                             horizontalAlignment: Text.AlignHCenter
                         }
                         Label {
-                            x: 6; y: (delegateItem.picture ? 86 : 62) - (parent.hasPack ? 17 : 0); width: 132
+                            x: 6; y: (delegateItem.picture ? 86 : 62) - (delegateItem.hasPack ? 17 : 0); width: 132
                             horizontalAlignment: Text.AlignHCenter
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 12
-                            font.pixelSize: parent.hasPack ? 14 : delegateItem.picture ? Theme.fontMd : Theme.fontBody
+                            font.pixelSize: delegateItem.hasPack ? 14 : delegateItem.picture ? Theme.fontMd : Theme.fontBody
                             text: delegateItem.unitPrice || delegateItem.price
                         }
                         Label {
-                            visible: parent.hasPack
+                            visible: delegateItem.hasPack
                             x: 4; y: delegateItem.picture ? 86 : 63; width: 136
                             horizontalAlignment: Text.AlignHCenter
                             fontSizeMode: Text.HorizontalFit; minimumPixelSize: 11
@@ -193,15 +197,6 @@ Item {
                                 color: delegateItem.stockLeft === "0 left" ? Theme.danger : delegateItem.lowStock ? Theme.warningText : Theme.textMuted
                                 text: delegateItem.stockLeft || ""
                             }
-                        }
-                        onKeyChanged: area.pressedKey = ""
-                        MouseArea {
-                            id: area
-                            property string pressedKey: ""
-                            anchors.fill: parent
-                            onPressed: pressedKey = delegateItem.key
-                            onCanceled: pressedKey = ""
-                            onClicked: if (pressedKey !== "" && pressedKey === delegateItem.key) componentRoot.app.tap(pressedKey)
                         }
                     }
                 }
@@ -362,14 +357,16 @@ Item {
             Repeater {
                 model: sizePicker.s.options || []
                 onModelChanged: sizeGrid.forceLayout()
-                Rectangle {
+                FocusableCard {
                     id: delegateItem2
                     required property var modelData
                     width: 296
                     height: 120
                     radius: Theme.radiusLg
-                    color: sizeArea.pressed ? Theme.surfacePressed : Theme.surface
-                    border.color: Theme.border
+                    accessibleName: (delegateItem2.modelData.label || "")
+                        + (delegateItem2.modelData.price ? ", " + delegateItem2.modelData.price : "")
+                        + (delegateItem2.modelData.left ? ", " + delegateItem2.modelData.left : "")
+                    onTapped: componentRoot.app.chooseSize(delegateItem2.modelData.key)
                     Label {
                         x: 12
                         y: 6
@@ -405,11 +402,6 @@ Item {
                         font.bold: delegateItem2.modelData.left === "0 left" || !!delegateItem2.modelData.lowStock
                         color: delegateItem2.modelData.left === "0 left" ? Theme.danger : delegateItem2.modelData.lowStock ? Theme.warningText : Theme.textMuted
                         text: delegateItem2.modelData.left
-                    }
-                    MouseArea {
-                        id: sizeArea
-                        anchors.fill: parent
-                        onClicked: componentRoot.app.chooseSize(delegateItem2.modelData.key)
                     }
                 }
             }
@@ -525,6 +517,7 @@ Item {
                         width: 600
                         height: 74
                         selected: !!modelData.on
+                        accessibleName: delegateItem3.modelData.name || ""
                         onTapped: componentRoot.app.sellCustomerPick(modelData.id)
                         Label {
                             x: 16
@@ -1346,7 +1339,7 @@ Item {
                 Label {
                     x: 14; y: 82; width: 236; elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm; color: Theme.primary
-                    text: gcSellPanel.card.existing ? ("Current: " + gcSellPanel.card.existingBalance + (gcSellPanel.card.newBalance ? " \u2192 " + gcSellPanel.card.newBalance : "")) : "Tax-exempt at purchase"
+                    text: gcSellPanel.card.existingBalance ? ("Current: " + gcSellPanel.card.existingBalance + (gcSellPanel.card.newBalance ? " \u2192 " + gcSellPanel.card.newBalance : "")) : "Tax-exempt at purchase"
                 }
             }
             Grid {

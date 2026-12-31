@@ -101,6 +101,8 @@ Item {
                     width: 420
                     height: 66  // seven of these and their gaps end above the pager
                     selected: !!cardRow.modelData.on
+                    accessibleName: (cardRow.modelData.code || "")
+                        + (cardRow.modelData.kind ? ", " + cardRow.modelData.kind : "")
                     onTapped: screen.app.giftCardSelect(cardRow.modelData.code)
                     Label {
                         x: 14

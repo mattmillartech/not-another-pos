@@ -223,11 +223,19 @@ Module {
             isReadonly: true
         }
         Property {
+            name: "theme"
+            type: "QVariantMap"
+            read: "theme"
+            notify: "themeChanged"
+            index: 16
+            isReadonly: true
+        }
+        Property {
             name: "view"
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 16
+            index: 17
             isReadonly: true
         }
         Property {
@@ -235,7 +243,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 17
+            index: 18
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -247,6 +255,7 @@ Module {
         Signal { name: "adminChanged" }
         Signal { name: "statusChanged" }
         Signal { name: "customerChanged" }
+        Signal { name: "themeChanged" }
         Method {
             name: "_on_bg_done"
             Parameter { name: "a1"; type: "int" }
@@ -258,6 +267,7 @@ Module {
             name: "setupCashStep"
             Parameter { name: "a1"; type: "int" }
         }
+        Method { name: "setupRestart" }
         Method { name: "setupToggleConfirm" }
         Method {
             name: "setupTap"
@@ -270,7 +280,9 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "lockBack" }
+        Method { name: "lockRestart" }
         Method { name: "lockCancel" }
+        Method { name: "lockEscalate" }
         Method { name: "lockOk" }
         Method { name: "idle" }
         Method {
@@ -501,7 +513,28 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "printTestReceipt" }
+        Method {
+            name: "previewTheme"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "saveTheme" }
+        Method { name: "cancelThemePreview" }
+        Method { name: "resetTheme" }
+        Method { name: "openLogoPicker" }
+        Method { name: "lookForLogos" }
+        Method { name: "closeLogoPicker" }
+        Method {
+            name: "turnLogos"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "chooseLogo"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "removeLogo" }
+        Method { name: "toggleReceiptLogo" }
         Method { name: "reprintReceipt" }
+        Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }
         Method { name: "newSale" }
         Method { name: "pollAgent" }
@@ -586,6 +619,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "nameShift" }
+        Method { name: "nameCapsLock" }
         Method { name: "nameCancel" }
         Method { name: "nameOk" }
         Method { name: "toggleWeighed" }
@@ -673,6 +707,10 @@ Module {
         }
         Method { name: "refundViewReceipt" }
         Method { name: "closeReceiptPreview" }
+        Method {
+            name: "setReceiptPreviewMode"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "reprintReceiptPreview" }
         Method {
             name: "refundReprintSlip"
@@ -1245,6 +1283,10 @@ Module {
         Method {
             name: "voucherStep"
             Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "voucherKey"
+            Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "acceptOther" }
         Method { name: "payGiftCard" }
