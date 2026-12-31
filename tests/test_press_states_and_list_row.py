@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, Slot, qInstallMessageHandler
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
@@ -242,10 +242,9 @@ class _SpyController(Controller):
         super().__init__()
         self.opened_closes: list[int] = []
 
-    @Slot(int)
-    def reportOpenClose(self, close_id: int) -> None:
+    def _open_close_history(self, close_id: int) -> str:
         self.opened_closes.append(close_id)
-        super().reportOpenClose(close_id)
+        return super()._open_close_history(close_id)
 
 
 def test_report_closes_list_row_striping_press_and_single_invocation(app: QGuiApplication) -> None:

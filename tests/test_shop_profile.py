@@ -527,14 +527,14 @@ def test_print_test_receipt_success_errors_and_duplicate_tap_suppression(
 
         dispatched = []
         preview_calls = 0
-        original_preview = controller._shop_preview_lines
+        original_preview = controller.shop._shop_preview_lines
 
         def spy_preview() -> tuple[str, ...]:
             nonlocal preview_calls
             preview_calls += 1
             return original_preview()
 
-        monkeypatch.setattr(controller, "_shop_preview_lines", spy_preview)
+        monkeypatch.setattr(controller.shop, "_shop_preview_lines", spy_preview)
         monkeypatch.setattr(controller, "_run_off_thread", lambda work, done: dispatched.append((work, done)))
 
         # First tap dispatches work, sets printing=True, and suppresses duplicate taps.
@@ -622,14 +622,14 @@ def test_print_test_receipt_guards_reject_without_generating_preview_lines(
     try:
         dispatched = []
         preview_calls = 0
-        original_preview = controller._shop_preview_lines
+        original_preview = controller.shop._shop_preview_lines
 
         def spy_preview() -> tuple[str, ...]:
             nonlocal preview_calls
             preview_calls += 1
             return original_preview()
 
-        monkeypatch.setattr(controller, "_shop_preview_lines", spy_preview)
+        monkeypatch.setattr(controller.shop, "_shop_preview_lines", spy_preview)
 
         def call_print_captured() -> None:
             with monkeypatch.context() as patch:
@@ -679,14 +679,14 @@ def test_print_test_receipt_guards_reject_without_generating_preview_lines(
 
         dispatched_no_printer = []
         preview_calls_no_printer = 0
-        original_preview_np = controller_no_printer._shop_preview_lines
+        original_preview_np = controller_no_printer.shop._shop_preview_lines
 
         def spy_preview_np() -> tuple[str, ...]:
             nonlocal preview_calls_no_printer
             preview_calls_no_printer += 1
             return original_preview_np()
 
-        monkeypatch.setattr(controller_no_printer, "_shop_preview_lines", spy_preview_np)
+        monkeypatch.setattr(controller_no_printer.shop, "_shop_preview_lines", spy_preview_np)
         with monkeypatch.context() as patch:
             patch.setattr(
                 controller_no_printer,
