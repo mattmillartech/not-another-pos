@@ -148,7 +148,9 @@ if [ "$format" = "arch" ]; then
         BSD-3-Clause-pyserial.txt \
         BSD-3-Clause-SQLCipher.txt; do
         test -f "/usr/share/licenses/not-another-pos/licenses/$lic_name"
-        cmp -s "$prefix/licenses/$lic_name" "/usr/share/licenses/not-another-pos/licenses/$lic_name"
+        "$python_bin" -I -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() else 1)' \
+            "$prefix/licenses/$lic_name" \
+            "/usr/share/licenses/not-another-pos/licenses/$lic_name"
     done
 fi
 
