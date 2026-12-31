@@ -28,6 +28,7 @@ Rectangle {
     Component { id: promotionsScreenComponent; PromotionsScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: taxScreenComponent; TaxScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: shopScreenComponent; ShopScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
+    Component { id: brandingScreenComponent; BrandingScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: devicesScreenComponent; DevicesScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: giftCardScreenComponent; GiftCardScreen { id: screenItem; app: componentRoot.app; Binding { target: componentRoot; property: "activeBackTarget"; value: screenItem.backTarget } } }
     Component { id: sellScreenComponent; SellScreen { app: componentRoot.app } }
@@ -38,6 +39,9 @@ Rectangle {
     width: 1024
     height: 768
     color: Theme.windowBg
+    readonly property var activeTheme: componentRoot.app.theme
+    onActiveThemeChanged: Theme.applyPalette(componentRoot.activeTheme)
+    Component.onCompleted: Theme.applyPalette(componentRoot.activeTheme)
 
     // Where an admin screen stands: the screen, and where its Back leads.
     readonly property var nav: componentRoot.app.navigation
@@ -152,6 +156,7 @@ Rectangle {
     }
 
     Rectangle {
+        objectName: "clerkCanvas"
         anchors.centerIn: parent
         width: 1024
         height: 768
@@ -191,6 +196,7 @@ Rectangle {
                     case "promotions": return promotionsScreenComponent
                     case "tax": return taxScreenComponent
                     case "shop": return shopScreenComponent
+                    case "branding": return brandingScreenComponent
                     case "devices": return devicesScreenComponent
                     case "backups": return backupScreenComponent
                     case "gift_cards": return giftCardScreenComponent

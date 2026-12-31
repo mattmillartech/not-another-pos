@@ -40,6 +40,7 @@ from ..data.store import (
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
+from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -142,6 +143,8 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        self.branding = store.branding()
+        self._sync_local_logo(self.branding.logo_png)
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
@@ -748,6 +751,42 @@ class Till:
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean
+
+    @property
+    def branding_logo_path(self) -> Path | None:
+        """Local path under the till's data directory where the merchant logo PNG is stored."""
+        if self.backups is None:
+            return None
+        return self.backups.till_folder / "branding" / "logo.png"
+
+    def _sync_local_logo(self, logo_png: bytes) -> None:
+        """Keep `<till_folder>/branding/logo.png` aligned with the persisted branding configuration."""
+        target = self.branding_logo_path
+        if target is None:
+            return
+        try:
+            if not logo_png:
+                target.unlink(missing_ok=True)
+                return
+            folder = target.parent
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            try_to_restrict(folder)
+            if target.is_file() and not target.is_symlink() and target.read_bytes() == logo_png:
+                return
+            temp = target.with_name(f".logo-{uuid4().hex}.tmp")
+            temp.write_bytes(logo_png)
+            try_to_restrict(temp)
+            temp.replace(target)
+        except OSError:
+            logging.getLogger(__name__).warning("could not mirror branding logo to %s", target)
+
+    def set_branding(self, settings: BrandingSettings) -> None:
+        settings.check()
+        clean = settings.normalized()
+        with writing():
+            self.store.put_branding(clean)
+        self.branding = clean
+        self._sync_local_logo(clean.logo_png)
 
     # ----- cash drawer -----
 
