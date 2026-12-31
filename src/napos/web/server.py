@@ -37,7 +37,7 @@ from starlette.routing import Route
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from ..agent.protocol import mapping
-from .catalogue import Catalogue
+from .catalogue import Catalogue, CatalogueError
 
 if TYPE_CHECKING:
     from ..services.till import Till
@@ -443,6 +443,8 @@ class Portal:
             if should_wake:
                 self._dispatcher.requested.emit()
             result = await asyncio.wait_for(asyncio.wrap_future(reply), timeout=5)
+        except CatalogueError as error:
+            return JSONResponse(error.to_payload(), status_code=409, headers=HEADERS)
         except ValueError as error:
             return JSONResponse({"error": str(error)}, status_code=409, headers=HEADERS)
         except (Full, TimeoutError, RuntimeError, asyncio.CancelledError):
