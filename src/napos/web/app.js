@@ -15,13 +15,12 @@ async function post(path, body = {}) {
     if (!response.ok) {
         const error = new Error(value.error || "Reload and check before retrying.");
         error.status = response.status;
+        if (typeof value.code === "string" && value.code) error.code = value.code;
         if (typeof value.key === "string" && value.key) error.key = value.key;
+        if (typeof value.field === "string" && value.field) error.field = value.field;
         throw error;
     }
     return value;
-}
-function isReloadRequired(message) {
-    return /reload\s+first/i.test(String(message || ""));
 }
 function parseWholeCents(raw, validity) {
     if (validity && validity.badInput) return null;
@@ -183,42 +182,43 @@ function add(product) {
     };
 }
 function findErrorRow(error) {
-    if (error && typeof error.key === "string" && error.key) {
-        const direct = rows.find(r => r.product.key === error.key);
-        if (direct) return direct;
-    }
-    const message = error && error.message ? String(error.message) : "";
-    if (!message) return null;
-    return rows.find(r => message.includes("(" + r.product.key + ")")) || null;
+    if (!error || typeof error.key !== "string" || !error.key) return null;
+    return rows.find(r => r.product.key === error.key) || null;
 }
 function failure(error) {
     const msg = error && error.message ? String(error.message) : "Reload and check before retrying.";
     statusLine.classList.add("error");
     statusLine.textContent = msg;
-    if (error && (error.status === 409 || error.key)) {
-        const row = findErrorRow(error);
-        const reloadRequired = isReloadRequired(msg);
-        if (row) {
-            row.invalid = true;
-            row.el.classList.add("invalid");
-            if (reloadRequired) {
+    if (error && error.status === 409) {
+        const code = typeof error.code === "string" ? error.code : "";
+        if (code === "stale_revision") {
+            const row = findErrorRow(error);
+            if (row) {
+                row.invalid = true;
                 row.staleError = msg;
                 row.serverError = "";
-                row.el.classList.add("stale");
+                row.el.classList.add("invalid", "stale");
                 setFieldError(row.name, row.nameError, "");
                 setFieldError(row.price, row.priceError, "");
                 setRowError(row, msg, { markInputsInvalid: false });
+                filter();
+                if (typeof row.el.scrollIntoView === "function") row.el.scrollIntoView({ block: "nearest" });
             } else {
+                staleCatalogue = msg;
+            }
+        } else if (code === "invalid_input" || code === "invalid_row") {
+            const row = findErrorRow(error);
+            if (row) {
+                row.invalid = true;
                 row.serverError = msg;
                 row.staleError = "";
+                row.el.classList.add("invalid");
                 row.el.classList.remove("stale");
-                const isPrice = /price|cents/i.test(msg);
-                const isName = /name|distinct|product and size/i.test(msg);
-                if (isPrice && !isName) {
+                if (error.field === "price") {
                     setFieldError(row.price, row.priceError, msg);
                     setFieldError(row.name, row.nameError, "");
                     setRowError(row, "");
-                } else if (isName && !isPrice) {
+                } else if (error.field === "name") {
                     setFieldError(row.name, row.nameError, msg);
                     setFieldError(row.price, row.priceError, "");
                     setRowError(row, "");
@@ -227,11 +227,9 @@ function failure(error) {
                     setFieldError(row.price, row.priceError, "");
                     setRowError(row, msg, { markInputsInvalid: true });
                 }
+                filter();
+                if (typeof row.el.scrollIntoView === "function") row.el.scrollIntoView({ block: "nearest" });
             }
-            filter();
-            if (typeof row.el.scrollIntoView === "function") row.el.scrollIntoView({ block: "nearest" });
-        } else if (reloadRequired) {
-            staleCatalogue = msg;
         }
     }
     syncReviewButton();

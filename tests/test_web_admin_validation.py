@@ -17,7 +17,7 @@ from napos import demo
 from napos.agent.protocol import MAX_PENDING, MAX_PRICE
 from napos.domain.sale import Product
 from napos.ui.controller import demo_till
-from napos.web.catalogue import Catalogue
+from napos.web.catalogue import Catalogue, CatalogueError
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "src" / "napos" / "web"
 
@@ -67,6 +67,10 @@ def test_review_identifies_product_on_invalid_price(editor: Catalogue, bad_cents
     row["cents"] = bad_cents
     with pytest.raises(ValueError, match="price") as exc_info:
         editor.review(_proposal(editor, [row]))
+    assert isinstance(exc_info.value, CatalogueError)
+    assert exc_info.value.code == "invalid_input"
+    assert exc_info.value.key == "bread"
+    assert exc_info.value.field == "price"
     message = str(exc_info.value)
     assert bread.display_name in message
     assert "(bread)" in message
@@ -96,6 +100,10 @@ def test_review_identifies_product_on_blank_or_too_long_name(editor: Catalogue, 
     row["name"] = bad_name
     with pytest.raises(ValueError) as exc_info:
         editor.review(_proposal(editor, [row]))
+    assert isinstance(exc_info.value, CatalogueError)
+    assert exc_info.value.code == "invalid_input"
+    assert exc_info.value.key == "bread"
+    assert exc_info.value.field == "name"
     message = str(exc_info.value)
     assert bread.display_name in message
     assert "(bread)" in message
@@ -119,6 +127,10 @@ def test_review_identifies_product_on_duplicate_display_name(editor: Catalogue) 
     coffee_row["name"] = bread_name
     with pytest.raises(ValueError) as exc_info:
         editor.review(_proposal(editor, [coffee_row]))
+    assert isinstance(exc_info.value, CatalogueError)
+    assert exc_info.value.code == "invalid_input"
+    assert exc_info.value.key == "coffee"
+    assert exc_info.value.field == "name"
     message = str(exc_info.value)
     assert bread_name in message
     assert "(coffee)" in message
@@ -153,6 +165,9 @@ def test_web_assets_enforce_validation_and_error_contracts() -> None:
     assert "syncReviewButton()" in app_js
     # Never unconditionally re-enable review after a failed request
     assert re.search(r"review\.disabled\s*=\s*false", app_js) is None
+    # Never infer row keys or stale status from human-readable error substrings
+    assert "isReloadRequired" not in app_js
+    assert 'message.includes("(" + r.product.key + ")")' not in app_js
 
     # Accessible high-contrast error styles in style.css
     assert "#status.error" in style_css
@@ -360,11 +375,16 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     assert.strictEqual(review.disabled, false);
     assert.strictEqual(statusLine.classList.contains("error"), false);
 
-    // 7. HTTP 409 error matching message "(item-2)" highlights offending row, preserves edits, keeps #review disabled.
+    // 7. Structured HTTP 409 error highlights offending row, preserves edits, keeps #review disabled.
     nextReviewResponse = {
         ok: false,
         status: 409,
-        body: { error: "Item 1 (item-2): Choose a distinct product and size." },
+        body: {
+            error: "Item 1 (item-2): Choose a distinct product and size.",
+            code: "invalid_input",
+            key: "item-2",
+            field: "name",
+        },
     };
     await review.onclick();
     assert.strictEqual(statusLine.classList.contains("error"), true);
@@ -381,11 +401,16 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     assert.strictEqual(rows[1].name.getAttribute("aria-invalid"), null);
     assert.strictEqual(review.disabled, false);
 
-    // 8. HTTP 409 error with explicit value.key highlights that row even if message omits "(key)".
+    // 8. Structured HTTP 409 price error with explicit code/key/field highlights price even if message omits "(key)".
     nextReviewResponse = {
         ok: false,
         status: 409,
-        body: { error: "Enter a positive price in whole cents.", key: "item-1" },
+        body: {
+            error: "Enter a positive price in whole cents.",
+            code: "invalid_input",
+            key: "item-1",
+            field: "price",
+        },
     };
     await review.onclick();
     assert.strictEqual(rows[0].el.classList.contains("invalid"), true);
@@ -540,7 +565,11 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, fi
 
     // 1. Correctable 409 input error targeting the hidden row (bravo-2).
     const inputErrMsg = "Alpha Loaf (bravo-2): Choose a distinct product and size.";
-    nextReviewResponse = { ok: false, status: 409, body: { error: inputErrMsg } };
+    nextReviewResponse = {
+        ok: false,
+        status: 409,
+        body: { error: inputErrMsg, code: "invalid_input", key: "bravo-2", field: "name" },
+    };
     await review.onclick();
 
     // Hidden row becomes visible/discoverable despite active search filter.
@@ -572,7 +601,11 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, fi
 
     // 2. Stale catalogue revision 409 targeting the hidden row (bravo-2).
     const staleErrMsg = "Bravo Bun (bravo-2): Product changed. Reload first.";
-    nextReviewResponse = { ok: false, status: 409, body: { error: staleErrMsg } };
+    nextReviewResponse = {
+        ok: false,
+        status: 409,
+        body: { error: staleErrMsg, code: "stale_revision", key: "bravo-2" },
+    };
     await review.onclick();
 
     // Hidden stale row becomes visible/discoverable despite active search filter.
@@ -607,7 +640,11 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, fi
     assert.strictEqual(review.disabled, false);
 
     // 3. Catalogue-level stale revision 409 ("Settings changed. Reload first.") disables Review until reload.
-    nextReviewResponse = { ok: false, status: 409, body: { error: "Settings changed. Reload first." } };
+    nextReviewResponse = {
+        ok: false,
+        status: 409,
+        body: { error: "Settings changed. Reload first.", code: "stale_revision" },
+    };
     await review.onclick();
     assert.strictEqual(statusLine.classList.contains("error"), true);
     assert.strictEqual(statusLine.textContent, "Settings changed. Reload first.");
@@ -629,6 +666,431 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, fi
 """
     result = subprocess.run(
         [node, "-e", harness, app_js_path],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=30,
+    )
+    assert result.returncode == 0, f"Node harness failed:\nSTDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    payload = json.loads(result.stdout.strip().splitlines()[-1])
+    assert payload == {"ok": True}
+
+
+class _MinimalPortalHost:
+    def __init__(self, till: object) -> None:
+        self._till = till
+
+    @property
+    def till(self) -> object:
+        return self._till
+
+    def can_apply_web_changes(self) -> bool:
+        return True
+
+    def note_web_changes_applied(self) -> None:
+        pass
+
+
+def _post_portal_json(app: object, portal: object, path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
+    import asyncio
+    import threading
+    import time
+
+    from starlette.requests import Request
+    from starlette.responses import Response
+
+    raw = json.dumps(body).encode("utf-8")
+    sent = False
+
+    async def receive() -> dict[str, object]:
+        nonlocal sent
+        if sent:
+            return {"type": "http.request", "body": b"", "more_body": False}
+        sent = True
+        return {"type": "http.request", "body": raw, "more_body": False}
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "https",
+        "path": path,
+        "raw_path": path.encode("utf-8"),
+        "query_string": b"",
+        "headers": [
+            (b"host", b"localhost:8443"),
+            (b"origin", b"https://localhost:8443"),
+            (b"content-type", b"application/json"),
+        ],
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8443),
+    }
+    response_box: list[Response] = []
+    done = threading.Event()
+
+    def worker() -> None:
+        response_box.append(asyncio.run(portal.handle(Request(scope, receive))))  # type: ignore[attr-defined]
+        done.set()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 3.0
+    while not done.is_set() and time.monotonic() < deadline:
+        app.processEvents()  # type: ignore[attr-defined]
+        done.wait(0.01)
+    thread.join(timeout=2.0)
+    assert done.is_set()
+    response = response_box[0]
+    return response.status_code, cast(dict[str, object], json.loads(bytes(response.body).decode("utf-8")))
+
+
+def test_structured_409_ambiguous_display_names_and_unknown_code_fallback(app: object) -> None:
+    pytest.importorskip("uvicorn")
+    pytest.importorskip("starlette")
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed in this environment")
+
+    from napos.web.server import Portal
+
+    till = demo_till()
+    try:
+        # Case 1: bread display name contains "(coffee)" -> exact stale error mentions both "(coffee)" and "(bread)".
+        till.put_product(replace(till.products["bread"], name="Baguette (coffee)", size_label=""))
+        portal = Portal(_MinimalPortalHost(till), demo.ADMIN)  # type: ignore[arg-type]
+        snapshot_1 = portal.catalogue.snapshot()
+        products_1 = cast(list[dict[str, object]], snapshot_1["products"])
+        coffee_1 = dict(next(row for row in products_1 if row["key"] == "coffee"))
+        bread_1 = dict(next(row for row in products_1 if row["key"] == "bread"))
+
+        # Mutate bread on the till so its revision becomes stale.
+        till.put_product(replace(till.products["bread"], price=till.products["bread"].price + 10))
+        status_stale, payload_stale = _post_portal_json(
+            app,
+            portal,
+            "/review",
+            {
+                "shop": snapshot_1["shop"],
+                "footer": snapshot_1["footer"],
+                "previous": [snapshot_1["shop"], snapshot_1["footer"]],
+                "products": [
+                    dict(coffee_1, cents=cast(int, coffee_1["cents"]) + 25),
+                    dict(bread_1, cents=cast(int, bread_1["cents"]) + 30),
+                ],
+            },
+        )
+        assert status_stale == 409
+        assert payload_stale == {
+            "error": "Baguette (coffee) (bread): Product changed. Reload first.",
+            "code": "stale_revision",
+            "key": "bread",
+        }
+
+        # Case 2a: bread display name contains "Reload first" on a correctable price validation error.
+        till.put_product(replace(till.products["bread"], name="Reload first Loaf", size_label=""))
+        snapshot_2 = portal.catalogue.snapshot()
+        products_2 = cast(list[dict[str, object]], snapshot_2["products"])
+        coffee_2 = dict(next(row for row in products_2 if row["key"] == "coffee"))
+        bread_2 = dict(next(row for row in products_2 if row["key"] == "bread"))
+
+        status_price, payload_price = _post_portal_json(
+            app,
+            portal,
+            "/review",
+            {
+                "shop": snapshot_2["shop"],
+                "footer": snapshot_2["footer"],
+                "previous": [snapshot_2["shop"], snapshot_2["footer"]],
+                "products": [
+                    dict(coffee_2, cents=cast(int, coffee_2["cents"]) + 25),
+                    dict(bread_2, cents=0),
+                ],
+            },
+        )
+        assert status_price == 409
+        assert payload_price == {
+            "error": "Reload first Loaf (bread): Enter a positive price in whole cents.",
+            "code": "invalid_input",
+            "key": "bread",
+            "field": "price",
+        }
+
+        # Case 2b: duplicate display name containing "Reload first" on a correctable name validation error.
+        till.put_product(replace(till.products["coffee"], name="Reload first Blend", size_label=""))
+        snapshot_3 = portal.catalogue.snapshot()
+        products_3 = cast(list[dict[str, object]], snapshot_3["products"])
+        coffee_3 = dict(next(row for row in products_3 if row["key"] == "coffee"))
+        bread_3 = dict(next(row for row in products_3 if row["key"] == "bread"))
+
+        status_dup, payload_dup = _post_portal_json(
+            app,
+            portal,
+            "/review",
+            {
+                "shop": snapshot_3["shop"],
+                "footer": snapshot_3["footer"],
+                "previous": [snapshot_3["shop"], snapshot_3["footer"]],
+                "products": [
+                    dict(coffee_3, cents=cast(int, coffee_3["cents"]) + 25),
+                    dict(bread_3, name="Reload first Blend"),
+                ],
+            },
+        )
+        assert status_dup == 409
+        assert payload_dup == {
+            "error": "Reload first Blend (bread): Choose a distinct product and size.",
+            "code": "invalid_input",
+            "key": "bread",
+            "field": "name",
+        }
+    finally:
+        till.close()
+
+    # Feed the exact server-produced 409 payloads (plus unknown/missing code fallbacks) into app.js.
+    app_js_path = str(WEB_DIR / "app.js")
+    fixture_json = json.dumps(
+        {
+            "rows": [coffee_1, bread_1],
+            "stalePayload": payload_stale,
+            "reloadFirstPricePayload": payload_price,
+            "reloadFirstDupPayload": payload_dup,
+        }
+    )
+    harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const fixture = JSON.parse(process.argv[2]);
+
+class ClassList {
+    constructor() { this.set = new Set(); }
+    add(...names) { names.forEach(n => this.set.add(n)); }
+    remove(...names) { names.forEach(n => this.set.delete(n)); }
+    toggle(name, force) {
+        if (force === undefined) {
+            if (this.set.has(name)) this.set.delete(name); else this.set.add(name);
+            return this.set.has(name);
+        }
+        if (force) this.set.add(name); else this.set.delete(name);
+        return Boolean(force);
+    }
+    contains(name) { return this.set.has(name); }
+}
+
+class Element {
+    constructor(tag, id = "") {
+        this.tagName = tag.toUpperCase();
+        this.id = id;
+        this.children = [];
+        this.cells = [];
+        this.attributes = new Map();
+        this.classList = new ClassList();
+        this.value = "";
+        this.checked = false;
+        this.disabled = false;
+        this.hidden = false;
+        this.inert = false;
+        this.textContent = "";
+        this.validity = { badInput: false };
+        this.scrolled = 0;
+    }
+    setAttribute(k, v) { this.attributes.set(k, String(v)); }
+    getAttribute(k) { return this.attributes.has(k) ? this.attributes.get(k) : null; }
+    removeAttribute(k) { this.attributes.delete(k); }
+    append(...nodes) { this.children.push(...nodes); }
+    replaceChildren(...nodes) { this.children = [...nodes]; }
+    insertRow() {
+        const tr = new Element("tr");
+        this.children.push(tr);
+        return tr;
+    }
+    insertCell() {
+        const td = new Element("td");
+        this.cells.push(td);
+        this.children.push(td);
+        return td;
+    }
+    scrollIntoView() { this.scrolled += 1; }
+    contains(target) { return target === this || this.children.includes(target); }
+    querySelectorAll() { return []; }
+    showModal() { this.open = true; }
+    close() { this.open = false; }
+}
+
+const elements = {
+    "#status": new Element("p", "status"),
+    "#review": new Element("button", "review"),
+    "dialog": new Element("dialog"),
+    "#shop": new Element("input", "shop"),
+    "#footer": new Element("input", "footer"),
+    "#filter": new Element("input", "filter"),
+    "#changed": new Element("input", "changed"),
+    "tbody": new Element("tbody"),
+    "main": new Element("main"),
+    "ul": new Element("ul"),
+    "#cancel": new Element("button", "cancel"),
+    "#approve": new Element("button", "approve"),
+};
+elements["#review"].disabled = true;
+
+let nextReviewResponse = { ok: true, status: 200, body: { token: "tok", summary: ["ok"] } };
+
+const document = {
+    querySelector: sel => elements[sel] || null,
+    createElement: tag => new Element(tag),
+};
+
+const fetch = async (path) => {
+    if (path === "/catalogue") {
+        return {
+            ok: true,
+            status: 200,
+            json: async () => ({ shop: "Test Shop", footer: "Thanks", products: fixture.rows }),
+        };
+    }
+    if (path === "/review") {
+        const resp = nextReviewResponse;
+        return { ok: resp.ok, status: resp.status, json: async () => resp.body };
+    }
+    throw new Error("Unexpected path: " + path);
+};
+
+const context = vm.createContext({ document, fetch, console, Error, Number, String, Boolean, RegExp, Object, Array });
+const source = fs.readFileSync(process.argv[1], "utf8");
+vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review, filterInput: find('#filter') });", context);
+
+(async () => {
+    await new Promise(r => setImmediate(r));
+    const { rows, statusLine, review, filterInput } = context.__state();
+    assert.strictEqual(rows.length, 2);
+    assert.strictEqual(rows[0].product.key, "coffee");
+    assert.strictEqual(rows[1].product.key, "bread");
+    const coffee = rows[0];
+    const bread = rows[1];
+
+    // Edit both coffee (good edit) and bread.
+    const goodCoffeePrice = String(coffee.product.cents + 25);
+    coffee.price.value = goodCoffeePrice;
+    coffee.el.oninput();
+    bread.price.value = String(bread.product.cents + 30);
+    bread.el.oninput();
+    assert.strictEqual(review.disabled, false);
+
+    // Filter so only coffee (Drinks) is visible and bread (Food) is hidden.
+    filterInput.value = coffee.product.category;
+    filterInput.oninput();
+    assert.strictEqual(coffee.el.hidden, false);
+    assert.strictEqual(bread.el.hidden, true);
+
+    // 1. Exact server 409 for "Baguette (coffee) (bread): Product changed. Reload first."
+    nextReviewResponse = { ok: false, status: 409, body: fixture.stalePayload };
+    await review.onclick();
+
+    // ONLY bread is targeted/exposed; coffee is untouched and its good edit is preserved.
+    assert.strictEqual(bread.el.hidden, false);
+    assert.strictEqual(bread.el.classList.contains("invalid"), true);
+    assert.strictEqual(bread.el.classList.contains("stale"), true);
+    assert.strictEqual(bread.rowError.textContent, fixture.stalePayload.error);
+    assert.strictEqual(bread.el.scrolled, 1);
+    assert.strictEqual(coffee.el.classList.contains("invalid"), false);
+    assert.strictEqual(coffee.el.classList.contains("stale"), false);
+    assert.strictEqual(coffee.rowError.textContent, "");
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.strictEqual(statusLine.textContent, fixture.stalePayload.error);
+    assert.strictEqual(review.disabled, true);
+
+    // Revert bread so stale state clears and coffee's good edit remains ready to review.
+    bread.price.value = String(bread.product.cents);
+    bread.el.oninput();
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(review.disabled, false);
+
+    // 2a. Exact server 409 for valid product display name containing "Reload first" on invalid price.
+    bread.price.value = String(bread.product.cents + 15);
+    bread.el.oninput();
+    nextReviewResponse = { ok: false, status: 409, body: fixture.reloadFirstPricePayload };
+    await review.onclick();
+
+    // Classified as correctable input error (NOT stale revision), targeting ONLY bread.price.
+    assert.strictEqual(bread.el.classList.contains("invalid"), true);
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(bread.price.getAttribute("aria-invalid"), "true");
+    assert.strictEqual(bread.name.getAttribute("aria-invalid"), null);
+    assert.strictEqual(bread.priceError.textContent, fixture.reloadFirstPricePayload.error);
+    assert.strictEqual(coffee.el.classList.contains("invalid"), false);
+    assert.strictEqual(coffee.el.classList.contains("stale"), false);
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(review.disabled, true);
+
+    // Editing bread clears the correctable input error immediately and re-enables Review.
+    bread.price.value = String(bread.product.cents + 20);
+    bread.el.oninput();
+    assert.strictEqual(bread.el.classList.contains("invalid"), false);
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(bread.price.getAttribute("aria-invalid"), null);
+    assert.strictEqual(review.disabled, false);
+
+    // 2b. Exact server 409 for duplicate display name containing "Reload first".
+    nextReviewResponse = { ok: false, status: 409, body: fixture.reloadFirstDupPayload };
+    await review.onclick();
+    assert.strictEqual(bread.el.classList.contains("invalid"), true);
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(bread.name.getAttribute("aria-invalid"), "true");
+    assert.strictEqual(bread.price.getAttribute("aria-invalid"), null);
+    assert.strictEqual(bread.nameError.textContent, fixture.reloadFirstDupPayload.error);
+    assert.strictEqual(coffee.el.classList.contains("invalid"), false);
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(review.disabled, true);
+
+    bread.name.value = "Distinct Loaf";
+    bread.el.oninput();
+    assert.strictEqual(bread.el.classList.contains("invalid"), false);
+    assert.strictEqual(review.disabled, false);
+
+    // 3a. HTTP 409 with MISSING structured code falls back conservatively without guessing a row or stale state.
+    nextReviewResponse = {
+        ok: false,
+        status: 409,
+        body: { error: "Coffee (coffee): Unstructured conflict. Reload first." },
+    };
+    await review.onclick();
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.strictEqual(statusLine.textContent, "Coffee (coffee): Unstructured conflict. Reload first.");
+    assert.strictEqual(coffee.el.classList.contains("invalid"), false);
+    assert.strictEqual(coffee.el.classList.contains("stale"), false);
+    assert.strictEqual(bread.el.classList.contains("invalid"), false);
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(review.disabled, false);
+
+    // 3b. HTTP 409 with UNKNOWN structured code (even with key) falls back conservatively without guessing a row or stale state.
+    nextReviewResponse = {
+        ok: false,
+        status: 409,
+        body: { error: "Coffee (coffee): Future error. Reload first.", code: "unknown_future_code", key: "coffee" },
+    };
+    await review.onclick();
+    assert.strictEqual(statusLine.classList.contains("error"), true);
+    assert.strictEqual(statusLine.textContent, "Coffee (coffee): Future error. Reload first.");
+    assert.strictEqual(coffee.el.classList.contains("invalid"), false);
+    assert.strictEqual(coffee.el.classList.contains("stale"), false);
+    assert.strictEqual(bread.el.classList.contains("invalid"), false);
+    assert.strictEqual(bread.el.classList.contains("stale"), false);
+    assert.strictEqual(coffee.price.value, goodCoffeePrice);
+    assert.strictEqual(review.disabled, false);
+
+    console.log(JSON.stringify({ ok: true }));
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+    result = subprocess.run(
+        [node, "-e", harness, app_js_path, fixture_json],
         capture_output=True,
         text=True,
         check=False,
