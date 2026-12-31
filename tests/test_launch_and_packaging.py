@@ -273,6 +273,18 @@ def test_main_dispatches_show_vs_show_fullscreen(
     monkeypatch.setattr(start, "open_till", fake_open_till)
     monkeypatch.setattr(start, "make_view", fake_make_view)
 
+    # present_clerk_window reads napos.ui.window.QGuiApplication, not the fake app
+    # installed on napos.__main__. Pin the platform the same way as
+    # test_present_clerk_window so a live xcb or offscreen app cannot change
+    # the recorded order. On xcb the shipped function sets flags before geometry.
+    from napos.ui import window as window_mod
+
+    class _PinnedPlatform:
+        pass
+
+    monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: _PinnedPlatform()))
+    monkeypatch.setattr(window_mod.QGuiApplication, "platformName", staticmethod(lambda: "xcb"))
+
     argv = ["--demo", *extra_args] if mode == "demo" else ["--trial", str(tmp_path), *extra_args]
     try:
         code = start.main(argv)
@@ -287,6 +299,7 @@ def test_main_dispatches_show_vs_show_fullscreen(
     assert len(quit_callbacks) == 1
     if expected_method == "showFullScreen":
         assert calls == [
+            "setFlags",
             "setGeometry:0,0,1920x1080",
             "showFullScreen",
             "exec",
