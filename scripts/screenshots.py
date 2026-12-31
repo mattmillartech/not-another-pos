@@ -34,7 +34,7 @@ from napos import demo
 from napos.__main__ import controller_for
 from napos.agent.server import Connector
 from napos.data.keys import recovery_text
-from napos.devices import KeyboardScanner
+from napos.devices import KeyboardScanner, PrinterReadiness
 from napos.devices.hardware import Devices, Hardware
 from napos.devices.printer import EscposPrinter
 from napos.domain.devices import DeviceSettings
@@ -86,6 +86,9 @@ class MadeUpHardware(Hardware):
 class Nowhere:
     def send(self, data: bytes, *, deadline: float | None = None) -> None:
         pass
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        return PrinterReadiness("ready")
 
 
 class Shop:

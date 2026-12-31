@@ -33,6 +33,14 @@ Item {
                 onTapped: componentRoot.app.devices.testPrinter()
             }
         }
+        Label {
+            objectName: "printerReadinessLabel"
+            width: 480
+            wrapMode: Text.WordWrap
+            color: componentRoot.d.printerStatusBad ? Theme.danger : (componentRoot.d.printerStatusGood ? Theme.primary : Theme.textMuted)
+            font.bold: !!componentRoot.d.printerStatusBad || !!componentRoot.d.printerStatusGood
+            text: componentRoot.d.printerStatus || ""
+        }
         Item { width: 1; height: 16 }
         Label { text: "Cash drawer" }
         Btn {

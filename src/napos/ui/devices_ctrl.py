@@ -2,21 +2,28 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
+from time import monotonic
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from ..devices import DeviceError, Patience, ReceiptPrinter
+from ..devices import DeviceError, Patience, PrinterReadiness, ReceiptPrinter
+from ..devices.base import readiness_from_error
+from ..devices.drawer import PrinterDrawer
 from ..devices.hardware import Hardware
+from ..devices.printer import EscposPrinter
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from .devices import TEST_SLIP, after, devices_view, scan_summary
 from .state import Good, ShellHost
 
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
+PRINTER_WAIT = 5.0
 
 
 @QmlElement
@@ -32,6 +39,7 @@ class DevicesController(QObject):
         *,
         hardware: Callable[[], Hardware | None],
         printer: Callable[[], ReceiptPrinter | None],
+        drawer: Callable[[], PrinterDrawer | None] = lambda: None,
         reopen_printer: Callable[[DeviceSettings], None],
         reopen_scale: Callable[[DeviceSettings], None],
         save: Callable[[Callable[[], Any]], bool],
@@ -46,6 +54,7 @@ class DevicesController(QObject):
         self._host = host
         self._hardware = hardware
         self._printer = printer
+        self._drawer = drawer
         self._reopen_printer = reopen_printer
         self._reopen_scale = reopen_scale
         self._save = save
@@ -58,16 +67,20 @@ class DevicesController(QObject):
         self.found_ports: list[str] = []
         self.scanned = False
         self.scan_token: object | None = None
+        self.probe_token: object | None = None
 
     def build_view(self) -> dict[str, Any]:
         if self._host.screen() != "devices" or not self._host.elevated():
             return {}
+        printer = self._printer()
         return devices_view(
             self._host.till.devices,
             self._host.till.weigh.unit,
             printing=self._get_test_print() is not None,
             scanning=self.scan_token is not None,
             scanned=self.scanned,
+            probing=self.probe_token is not None,
+            readiness=printer.readiness if isinstance(printer, EscposPrinter) else None,
         )
 
     @Property(dict, notify=changed)
@@ -79,17 +92,22 @@ class DevicesController(QObject):
             return
         before = self._host.till.devices
         settings = replace(before, **changes)
+        printer_selected_changed = settings.printer != before.printer
         printer_changed = (settings.printer, settings.columns) != (before.printer, before.columns)
         printer_or_drawer_changed = printer_changed or settings.drawer != before.drawer
         scale_changed = (settings.scale_port, settings.scale_baud) != (before.scale_port, before.scale_baud)
         if self._save(lambda: self._host.till.set_devices(settings)):
             if printer_changed:
                 self._set_test_print(None)
+            if printer_selected_changed:
+                self.probe_token = None
             if printer_or_drawer_changed:
                 self._reopen_printer(settings)
             if scale_changed:
                 self._reopen_scale(settings)
             self._host.emit()
+            if printer_selected_changed and isinstance(self._printer(), EscposPrinter):
+                self.probe_printer()
 
     @Slot()
     def nextPrinter(self) -> None:
@@ -165,9 +183,53 @@ class DevicesController(QObject):
                 return
             summary = scan_summary(len(self.found_printers), len(self.found_ports))
             self._host.emit(f"{keep} {summary}" if keep else Good(summary))
+            if isinstance(self._printer(), EscposPrinter):
+                self.probe_printer()
 
         self._host.emit(carried)
         self._host.run_off_thread(scan, done)
+
+    def probe_printer(self) -> None:
+        printer = self._printer()
+        if not (self._host.elevated() and self._host.screen() == "devices") or not isinstance(printer, EscposPrinter):
+            self.probe_token = None
+            return
+        drawer = self._drawer()
+        request = self.probe_token = object()
+        gate = self._printer_gate()
+
+        def work() -> PrinterReadiness:
+            deadline = monotonic() + PRINTER_WAIT
+            result: list[PrinterReadiness] = []
+
+            def run_probe() -> None:
+                readiness = printer.refresh_status(deadline=deadline)
+                if drawer is not None:
+                    drawer.update_readiness(readiness)
+                result.append(readiness)
+
+            try:
+                gate.call(run_probe, deadline=deadline)
+            except DeviceError as error:
+                readiness = readiness_from_error(error)
+                printer.update_readiness(readiness)
+                if drawer is not None:
+                    drawer.update_readiness(readiness)
+                return readiness
+            return result[0]
+
+        def done(_result: Any, error: Exception | None) -> None:
+            if self.probe_token is not request:
+                return
+            self.probe_token = None
+            if not (self._host.elevated() and self._host.screen() == "devices"):
+                return
+            if error is not None:
+                logging.getLogger(__name__).warning("printer probe failed: %s", type(error).__name__)
+            self._host.emit(self._get_message())
+
+        self._host.emit(self._get_message())
+        self._host.run_off_thread(work, done)
 
     @Slot()
     def testPrinter(self) -> None:
@@ -179,13 +241,31 @@ class DevicesController(QObject):
         ):
             return
 
+        self.probe_token = None
+        drawer = self._drawer()
         request = object()
         self._set_test_print(request)
+
+        def work() -> None:
+            self._send_receipt(printer, gate, TEST_SLIP)
+            if isinstance(printer, EscposPrinter):
+                deadline = monotonic() + PRINTER_WAIT
+
+                def run_probe() -> None:
+                    readiness = printer.refresh_status(deadline=deadline)
+                    if drawer is not None:
+                        drawer.update_readiness(readiness)
+
+                # Print was already accepted; leave readiness unconfirmed if post-print probe fails.
+                with suppress(DeviceError):
+                    gate.call(run_probe, deadline=deadline)
 
         def done(_result: Any, error: Exception | None) -> None:
             if self._get_test_print() is not request:
                 return
             self._set_test_print(None)
+            if drawer is not None and isinstance(printer, EscposPrinter) and printer.readiness is not None:
+                drawer.update_readiness(printer.readiness)
             if error is None:
                 self._host.emit(Good("Sent to the printer. Check the paper."))
             else:
@@ -193,4 +273,4 @@ class DevicesController(QObject):
 
         gate = self._printer_gate()
         self._host.emit()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, TEST_SLIP), done)
+        self._host.run_off_thread(work, done)

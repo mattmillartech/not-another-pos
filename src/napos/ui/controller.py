@@ -700,6 +700,7 @@ class Controller(QObject):
             self._shell,
             hardware=lambda: self.hardware,
             printer=lambda: self.printer,
+            drawer=lambda: self._devices.drawer if self._devices is not None else None,
             reopen_printer=self._reopen_printer,
             reopen_scale=self._reopen_scale,
             save=self._save,
@@ -1657,6 +1658,7 @@ class Controller(QObject):
             self._logo_picker_open = False
         if self._screen != "devices" or not self._elevated:
             self._device_scan = None
+            self._devices_ctrl.probe_token = None
         if self._admin_home_scan_key:
             if not self._admin_home_scan_prompt_active():
                 self._clear_admin_home_scan()
