@@ -17,6 +17,13 @@ from .permissions import restrict_file
 LENGTH = 32
 
 
+def validate_key(key: bytes) -> bytes:
+    """Ensure a database key is an exact 32-byte bytes object."""
+    if not isinstance(key, bytes) or len(key) != LENGTH:
+        raise ValueError(f"database key must be {LENGTH} bytes")
+    return key
+
+
 def sync_folder(folder: Path) -> None:
     """Flush directory entries to disk on POSIX so new or renamed files survive power loss."""
     if os.name == "nt":  # Windows cannot open a folder to sync it
@@ -34,6 +41,7 @@ def sync_folder(folder: Path) -> None:
 
 def write_key(path: Path, key: bytes) -> bytes:
     """Write a new private file, whole and on the disk, or none at all."""
+    validate_key(key)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:

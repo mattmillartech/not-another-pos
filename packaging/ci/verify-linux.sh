@@ -49,6 +49,21 @@ test ! -e /usr/bin/napos-mcp
 test -f /usr/lib/systemd/user/napos-kiosk.service
 # Installing must not start the till for every account.
 test ! -L /etc/systemd/user/graphical-session.target.wants/napos-kiosk.service
+desktop_entry=/usr/share/applications/napos.desktop
+test -f "$desktop_entry"
+test -r "$desktop_entry"
+test ! -x "$desktop_entry"
+test "$(stat -c '%a' "$desktop_entry")" = "644"
+as_till test -r "$desktop_entry"
+grep -Fqx '[Desktop Entry]' "$desktop_entry"
+grep -Fqx 'Type=Application' "$desktop_entry"
+grep -Fqx 'Version=1.0' "$desktop_entry"
+grep -Fqx 'Name=Not Another POS' "$desktop_entry"
+grep -Fqx 'TryExec=/usr/bin/napos-gui' "$desktop_entry"
+grep -Fqx 'Terminal=false' "$desktop_entry"
+grep -Fqx 'StartupNotify=true' "$desktop_entry"
+grep -Fqx 'Categories=Office;Finance;' "$desktop_entry"
+grep -Fq '/usr/bin/napos-gui --trial' "$desktop_entry"
 as_till /usr/bin/napos --help
 
 # Launchers must ignore user site-packages (PYTHONUSERBASE) and PYTHONPATH.
@@ -93,7 +108,7 @@ done
 case "$format" in
     deb) apt-get install -y --no-install-recommends xvfb xauth xdotool ;;
     arch) pacman -S --noconfirm --needed xorg-server-xvfb xorg-xauth xdotool ;;
-    fedora) dnf install -y xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
+    fedora) sh "$here/install-rpm.sh" xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;
 esac
 
 # Start the installed launcher as the kiosk unit does, on a real X server, and wait for the

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -24,6 +25,7 @@ from napos.devices import (
     CashDrawerSimulator,
     DeviceError,
     KeyboardScanner,
+    PrinterReadiness,
     ReceiptPrinterSimulator,
 )
 from napos.devices.drawer import PrinterDrawer
@@ -1119,6 +1121,11 @@ class FlakyTransport:
             raise DeviceError("Printer offline.", code="printer_offline")
         self.sent.append(data)
 
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        if self.fail:
+            return PrinterReadiness("offline", "Printer offline.")
+        return PrinterReadiness("ready")
+
 
 def test_reconnected_printer_drawer_clears_fault_without_key_warning(app: QGuiApplication) -> None:
     transport = FlakyTransport()
@@ -1364,3 +1371,149 @@ def test_drawer_guidance_without_drawer_and_with_simulated_drawer(
     done = controller.view["payouts"]["done"]
     assert not done["failed"] and done["drawer"] == expected
     controller.payoutDone()
+
+
+def test_devices_screen_renders_live_printer_readiness_on_scan_selection_and_test_print(
+    app: QGuiApplication, tmp_path: Path
+) -> None:
+    from napos.devices.base import readiness_error
+    from napos.devices.hardware import Devices, Hardware
+    from napos.devices.printer import EscposPrinter
+    from napos.domain.devices import DeviceSettings
+
+    class ProbingTransport:
+        def __init__(self, readiness: PrinterReadiness) -> None:
+            self.readiness = readiness
+            self.sent: list[bytes] = []
+
+        def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+            return self.readiness
+
+        def send(self, data: bytes, *, deadline: float | None = None) -> None:
+            problem = readiness_error(self.readiness)
+            if problem is not None:
+                raise problem
+            self.sent.append(data)
+
+    first = ProbingTransport(PrinterReadiness("paper_out", "The printer is out of paper."))
+    second = ProbingTransport(PrinterReadiness("ready", drawer_open=False))
+    third = ProbingTransport(PrinterReadiness("unknown"))
+
+    class ProbingHardware(Hardware):
+        def printers(self) -> list[str]:
+            return ["Front printer", "Back printer", "Write-only printer"]
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            if settings.printer == "Front printer":
+                return Devices(EscposPrinter(first, settings.columns), PrinterDrawer(first), None)
+            if settings.printer == "Back printer":
+                return Devices(EscposPrinter(second, settings.columns), PrinterDrawer(second), None)
+            if settings.printer == "Write-only printer":
+                return Devices(EscposPrinter(third, settings.columns), PrinterDrawer(third), None)
+            return Devices(None, None, None)
+
+    till, _ = open_past_setup(tmp_path)
+    till.keep([replace(till.admins()[0], passcode=hash_passcode(demo.ADMIN_PASSCODE))])
+    till.set_devices(DeviceSettings(printer="Front printer", drawer=True))
+    controller = controller_for(till, ProbingHardware())
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        controller.go("devices")
+        unlock(controller)
+        settled(controller)
+
+        # 1. After initial scan, pre-selected printer is probed off-thread and shows paper-out fault.
+        assert controller.view["devices"]["printerStatus"] == "The printer is out of paper."
+        assert controller.view["devices"]["printerStatusBad"] is True
+        assert _named(view, "printerReadinessLabel").property("text") == "The printer is out of paper."
+
+        # 2. Selecting another printer probes it off-thread and updates the rendered readiness text.
+        controller.nextPrinter()
+        settled(controller)
+        assert controller.view["devices"]["printer"] == "Back printer"
+        assert controller.view["devices"]["printerStatus"] == "Printer ready (drawer closed)."
+        assert controller.view["devices"]["printerStatusGood"] is True
+        assert _named(view, "printerReadinessLabel").property("text") == "Printer ready (drawer closed)."
+
+        # 3. Print a test slip updates readiness when a fault occurs and again when resolved.
+        second.readiness = PrinterReadiness("cover_open", "The printer cover is open.")
+        controller.testPrinter()
+        settled(controller)
+        assert controller.view["devices"]["printerStatus"] == "The printer cover is open."
+        assert controller.view["devices"]["printerStatusBad"] is True
+        assert _named(view, "printerReadinessLabel").property("text") == "The printer cover is open."
+
+        second.readiness = PrinterReadiness("ready")
+        controller.testPrinter()
+        settled(controller)
+        assert controller.view["devices"]["printerStatus"] == "Printer ready."
+        assert controller.view["devices"]["printerStatusGood"] is True
+        assert _named(view, "printerReadinessLabel").property("text") == "Printer ready."
+
+        # 4. A write-only / unsupported-probe transport accepts test print without fabricating green readiness.
+        controller.nextPrinter()
+        settled(controller)
+        assert controller.view["devices"]["printer"] == "Write-only printer"
+        assert controller.view["devices"]["printerStatus"] == "Printer status unavailable."
+        assert controller.view["devices"]["printerStatusGood"] is False
+        assert controller.view["devices"]["printerStatusBad"] is False
+
+        controller.testPrinter()
+        settled(controller)
+        assert len(third.sent) == 1
+        assert controller.view["devices"]["printerStatus"] == "Printer status unavailable."
+        assert controller.view["devices"]["printerStatusGood"] is False
+        assert controller.view["devices"]["printerStatusBad"] is False
+        assert _named(view, "printerReadinessLabel").property("text") == "Printer status unavailable."
+    finally:
+        _unmount(view)
+        controller.close()
+        till.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_sale_receipt_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    assert app
+    started, release = threading.Event(), threading.Event()
+    printer = ReceiptPrinterSimulator()
+
+    def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+        started.set()
+        release.wait(2.0)
+        raise DeviceError("Printer state uncertain.", code=code)
+
+    monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+    controller = Controller(printer=printer)
+    try:
+        controller.start("Alex")
+        controller.tap("bread")
+        controller.go("pay")
+        controller.quickCash(1000)
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            controller.acceptCash()
+            assert started.wait(1.0)
+            controller.newSale()
+            release.set()
+            for _ in range(300):
+                QTest.qWait(10)
+                if controller.view["message"]:
+                    break
+
+        assert controller.view["message"] == "Receipt 1 unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        controller.close()
+        controller.till.close()
