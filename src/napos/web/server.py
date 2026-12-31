@@ -99,6 +99,14 @@ class Access:
     administrators: dict[str, str] | None = None
 
 
+# Loopback and the RFC 1918 private ranges, spelled out: ipaddress.is_private
+# also covers reserved, documentation and other special ranges that must
+# never be bound.
+_BIND_NETWORKS = tuple(
+    ipaddress.IPv4Network(network) for network in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
 def _parse_bind(value: object) -> str:
     if not isinstance(value, str):
         raise ValueError("access.json bind must be an IP address string.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
@@ -108,10 +116,10 @@ def _parse_bind(value: object) -> str:
         raise ValueError("access.json bind must be an IP address, not a hostname.") from None
     if not isinstance(address, ipaddress.IPv4Address):
         raise ValueError("access.json bind must be an IPv4 address.")  # noqa: TRY004 - a bad config value, reported like every other access.json error
-    if address.is_unspecified or address.is_multicast or address.is_link_local:
-        raise ValueError("access.json bind must be a loopback or private LAN address.")
-    if not (address.is_loopback or address.is_private):
-        raise ValueError("access.json bind must be a loopback or private LAN address, never a public one.")
+    if not any(address in network for network in _BIND_NETWORKS):
+        raise ValueError(
+            "access.json bind must be a loopback or RFC 1918 private LAN address, never a public or reserved one."
+        )
     return str(address)
 
 
@@ -157,11 +165,17 @@ def parse_access(raw: object) -> Access:
     unknown = set(record) - {"bind", "host", "administrators"}
     if unknown:
         raise ValueError(f"access.json has unknown fields: {', '.join(sorted(unknown))}.")
-    return Access(
+    access = Access(
         bind=_parse_bind(record["bind"]) if "bind" in record else "127.0.0.1",
         host=_parse_host(record["host"]) if "host" in record else "localhost",
         administrators=_parse_administrators(record["administrators"]) if "administrators" in record else None,
     )
+    if access.administrators is None and not ipaddress.IPv4Address(access.bind).is_loopback:
+        # Beyond loopback there is no legacy fallback: every certificate
+        # from the CA acting as one administrator is a same-machine
+        # arrangement only.
+        raise ValueError("access.json bind beyond loopback requires administrators listing each certificate.")
+    return access
 
 
 class PortalHost(Protocol):

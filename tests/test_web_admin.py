@@ -58,7 +58,7 @@ def test_failed_settings_save_rolls_back_product_and_audit(editor, monkeypatch) 
     review = editor.review(batch(editor))
     before = store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()
 
-    def fail(profile):
+    def fail(profile, *, actor=""):
         raise OSError
 
     monkeypatch.setattr(store, "put_shop_profile", fail)

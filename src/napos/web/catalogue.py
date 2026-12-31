@@ -146,7 +146,7 @@ class Catalogue:
             for product in products:
                 till.store.put_product(product, actor=name)
             if draft.original != draft.profile:
-                till.store.put_shop_profile(draft.profile)
+                till.store.put_shop_profile(draft.profile, actor=name)
         till.shop_profile = draft.profile
         for product in products:
             till.products[product.key] = product

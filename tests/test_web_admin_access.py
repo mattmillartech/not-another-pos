@@ -38,11 +38,45 @@ def test_access_lan_bind_host_and_administrators() -> None:
 
 @pytest.mark.parametrize(
     "bind",
-    ["0.0.0.0", "8.8.8.8", "169.254.1.1", "224.0.0.1", "till.local", "::1", "192.168.1.999", 8443],
+    [
+        "0.0.0.0",
+        "8.8.8.8",
+        "169.254.1.1",
+        "224.0.0.1",
+        "till.local",
+        "::1",
+        "192.168.1.999",
+        8443,
+        # ipaddress.is_private covers these; they are not LAN addresses.
+        "240.0.0.1",
+        "0.1.2.3",
+        "192.0.0.170",
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "100.64.0.1",
+        "172.32.0.1",
+    ],
 )
 def test_access_refuses_unsafe_bind(bind: object) -> None:
     with pytest.raises(ValueError, match="bind"):
-        parse_access({"bind": bind})
+        parse_access({"bind": bind, "administrators": [{"name": "Matt", "sha256": FINGERPRINT}]})
+
+
+@pytest.mark.parametrize("bind", ["192.168.1.50", "10.0.0.5", "172.16.0.5"])
+def test_access_lan_bind_requires_per_administrator_list(bind: str) -> None:
+    # No legacy fallback beyond loopback: a LAN bind without the explicit
+    # certificate list is refused, even though administrator.txt may exist.
+    with pytest.raises(ValueError, match="requires administrators"):
+        parse_access({"bind": bind, "host": "till.local"})
+    access = parse_access(
+        {"bind": bind, "host": "till.local", "administrators": [{"name": "Matt", "sha256": FINGERPRINT}]}
+    )
+    assert access.administrators == {FINGERPRINT: "Matt"}
+
+
+def test_access_loopback_bind_may_keep_single_administrator() -> None:
+    assert parse_access({"bind": "127.0.0.1", "host": "till.local"}).administrators is None
 
 
 @pytest.mark.parametrize("host", ["till.local:8443", "https://till.local", "-till.local", "till..local", "", 42])
@@ -100,6 +134,35 @@ def test_batch_is_attributed_to_and_only_approved_by_its_administrator() -> None
         till.close()
 
 
+def test_settings_only_batch_is_audited_with_its_administrator() -> None:
+    till = demo_till()
+    try:
+        till.people["Second"] = Person("Second", admin=True)
+        editor = Catalogue(till, demo.ADMIN)
+        view = editor.snapshot("Second")
+        review = editor.review(
+            {
+                "shop": "Renamed Shop",
+                "footer": view["footer"],
+                "previous": [view["shop"], view["footer"]],
+                "products": [],
+            },
+            "Second",
+        )
+        editor.approve(review["token"], "Second")
+        assert till.store.shop_profile().name == "Renamed Shop"
+        rows = till.store.db.execute(
+            "SELECT actor, product_key, kind, decision, before, after FROM catalog_audit"
+        ).fetchall()
+        assert len(rows) == 1
+        actor, product_key, kind, decision, before, after = rows[0]
+        assert (actor, product_key, kind, decision) == ("Second", "", "shop profile", "approved")
+        assert json.loads(before)["name"] == view["shop"]
+        assert json.loads(after)["name"] == "Renamed Shop"
+    finally:
+        till.close()
+
+
 def _write_certs(folder):
     """A dedicated CA, a localhost server certificate, and two client certificates."""
     import datetime
@@ -142,6 +205,7 @@ def _write_certs(folder):
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(leaf_usage, critical=True)
             .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+            .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
             .add_extension(x509.ExtendedKeyUsage([usage]), critical=False)
         )
         if san:
