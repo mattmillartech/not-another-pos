@@ -96,13 +96,16 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
         pyside / "qml" / "QtQuick" / "Controls" / "Basic" / "impl",
         pyside / "qml" / "QtQuick" / "Controls" / "impl",
         pyside / "qml" / "QtQuick" / "Controls" / "FluentWinUI3",
+        pyside / "qml" / "QtQuick" / "Controls" / "Fusion",
         pyside / "qml" / "QtQuick" / "Layouts",
+        pyside / "qml" / "QtQuick" / "NativeStyle",
         pyside / "qml" / "QtQuick" / "Templates",
         pyside / "qml" / "QtQuick" / "Window",
         pyside / "qml" / "QtQuick" / "VirtualKeyboard",
         pyside / "qml" / "QtQuick" / "Timeline",
         pyside / "qml" / "QtWayland" / "Compositor",
         pyside / "translations",
+        pyside / "metatypes",
         pyside / "doc",
         pyside / "include",
         pyside / "typesystems",
@@ -144,7 +147,12 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
     ):
         (pyside / dll).write_bytes(_make_synthetic_pe64([]))
     (shiboken / "shiboken6.abi3.dll").write_bytes(_make_synthetic_pe64([]))
+    # Real Windows wheels ship duplicate MSVC CRT DLLs in both PySide6/ and shiboken6/.
+    (shiboken / "msvcp140.dll").write_bytes(_make_synthetic_pe64([]))
+    (shiboken / "vcruntime140.dll").write_bytes(_make_synthetic_pe64([]))
     (shiboken / "Shiboken.pyd").write_bytes(_make_synthetic_pe64(["shiboken6.abi3.dll"]))
+    # Real Windows wheels also include metatypes/ containing GPL-only module metadata.
+    (pyside / "metatypes" / "qt6lottie_metatypes.json").write_text("{}", encoding="utf-8")
 
     # Denied GPL-only DLLs and Qt developer .exe tools
     for denied in (
@@ -185,7 +193,9 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
         "QtQuick/Controls/Basic/qmldir",
         "QtQuick/Controls/Basic/impl/qmldir",
         "QtQuick/Controls/FluentWinUI3/qmldir",
+        "QtQuick/Controls/Fusion/qmldir",
         "QtQuick/Layouts/qmldir",
+        "QtQuick/NativeStyle/qmldir",
         "QtQuick/Templates/qmldir",
         "QtQuick/Window/qmldir",
         "QtQuick/VirtualKeyboard/qmldir",
@@ -314,8 +324,14 @@ def test_prepare_and_verify_on_synthetic_windows_layout(tmp_path: Path) -> None:
     assert not (pyside / "designer.exe").exists()
     assert not (pyside / "plugins" / "platforminputcontexts").exists()
     assert not (pyside / "qml" / "QtQuick" / "VirtualKeyboard").exists()
+    assert not (pyside / "metatypes").exists()
+    assert (pyside / "qml" / "QtQuick" / "Controls" / "Fusion" / "qmldir").is_file()
+    assert (pyside / "qml" / "QtQuick" / "NativeStyle" / "qmldir").is_file()
     assert (pyside / "plugins" / "platforms" / "qwindows.dll").is_file()
     assert (pyside / "opengl32sw.dll").is_file()
+    sbom_lib_paths = {entry["path"] for entry in sbom["qt_runtime"]["shared_libraries"]}
+    assert "napos-runtime/Lib/site-packages/PySide6/vcruntime140.dll" in sbom_lib_paths
+    assert "napos-runtime/Lib/site-packages/shiboken6/vcruntime140.dll" in sbom_lib_paths
 
     notices = (prefix / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
     assert "SIL OPEN FONT LICENSE" in notices

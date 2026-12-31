@@ -389,7 +389,10 @@ def _prune_qml_tree(qml_dir: Path, *, is_windows: bool) -> list[str]:
 
     keep_top_files = {"builtins.qmltypes", "jsroot.qmltypes"}
     allowed_controls_styles = (
-        {"Basic", "FluentWinUI3", "Windows", "impl"} if is_windows else {"Basic", "Fusion", "impl"}
+        {"Basic", "FluentWinUI3", "Fusion", "Windows", "impl"} if is_windows else {"Basic", "Fusion", "impl"}
+    )
+    allowed_qtquick_children = (
+        {"Layouts", "NativeStyle", "Templates", "Window"} if is_windows else {"Layouts", "Templates", "Window"}
     )
     for entry in list(qml_dir.iterdir()):
         if entry.is_file() or entry.is_symlink():
@@ -406,7 +409,7 @@ def _prune_qml_tree(qml_dir: Path, *, is_windows: bool) -> list[str]:
                         for ctrl_child in list(child.iterdir()):
                             if ctrl_child.is_dir() and ctrl_child.name not in allowed_controls_styles:
                                 _remove_path(ctrl_child)
-                    elif child.name not in {"Layouts", "Templates", "Window"}:
+                    elif child.name not in allowed_qtquick_children:
                         _remove_path(child)
         else:
             _remove_path(entry)
@@ -505,13 +508,13 @@ def _collect_windows_dll_closure(
     dll_dirs: Iterable[Path],
 ) -> tuple[set[str], list[Path]]:
     """Compute transitive PE import closure + explicit support DLL allowlist on Windows."""
-    dll_map: dict[str, Path] = {}
+    dll_map: dict[str, list[Path]] = {}
     for base in dll_dirs:
         if not base.is_dir():
             continue
         for entry in base.iterdir():
             if entry.is_file() and entry.suffix.lower() == ".dll":
-                dll_map[entry.name.lower()] = entry
+                dll_map.setdefault(entry.name.lower(), []).append(entry)
 
     seen_paths: set[Path] = set()
     kept_lower: set[str] = set()
@@ -521,7 +524,7 @@ def _collect_windows_dll_closure(
     for name in ALLOWED_WINDOWS_SUPPORT_DLLS:
         if name in dll_map:
             kept_lower.add(name)
-            queue.append(dll_map[name])
+            queue.extend(dll_map[name])
 
     while queue:
         current = queue.pop()
@@ -533,11 +536,11 @@ def _collect_windows_dll_closure(
             key = dep.lower()
             if key in dll_map:
                 kept_lower.add(key)
-                target = dll_map[key]
-                if target.resolve() not in seen_paths:
-                    queue.append(target)
+                for target in dll_map[key]:
+                    if target.resolve() not in seen_paths:
+                        queue.append(target)
 
-    kept_paths = sorted({dll_map[name] for name in kept_lower if name in dll_map})
+    kept_paths = sorted({path for name in kept_lower for path in dll_map.get(name, [])})
     return kept_lower, kept_paths
 
 
@@ -559,11 +562,10 @@ def prune_qt_runtime(site_packages: Path, platform_name: str) -> dict[str, Any]:
         target = pyside_dir / dev_dir
         if target.exists():
             _remove_path(target)
-    if not is_windows:
-        for qt_dev_dir in ("libexec", "metatypes"):
-            target = qt_root / qt_dev_dir
-            if target.exists():
-                _remove_path(target)
+    for qt_dev_dir in ("libexec", "metatypes"):
+        target = qt_root / qt_dev_dir
+        if target.exists():
+            _remove_path(target)
     if shiboken_dir.is_dir():
         for dev_dir in ("include", "lib"):
             target = shiboken_dir / dev_dir
