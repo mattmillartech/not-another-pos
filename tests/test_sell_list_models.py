@@ -222,7 +222,7 @@ def _tile_delegates(view: QQuickView) -> list[QQuickItem]:
     grid_container = view.rootObject().findChild(QQuickItem, "productGridContainer")
     assert grid_container is not None
     grid = next(c for c in grid_container.childItems() if c.metaObject().className() == "QQuickGrid")
-    return [c for c in grid.childItems() if c.metaObject().className().startswith("QQuickRectangle")]
+    return [c for c in grid.childItems() if c.metaObject().className().startswith("FocusableCard_")]
 
 
 def _cart_delegates(view: QQuickView) -> list[QQuickItem]:

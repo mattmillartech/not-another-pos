@@ -14,7 +14,16 @@ from napos.__main__ import till_for
 from napos.devices.base import DeviceStatus
 from napos.domain.payouts import CASH as PAYOUT_CASH
 from napos.domain.payouts import Order, Payee, PayeeKind
-from napos.domain.receipt import ReceiptLine, format_receipt, format_receipt_line, sample_receipt
+from napos.domain.receipt import (
+    ReceiptLine,
+    format_gift_receipt,
+    format_gift_receipt_line,
+    format_gift_receipt_lines,
+    format_receipt,
+    format_receipt_line,
+    format_receipt_lines,
+    sample_receipt,
+)
 from napos.domain.sale import Sale
 from napos.domain.shop import ShopProfile
 from napos.services.till import Till
@@ -141,6 +150,112 @@ def test_format_receipt_includes_and_omits_optional_lines() -> None:
     preview_10 = sample_receipt(ShopProfile(name="Bakery", cash_step=10))
     assert "Cash rounding  $0.05" in preview_10
     assert "Change  $0.70" in preview_10
+
+
+def test_format_gift_receipt_omits_prices_balances_tax_and_tenders() -> None:
+    profile = ShopProfile(
+        name="Maple Street Bakery",
+        receipt_header="42 High Street\n(555) 014-2890",
+        receipt_footer="Thank you for shopping local.",
+        cash_step=5,
+    )
+    piece = ReceiptLine("Sourdough loaf", "", 1000, 0, 0, "", False, 850, tax_exempt=True)
+    packed = ReceiptLine(
+        "House roast coffee",
+        "",
+        12000,
+        0,
+        0,
+        "",
+        False,
+        3200,
+        note="Agreed $19.50 price match for Morgan Ellis 555-0199",
+        pack_name="box",
+        pack_size=6,
+    )
+    weighed = ReceiptLine(
+        "Honeycrisp apples",
+        "kg",
+        1500,
+        1600,
+        100,
+        "preset",
+        True,
+        750,
+        note="Hold at counter",
+        tax_exempt=True,
+    )
+    gift_card = ReceiptLine(
+        "Gift card",
+        "",
+        1000,
+        0,
+        0,
+        "",
+        False,
+        5000,
+        detail="Card ****1234  \u00b7  Balance $50.00",
+    )
+
+    assert format_gift_receipt_line(piece) == "Sourdough loaf  \u00d7 1"
+    packed_line = format_gift_receipt_line(packed)
+    assert packed_line == "House roast coffee  \u00d7 12 (2 box)"
+    assert "$" not in packed_line
+    weighed_line = format_gift_receipt_line(weighed)
+    assert "Honeycrisp apples" in weighed_line
+    assert "Net 1.5 kg" in weighed_line
+    assert "Gross 1.6 kg" in weighed_line
+    assert "Tare 0.1 kg" in weighed_line
+    assert "Typed" in weighed_line
+    assert "Tax-exempt" not in weighed_line
+    assert "$" not in weighed_line
+    assert format_gift_receipt_line(gift_card) == "Gift card  \u00d7 1"
+
+    # Normal receipt lines keep per-line notes intact; gift receipt lines omit all ordinary line notes.
+    standard_lines = format_receipt_lines((piece, packed, weighed, gift_card))
+    assert " Note: Agreed $19.50 price match for Morgan Ellis 555-0199" in standard_lines
+    assert " Note: Hold at counter" in standard_lines
+
+    formatted_lines = format_gift_receipt_lines((piece, packed, weighed, gift_card))
+    assert len(formatted_lines) == 4
+    assert all("Note:" not in line for line in formatted_lines)
+
+    receipt = format_gift_receipt(
+        profile,
+        number=104,
+        clerk="Alex",
+        when="2026-12-27 14:20",
+        lines=formatted_lines,
+        prefix=("TRIAL: not a real sale",),
+    )
+    assert receipt[0] == "TRIAL: not a real sale"
+    assert receipt[1] == "Maple Street Bakery"
+    assert receipt[2] == "42 High Street"
+    assert receipt[3] == "(555) 014-2890"
+    assert receipt[4] == "GIFT RECEIPT"
+    assert receipt[5] == "Receipt #104  \u00b7  Alex"
+    assert receipt[6] == "2026-12-27 14:20"
+    assert receipt[-1] == "Thank you for shopping local."
+
+    joined = "\n".join(receipt)
+    for forbidden in (
+        "$",
+        "Total",
+        "Discount",
+        "Tax",
+        "Cash",
+        "Change",
+        "Customer",
+        "Balance",
+        "****1234",
+        "Note:",
+        "Agreed",
+        "19.50",
+        "Morgan Ellis",
+        "555-0199",
+        "Hold at counter",
+    ):
+        assert forbidden not in joined, f"Unexpected {forbidden!r} in gift receipt:\n{joined}"
 
 
 # ----- Demo vs Trial defaults and first-run setup -----

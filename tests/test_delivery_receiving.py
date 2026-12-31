@@ -216,7 +216,7 @@ def test_receive_delivery_multi_item_batch_and_payout_handoff(shop: ScreenHarnes
     service = PayoutService(app.till, app.till.cash_step)
     supplier_kind_id = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
     supplier_payee_id = service.put_payee(Payee(0, supplier_kind_id, "Orchard Valley Farms"))
-    app._start_paying_out(app.till.cash_step)
+    app._payouts_ctrl.start(app.till.cash_step)
 
     shop.admin("admin")
     app.pick("apples")

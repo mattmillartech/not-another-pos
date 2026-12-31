@@ -5,7 +5,7 @@ Everything in this package is plain Python with no Qt imports.
 
 from __future__ import annotations
 
-from .base import DeviceError, DeviceStatus, Patience
+from .base import DeviceError, DeviceStatus, Patience, PrinterReadiness, ReadinessState
 from .drawer import CashDrawer, CashDrawerSimulator
 from .printer import REPRINT_MARKER, PrintedReceipt, ReceiptPrinter, ReceiptPrinterSimulator
 from .scanner import UNPLUGGED_SCANNER_HINT, BarcodeScanner, BarcodeScannerSimulator, KeyboardScanner
@@ -22,6 +22,8 @@ __all__ = [
     "KeyboardScanner",
     "Patience",
     "PrintedReceipt",
+    "PrinterReadiness",
+    "ReadinessState",
     "ReceiptPrinter",
     "ReceiptPrinterSimulator",
 ]

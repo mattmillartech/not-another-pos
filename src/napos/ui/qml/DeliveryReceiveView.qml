@@ -32,7 +32,7 @@ Item {
                     size: 14
                     selected: (deliveryRoot.d.supplier || "") !== ""
                     text: deliveryRoot.d.supplier ? "Supplier: " + deliveryRoot.d.supplier : "All suppliers"
-                    onTapped: deliveryRoot.app.openPicker("delivery_supplier")
+                    onTapped: deliveryRoot.app.picker.openPicker("delivery_supplier")
                 }
                 Btn {
                     objectName: "deliverySearchBtn"
@@ -41,7 +41,7 @@ Item {
                     size: 14
                     selected: (deliveryRoot.d.search || "") !== ""
                     text: deliveryRoot.d.search ? "Search: " + deliveryRoot.d.search : "Search"
-                    onTapped: deliveryRoot.app.openDeliverySearch()
+                    onTapped: deliveryRoot.app.delivery.openDeliverySearch()
                 }
                 Btn {
                     objectName: "deliveryLowStockBtn"
@@ -51,7 +51,7 @@ Item {
                     warning: true
                     selected: !!deliveryRoot.d.lowStock
                     text: "Low stock (" + (deliveryRoot.d.lowStockCount || 0) + ")"
-                    onTapped: deliveryRoot.app.toggleDeliveryLowStock()
+                    onTapped: deliveryRoot.app.delivery.toggleDeliveryLowStock()
                 }
                 Btn {
                     objectName: "deliveryClearFiltersBtn"
@@ -60,7 +60,7 @@ Item {
                     size: 14
                     enabled: !!deliveryRoot.d.filtered
                     text: "Clear"
-                    onTapped: deliveryRoot.app.clearDeliveryFilters()
+                    onTapped: deliveryRoot.app.delivery.clearDeliveryFilters()
                 }
             }
 
@@ -84,7 +84,7 @@ Item {
                         MouseArea {
                             id: rowArea
                             anchors.fill: parent
-                            onClicked: deliveryRoot.app.editDeliveryQty(prodRow.modelData.key)
+                            onClicked: deliveryRoot.app.delivery.editDeliveryQty(prodRow.modelData.key)
                         }
 
                         Label {
@@ -178,7 +178,7 @@ Item {
                     width: 200
                     height: 56
                     text: "Clear filters"
-                    onTapped: deliveryRoot.app.clearDeliveryFilters()
+                    onTapped: deliveryRoot.app.delivery.clearDeliveryFilters()
                 }
             }
 
@@ -190,7 +190,7 @@ Item {
                 barHeight: 64
                 page: deliveryRoot.d.productPage || 0
                 pages: deliveryRoot.d.productPages || 1
-                onTurned: function(delta) { deliveryRoot.app.turnDeliveryProducts(delta) }
+                onTurned: function(delta) { deliveryRoot.app.delivery.turnDeliveryProducts(delta) }
             }
         }
 
@@ -239,7 +239,7 @@ Item {
                     size: 15
                     enabled: !!deliveryRoot.d.canReceive
                     text: "Clear batch"
-                    onTapped: deliveryRoot.app.clearDeliveryBatch()
+                    onTapped: deliveryRoot.app.delivery.clearDeliveryBatch()
                 }
 
                 Rectangle { x: 12; y: 68; width: 476; height: 1; color: Theme.divider }
@@ -281,7 +281,7 @@ Item {
                                 height: 48
                                 size: 20
                                 text: "\u00d7"
-                                onTapped: deliveryRoot.app.removeDeliveryLine(lineCard.modelData.key)
+                                onTapped: deliveryRoot.app.delivery.removeDeliveryLine(lineCard.modelData.key)
                             }
                             Btn {
                                 x: 10
@@ -290,7 +290,7 @@ Item {
                                 height: 48
                                 size: 15
                                 text: "Qty " + lineCard.modelData.qtyText
-                                onTapped: deliveryRoot.app.editDeliveryQty(lineCard.modelData.key)
+                                onTapped: deliveryRoot.app.delivery.editDeliveryQty(lineCard.modelData.key)
                             }
                             Btn {
                                 x: 132
@@ -302,7 +302,7 @@ Item {
                                 badgeText: lineCard.modelData.costUpdated ? "Updated" : ""
                                 badgeColor: Theme.successSurface
                                 badgeTextColor: Theme.successText
-                                onTapped: deliveryRoot.app.editDeliveryCost(lineCard.modelData.key)
+                                onTapped: deliveryRoot.app.delivery.editDeliveryCost(lineCard.modelData.key)
                             }
                             Label {
                                 x: 344
@@ -349,7 +349,7 @@ Item {
                     barHeight: 48
                     page: deliveryRoot.d.batchPage || 0
                     pages: deliveryRoot.d.batchPages || 1
-                    onTurned: function(delta) { deliveryRoot.app.turnDeliveryBatch(delta) }
+                    onTurned: function(delta) { deliveryRoot.app.delivery.turnDeliveryBatch(delta) }
                 }
 
                 Rectangle { x: 12; y: 492; width: 476; height: 1; color: Theme.divider }
@@ -400,7 +400,7 @@ Item {
                     text: deliveryRoot.d.lineCount
                         ? "Receive batch (" + deliveryRoot.d.lineCount + (deliveryRoot.d.lineCount === 1 ? " item)" : " items)")
                         : "Receive batch"
-                    onTapped: deliveryRoot.app.receiveDeliveryBatch(false)
+                    onTapped: deliveryRoot.app.delivery.receiveDeliveryBatch(false)
                 }
                 Btn {
                     objectName: "receiveAndPayoutBtn"
@@ -411,7 +411,7 @@ Item {
                     size: 16
                     enabled: !!deliveryRoot.d.canReceive
                     text: "Receive & record payout"
-                    onTapped: deliveryRoot.app.receiveDeliveryBatch(true)
+                    onTapped: deliveryRoot.app.delivery.receiveDeliveryBatch(true)
                 }
             }
 
@@ -461,7 +461,7 @@ Item {
                     width: 144
                     height: 64
                     text: "Cancel"
-                    onTapped: deliveryRoot.app.cancelDeliveryEntry()
+                    onTapped: deliveryRoot.app.delivery.cancelDeliveryEntry()
                 }
                 Btn {
                     objectName: "deliveryKeypadSaveBtn"
@@ -473,7 +473,7 @@ Item {
                     text: deliveryRoot.editing ? deliveryRoot.editing.saveLabel : "Save"
                     enabled: !!(deliveryRoot.editing && deliveryRoot.editing.canSave)
                     reason: deliveryRoot.editing ? deliveryRoot.editing.reason : ""
-                    onTapped: deliveryRoot.app.saveDeliveryEntry()
+                    onTapped: deliveryRoot.app.delivery.saveDeliveryEntry()
                 }
                 Label {
                     y: 516
@@ -644,7 +644,7 @@ Item {
                 height: 64
                 size: 18
                 text: "Record payout"
-                onTapped: deliveryRoot.app.deliveryRecordPayout()
+                onTapped: deliveryRoot.app.delivery.deliveryRecordPayout()
             }
             Btn {
                 objectName: "deliveryDoneBtn"
@@ -655,7 +655,7 @@ Item {
                 primary: true
                 size: 18
                 text: "Done"
-                onTapped: deliveryRoot.app.closeDelivery()
+                onTapped: deliveryRoot.app.delivery.closeDelivery()
             }
         }
     }

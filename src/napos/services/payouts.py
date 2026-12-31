@@ -691,9 +691,16 @@ class PayoutDesk:
         if self.done is None:
             self.reversing, self.reason = False, ""
 
-    def set_reason(self, reason: str) -> None:
-        if self.reversing and self.done is None:
-            self.reason = tidy(reason)[:NOTE_LENGTH]
+    def set_reason(self, reason: str) -> str:
+        if not self.reversing or self.done is not None:
+            return ""
+        cleaned = tidy(reason)
+        if not cleaned:
+            return "Type a reason."
+        if len(cleaned) > NOTE_LENGTH:
+            return f"Use {NOTE_LENGTH} letters or fewer."
+        self.reason = cleaned
+        return ""
 
     # ----- payees, kinds and rates -----
 

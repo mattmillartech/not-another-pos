@@ -22,32 +22,56 @@ QML_IMPORT_MAJOR_VERSION = 1
 QML_IMPORT_MINOR_VERSION = 0
 
 CONTROLLER_SOURCES = (
-    "src/napos/ui/controller.py",
+    "src/napos/ui/agent_ctrl.py",
     "src/napos/ui/backing_up.py",
-    "src/napos/ui/staff.py",
-    "src/napos/ui/methods.py",
-    "src/napos/ui/paying.py",
-    "src/napos/ui/models.py",
-)
-
-CONTROLLER_MIXIN_SOURCES = (
-    "src/napos/ui/gift_cards.py",
-    "src/napos/ui/paying_out.py",
-    "src/napos/ui/invoicing.py",
-    "src/napos/ui/customers.py",
+    "src/napos/ui/closing.py",
+    "src/napos/ui/configuring.py",
+    "src/napos/ui/controller.py",
     "src/napos/ui/correcting.py",
-    "src/napos/ui/reporting.py",
+    "src/napos/ui/customers.py",
+    "src/napos/ui/delivery.py",
+    "src/napos/ui/devices_ctrl.py",
+    "src/napos/ui/gift_cards.py",
+    "src/napos/ui/importing_ctrl.py",
+    "src/napos/ui/invoicing.py",
+    "src/napos/ui/methods.py",
+    "src/napos/ui/models.py",
+    "src/napos/ui/paying.py",
+    "src/napos/ui/paying_out.py",
     "src/napos/ui/picking.py",
+    "src/napos/ui/refunding.py",
+    "src/napos/ui/reporting.py",
+    "src/napos/ui/setup_ctrl.py",
+    "src/napos/ui/shop_ctrl.py",
+    "src/napos/ui/staff.py",
+    "src/napos/ui/tax_ctrl.py",
 )
 
 REGISTERED_CLASSES = (
+    "AgentController",
     "BackupController",
-    "StaffController",
-    "PayingController",
-    "MethodsController",
-    "TileListModel",
     "CartListModel",
     "CategoryListModel",
+    "CloseController",
+    "ConfigController",
+    "CorrectionController",
+    "CustomerController",
+    "DeliveryController",
+    "DevicesController",
+    "GiftCardController",
+    "ImportController",
+    "InvoiceController",
+    "MethodsController",
+    "PayingController",
+    "PayoutController",
+    "PickerController",
+    "RefundController",
+    "ReportController",
+    "SetupController",
+    "ShopController",
+    "StaffController",
+    "TaxController",
+    "TileListModel",
     "Controller",
 )
 QOBJECT_TYPES = set(REGISTERED_CLASSES)
@@ -90,9 +114,9 @@ def _normalize_property_types(cls_entry: dict[str, Any]) -> None:
 
 
 def generate_qmltypes(repo_root: Path = REPO_ROOT) -> str:
-    """Generate napos.qmltypes text from Python controller and mixin sources."""
+    """Generate napos.qmltypes text from Python controller sources."""
     core_meta = find_core_metatypes()
-    all_sources = [*CONTROLLER_SOURCES, *CONTROLLER_MIXIN_SOURCES]
+    all_sources = list(CONTROLLER_SOURCES)
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -113,22 +137,6 @@ def generate_qmltypes(repo_root: Path = REPO_ROOT) -> str:
             input_file = raw_file.relative_to(resolved_root).as_posix()
             for cls_entry in entry.get("classes", []):
                 classes_by_name[cls_entry["className"]] = (input_file, cls_entry)
-
-        # Flatten Controller mixin slots into Controller so qmltyperegistrar exposes them all.
-        ctrl_file, ctrl_entry = classes_by_name["Controller"]
-        merged_slots: list[dict[str, Any]] = list(ctrl_entry.get("slots", []))
-        seen_slots = {slot["name"] for slot in merged_slots}
-        for super_cls in ctrl_entry.get("superClasses", []):
-            mixin_name = super_cls["name"]
-            if mixin_name in classes_by_name:
-                _, mixin_entry = classes_by_name[mixin_name]
-                for slot in mixin_entry.get("slots", []):
-                    if slot["name"] not in seen_slots:
-                        merged_slots.append(slot)
-                        seen_slots.add(slot["name"])
-        ctrl_entry["slots"] = merged_slots
-        ctrl_entry["superClasses"] = [{"access": "public", "name": "QObject"}]
-        classes_by_name["Controller"] = (ctrl_file, ctrl_entry)
 
         registrar_entries: list[dict[str, Any]] = []
         for cls_name in REGISTERED_CLASSES:

@@ -7,16 +7,18 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import Slot
+from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from .. import demo
 from ..domain.money import money
 from ..domain.payouts import CASH, OTHER, Order, Payee, PayeeKind, Rate, check_order, pay_for
 from ..services.access import Attempt
-from ..services.payouts import PayoutDesk, PayoutService
+from ..services.day_close import DaySummary
+from ..services.payouts import REASONS, PayoutDesk, PayoutService
 from ..services.till import SaveFailed, Till
 from .importing import FolderPicker, write_report_file
-from .state import ControllerHost, Good
+from .state import Good, ShellHost
 
 
 def demo_payees(till: Till) -> None:
@@ -62,24 +64,69 @@ def add_sample_payouts(till: Till) -> str:
     return "Added sample payees, rates and payouts."
 
 
-class PayingOut(ControllerHost):
-    """The part of the controller behind PayoutScreen.qml."""
+QML_IMPORT_NAME = "Napos"
+QML_IMPORT_MAJOR_VERSION = 1
 
-    def _start_paying_out(self, cash_step: int) -> None:
-        self._payout_service = PayoutService(self.till, cash_step)
-        self._new_payouts()
 
-    def _new_payouts(self) -> None:
-        self._payouts = PayoutDesk(self._payout_service, lambda: datetime.fromtimestamp(self.now()).date())
+@QmlElement
+@QmlUncreatable("Use the controller supplied by the till")  # type: ignore[operator]  # PySide omits the decorator call in its stubs.
+class PayoutController(QObject):
+    """Composed QObject sub-controller behind PayoutScreen.qml."""
+
+    changed = Signal()
+
+    def __init__(
+        self,
+        host: ShellHost,
+        cash_step: int,
+        *,
+        get_entry: Callable[[], str],
+        set_entry: Callable[[str], None],
+        get_clerk_payouts: Callable[[], bool],
+        day: Callable[[], DaySummary],
+        ask_payout: Callable[[str], None],
+        bump_drawer_activity: Callable[[], None],
+        dispatch_drawer: Callable[[list[Callable[[], str]], Callable[[str], None]], None],
+        emit_drawer_fallback: Callable[[str], None],
+        get_message: Callable[[], str],
+        get_import_default_folder: Callable[[], Path],
+        get_import_folder: Callable[[], Path],
+        browse_import_folder: Callable[[Path], None],
+        parent: QObject | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self._host = host
+        self._get_entry = get_entry
+        self._set_entry = set_entry
+        self._get_clerk_payouts = get_clerk_payouts
+        self._day = day
+        self._ask_payout = ask_payout
+        self._bump_drawer_activity = bump_drawer_activity
+        self._dispatch_drawer = dispatch_drawer
+        self._emit_drawer_fallback = emit_drawer_fallback
+        self._get_message = get_message
+        self._get_import_default_folder = get_import_default_folder
+        self._get_import_folder = get_import_folder
+        self._browse_import_folder = browse_import_folder
+        self._payout_service = PayoutService(host.till, cash_step)
+        self._payouts = PayoutDesk(self._payout_service, lambda: datetime.fromtimestamp(self._host.now()).date())
         self._payout_saving_to: FolderPicker | None = None
-        self._entry = ""
+
+    def start(self, cash_step: int) -> None:
+        self._payout_service = PayoutService(self._host.till, cash_step)
+        self.reset()
+
+    def reset(self) -> None:
+        self._payouts = PayoutDesk(self._payout_service, lambda: datetime.fromtimestamp(self._host.now()).date())
+        self._payout_saving_to = None
+        self._set_entry("")
 
     @property
-    def _payout_busy(self) -> bool:
+    def busy(self) -> bool:
         return self._payout_saving_to is not None and self._payout_saving_to.busy
 
-    def _payouts_view(self) -> dict[str, Any]:
-        self._payouts.typed = self._entry
+    def payouts_view(self) -> dict[str, Any]:
+        self._payouts.typed = self._get_entry()
         view = self._payouts.view()
         if self._payout_saving_to is not None:
             view["mode"] = "export"
@@ -91,18 +138,28 @@ class PayingOut(ControllerHost):
                 view["warning"] = f"That is more than the {money(max(expected, 0))} expected in the drawer."
         return view
 
+    @Property(dict, notify=changed)
+    def view(self) -> dict[str, Any]:
+        """Payouts screen view model for PayoutScreen.qml and its sub-views."""
+        if self._host.screen() != "payouts" or not (self._host.elevated() or self._get_clerk_payouts()):
+            return {}
+        data = self.payouts_view()
+        data["entry"] = self._get_entry()
+        data["clerkPayouts"] = self._get_clerk_payouts()
+        return data
+
     def _sync_payout_before(self) -> None:
-        self._payouts.typed = self._entry
+        self._payouts.typed = self._get_entry()
 
     def _sync_payout_after(self) -> None:
-        self._entry = self._payouts.typed
+        self._set_entry(self._payouts.typed)
 
     def _payout_does(self, act: Callable[[], str | None], saving: bool = False) -> None:
         """Run one action on the Payouts screen, which needs the admin passcode."""
-        self._run_action(
+        self._host.run_action(
             "payouts",
             act,
-            allow=not self._payout_busy and saving == (self._payout_saving_to is not None),
+            allow=not self.busy and saving == (self._payout_saving_to is not None),
             before=self._sync_payout_before,
             after=self._sync_payout_after,
         )
@@ -111,19 +168,19 @@ class PayingOut(ControllerHost):
         self, title: str, text: str, done: Callable[[str], str | None], unit: bool = False, hint: str = ""
     ) -> None:
         """Open the on-screen keyboard. `done` takes what was typed, and says what is wrong with it."""
-        if not (self._elevated or self._clerk_payouts) or self._screen != "payouts":
+        if not (self._host.elevated() or self._get_clerk_payouts()) or self._host.screen() != "payouts":
             return
 
         def take(name: str) -> str:
-            self._payouts.typed = self._entry
+            self._payouts.typed = self._get_entry()
             try:
                 problem = done(name) or ""
             except SaveFailed as error:
                 problem = f"Not saved: {error}"
-            self._entry = self._payouts.typed
+            self._set_entry(self._payouts.typed)
             return problem
 
-        self._open_naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
+        self._host.open_naming("unit" if unit else "payout", text, title=title, hint=hint, done=take)
 
     @Slot(str)
     def payoutTab(self, tab: str) -> None:
@@ -194,28 +251,28 @@ class PayingOut(ControllerHost):
     @Slot()
     def payoutConfirm(self) -> None:
         """Pay or reverse what is on screen. The till checks the passcode again for each one."""
-        if self._screen != "payouts" or not (question := self._payouts.question()):
+        if self._host.screen() != "payouts" or not (question := self._payouts.question()):
             return
-        if self._elevated:
-            self._ask_admin("", question, record=self._record_payout)
-        elif self._clerk_payouts:
+        if self._host.elevated():
+            self._host.ask_admin("", question, record=self.record_payout)
+        elif self._get_clerk_payouts():
             self._ask_payout(question)
 
-    def _record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
-        clerk = self._clerk or self.till.admins()[0].name
+    def record_payout(self, verified: tuple[Attempt, str]) -> tuple[Attempt, str]:
+        clerk = self._host.clerk() or self._host.till.admins()[0].name
         pulses: list[Callable[[], str]] = []
-        with self.till.defer_drawer(pulses.append):
-            attempt, problem = self._payouts.confirm(clerk, "", self.now(), verified=verified)
+        with self._host.till.defer_drawer(pulses.append):
+            attempt, problem = self._payouts.confirm(clerk, "", self._host.now(), verified=verified)
         made = self._payouts.done
         if made is not None:
-            self._entry = ""
+            self._set_entry("")
             if made.source == CASH:
-                self._drawer_activity += 1
+                self._bump_drawer_activity()
 
             def on_payout_drawer_problem(drawer_problem: str) -> None:
-                if self._screen == "payouts" and self._payouts.done is made:
+                if self._host.screen() == "payouts" and self._payouts.done is made:
                     self._payouts.trouble = f"{self._payouts.trouble} {drawer_problem}".strip()
-                    self._emit(self._message)
+                    self._host.emit(self._get_message())
                 else:
                     self._emit_drawer_fallback(drawer_problem)
 
@@ -261,8 +318,8 @@ class PayingOut(ControllerHost):
         def ask() -> None:
             if self._payouts.tab != "history" or self._payouts.reversing:
                 return
-            self._payout_saving_to = FolderPicker(self._importer.default_folder)
-            self._payout_saving_to.browse(self._importer.folder)
+            self._payout_saving_to = FolderPicker(self._get_import_default_folder())
+            self._payout_saving_to.browse(self._get_import_folder())
 
         self._payout_does(ask)
 
@@ -293,12 +350,17 @@ class PayingOut(ControllerHost):
     @Slot()
     def payoutSaveHere(self) -> None:
         picker = self._payout_saving_to
-        if not (self._elevated or self._clerk_payouts) or self._screen != "payouts" or picker is None or picker.busy:
+        if (
+            not (self._host.elevated() or self._get_clerk_payouts())
+            or self._host.screen() != "payouts"
+            or picker is None
+            or picker.busy
+        ):
             return
         folder = picker.folder
-        build = self._payouts.prepare_history_export(datetime.fromtimestamp(self.now()))
+        build = self._payouts.prepare_history_export(datetime.fromtimestamp(self._host.now()))
         picker.busy, picker.busy_text, picker.error = True, "Saving the payouts...", ""
-        self._emit()
+        self._host.emit()
 
         def work() -> Path:
             name, text = build()
@@ -308,13 +370,13 @@ class PayingOut(ControllerHost):
             picker.busy = False
             if error is not None:
                 picker.error = f"Not saved: {error}"
-                self._emit()
+                self._host.emit()
                 return
             self._payout_saving_to = None
-            self._importer.browse(folder)
-            self._emit(Good(f"Saved {result.name} in {folder.name or folder}."))
+            self._browse_import_folder(folder)
+            self._host.emit(Good(f"Saved {result.name} in {folder.name or folder}."))
 
-        self._run_off_thread(work, done)
+        self._host.run_off_thread(work, done)
 
     @Slot(int)
     def payoutLook(self, number: int) -> None:
@@ -334,7 +396,10 @@ class PayingOut(ControllerHost):
 
     @Slot()
     def payoutTypeReason(self) -> None:
-        self._payout_types("Reason for the reversal", "", self._payouts.set_reason)
+        if not self._payouts.reversing or self._payouts.done is not None:
+            return
+        current = "" if self._payouts.reason in REASONS else self._payouts.reason
+        self._payout_types("Reason for the reversal", current, self._payouts.set_reason)
 
     # ----- payees, kinds and rates -----
 

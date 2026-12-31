@@ -9,7 +9,7 @@ import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -22,7 +22,7 @@ from .. import demo
 from ..data.database import clear_partials, close_database, connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from ..data.permissions import try_to_restrict
+from ..data.permissions import is_link, try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
     CatalogDecision,
@@ -40,6 +40,7 @@ from ..data.store import (
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
+from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
@@ -149,6 +150,8 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        self.branding = store.branding()
+        self._sync_local_logo(self.branding.logo_png)
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
@@ -757,6 +760,63 @@ class Till:
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean
+
+    @property
+    def branding_logo_path(self) -> Path | None:
+        """Local path under the till's data directory where the merchant logo PNG is stored."""
+        if self.backups is None:
+            return None
+        return self.backups.till_folder / "branding" / "logo.png"
+
+    def _sync_local_logo(self, logo_png: bytes) -> bool:
+        """Keep `<till_folder>/branding/logo.png` aligned with the persisted branding configuration.
+
+        Returns True when the local sidecar matches `logo_png` (or no disk folder exists),
+        and False when filesystem sync fails and remains pending.
+        """
+        target = self.branding_logo_path
+        if target is None:
+            return True
+        temp: Path | None = None
+        try:
+            folder = target.parent
+            if not logo_png:
+                if target.exists() or is_link(target):
+                    target.unlink(missing_ok=True)
+                    if folder.is_dir() and not is_link(folder):
+                        sync_folder(folder)
+                return not target.exists() and not is_link(target)
+            if is_link(folder):
+                return False
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if is_link(folder):
+                return False
+            try_to_restrict(folder)
+            if target.is_file() and not is_link(target) and target.read_bytes() == logo_png:
+                return True
+            temp = target.with_name(f".logo-{uuid4().hex}.tmp")
+            temp.write_bytes(logo_png)
+            with temp.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            try_to_restrict(temp)
+            temp.replace(target)
+            temp = None
+            sync_folder(folder)
+            return target.is_file() and not is_link(target) and target.read_bytes() == logo_png
+        except OSError:
+            if temp is not None:
+                with suppress(OSError):
+                    temp.unlink(missing_ok=True)
+            logging.getLogger(__name__).warning("could not mirror branding logo to %s", target)
+            return False
+
+    def set_branding(self, settings: BrandingSettings) -> None:
+        settings.check()
+        clean = settings.normalized()
+        with writing():
+            self.store.put_branding(clean)
+        self.branding = clean
+        self._sync_local_logo(clean.logo_png)
 
     # ----- cash drawer -----
 
