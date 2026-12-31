@@ -79,6 +79,48 @@ Module {
         Signal { name: "countChanged" }
     }
     Component {
+        file: "src/napos/ui/configuring.py"
+        lineNumber: 0
+        name: "ConfigController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/ConfigController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method { name: "startExport" }
+        Method { name: "startImport" }
+        Method { name: "cancelFlow" }
+        Method { name: "up" }
+        Method { name: "refreshChooser" }
+        Method {
+            name: "browse"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "folderTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "exportHere" }
+        Method {
+            name: "selectImportFile"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "previewTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "applyImport" }
+    }
+    Component {
         file: "src/napos/ui/controller.py"
         lineNumber: 0
         name: "Controller"
@@ -97,11 +139,20 @@ Module {
             isPropertyConstant: true
         }
         Property {
+            name: "config"
+            type: "ConfigController"
+            isPointer: true
+            read: "config"
+            index: 1
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
             name: "staff"
             type: "StaffController"
             isPointer: true
             read: "staff"
-            index: 1
+            index: 2
             isReadonly: true
             isPropertyConstant: true
         }
@@ -110,7 +161,7 @@ Module {
             type: "MethodsController"
             isPointer: true
             read: "methods"
-            index: 2
+            index: 3
             isReadonly: true
             isPropertyConstant: true
         }
@@ -119,7 +170,7 @@ Module {
             type: "PayingController"
             isPointer: true
             read: "paying"
-            index: 3
+            index: 4
             isReadonly: true
             isPropertyConstant: true
         }
@@ -128,7 +179,7 @@ Module {
             type: "TileListModel"
             isPointer: true
             read: "tileModel"
-            index: 4
+            index: 5
             isReadonly: true
             isPropertyConstant: true
         }
@@ -137,7 +188,7 @@ Module {
             type: "CartListModel"
             isPointer: true
             read: "cartModel"
-            index: 5
+            index: 6
             isReadonly: true
             isPropertyConstant: true
         }
@@ -146,7 +197,7 @@ Module {
             type: "CategoryListModel"
             isPointer: true
             read: "categoryModel"
-            index: 6
+            index: 7
             isReadonly: true
             isPropertyConstant: true
         }
@@ -154,7 +205,7 @@ Module {
             name: "doubleClickInterval"
             type: "int"
             read: "doubleClickInterval"
-            index: 7
+            index: 8
             isReadonly: true
             isPropertyConstant: true
         }
@@ -163,7 +214,7 @@ Module {
             type: "QVariantMap"
             read: "customer"
             notify: "customerChanged"
-            index: 8
+            index: 9
             isReadonly: true
         }
         Property {
@@ -171,7 +222,7 @@ Module {
             type: "QVariantMap"
             read: "weighing"
             notify: "weighingChanged"
-            index: 9
+            index: 10
             isReadonly: true
         }
         Property {
@@ -179,7 +230,7 @@ Module {
             type: "QVariantMap"
             read: "navigation"
             notify: "navigationChanged"
-            index: 10
+            index: 11
             isReadonly: true
         }
         Property {
@@ -187,7 +238,7 @@ Module {
             type: "QVariantMap"
             read: "status"
             notify: "statusChanged"
-            index: 11
+            index: 12
             isReadonly: true
         }
         Property {
@@ -195,7 +246,7 @@ Module {
             type: "QVariantMap"
             read: "cart"
             notify: "cartChanged"
-            index: 12
+            index: 13
             isReadonly: true
         }
         Property {
@@ -203,7 +254,7 @@ Module {
             type: "QVariantMap"
             read: "sell"
             notify: "sellChanged"
-            index: 13
+            index: 14
             isReadonly: true
         }
         Property {
@@ -211,7 +262,7 @@ Module {
             type: "QVariantMap"
             read: "pay"
             notify: "payChanged"
-            index: 14
+            index: 15
             isReadonly: true
         }
         Property {
@@ -219,7 +270,7 @@ Module {
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 15
+            index: 16
             isReadonly: true
         }
         Property {
@@ -227,7 +278,7 @@ Module {
             type: "QVariantMap"
             read: "theme"
             notify: "themeChanged"
-            index: 16
+            index: 17
             isReadonly: true
         }
         Property {
@@ -235,7 +286,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 17
+            index: 18
             isReadonly: true
         }
         Property {
@@ -243,7 +294,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 18
+            index: 19
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -543,6 +594,9 @@ Module {
         }
         Method { name: "removeLogo" }
         Method { name: "toggleReceiptLogo" }
+        Method { name: "addAdminHomeScanToSale" }
+        Method { name: "findAdminHomeScanInProducts" }
+        Method { name: "dismissAdminHomeScan" }
         Method { name: "reprintReceipt" }
         Method { name: "printGiftReceipt" }
         Method { name: "saveAgain" }

@@ -15,7 +15,7 @@ import pytest
 import serial
 
 from napos import demo
-from napos.devices import DeviceError, escpos, serial_scale, transport
+from napos.devices import DeviceError, PrinterReadiness, escpos, serial_scale, transport
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Hardware
 from napos.devices.printer import EscposPrinter
@@ -40,6 +40,11 @@ class Sink:
         if self.fail:
             raise DeviceError("The printer did not take the job.", code="printer_failed")
         self.sent.append(data)
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        if self.fail:
+            return PrinterReadiness("offline", "The printer did not take the job.")
+        return PrinterReadiness("ready")
 
 
 def test_a_receipt_is_laid_out_for_the_paper() -> None:
