@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Not Another POS
+GenericName=Point of Sale
+Comment=Offline point of sale for small shops and market stalls
+TryExec=/usr/bin/napos-gui
+Exec=/bin/sh -c "exec /usr/bin/napos-gui --trial \\"\\${XDG_DATA_HOME:-\\$HOME/.local/share}/napos/till\\""
+Terminal=false
+StartupNotify=true
+Categories=Office;Finance;

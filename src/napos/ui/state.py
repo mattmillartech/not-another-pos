@@ -77,6 +77,7 @@ class Naming:
     purpose: str  # "new", "rename", or "drawer_reason"
     text: str = ""
     shift: bool = False
+    caps_lock: bool = False
     message: str = ""
     title: str = ""
     hint: str = ""  # an example, or what else helps, under what is typed
@@ -99,6 +100,7 @@ class ControllerHost:
         till: Till
         sale: Sale
         now: Callable[[], float]
+        monotonic: Callable[[], float]
         _screen: str
         _elevated: bool
         _clerk_payouts: bool
@@ -210,6 +212,7 @@ class ShellHost(Protocol):
     def now(self) -> float: ...
     def screen(self) -> str: ...
     def elevated(self) -> bool: ...
+    def admin_actor(self) -> str: ...
     def clerk(self) -> str: ...
     def emit(self, message: str = "") -> None: ...
     def open_naming(

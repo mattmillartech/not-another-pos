@@ -733,3 +733,159 @@ def test_refund_screen_list_rows_scrollable_summary_and_modal_slip_picker(qt_app
         assert keeps_boxes[0].bottom() <= flick_rect.bottom() + 1.0
     finally:
         shop.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_refund_receipt_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    import logging
+    import os
+    import threading
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.devices import DeviceError, ReceiptPrinterSimulator
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer)
+    started, release = threading.Event(), threading.Event()
+    try:
+        app.start("Alex")
+        app.tap("bread")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        sale_number = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            started.set()
+            release.wait(2.0)
+            raise DeviceError("Printer state uncertain.", code=code)
+
+        monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+        _unlock_refund(app)
+        app.refundOpen(sale_number)
+        app.refundAll(True)
+        app.refundReason("Rang up wrong")
+        app.refundReview()
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.refundConfirm()
+            assert started.wait(1.0)
+            refund_id = app.view["refund"]["refundId"]
+            app.go("sell")
+            release.set()
+            _wait_until(lambda: bool(app.view["message"]))
+
+        assert app.view["message"] == f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the refund receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        app.close()
+        app.till.close()
+
+
+def test_refund_print_entry_points_keep_printer_and_gate_paired_on_reentrant_device_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+    from dataclasses import replace
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    os.environ.setdefault("QT_QUICK_BACKEND", "software")
+
+    from PySide6.QtGui import QGuiApplication
+
+    from napos.devices import ReceiptPrinterSimulator
+    from napos.ui.controller import Controller
+
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    printer_a = ReceiptPrinterSimulator()
+    printer_b = ReceiptPrinterSimulator()
+    printer_c = ReceiptPrinterSimulator()
+    app = Controller(printer=printer_a)
+    try:
+        app.till.set_devices(replace(app.till.devices, printer="Printer A"))
+        app.start("Alex")
+        app.tap("bread")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        _wait_until(lambda: not app.view["saved"].get("printing"))
+        sale_number = int(app.view["saved"]["receipt"])
+        app.newSale()
+
+        dispatched: list[tuple[object, object]] = []
+        original_send = app._send_receipt
+
+        def record_send(printer, gate, lines, *, reprint=False, barcode=""):
+            dispatched.append((printer, gate))
+            return original_send(printer, gate, lines, reprint=reprint, barcode=barcode)
+
+        monkeypatch.setattr(app, "_send_receipt", record_send)
+
+        _unlock_refund(app)
+        app.refundOpen(sale_number)
+        app.refundAll(True)
+        app.refundReason("Rang up wrong")
+        app.refundReview()
+
+        gate_a = app._printer_gate()
+        switched_confirm = False
+
+        def switch_on_confirm_emit() -> None:
+            nonlocal switched_confirm
+            if not switched_confirm and app._refund_print.get("printing"):
+                switched_confirm = True
+                app.till.set_devices(replace(app.till.devices, printer="Printer B"))
+                app.printer = printer_b
+
+        app.changed.connect(switch_on_confirm_emit)
+        try:
+            app.refundConfirm()
+            _wait_until(lambda: not app._refund_print.get("printing"))
+        finally:
+            app.changed.disconnect(switch_on_confirm_emit)
+
+        assert switched_confirm is True
+        gate_b = app._printer_gate()
+        assert gate_b is not gate_a
+        assert dispatched == [(printer_a, gate_a)]
+
+        dispatched.clear()
+        switched_reprint = False
+
+        def switch_on_reprint_emit() -> None:
+            nonlocal switched_reprint
+            if not switched_reprint and app._refund_print.get("printing"):
+                switched_reprint = True
+                app.till.set_devices(replace(app.till.devices, printer="Printer C"))
+                app.printer = printer_c
+
+        app.changed.connect(switch_on_reprint_emit)
+        try:
+            app.refundReprintSlip()
+            _wait_until(lambda: not app._refund_print.get("printing"))
+        finally:
+            app.changed.disconnect(switch_on_reprint_emit)
+
+        assert switched_reprint is True
+        assert app._printer_gate() is not gate_b
+        assert dispatched == [(printer_b, gate_b)]
+    finally:
+        app.close()
+        app.till.close()
