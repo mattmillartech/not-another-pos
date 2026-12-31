@@ -2,13 +2,33 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import inspect
+import threading
+from collections.abc import Callable, Sequence
+from datetime import datetime
+from time import monotonic
 from typing import Any
 
+from ..data.store import SavedReceipt
+from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.base import PrinterReadiness
+from ..devices.hardware import Devices, Hardware
+from ..devices.printer import EscposPrinter
+from ..devices.serial_scale import SerialScale
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
 from ..domain.money import quantity_text
+from ..domain.receipt import (
+    code128b_bars,
+    format_gift_receipt,
+    format_gift_receipt_lines,
+    format_receipt,
+    format_receipt_lines,
+    receipt_barcode,
+)
+from ..domain.refunds import INVOICE
 from ..domain.scale import ScaleReading
+from ..domain.shop import ShopProfile
+from .workers import DaemonPool
 
 TEST_SLIP = ("Not Another POS", "Test slip", "Price line  $12.50", "Accents: é è ç à")
 
@@ -96,3 +116,245 @@ def scale_line(reading: ScaleReading) -> str:
         return "Too heavy for the scale."
     steady = "steady" if reading.stable else "moving"
     return f"Scale reads {quantity_text(reading.weight)} {reading.unit}, {steady}."
+
+
+def printer_accepts_barcode(printer: ReceiptPrinter) -> bool:
+    try:
+        params = inspect.signature(printer.print_receipt).parameters
+    except (TypeError, ValueError):
+        return False
+    return "barcode" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def printer_accepts_logo(printer: ReceiptPrinter) -> bool:
+    if not getattr(printer, "supports_raster_logo", True):
+        return False
+    try:
+        params = inspect.signature(printer.print_receipt).parameters
+    except (TypeError, ValueError):
+        return False
+    return "logo" in params or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def send_receipt(
+    printer: ReceiptPrinter,
+    gate: Patience,
+    lines: tuple[str, ...],
+    *,
+    reprint: bool = False,
+    barcode: str = "",
+    logo: bytes = b"",
+    wait: float = 5.0,
+) -> None:
+    if not isinstance(printer, EscposPrinter):
+        kwargs: dict[str, Any] = {"reprint": reprint}
+        if barcode and printer_accepts_barcode(printer):
+            kwargs["barcode"] = barcode
+        if logo and printer_accepts_logo(printer):
+            kwargs["logo"] = logo
+        gate.call(lambda: printer.print_receipt(lines, **kwargs))
+        return
+    deadline = monotonic() + wait
+    try:
+        gate.call(
+            lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline),
+            deadline=deadline,
+        )
+    except DeviceError as error:
+        if error.code == "timeout":
+            raise DeviceError(
+                "The printer did not answer. Check the printer and its queue before retrying.",
+                code="printer_status_unknown",
+            ) from error
+        raise
+
+
+def build_gift_receipt(
+    shop: ShopProfile,
+    *,
+    number: int,
+    clerk: str,
+    now_ts: float,
+    lines: Sequence[str],
+    trial: bool,
+) -> tuple[str, ...]:
+    """Build a price-hidden gift receipt for the current sale."""
+    when = datetime.fromtimestamp(now_ts).strftime("%Y-%m-%d %H:%M")
+    prefix = ("TRIAL: not a real sale",) if trial else ()
+    return format_gift_receipt(shop, number=number, clerk=clerk, when=when, lines=lines, prefix=prefix)
+
+
+def build_saved_receipt(
+    shop: ShopProfile,
+    saved: SavedReceipt,
+    *,
+    method_name: Callable[[str], str],
+    trial: bool,
+) -> tuple[str, ...]:
+    """Reprint persisted transaction values with the current shop header and method names."""
+    when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+    payments = []
+    for payment in saved.payments:
+        name = method_name(payment.method)
+        if payment.method == INVOICE:
+            name = f"Invoice to {payment.customer}, not paid yet"
+        payments.append((name, payment.received or payment.applied, payment.note))
+    exempt_lines = (
+        ()
+        if saved.tax_exempt
+        else tuple((line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt)
+    )
+    return format_receipt(
+        shop,
+        number=saved.number,
+        clerk=saved.clerk,
+        when=when,
+        lines=format_receipt_lines(saved.lines),
+        total=saved.total,
+        payments=payments,
+        discounts=saved.discount,
+        tax_total=saved.tax_total,
+        tax_exempt=saved.tax_exempt,
+        tax_exempt_reason=saved.tax_exempt_reason,
+        tax_exempt_ref=saved.tax_exempt_ref,
+        exempt_lines=exempt_lines,
+        rounding=saved.rounding,
+        change=saved.change,
+        sale_note=saved.note,
+        prefix=(
+            *(("TRIAL: not a real sale",) if trial else ()),
+            *(("Way of paying corrected after the sale",) if saved.corrected else ()),
+        ),
+        customer=saved.customer_name,
+    )
+
+
+def build_saved_gift_receipt(shop: ShopProfile, saved: SavedReceipt, *, trial: bool) -> tuple[str, ...]:
+    """Build a price-hidden gift receipt for a persisted sale with the current shop header."""
+    when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+    prefix = ("TRIAL: not a real sale",) if trial else ()
+    return format_gift_receipt(
+        shop,
+        number=saved.number,
+        clerk=saved.clerk,
+        when=when,
+        lines=format_gift_receipt_lines(saved.lines),
+        prefix=prefix,
+    )
+
+
+def build_receipt_preview(
+    screen: str,
+    number: int,
+    lines: tuple[str, ...],
+    gift_lines: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    barcode = receipt_barcode(number)
+    bars, modules = code128b_bars(barcode)
+    return {
+        "screen": screen,
+        "number": number,
+        "title": f"Receipt #{number}",
+        "mode": "standard",
+        "standardText": "\n".join(lines),
+        "giftText": "\n".join(gift_lines),
+        "barcode": barcode,
+        "barcodeBars": bars,
+        "barcodeModules": modules,
+    }
+
+
+def receipt_preview_view(
+    preview: dict[str, Any],
+    past_reprint: dict[str, Any],
+    *,
+    receipt_logo_source: str = "",
+) -> dict[str, Any]:
+    mode = str(preview.get("mode", "standard"))
+    text_key = "giftText" if mode == "gift" else "standardText"
+    return {
+        "open": True,
+        "number": int(preview["number"]),
+        "title": str(preview["title"]),
+        "mode": mode,
+        "text": str(preview.get(text_key, preview.get("text", ""))),
+        "receiptLogoSource": receipt_logo_source,
+        "barcode": str(preview.get("barcode", "")),
+        "barcodeBars": preview.get("barcodeBars", []),
+        "barcodeModules": int(preview.get("barcodeModules", 0)),
+        **past_reprint,
+    }
+
+
+class ScaleLifecycle:
+    """Serialize background scale open/close swaps and guard against stale completions."""
+
+    def __init__(self) -> None:
+        self.executor = DaemonPool(max_workers=1, thread_name_prefix="scale")
+        self._lock = threading.Lock()
+        self._generation = 0
+        self._opened: SerialScale | None = None
+        self._closed = False
+
+    def set_opened(self, scale: SerialScale | None) -> None:
+        with self._lock:
+            self._opened = scale
+
+    def mark_closed(self) -> None:
+        with self._lock:
+            self._closed = True
+            self._generation += 1
+
+    def close_all(self, devices: Devices | None) -> None:
+        with self._lock:
+            self._generation += 1
+            opened_scale = self._opened
+            self._opened = None
+        if opened_scale is not None:
+            opened_scale.close()
+        if devices is not None and devices.scale is not None and devices.scale is not opened_scale:
+            devices.close()
+
+    def reopen(
+        self,
+        hardware: Hardware,
+        settings: DeviceSettings,
+        *,
+        run_off_thread: Callable[..., Any],
+        on_done: Callable[[SerialScale | None, Exception | None], None],
+    ) -> None:
+        with self._lock:
+            self._generation += 1
+            generation = self._generation
+
+        def swap() -> SerialScale | None:
+            with self._lock:
+                previous = self._opened
+                self._opened = None
+            if previous is not None:
+                previous.close()
+            with self._lock:
+                if self._closed or self._generation != generation:
+                    return None
+            opened = hardware.open_scale(settings)
+            if opened is None:
+                return None
+            with self._lock:
+                if self._closed or self._generation != generation:
+                    keep = False
+                else:
+                    self._opened = opened
+                    keep = True
+            if not keep:
+                opened.close()
+                return None
+            return opened
+
+        def done(opened: Any, error: Exception | None) -> None:
+            with self._lock:
+                stale = self._closed or self._generation != generation
+            if stale:
+                return
+            on_done(opened, error)
+
+        run_off_thread(swap, done, executor=self.executor)

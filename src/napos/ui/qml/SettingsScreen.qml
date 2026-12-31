@@ -56,7 +56,7 @@ Item {
             width: 246; height: 64; size: Theme.fontMd
             selected: !!componentRoot.v.drawerPasscode
             text: componentRoot.v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
-            onTapped: componentRoot.app.toggleDrawerPasscode()
+            onTapped: componentRoot.app.closing.toggleDrawerPasscode()
         }
     }
     Btn {

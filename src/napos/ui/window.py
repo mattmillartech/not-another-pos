@@ -300,13 +300,13 @@ def _handle_setup_input(
 ) -> bool:
     if is_enter:
         if not repeated:
-            controller.setupOk()
+            controller._setup_ctrl.setupOk()
         return True
     if key == Qt.Key.Key_Backspace:
-        controller.setupBack()
+        controller._setup_ctrl.setupBack()
         return True
     if not ctrl and len(text) == 1 and text in "0123456789":
-        controller.setupKey(text)
+        controller._setup_ctrl.setupKey(text)
         return True
     return False
 
