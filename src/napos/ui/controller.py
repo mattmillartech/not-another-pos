@@ -89,6 +89,7 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_ctrl import AgentController
 from .backing_up import BackupController
 from .closing import CloseController, DrawerAction
+from .configuring import ConfigController
 from .correcting import CorrectionController
 from .customers import CustomerController
 from .devices import (
@@ -260,6 +261,9 @@ class _ShellBridge:
 
     def elevated(self) -> bool:
         return self._controller._elevated
+
+    def admin_actor(self) -> str:
+        return self._controller._admin_actor
 
     def clerk(self) -> str:
         return self._controller._clerk
@@ -664,6 +668,13 @@ class Controller(QObject):
             rotate_backup_executor=self._rotate_backup_executor,
             parent=self,
         )
+        self._config = ConfigController(
+            self._shell,
+            default_folder=lambda: self._importer.default_folder,
+            bg_executor=lambda: self._bg_executor,
+            on_applied=self._on_config_applied,
+            parent=self,
+        )
         self._tax_ctrl = TaxController(
             self._shell,
             sale=lambda: self.sale,
@@ -771,7 +782,9 @@ class Controller(QObject):
         self._last_notified_customer: dict[str, Any] | None = None
         self._last_customer: dict[str, Any] | None = None
         self.changed.connect(self._backups.note_told)
+        self.changed.connect(self._config.note_told)
         self.changed.connect(self._backups.changed)
+        self.changed.connect(self._config.changed)
         self.changed.connect(self._staff_ctrl.changed)
         self.changed.connect(self._corrections_ctrl.changed)
         self.changed.connect(self._methods_ctrl.changed)
@@ -856,6 +869,9 @@ class Controller(QObject):
         def backups(self) -> BackupController: ...
 
         @property
+        def config(self) -> ConfigController: ...
+
+        @property
         def staff(self) -> StaffController: ...
 
         @property
@@ -922,6 +938,10 @@ class Controller(QObject):
         @Property(BackupController, constant=True)
         def backups(self) -> BackupController:
             return self._backups
+
+        @Property(ConfigController, constant=True)
+        def config(self) -> ConfigController:
+            return self._config
 
         @Property(StaffController, constant=True)
         def staff(self) -> StaffController:
@@ -1424,6 +1444,12 @@ class Controller(QObject):
     def _clear_good_message(self) -> None:
         if isinstance(self._message, Good):
             self._message = ""
+
+    def _on_config_applied(self) -> None:
+        self._apply_cash_step()
+        self.sale.tax = self.till.tax
+        self._methods_ctrl.sync_methods()
+        self._reports_ctrl.reset()
 
     def _rename_pending_owner(self, old: str, new: str) -> None:
         if new != old and old in self._locked_monotonic:
@@ -3020,6 +3046,7 @@ class Controller(QObject):
             "staff": self._staff_ctrl.build_view() if self._screen == "staff" and self._elevated else {},
             "shopSettings": self._shop_ctrl.build_view() if self._screen == "shop" and self._elevated else {},
             "branding": self._branding_view() if self._screen == "branding" and self._elevated else {},
+            "config": self._config.build_view() if self._screen == "config" and self._elevated else {},
             "themeName": resolve_theme(self.till.branding.theme).name,
             "hasHardware": self.hardware is not None,
             "devices": self._devices_ctrl.build_view() if self._screen == "devices" and self._elevated else {},
@@ -5798,6 +5825,7 @@ class Controller(QObject):
                 break
             pool.shutdown(wait=True, timeout=remaining)
         self._backups.release()
+        self._config.release()
         self._close_devices()
 
     def _close_devices(self) -> None:

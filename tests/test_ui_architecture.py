@@ -267,6 +267,9 @@ class FakeShellHost:
     def elevated(self) -> bool:
         return self._elevated
 
+    def admin_actor(self) -> str:
+        return self._clerk if self._elevated else ""
+
     def clerk(self) -> str:
         return self._clerk
 
@@ -544,6 +547,7 @@ def test_controller_shell_architecture_guardrails() -> None:
     # 4. Every composed sub-controller exposed on Controller is a QObject and absent from Controller.__mro__.
     expected_subcontrollers = (
         "backups",
+        "config",
         "staff",
         "paying",
         "corrections",
