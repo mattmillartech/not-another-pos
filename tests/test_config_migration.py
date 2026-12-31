@@ -983,6 +983,23 @@ def test_bounded_read_rejects_growth_after_stat_and_symlink_reparse_swaps(
         load_config_bundle(swap_path)
     monkeypatch.setattr(os, "open", real_os_open)
 
+    # 3b. Same symlink swap when O_NOFOLLOW is unavailable (Windows fallback path)
+    swap_win_path = tmp_path / "swap_win.napos-config.json"
+    swap_win_path.write_text("{}", encoding="utf-8")
+
+    def swap_win_before_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        if Path(path) == swap_win_path:
+            swap_win_path.unlink()
+            swap_win_path.symlink_to(real_bundle_file)
+        return real_os_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "O_NOFOLLOW", 0, raising=False)
+    monkeypatch.setattr(os, "open", swap_win_before_open)
+    with pytest.raises(ConfigValidationError, match="symbolic link"):
+        load_config_bundle(swap_win_path)
+    monkeypatch.setattr(os, "open", real_os_open)
+    monkeypatch.undo()
+
     # 4. Windows reparse-point attribute rejected cross-platform
     reparse_file = tmp_path / "reparse.napos-config.json"
     reparse_file.write_text("{}", encoding="utf-8")

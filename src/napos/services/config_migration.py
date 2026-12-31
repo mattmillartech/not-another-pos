@@ -436,12 +436,6 @@ def _read_bounded_regular_file_with_stat(path: Path, max_bytes: int) -> tuple[by
             fd_info = os.fstat(handle.fileno())
             if not stat.S_ISREG(fd_info.st_mode):
                 raise ConfigValidationError("Select a regular configuration bundle file.")
-            if (
-                lstat_info.st_ino != 0
-                and fd_info.st_ino != 0
-                and (fd_info.st_ino, fd_info.st_dev) != (lstat_info.st_ino, lstat_info.st_dev)
-            ):
-                raise ConfigValidationError("Configuration bundle file changed while opening.")
             if nofollow_flag == 0:
                 try:
                     post_info = path.lstat()
@@ -457,6 +451,12 @@ def _read_bounded_regular_file_with_stat(path: Path, max_bytes: int) -> tuple[by
                     and (post_info.st_ino, post_info.st_dev) != (fd_info.st_ino, fd_info.st_dev)
                 ):
                     raise ConfigValidationError("Configuration bundle file changed while opening.")
+            if (
+                lstat_info.st_ino != 0
+                and fd_info.st_ino != 0
+                and (fd_info.st_ino, fd_info.st_dev) != (lstat_info.st_ino, lstat_info.st_dev)
+            ):
+                raise ConfigValidationError("Configuration bundle file changed while opening.")
             if fd_info.st_size > max_bytes:
                 raise ConfigValidationError(
                     f"Configuration bundle exceeds maximum size ({max_bytes // (1024 * 1024)} MiB)."
