@@ -391,8 +391,10 @@ def present_clerk_window(view: QQuickView, *, fullscreen: bool) -> None:
     """
     # platformName() is "xcb" until a QGuiApplication exists, which would raise
     # the clerk window on Wayland. Trust the platform only after the app starts.
-    app = QGuiApplication.instance()
-    platform = app.platformName() if app is not None else ""
+    # instance() is typed as QCoreApplication, which has no platformName.
+    # Call the static method only after an application exists. Before that it
+    # reports "xcb" even on Wayland.
+    platform = QGuiApplication.platformName() if QGuiApplication.instance() is not None else ""
     flags = clerk_fullscreen_flags(platform, view.flags(), fullscreen=fullscreen)
     if flags != view.flags():
         view.setFlags(flags)

@@ -91,13 +91,13 @@ def test_present_clerk_window_covers_output_and_raises_only_on_xcb(monkeypatch: 
     assert not (before_app.flags() & Qt.WindowType.WindowStaysOnTopHint)
 
     class Named:
-        def __init__(self, name: str) -> None:
-            self.name = name
+        pass
 
-        def platformName(self) -> str:
-            return self.name
+    def use_platform(name: str) -> None:
+        monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: Named()))
+        monkeypatch.setattr(window_mod.QGuiApplication, "platformName", staticmethod(lambda: name))
 
-    monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: Named("xcb")))
+    use_platform("xcb")
     xcb = View()
     window_mod.present_clerk_window(xcb, fullscreen=True)
     assert xcb.geometry == QRect(10, 20, 1920, 1080)
@@ -107,7 +107,7 @@ def test_present_clerk_window_covers_output_and_raises_only_on_xcb(monkeypatch: 
     assert xcb.shown == "max"
     assert not (xcb.flags() & Qt.WindowType.WindowStaysOnTopHint)
 
-    monkeypatch.setattr(window_mod.QGuiApplication, "instance", staticmethod(lambda: Named("wayland")))
+    use_platform("wayland")
     wayland = View()
     window_mod.present_clerk_window(wayland, fullscreen=True)
     assert wayland.geometry == QRect(10, 20, 1920, 1080)
