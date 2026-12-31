@@ -29,6 +29,8 @@ Item {
                 required property var modelData
                 width: 500; height: 62
                 selected: !!modelData.on
+                accessibleName: (delegateItem.modelData.name || "")
+                    + (delegateItem.modelData.detail ? ", " + delegateItem.modelData.detail : "")
                 onTapped: screen.app.methods.methodPick(delegateItem.modelData.key)
                 Label { x: 12; y: 8; width: 476; font.pixelSize: Theme.fontLg; font.bold: true; color: Theme.textPrimary; text: delegateItem.modelData.name }
                 Label { x: 12; y: 36; width: 476; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.detail }

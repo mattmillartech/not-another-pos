@@ -109,6 +109,7 @@ class PayingController(QObject):
     def reset(self) -> None:
         self._other = ""  # the method the owner set up that is open
         self._vouchers = 1
+        self._voucher_fresh = True  # the next digit typed replaces the count
         self._billing: Billing | None = None
         self._gc_code = ""
         self._gc_amount_edited = False
@@ -227,6 +228,27 @@ class PayingController(QObject):
     @Slot(int)
     def voucherStep(self, by: int) -> None:
         self._vouchers = max(1, min(self._vouchers + by, self._most_vouchers()))
+        self._voucher_fresh = True
+        self._host.emit()
+
+    @Slot(str)
+    def voucherKey(self, pressed: str) -> None:
+        """Type how many vouchers are being taken, instead of tapping + once per voucher."""
+        if self._session.pay_mode != "voucher" or not self._other:
+            return
+        if not self._session.sale.rules_for(self._other).denomination:
+            return
+        if pressed == "back":
+            self._vouchers //= 10
+            self._voucher_fresh = False
+        elif pressed.isascii() and pressed.isdigit() and len(pressed) == 1:
+            typed = int(pressed) + (0 if self._voucher_fresh else self._vouchers * 10)
+            if typed > self._most_vouchers():
+                return
+            self._vouchers = typed
+            self._voucher_fresh = False
+        else:
+            return
         self._host.emit()
 
     def _most_vouchers(self) -> int:
@@ -244,6 +266,8 @@ class PayingController(QObject):
         ):
             return None, ""
         rules = sale.rules_for(self._other)
+        if rules.denomination and self._vouchers < 1:
+            return None, "Type how many vouchers to take."
         if rules.denomination:
             received = self._vouchers * rules.denomination
         else:
@@ -275,6 +299,7 @@ class PayingController(QObject):
             "name": name,
             "value": money(rules.denomination),
             "count": self._vouchers,
+            "most": self._most_vouchers(),
             "canLess": self._vouchers > 1,
             "canMore": self._vouchers < self._most_vouchers(),
             "typed": money(typed),

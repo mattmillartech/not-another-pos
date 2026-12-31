@@ -51,10 +51,12 @@ Item {
         Label { width: 600; font.pixelSize: Theme.fontHeading; font.bold: true; text: (screen.o.name || "") + ", " + (screen.o.value || "") + " each" }
         Row {
             y: 44; spacing: 8
-            Btn { width: 88; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: screen.app.paying.voucherStep(-1) }
-            ValueBox { width: 120; height: 72; size: 28; bold: true; text: screen.o.count !== undefined ? String(screen.o.count) : "" }
-            Btn { width: 88; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: screen.app.paying.voucherStep(1) }
+            Btn { width: 72; height: 72; size: 28; text: "\u2212"; enabled: !!screen.o.canLess; onTapped: screen.app.paying.voucherStep(-1) }
+            ValueBox { width: 104; height: 72; size: 28; bold: true; text: screen.o.count !== undefined ? String(screen.o.count) : "" }
+            Btn { width: 72; height: 72; size: 28; text: "+"; enabled: !!screen.o.canMore; onTapped: screen.app.paying.voucherStep(1) }
         }
+        Label { y: 124; width: 264; wrapMode: Text.WordWrap; text: "Type how many, up to " + (screen.o.most !== undefined ? String(screen.o.most) : "") }
+        Keypad { app: screen.app; x: 272; y: 44; allowDecimal: false }
     }
 
     // ----- any amount in another method -----
@@ -66,8 +68,8 @@ Item {
         Keypad { app: screen.app; x: 272; y: 44 }
     }
     Column {
-        y: 140; spacing: 8
-        width: screen.p.mode === "amount" ? 264 : 600
+        y: screen.p.mode === "voucher" ? 168 : 140; spacing: 8
+        width: 264
         visible: screen.p.mode === "voucher" || screen.p.mode === "amount"
         Label { width: parent.width; wrapMode: Text.WordWrap; text: (screen.o.restricted ? "Goods this may pay for: " : "It may pay up to ") + (screen.o.eligible || "") }
         Label { text: "Pays: " + (screen.o.applied || "") }
