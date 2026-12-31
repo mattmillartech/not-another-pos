@@ -174,11 +174,7 @@ class PayoutService:
     def paid_today(self, clerk: str) -> int:
         """What this clerk has paid out today on their own passcode, reversed payouts left out."""
         today = local(self.till.store.clock()).date()
-        return sum(
-            payout.paid
-            for payout in self.book.all_between(period("day", today).bounds())
-            if payout.authorised_by == clerk and not payout.reverses and not payout.reversed_by
-        )
+        return self.book.paid_by(clerk, period("day", today).bounds())
 
     def refusal(self, clerk: str, amount: int) -> str:
         """Why this clerk may not pay this amount without an admin, or nothing when they may."""
@@ -585,10 +581,13 @@ class PayoutDesk:
             self.payee_filter, self.kind_filter, self.source_filter, self.looking = "", "", "", None
             self.pages["history"] = self.pages["totals"] = 0
 
-    def history_export_name(self) -> str:
-        found = self._period()
+    @staticmethod
+    def _history_export_name(found: Period) -> str:
         slug = re.sub(r"[^a-z0-9]+", "-", found.label.lower()).strip("-")
         return f"payouts-{slug or found.first.isoformat()}.csv"
+
+    def history_export_name(self) -> str:
+        return self._history_export_name(self._period())
 
     def export_history_csv(self, made_at: datetime) -> tuple[str, str]:
         return self.prepare_history_export(made_at)()
@@ -600,8 +599,7 @@ class PayoutDesk:
         payee_filter = self.payee_filter
         kind_filter = self.kind_filter
         source_filter = self.source_filter
-        slug = re.sub(r"[^a-z0-9]+", "-", found.label.lower()).strip("-")
-        file_name = f"payouts-{slug or found.first.isoformat()}.csv"
+        file_name = self._history_export_name(found)
         about = [("Period", found.label)]
         if payee_filter:
             about.append(("Payee filter", payee_filter))
@@ -645,9 +643,16 @@ class PayoutDesk:
         if self.done is None:
             self.reversing, self.reason = False, ""
 
-    def set_reason(self, reason: str) -> None:
-        if self.reversing and self.done is None:
-            self.reason = tidy(reason)[:NOTE_LENGTH]
+    def set_reason(self, reason: str) -> str:
+        if not self.reversing or self.done is not None:
+            return ""
+        cleaned = tidy(reason)
+        if not cleaned:
+            return "Type a reason."
+        if len(cleaned) > NOTE_LENGTH:
+            return f"Use {NOTE_LENGTH} letters or fewer."
+        self.reason = cleaned
+        return ""
 
     # ----- payees, kinds and rates -----
 

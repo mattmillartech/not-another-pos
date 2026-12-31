@@ -38,13 +38,13 @@ Item {
         Btn {
             width: 238; height: 56; size: Theme.fontMd
             selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin)
-            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin) ? "Type weight: admin" : "Type weight: anyone"
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualWeightAdmin) ? "Manual weight: admin" : "Manual weight: anyone"
             onTapped: componentRoot.app.toggleManualWeightAdmin()
         }
         Btn {
             width: 238; height: 56; size: Theme.fontMd
             selected: !!(componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin)
-            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin) ? "Type tare: admin" : "Type tare: anyone"
+            text: (componentRoot.v.weighSettings && componentRoot.v.weighSettings.manualTareAdmin) ? "Manual tare: admin" : "Manual tare: anyone"
             onTapped: componentRoot.app.toggleManualTareAdmin()
         }
     }
@@ -63,8 +63,26 @@ Item {
             width: 238; height: 64; size: Theme.fontMd
             selected: !!componentRoot.v.drawerPasscode
             text: componentRoot.v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
-            onTapped: componentRoot.app.toggleDrawerPasscode()
+            onTapped: componentRoot.app.closing.toggleDrawerPasscode()
         }
+    }
+    Btn {
+        x: 16
+        y: 512
+        width: 484
+        height: 64
+        text: "Theme & branding"
+        note: componentRoot.v.themeName || "Classic NAPOS"
+        onTapped: componentRoot.app.go("branding")
+    }
+    Btn {
+        x: 16
+        y: 584
+        width: 484
+        height: 64
+        text: "Config export & import"
+        note: "Portable settings without sales"
+        onTapped: componentRoot.app.go("config")
     }
 
     Flickable {

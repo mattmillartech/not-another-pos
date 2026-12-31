@@ -5,6 +5,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+from PySide6.QtCore import QObject
+
 from napos.services.till import SaveFailed
 from napos.ui import controller as controller_module
 from napos.ui import state as state_module
@@ -78,18 +80,15 @@ def test_state_module_has_no_controller_or_mixin_imports() -> None:
         assert not any(name in forbidden for name in names), f"Unexpected runtime import: {names}"
 
 
-def test_controller_host_is_empty_at_runtime_and_shared_by_all_mixins() -> None:
-    host = state_module.ControllerHost
-    assert not {k for k in host.__dict__ if not (k.startswith("__") and k.endswith("__"))}
-    assert issubclass(Controller, host)
-    controller = Controller()
-    assert isinstance(controller, host)
+def test_controller_host_removed_and_subcontrollers_have_no_type_checking_stubs() -> None:
+    assert not hasattr(state_module, "ControllerHost")
+    assert Controller.__bases__ == (QObject,)
 
-    all_mixins = (*MIXIN_FILES, "staff.py", "backing_up.py", "correcting.py", "picking.py")
-    for filename in all_mixins:
+    all_subcontrollers = (*MIXIN_FILES, "staff.py", "backing_up.py", "correcting.py", "picking.py")
+    for filename in all_subcontrollers:
         tree = ast.parse((UI_DIR / filename).read_text(encoding="utf-8"), filename=filename)
         guards = [node for node in ast.walk(tree) if isinstance(node, ast.If) and _is_type_checking_guard(node)]
-        assert not guards, f"{filename} should inherit from ControllerHost instead of defining TYPE_CHECKING stubs"
+        assert not guards, f"{filename} should use ShellHost instead of defining TYPE_CHECKING stubs"
 
 
 def test_mixins_have_no_controller_imports() -> None:
@@ -136,7 +135,7 @@ def test_method_does_prefixes_save_failed_and_syncs_in_finally() -> None:
     def fail() -> None:
         raise SaveFailed("disk full")
 
-    controller._method_does(fail)
+    controller.methods._method_does(fail)
     assert controller.view["message"] == "Not saved: disk full"
     assert controller.sale.methods == controller.till.methods
 

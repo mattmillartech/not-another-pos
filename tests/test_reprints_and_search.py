@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import threading
+from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -15,7 +17,7 @@ from trial import wait_for_passcode
 from ui_helpers import ScreenHarness
 
 from napos.data.invoices import InvoiceStore
-from napos.devices import CashDrawerSimulator, ReceiptPrinterSimulator
+from napos.devices import CashDrawerSimulator, DeviceError, ReceiptPrinterSimulator
 from napos.devices.printer import REPRINT_MARKER
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import CASH, OTHER, Order
@@ -754,3 +756,148 @@ def test_payout_save_here_demo_in_memory_and_error_handling(
         assert "boom during payout csv" in app.view["payouts"]["files"]["error"]
     finally:
         app.close()
+
+
+def test_payout_history_export_and_prepare_parity_with_filters() -> None:
+    from napos import demo
+    from napos.services.access import hash_passcode
+    from napos.services.payouts import SOURCE_NAMES, PayoutDesk
+    from napos.services.till import open_demo
+    from napos.ui.paying_out import demo_payees
+
+    now = datetime(2026, 12, 27, 15, 30)
+    people = demo.people()
+    people[-1].passcode = hash_passcode("1234")
+    till = open_demo(demo.PRODUCTS, demo.TAX, demo.METHODS, people)
+    try:
+        till.store.clock = lambda: now.astimezone().isoformat()
+        demo_payees(till)
+        service = PayoutService(till, 5)
+        payees = list(service.payees.values())
+        payee_a, payee_b = payees[0], payees[1]
+        kind_a_name = service.kinds[payee_a.kind_id].name if payee_a.kind_id else ""
+        assert kind_a_name
+        assert service.pay("p-1", Order(payee_a.id, 1500, CASH, "Paper"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-2", Order(payee_a.id, 2200, OTHER, "Ink"), "Alex", "1234", 0.0)[0]
+        assert service.pay("p-3", Order(payee_b.id, 3000, CASH, "Locks"), "Alex", "1234", 0.0)[0]
+
+        desk = PayoutDesk(service, lambda: now.date())
+        desk.choose_tab("history")
+        desk.set_payee_filter(payee_a.name)
+        while desk.kind_filter != kind_a_name:
+            desk.next_kind_filter()
+        while desk.source_filter != OTHER:
+            desk.next_source_filter()
+
+        sync_name, sync_csv = desk.export_history_csv(now)
+        prepared = desk.prepare_history_export(now)
+
+        # Mutating filters after prepare_history_export must not alter the snapshotted export.
+        desk.reset_history_filters()
+        prep_name, prep_csv = prepared()
+
+        assert sync_name == prep_name == desk.history_export_name()
+        assert sync_csv == prep_csv
+        rows = list(csv.reader(io.StringIO(sync_csv)))
+        assert ["Payee filter", payee_a.name] in rows
+        assert ["Kind filter", kind_a_name] in rows
+        assert ["Source filter", SOURCE_NAMES[OTHER]] in rows
+        assert ["Made", "2026-12-27 15:30"] in rows
+        assert any("Ink" in row for row in rows)
+        assert not any("Paper" in row for row in rows)
+        assert not any("Locks" in row for row in rows)
+    finally:
+        till.close()
+
+
+@pytest.mark.parametrize("code", ["printer_status_unknown", "printer_cancel_unconfirmed"])
+def test_past_reprint_unconfirmed_code_shows_unconfirmed_banner_off_screen(
+    qt_app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    code: str,
+) -> None:
+    assert qt_app
+    printer = ReceiptPrinterSimulator()
+    app = Controller(printer=printer)
+    started, release = threading.Event(), threading.Event()
+    try:
+        app.start("Alex")
+        sale_id = _make_cash_sale(app, "bread")
+
+        def fail_unconfirmed(lines: tuple[str, ...], *, reprint: bool = False) -> None:
+            started.set()
+            release.wait(2.0)
+            raise DeviceError("Printer state uncertain.", code=code)
+
+        monkeypatch.setattr(printer, "print_receipt", fail_unconfirmed)
+        _unlock(app, "refund")
+        app.refundOpen(sale_id)
+        app.refundViewReceipt()
+        with caplog.at_level(logging.WARNING, logger="napos.ui.controller"):
+            app.reprintReceiptPreview()
+            assert started.wait(1.0)
+            app.go("sell")
+            release.set()
+            _wait_until(lambda: bool(app.view["message"]))
+
+        assert app.view["message"] == f"Receipt {sale_id} unconfirmed. Check the printer and its queue."
+        assert any(
+            record.name == "napos.ui.controller" and record.getMessage() == f"the past receipt did not print: {code}"
+            for record in caplog.records
+        )
+    finally:
+        release.set()
+        app.close()
+        app.till.close()
+
+
+def test_reprint_past_keeps_printer_and_gate_paired_on_reentrant_device_change(
+    qt_app: QGuiApplication,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert qt_app
+    printer_a = ReceiptPrinterSimulator()
+    printer_b = ReceiptPrinterSimulator()
+    app = Controller(printer=printer_a)
+    try:
+        app.till.set_devices(replace(app.till.devices, printer="Printer A"))
+        app.start("Alex")
+        sale_id = _make_cash_sale(app, "bread")
+
+        _unlock(app, "refund")
+        app.refundOpen(sale_id)
+        app.refundViewReceipt()
+
+        original_gate = app._printer_gate()
+        dispatched: list[tuple[object, object]] = []
+        original_send = app._send_receipt
+
+        def record_send(printer, gate, lines, *, reprint=False, barcode=""):
+            dispatched.append((printer, gate))
+            return original_send(printer, gate, lines, reprint=reprint, barcode=barcode)
+
+        monkeypatch.setattr(app, "_send_receipt", record_send)
+
+        switched = False
+
+        def switch_device_on_emit() -> None:
+            nonlocal switched
+            if not switched and app._past_reprint.get("printing"):
+                switched = True
+                app.till.set_devices(replace(app.till.devices, printer="Printer B"))
+                app.printer = printer_b
+
+        app.changed.connect(switch_device_on_emit)
+        try:
+            app.reprintReceiptPreview()
+            _wait_until(lambda: not app._past_reprint.get("printing"))
+        finally:
+            app.changed.disconnect(switch_device_on_emit)
+
+        assert switched is True
+        assert app._printer_gate() is not original_gate
+        assert dispatched == [(printer_a, original_gate)]
+    finally:
+        app.close()
+        app.till.close()

@@ -14,13 +14,13 @@ Rectangle {
     MouseArea { anchors.fill: parent }  // nothing under it is reached
 
     Label { x: 8; width: 664; height: 56; verticalAlignment: Text.AlignVCenter; font.pixelSize: Theme.fontHeading; font.bold: true; text: picker.p.title || "" }
-    Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.searchPicker() }
-    Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.closePicker() }
+    Btn { x: 680; width: 160; selected: !!picker.p.query; text: picker.p.query ? "Show all" : "Search"; onTapped: picker.app.picker.searchPicker() }
+    Btn { x: 848; width: 168; text: "Cancel"; onTapped: picker.app.picker.closePicker() }
     ChoiceButtons {
         x: 8
         y: 72
         model: picker.p.choices || []
-        onPicked: function(value) { picker.app.choose(value) }
+        onPicked: function(value) { picker.app.picker.choose(value) }
     }
     Label {
         x: 8
@@ -38,7 +38,7 @@ Rectangle {
         visible: (picker.p.pages || 1) > 1
         page: picker.p.page || 0
         pages: picker.p.pages || 1
-        onTurned: function(delta) { picker.app.turnPicker(delta) }
+        onTurned: function(delta) { picker.app.picker.turnPicker(delta) }
     }
     Label {
         x: 620; y: 576; width: 396; height: 56
@@ -47,15 +47,20 @@ Rectangle {
         maximumLineCount: 3
         font.bold: true
         color: Theme.danger
-        text: picker.app.view.message
+        text: picker.app.status.message
     }
-    Btn {
-        x: 8; y: 640; width: 330; height: 56
-        visible: !!picker.p.noneLabel
-        selected: !!picker.p.noneOn
-        text: picker.p.noneLabel || ""
-        onTapped: picker.app.choose("")
+    Row {
+        x: 8
+        y: 640
+        spacing: 8
+        Btn {
+            width: 330; height: 56
+            visible: !!picker.p.noneLabel
+            selected: !!picker.p.noneOn
+            text: picker.p.noneLabel || ""
+            onTapped: picker.app.picker.choose("")
+        }
+        Btn { width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.picker.newChoice() }
+        Btn { width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.picker.manageGroups() }
     }
-    Btn { x: 346; y: 640; width: 330; height: 56; visible: !!picker.p.newLabel; text: picker.p.newLabel || ""; onTapped: picker.app.newChoice() }
-    Btn { x: 684; y: 640; width: 330; height: 56; visible: !!picker.p.canManage; text: "Manage groups"; onTapped: picker.app.manageGroups() }
 }

@@ -4,8 +4,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var r: v.refund
+    property var st: screen.app.status
+    property var r: screen.app.refunds.view
     property string mode: r.mode || ""
     property var given: r.gives || []
     property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
@@ -30,7 +30,7 @@ Item {
         section: true
         title: screen.r.title || "Sales & refunds"
         backText: screen.mode === "list" ? "Admin" : screen.mode === "sale" ? (screen.r.fromCustomers ? "Customers" : "Sales list") : screen.mode === "review" ? "Sale " + screen.r.sale : ""
-        onBack: screen.mode === "list" ? screen.app.go("admin_home") : screen.app.refundBack()
+        onBack: screen.mode === "list" ? screen.app.go("admin_home") : screen.app.refunds.refundBack()
     }
 
     // ----- the list of past sales -----
@@ -42,9 +42,9 @@ Item {
             actionSelected: !!(screen.r.query)
             actionText: screen.r.query ? screen.r.query : "Search"
             filtered: !!(screen.r.filtered)
-            onPresetSelected: function(key) { screen.app.refundDatePreset(key) }
-            onActionTapped: screen.app.refundSearch()
-            onResetTapped: screen.app.refundResetFilters()
+            onPresetSelected: function(key) { screen.app.refunds.refundDatePreset(key) }
+            onActionTapped: screen.app.refunds.refundSearch()
+            onResetTapped: screen.app.refunds.refundResetFilters()
         }
         Label {
             x: 16; y: 132
@@ -62,7 +62,10 @@ Item {
                         ? "(has a refund) \u00b7 (corrected)"
                         : (saleRow.modelData.refunded ? "(has a refund)" : (saleRow.modelData.corrected ? "(corrected)" : ""))
                     width: 600; height: 64; clip: true
-                    onTapped: screen.app.refundOpen(saleRow.modelData.number)
+                    accessibleName: "Sale " + saleRow.modelData.number
+                        + (saleRow.modelData.total ? ", " + saleRow.modelData.total : "")
+                        + (saleRow.statusText ? ", " + saleRow.statusText : "")
+                    onTapped: screen.app.refunds.refundOpen(saleRow.modelData.number)
                     Label {
                         x: 14; y: 8; width: 380
                         elide: Text.ElideRight
@@ -98,13 +101,106 @@ Item {
             nextText: "Older"
             page: screen.r.page || 0
             pages: screen.r.pages || 1
-            onTurned: function(delta) { screen.app.refundTurn(delta) }
+            onTurned: function(delta) { screen.app.refunds.refundTurn(delta) }
         }
-        Label { x: 652; y: 80; text: "Or type the receipt number" }
-        Label { x: 652; y: 112; font.pixelSize: Theme.fontDisplayMd; text: screen.v.entry || "-" }
-        Keypad { app: screen.app; x: 652; y: 176; allowDecimal: false }
-        Btn { x: 652; y: 512; width: 328; height: 72; primary: true; text: "Open that sale"; enabled: screen.v.entry !== ""; reason: "Enter receipt number"; onTapped: screen.app.refundOpenTyped() }
-        Label { x: 652; y: 600; width: 360; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Rectangle {
+            id: scanBanner
+            objectName: "refundScanBanner"
+            x: 632; y: 64
+            width: 376; height: 84
+            radius: Theme.radiusMd
+            color: Theme.successSurface
+            border.color: Theme.successBorder
+
+            Rectangle {
+                x: 12; y: 18
+                width: 48; height: 48
+                radius: Theme.radiusMd
+                color: Theme.surface
+                border.color: Theme.successBorder
+
+                Row {
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Rectangle { width: 3; height: 22; color: Theme.successText }
+                    Rectangle { width: 1; height: 22; color: Theme.successText }
+                    Rectangle { width: 4; height: 22; color: Theme.successText }
+                    Rectangle { width: 2; height: 22; color: Theme.successText }
+                    Rectangle { width: 1; height: 22; color: Theme.successText }
+                    Rectangle { width: 3; height: 22; color: Theme.successText }
+                }
+            }
+
+            Column {
+                x: 72
+                anchors.verticalCenter: parent.verticalCenter
+                width: 292
+                spacing: 2
+
+                Label {
+                    width: parent.width
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    color: Theme.successText
+                    text: "Scan receipt barcode"
+                }
+                Label {
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.successText
+                    text: "Scan receipt barcode or type number below (R-104)."
+                }
+            }
+        }
+
+        Rectangle {
+            x: 632; y: 160
+            width: 376; height: 496
+            radius: Theme.radiusLg
+            color: Theme.surface
+            border.color: Theme.borderSubtle
+
+            Label {
+                x: 16; y: 12
+                width: 344
+                horizontalAlignment: Text.AlignHCenter
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: "Or type the receipt number"
+            }
+            Rectangle {
+                x: 16; y: 38
+                width: 344; height: 56
+                radius: Theme.radiusMd
+                color: Theme.surfaceMuted
+                border.color: Theme.borderSubtle
+
+                Label {
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontH1
+                    font.bold: true
+                    text: screen.r.entry || "-"
+                }
+            }
+            Keypad {
+                app: screen.app
+                x: 16; y: 106
+                keyWidth: 109
+                keyHeight: 68
+                allowDecimal: false
+            }
+            Btn {
+                x: 16; y: 416
+                width: 344; height: 64
+                primary: true
+                text: "Open that sale"
+                enabled: (screen.r.entry || "") !== ""
+                reason: "Enter receipt number"
+                onTapped: screen.app.refunds.refundOpenTyped()
+            }
+        }
+        Label { x: 632; y: 668; width: 376; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
     }
 
     // ----- choosing what came back -----
@@ -121,13 +217,13 @@ Item {
                     Label { x: 12; y: 8; width: 440; elide: Text.ElideRight; font.bold: true; text: delegateItem.modelData.name }
                     Label { x: 12; y: 35; width: 576; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: delegateItem.modelData.note ? delegateItem.modelData.sold + " \u00b7 Note: " + delegateItem.modelData.note : delegateItem.modelData.sold }
                     Label { anchors.right: parent.right; anchors.rightMargin: 12; y: 10; font.pixelSize: Theme.fontHeading; text: delegateItem.modelData.amount }
-                    Btn { x: 12; y: 60; width: 220; height: 48; visible: delegateItem.modelData.counted; selected: delegateItem.modelData.restock; text: delegateItem.modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refundRestock(delegateItem.modelData.row) }
+                    Btn { x: 12; y: 60; width: 220; height: 48; visible: delegateItem.modelData.counted; selected: delegateItem.modelData.restock; text: delegateItem.modelData.restock ? "Back into stock: yes" : "Back into stock: no"; onTapped: screen.app.refunds.refundRestock(delegateItem.modelData.row) }
                     Row {
                         x: 260; y: 60; spacing: 8
-                        Btn { width: 64; height: 48; size: 26; text: "\u2212"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundStep(delegateItem.modelData.row, -1) }
-                        Btn { width: 80; height: 48; size: 22; text: delegateItem.modelData.back; enabled: delegateItem.modelData.left; onTapped: screen.app.refundType(delegateItem.modelData.row) }
-                        Btn { width: 64; height: 48; size: 26; text: "+"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundStep(delegateItem.modelData.row, 1) }
-                        Btn { width: 96; height: 48; text: "All"; enabled: delegateItem.modelData.left; onTapped: screen.app.refundLineAll(delegateItem.modelData.row) }
+                        Btn { width: 64; height: 48; size: 26; text: "\u2212"; enabled: delegateItem.modelData.left; onTapped: screen.app.refunds.refundStep(delegateItem.modelData.row, -1) }
+                        Btn { width: 80; height: 48; size: 22; text: delegateItem.modelData.back; enabled: delegateItem.modelData.left; onTapped: screen.app.refunds.refundType(delegateItem.modelData.row) }
+                        Btn { width: 64; height: 48; size: 26; text: "+"; enabled: delegateItem.modelData.left; onTapped: screen.app.refunds.refundStep(delegateItem.modelData.row, 1) }
+                        Btn { width: 96; height: 48; text: "All"; enabled: delegateItem.modelData.left; onTapped: screen.app.refunds.refundLineAll(delegateItem.modelData.row) }
                     }
                 }
             }
@@ -137,13 +233,13 @@ Item {
             x: 8; y: 568; spacing: 8
             property int count: 3 + (screen.r.canReprint && screen.hasPastRefunds ? 1 : 0) + (screen.r.showCorrect ? 1 : 0)
             property int each: (600 - 8 * (count - 1)) / count
-            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Everything"; onTapped: screen.app.refundAll(true) }
-            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Clear"; onTapped: screen.app.refundAll(false) }
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Everything"; onTapped: screen.app.refunds.refundAll(true) }
+            Btn { width: actions.each; height: 64; size: actions.count > 4 ? 16 : 18; text: "Clear"; onTapped: screen.app.refunds.refundAll(false) }
             Btn {
                 width: actions.each; height: 64
                 size: 16
                 text: "Receipt"
-                onTapped: screen.app.refundViewReceipt()
+                onTapped: screen.app.refunds.refundViewReceipt()
             }
             Btn {
                 visible: !!(screen.r.canReprint && screen.hasPastRefunds)
@@ -156,7 +252,7 @@ Item {
                         screen.slipPage = 0
                         screen.choosingSlip = true
                     } else {
-                        screen.app.refundReprintSlip(screen.pastRefunds[0].id)
+                        screen.app.refunds.refundReprintSlip(screen.pastRefunds[0].id)
                     }
                 }
             }
@@ -167,7 +263,7 @@ Item {
                 enabled: !!(screen.r.canCorrect)
                 reason: screen.r.correctReason || ""
                 text: "Correct payment"
-                onTapped: screen.app.correctionOpen()
+                onTapped: screen.app.corrections.correctionOpen()
             }
         }
         Pager {
@@ -175,12 +271,12 @@ Item {
             visible: screen.mode === "sale" && screen.r.pages > 1
             page: screen.r.page || 0
             pages: screen.r.pages || 1
-            onTurned: function(delta) { screen.app.refundTurn(delta) }
+            onTurned: function(delta) { screen.app.refunds.refundTurn(delta) }
         }
         Label {
             x: 8; y: 704; width: 600; wrapMode: Text.WordWrap; font.bold: true
-            color: (!screen.r.printerAlert && !screen.v.message && !!screen.r.reprintStatus) ? Theme.successText : Theme.danger
-            text: screen.r.printerAlert || screen.v.message || screen.r.reprintStatus || ""
+            color: (!screen.r.printerAlert && !screen.st.message && !!screen.r.reprintStatus) ? Theme.successText : Theme.danger
+            text: screen.r.printerAlert || screen.st.message || screen.r.reprintStatus || ""
         }
     }
 
@@ -188,11 +284,11 @@ Item {
         visible: screen.typing
         Label { x: 16; y: 72; width: 580; elide: Text.ElideRight; font.pixelSize: Theme.fontH2; font.bold: true; text: screen.typing ? screen.r.typing.name : "" }
         Label { x: 16; y: 116; text: screen.typing ? screen.r.typing.ask : "" }
-        Label { x: 16; y: 150; font.pixelSize: Theme.fontDisplayLg; text: screen.v.entry || "0" }
+        Label { x: 16; y: 150; font.pixelSize: Theme.fontDisplayLg; text: screen.r.entry || "0" }
         Keypad { app: screen.app; x: 16; y: 224; allowDecimal: !!(screen.typing && screen.r.typing.allowDecimal) }
-        Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.refundTypeCancel() }
-        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: screen.v.entry !== ""; reason: "Enter a quantity"; onTapped: screen.app.refundTyped() }
-        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Btn { x: 16; y: 560; width: 160; height: 72; text: "Cancel"; onTapped: screen.app.refunds.refundTypeCancel() }
+        Btn { x: 184; y: 560; width: 160; height: 72; primary: true; text: "Set"; enabled: (screen.r.entry || "") !== ""; reason: "Enter a quantity"; onTapped: screen.app.refunds.refundTyped() }
+        Label { x: 16; y: 648; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
     }
 
     // ----- the returned goods, to read back before confirming -----
@@ -211,12 +307,12 @@ Item {
             visible: screen.mode === "review" && screen.r.reviewPages > 1
             page: screen.r.reviewPage || 0
             pages: screen.r.reviewPages || 1
-            onTurned: function(delta) { screen.app.refundTurn(delta) }
+            onTurned: function(delta) { screen.app.refunds.refundTurn(delta) }
         }
         Label { x: 16; y: 592; width: 580; text: screen.mode === "review" ? "Reason: " + screen.r.reason : "" }
-        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message }
+        Label { x: 16; y: 626; width: 580; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message }
         // Not where Review was, so a double tap cannot save a refund unread.
-        Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: screen.app.refundConfirm() }
+        Btn { x: 8; y: 688; width: 600; height: 72; primary: true; size: 22; text: "Confirm refund"; onTapped: screen.app.refunds.refundConfirm() }
     }
 
     // ----- what goes back to the customer -----
@@ -294,17 +390,17 @@ Item {
                         Repeater {
                             id: choices
                             model: screen.mode === "sale" ? screen.r.choices : []
-                            Btn { required property var modelData; required property int index; width: (summaryCol.width - 8) / 2; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: screen.app.refundChoose(index) }
+                            Btn { required property var modelData; required property int index; width: (summaryCol.width - 8) / 2; height: 48; size: 16; selected: screen.r.choice === index; text: modelData; onTapped: screen.app.refunds.refundChoose(index) }
                         }
                     }
-                    Btn { width: summaryCol.width; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: screen.app.refundCashInstead() }
+                    Btn { width: summaryCol.width; height: 48; visible: !!screen.r.cardPaid; selected: !!screen.r.cashInstead; text: screen.r.cashInsteadText || ""; onTapped: screen.app.refunds.refundCashInstead() }
                     Btn {
                         objectName: "refundStoreCreditBtn"
                         width: summaryCol.width; height: 48
                         visible: !!screen.r.storeCreditEligible
                         selected: !!screen.r.storeCredit
                         text: screen.r.storeCredit ? "Refund to store credit: yes" : "Refund to store credit: no"
-                        onTapped: screen.app.refundStoreCredit()
+                        onTapped: screen.app.refunds.refundStoreCredit()
                     }
                     Row {
                         spacing: 8
@@ -312,12 +408,12 @@ Item {
                         Btn {
                             width: summaryCol.width - 104 - 8; height: 48; size: 15
                             text: "Code: " + (screen.r.storeCreditCode || "Enter code")
-                            onTapped: screen.app.refundStoreCreditEnterCode()
+                            onTapped: screen.app.refunds.refundStoreCreditEnterCode()
                         }
                         Btn {
                             width: 104; height: 48; size: 15
                             text: "New code"
-                            onTapped: screen.app.refundStoreCreditNewCode()
+                            onTapped: screen.app.refunds.refundStoreCreditNewCode()
                         }
                     }
                     Label {
@@ -330,7 +426,6 @@ Item {
                 }
             }
         }
-
         Rectangle {
             visible: summaryFlickable.contentHeight > summaryFlickable.height
             anchors.right: parent.right
@@ -347,10 +442,10 @@ Item {
         visible: screen.mode === "sale" && !screen.typing
         Repeater {
             model: screen.mode === "sale" ? screen.r.reasons : []
-            Btn { required property var modelData; width: 192; height: 52; size: 16; selected: screen.r.reason === modelData; text: modelData; onTapped: screen.app.refundReason(modelData) }
+            Btn { required property var modelData; width: 192; height: 52; size: 16; selected: screen.r.reason === modelData; text: modelData; onTapped: screen.app.refunds.refundReason(modelData) }
         }
     }
-    Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: screen.app.refundReview() }
+    Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: screen.app.refunds.refundReview() }
 
     // ----- saved -----
     Column {
@@ -438,7 +533,7 @@ Item {
                 size: 20
                 enabled: !screen.r.printing
                 text: screen.r.printing ? "Printing" : "Reprint refund receipt"
-                onTapped: screen.app.refundReprintSlip(screen.r.refundId || 0)
+                onTapped: screen.app.refunds.refundReprintSlip(screen.r.refundId || 0)
             }
             Btn {
                 width: screen.r.canReprint ? 300 : 328
@@ -446,7 +541,7 @@ Item {
                 primary: true
                 size: 22
                 text: "Done"
-                onTapped: screen.app.refundBack()
+                onTapped: screen.app.refunds.refundBack()
             }
         }
     }
@@ -478,11 +573,13 @@ Item {
                     id: slipRow
                     required property var modelData
                     width: 512; height: 64; clip: true
+                    accessibleName: "Refund #" + slipRow.modelData.id
+                        + (slipRow.modelData.total ? ", " + slipRow.modelData.total : "")
                     onTapped: {
                         var rid = slipRow.modelData.id
                         var appObj = screen.app
                         screen.choosingSlip = false
-                        appObj.refundReprintSlip(rid)
+                        appObj.refunds.refundReprintSlip(rid)
                     }
                     Label {
                         x: 14; y: 8; width: 340

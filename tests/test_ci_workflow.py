@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import textwrap
@@ -19,6 +20,13 @@ CI_WORKFLOW = ROOT / ".github" / "workflows" / "ci.yml"
 PYPROJECT = ROOT / "pyproject.toml"
 PRE_COMMIT_CONFIG = ROOT / ".pre-commit-config.yaml"
 AGENTS_MD = ROOT / "AGENTS.md"
+README_MD = ROOT / "README.md"
+DEBIAN_CONTROL = ROOT / "packaging" / "debian" / "control"
+ARCH_PKGBUILD = ROOT / "packaging" / "arch" / "PKGBUILD"
+FEDORA_SPEC = ROOT / "packaging" / "fedora" / "not-another-pos.spec"
+VERIFY_WINDOWS_PS1 = ROOT / "packaging" / "ci" / "verify-windows.ps1"
+INSTALL_RPM_SCRIPT = ROOT / "packaging" / "ci" / "install-rpm.sh"
+VERIFY_LINUX_SCRIPT = ROOT / "packaging" / "ci" / "verify-linux.sh"
 
 USES_LINE_RE = re.compile(r"^(?P<indent>\s*)(?:-\s+)?uses:\s*(?P<value>.+?)\s*$")
 PINNED_ACTION_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}(?:\s+#.*)?$")
@@ -515,3 +523,1126 @@ def test_mypy_targets_match_across_ci_pre_commit_and_agents_md() -> None:
         )
     ]
     assert not uncovered, f"Packaging Python files missing from mypy targets ({ci_targets}): {uncovered}"
+
+
+def _extract_install_packages(command: str, *, manager: str) -> list[str]:
+    """Return package names installed by an apt-get, pacman, or dnf shell command."""
+    for part in command.split("&&"):
+        tokens = shlex.split(part, comments=True)
+        if manager not in tokens:
+            continue
+        start = tokens.index(manager) + 1
+        rest = tokens[start:]
+        if manager in {"apt-get", "dnf"}:
+            if "install" not in rest:
+                continue
+            rest = rest[rest.index("install") + 1 :]
+        elif manager == "pacman":
+            if not any(token.startswith("-S") for token in rest):
+                continue
+        else:
+            raise AssertionError(f"Unsupported package manager: {manager}")
+        return [token for token in rest if not token.startswith("-")]
+    raise AssertionError(f"Expected a `{manager}` install command in: {command!r}")
+
+
+def _readme_linux_setup_packages() -> dict[str, list[str]]:
+    """Parse the Ubuntu, Arch, and Fedora library install commands from README.md."""
+    lines = README_MD.read_text(encoding="utf-8").splitlines()
+    specs = (
+        ("ubuntu", "apt-get"),
+        ("arch", "pacman"),
+        ("fedora", "dnf"),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, manager in specs:
+        matches = [line for line in lines if manager in line and "libxkbcommon" in line]
+        assert len(matches) == 1, f"Expected one {distro} ({manager}) setup command in README.md, found: {matches}"
+        packages[distro] = _extract_install_packages(matches[0], manager=manager)
+    return packages
+
+
+def _ci_display_library_packages() -> dict[str, list[str]]:
+    """Parse the `Display libraries` steps from .github/workflows/ci.yml."""
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    specs = (
+        ("ubuntu", "test", "apt-get", set()),
+        ("arch", "arch", "pacman", {"git"}),
+        ("fedora", "fedora", "dnf", {"git"}),
+    )
+    packages: dict[str, list[str]] = {}
+    for distro, job_name, manager, ci_only in specs:
+        assert job_name in jobs, f"Expected `{job_name}` job in .github/workflows/ci.yml"
+        run_commands: list[str] = []
+        for step in _iter_step_blocks(jobs[job_name]):
+            if not any(re.match(r"^\s*-\s+name:\s*Display libraries\s*(?:#.*)?$", line) for _, line in step):
+                continue
+            for _, line in step:
+                match = re.match(r"^\s*run:\s*(?P<cmd>.+?)\s*$", line)
+                if match:
+                    run_commands.append(match.group("cmd"))
+                    break
+        assert len(run_commands) == 1, (
+            f"Expected one `Display libraries` run command in CI job `{job_name}`, found: {run_commands}"
+        )
+        extracted = _extract_install_packages(run_commands[0], manager=manager)
+        packages[distro] = [pkg for pkg in extracted if pkg not in ci_only]
+    return packages
+
+
+def _debian_control_depends() -> set[str]:
+    """Parse binary package runtime dependencies from packaging/debian/control."""
+    lines = DEBIAN_CONTROL.read_text(encoding="utf-8").splitlines()
+    raw_items: list[str] = []
+    in_depends = False
+    for line in lines:
+        if not in_depends:
+            if line.startswith("Depends:"):
+                in_depends = True
+                raw_items.append(line.split(":", 1)[1])
+            continue
+        if not line.startswith((" ", "\t")):
+            break
+        raw_items.append(line)
+    assert raw_items, "Expected a Depends: field in packaging/debian/control"
+    packages: set[str] = set()
+    for entry in ",".join(raw_items).split(","):
+        token = entry.strip()
+        if not token or token.startswith("${"):
+            continue
+        packages.add(token.split()[0])
+    return packages
+
+
+def _arch_pkgbuild_depends() -> set[str]:
+    """Parse top-level depends=(...) entries from packaging/arch/PKGBUILD."""
+    text = ARCH_PKGBUILD.read_text(encoding="utf-8")
+    match = re.search(r"(?ms)^depends=\((?P<body>.*?)\)", text)
+    assert match, "Expected a top-level depends=(...) array in packaging/arch/PKGBUILD"
+    packages: set[str] = set()
+    for token in shlex.split(match.group("body"), comments=True):
+        name = re.split(r"[<>=]", token, maxsplit=1)[0].strip()
+        if name:
+            packages.add(name)
+    return packages
+
+
+def _fedora_spec_requires() -> set[str]:
+    """Parse Requires: entries from packaging/fedora/not-another-pos.spec."""
+    packages: set[str] = set()
+    for line in FEDORA_SPEC.read_text(encoding="utf-8").splitlines():
+        match = re.match(r"^Requires:\s*(?P<value>.+?)\s*$", line)
+        if not match:
+            continue
+        packages.add(match.group("value").split()[0])
+    assert packages, "Expected Requires: entries in packaging/fedora/not-another-pos.spec"
+    return packages
+
+
+def test_linux_setup_ci_and_manifests_stay_aligned() -> None:
+    readme_packages = _readme_linux_setup_packages()
+    ci_packages = _ci_display_library_packages()
+    manifest_packages = {
+        "ubuntu": _debian_control_depends(),
+        "arch": _arch_pkgbuild_depends(),
+        "fedora": _fedora_spec_requires(),
+    }
+    required_qt_runtime = {
+        "ubuntu": {"libglib2.0-0t64", "libgssapi-krb5-2"},
+        "arch": {"glib2", "krb5"},
+        "fedora": {"glib2", "krb5-libs"},
+    }
+
+    for distro, required in required_qt_runtime.items():
+        readme_list = readme_packages[distro]
+        ci_list = ci_packages[distro]
+        readme_set = set(readme_list)
+        ci_set = set(ci_list)
+        manifest_set = manifest_packages[distro]
+
+        assert len(readme_list) == len(readme_set), f"Duplicate {distro} packages in README.md: {readme_list}"
+        assert len(ci_list) == len(ci_set), f"Duplicate {distro} packages in .github/workflows/ci.yml: {ci_list}"
+        assert readme_set == ci_set, (
+            f"{distro} packages in README.md ({sorted(readme_set)}) "
+            f"do not match .github/workflows/ci.yml ({sorted(ci_set)})"
+        )
+        assert required <= readme_set, (
+            f"{distro} README.md missing required Qt6 runtime packages: {required - readme_set}"
+        )
+        assert required <= ci_set, f"{distro} CI step missing required Qt6 runtime packages: {required - ci_set}"
+        assert required <= manifest_set, (
+            f"{distro} packaging manifest missing required Qt6 runtime packages: {required - manifest_set}"
+        )
+        assert readme_set <= manifest_set, (
+            f"{distro} setup packages missing from packaging manifest: {sorted(readme_set - manifest_set)}"
+        )
+
+
+PACKAGE_ARTIFACT_GLOBS = {
+    "package-deb": "build/packages/*.deb",
+    "package-arch": "build/packages/*.pkg.tar.*",
+    "package-rpm": "build/packages/*.rpm",
+    "package-windows": "build/packages/*.exe",
+}
+
+INSTALL_JOBS = ("install-deb", "install-arch", "install-rpm", "install-windows")
+
+
+def _parse_permissions_block(lines: list[str], *, expected_indent: int | None = None) -> dict[str, str]:
+    """Return key -> value pairs from a `permissions:` mapping block."""
+    permissions: dict[str, str] = {}
+    in_permissions = False
+    permissions_indent = 0
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_permissions:
+            if (expected_indent is None or indent == expected_indent) and re.match(
+                r"^\s*permissions:\s*(?:#.*)?$", raw_line
+            ):
+                in_permissions = True
+                permissions_indent = indent
+            continue
+
+        if indent <= permissions_indent:
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        assert match, f"Expected key: value under permissions:, got: {raw_line!r}"
+        permissions[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return permissions
+
+
+def _step_text(step: list[tuple[int, str]]) -> str:
+    return "\n".join(line for _, line in step)
+
+
+def test_ci_workflow_scopes_attestation_permissions_to_main_pushes() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    top_permissions = _parse_permissions_block(workflow_text.splitlines(), expected_indent=0)
+    assert top_permissions == {"contents": "read"}, (
+        f"Expected top-level permissions to stay {{'contents': 'read'}}, got: {top_permissions}"
+    )
+
+    jobs = _parse_workflow_jobs(workflow_text)
+    for job_name, job_lines in jobs.items():
+        job_permissions = _parse_permissions_block(job_lines)
+        if job_name.startswith("attest-"):
+            assert "    if: github.event_name == 'push' && github.ref == 'refs/heads/main'" in job_lines
+            assert not any("actions/checkout@" in line or "run:" in line for line in job_lines)
+            assert job_permissions == {
+                "contents": "read",
+                "id-token": "write",
+                "attestations": "write",
+            }, f"Unexpected permissions on {job_name}: {job_permissions}"
+        else:
+            assert "id-token" not in job_permissions and "attestations" not in job_permissions, (
+                f"Non-packaging job {job_name!r} must not grant attestation permissions: {job_permissions}"
+            )
+
+
+def test_ci_package_jobs_generate_and_upload_sha256sums_and_attest_main() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name, artifact_glob in PACKAGE_ARTIFACT_GLOBS.items():
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        checksum_idx: int | None = None
+        attest_job_name = job_name.replace("package-", "attest-")
+        install_job_name = job_name.replace("package-", "install-")
+        assert attest_job_name in jobs, f"Expected job {attest_job_name!r} in .github/workflows/ci.yml"
+        attest_job_lines = jobs[attest_job_name]
+        attest_needs = _parse_job_needs(attest_job_lines)
+        assert set(attest_needs) == {job_name, install_job_name}, (
+            f"{attest_job_name} must require both {job_name!r} and {install_job_name!r}, got: {attest_needs}"
+        )
+        attestation = "\n".join(attest_job_lines)
+        assert f"name: {job_name}" in attestation
+        assert "actions/attest-build-provenance@" in attestation
+        assert f"subject-path: {artifact_glob}" in attestation
+        upload_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "SHA256SUMS" in text and ("sha256sum" in text or "Get-FileHash" in text):
+                checksum_idx = idx
+            if "actions/upload-artifact@" in text:
+                upload_idx = idx
+                assert artifact_glob in text, f"{job_name} upload step must include {artifact_glob!r}"
+                assert "build/packages/SHA256SUMS" in text, (
+                    f"{job_name} upload step must include 'build/packages/SHA256SUMS'"
+                )
+
+        assert checksum_idx is not None, f"{job_name} is missing a SHA256SUMS generation step"
+        assert upload_idx is not None, f"{job_name} is missing an actions/upload-artifact step"
+        assert checksum_idx < upload_idx, f"{job_name} must generate SHA256SUMS before uploading artifacts"
+
+
+def test_ci_install_jobs_verify_sha256sums_before_installing() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+
+    for job_name in INSTALL_JOBS:
+        assert job_name in jobs, f"Expected job {job_name!r} in .github/workflows/ci.yml"
+        steps = _iter_step_blocks(jobs[job_name])
+
+        download_idx: int | None = None
+        verify_idx: int | None = None
+        install_idx: int | None = None
+
+        for idx, step in enumerate(steps):
+            text = _step_text(step)
+            if "actions/download-artifact@" in text:
+                download_idx = idx
+            elif "SHA256SUMS" in text and ("sha256sum --" in text or "Get-FileHash" in text):
+                if "Get-FileHash" in text:
+                    assert "$files.Count -ne 1" in text and "$name -cne $files[0].Name" in text
+                else:
+                    assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
+                verify_idx = idx
+            elif any(
+                marker in text
+                for marker in ("apt-get install", "pacman -U", "dnf install", "install-rpm.sh", "verify-windows.ps1")
+            ):
+                install_idx = idx
+
+        assert download_idx is not None, f"{job_name} is missing an actions/download-artifact step"
+        assert verify_idx is not None, f"{job_name} is missing a SHA256SUMS verification step"
+        assert install_idx is not None, f"{job_name} is missing an install step"
+        assert download_idx < verify_idx < install_idx, (
+            f"{job_name} must verify SHA256SUMS after downloading and before installing "
+            f"(download={download_idx}, verify={verify_idx}, install={install_idx})"
+        )
+
+
+def _parse_pre_commit_local_hook(hook_id: str) -> dict[str, str]:
+    """Return key -> value fields for a hook under `repo: local` in `.pre-commit-config.yaml`."""
+    lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
+    in_local_repo = False
+    repo_indent = 0
+    in_target_hook = False
+    hook_indent = 0
+    fields: dict[str, str] = {}
+
+    for raw_line in lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+
+        if not in_local_repo:
+            if re.match(r"^\s*-\s+repo:\s*local\s*(?:#.*)?$", raw_line):
+                in_local_repo = True
+                repo_indent = indent
+            continue
+
+        if indent <= repo_indent and stripped.startswith("- "):
+            break
+
+        if not in_target_hook:
+            if re.match(rf"^\s*-\s+id:\s*{re.escape(hook_id)}\s*(?:#.*)?$", raw_line):
+                in_target_hook = True
+                hook_indent = indent
+                fields["id"] = hook_id
+            continue
+
+        if indent <= hook_indent and stripped.startswith("- "):
+            break
+
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", stripped)
+        if match:
+            fields[match.group("key")] = _strip_yaml_comment(match.group("value")).strip("\"'")
+
+    return fields
+
+
+def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
+    pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
+    dev_deps = pyproject.get("dependency-groups", {}).get("dev", [])
+    assert any(
+        dep == "actionlint-py" or dep.startswith(("actionlint-py=", "actionlint-py>", "actionlint-py<"))
+        for dep in dev_deps
+    ), f"Expected `actionlint-py` in [dependency-groups].dev, got: {dev_deps}"
+
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    test_steps = _iter_step_blocks(jobs["test"])
+
+    shellcheck_indices: list[int] = []
+    actionlint_steps: list[tuple[int, list[tuple[int, str]]]] = []
+    for index, step in enumerate(test_steps):
+        step_body = "\n".join(line for _, line in step)
+        if "shellcheck" in step_body:
+            shellcheck_indices.append(index)
+        if any(re.match(r"^\s*(?:-\s+)?run:\s*uv run --locked actionlint\s*(?:#.*)?$", line) for _, line in step):
+            actionlint_steps.append((index, step))
+
+    assert len(shellcheck_indices) == 1, (
+        f"Expected exactly one shellcheck step in CI test job, found: {shellcheck_indices}"
+    )
+    assert len(actionlint_steps) == 1, (
+        f"Expected exactly one `uv run --locked actionlint` step in CI test job, found: {len(actionlint_steps)}"
+    )
+
+    actionlint_index, actionlint_step = actionlint_steps[0]
+    assert actionlint_index > shellcheck_indices[0], (
+        "Expected `actionlint` step in CI test job to run after `shellcheck` so shellcheck is on PATH"
+    )
+    assert any(re.match(r"^\s*if:\s*runner\.os == 'Linux'\s*(?:#.*)?$", line) for _, line in actionlint_step), (
+        "Expected `actionlint` step in CI test job to declare `if: runner.os == 'Linux'`"
+    )
+
+    hook = _parse_pre_commit_local_hook("actionlint")
+    assert hook, "Expected a local `actionlint` hook under `repo: local` in .pre-commit-config.yaml"
+    assert hook.get("entry") == "uv run --locked actionlint"
+    assert hook.get("language") == "system"
+    assert hook.get("files") == r"^\.github/workflows/.*\.ya?ml$"
+    assert hook.get("pass_filenames") == "false"
+
+    agents_text = AGENTS_MD.read_text(encoding="utf-8")
+    assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"
+
+
+def test_install_windows_excludes_paths_from_windows_defender() -> None:
+    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
+    assert "install-windows" in jobs, "Expected job 'install-windows' in .github/workflows/ci.yml"
+    steps = _iter_step_blocks(jobs["install-windows"])
+
+    defender_idx: int | None = None
+    defender_text = ""
+    download_idx: int | None = None
+    verify_idx: int | None = None
+    verify_text = ""
+    upload_idx: int | None = None
+    upload_text = ""
+
+    for idx, step in enumerate(steps):
+        text = _step_text(step)
+        if "Add-MpPreference" in text:
+            defender_idx = idx
+            defender_text = text
+        if "actions/download-artifact@" in text:
+            download_idx = idx
+        if "verify-windows.ps1" in text:
+            verify_idx = idx
+            verify_text = text
+        if "actions/upload-artifact@" in text:
+            upload_idx = idx
+            upload_text = text
+
+    assert defender_idx is not None, "install-windows is missing a Windows Defender exclusion step"
+    assert download_idx is not None, "install-windows is missing an actions/download-artifact step"
+    assert verify_idx is not None, "install-windows is missing a verify-windows.ps1 step"
+    assert upload_idx is not None, "install-windows is missing a setup-log upload step"
+    assert defender_idx < download_idx < verify_idx < upload_idx, (
+        "install-windows must exclude paths from Windows Defender before downloading artifacts, running "
+        f"verify-windows.ps1, and uploading logs (defender={defender_idx}, download={download_idx}, "
+        f"verify={verify_idx}, upload={upload_idx})"
+    )
+    assert "shell: pwsh" in defender_text
+    assert "Add-MpPreference -ExclusionPath" in defender_text
+    for expected_path in (
+        "$env:GITHUB_WORKSPACE",
+        "$env:RUNNER_TEMP",
+        "$env:TEMP",
+        "$env:TMP",
+        r"$env:LOCALAPPDATA\Programs\Not Another POS",
+        r"$env:LOCALAPPDATA\napos",
+    ):
+        assert expected_path in defender_text, (
+            f"Expected install-windows Defender exclusions to include {expected_path!r}"
+        )
+    assert '-LogDir (Join-Path $env:RUNNER_TEMP "napos-setup-logs")' in verify_text
+    assert "if: always()" in upload_text
+    assert "name: install-windows-setup-logs" in upload_text
+    assert "path: ${{ runner.temp }}/napos-setup-logs" in upload_text
+    assert "retention-days: 7" in upload_text
+    assert "compression-level: 0" in upload_text
+
+
+def test_verify_windows_waits_for_locks_retries_exit_7_and_dumps_diagnostics() -> None:
+    script = VERIFY_WINDOWS_PS1.read_text(encoding="utf-8")
+
+    # Wait-FileUnlocked matches Inno Setup's read-write share check on both runtime binaries
+    # and emits holder/process diagnostics before throwing on timeout.
+    assert "function Wait-FileUnlocked" in script
+    assert "[System.IO.FileAccess]::ReadWrite" in script
+    assert "[System.IO.FileShare]::ReadWrite" in script
+    assert r'"$app\napos-runtime\python.exe"' in script
+    assert r'"$app\napos-runtime\pythonw.exe"' in script
+
+    # Separate Inno /LOG=<file> capture for every setup/uninstall invocation, routed through
+    # Write-DiagnosticLine (Information stream) so return-value assignment never swallows diagnostics.
+    assert "function Write-DiagnosticLine" in script
+    assert "Write-Information -MessageData $Message -InformationAction Continue" in script
+    assert "function Write-InnoLog" in script
+    assert "function Write-SetupRefusalDiagnostic" in script
+    assert 'DllImport("rstrtmgr.dll"' in script
+    assert "RmStartSession" in script
+    assert "RmRegisterResources" in script
+    assert "RmGetList" in script
+    assert "Get-CimInstance -ClassName Win32_Process" in script
+    for expected_log_name in (
+        '"setup-initial.log"',
+        '"unins-while-running.log"',
+        '"setup-while-running.log"',
+        '"$LogPrefix-attempt-$attempt.log"',
+        '"setup-repeat-no-kiosk"',
+        '"setup-repeat-kiosk"',
+        '"unins-final.log"',
+    ):
+        assert expected_log_name in script, (
+            f"Expected separate Inno log identifier {expected_log_name} in verify-windows.ps1"
+        )
+    # 5 /LOG= templates: 1 inside Invoke-SetupWithRetry (shared by both repeat installs) + 4 direct calls
+    # (initial install, while-running uninstall, while-running setup, final uninstall).
+    assert script.count('/LOG=`"') == 5, "Expected /LOG= on every setup and uninstaller invocation"
+
+    # Dot-source guard keeps helper functions testable without running the installer.
+    assert "if ($MyInvocation.InvocationName -ne '.')" in script
+
+    # Invoke-SetupWithRetry logs holder/process diagnostics + Inno log on refusal, defaults to
+    # one bounded retry (MaxAttempts = 2), and gates retry on absence of active till/supervisor processes.
+    assert "function Get-ActiveTillProcess" in script
+    assert "return ,$active" not in script, (
+        "Get-ActiveTillProcess must emit flattened process objects so @(Get-ActiveTillProcess ...) is not double-wrapped"
+    )
+    assert "function Test-CanRetrySetupExit7" in script
+    assert "function Invoke-SetupWithRetry" in script
+    assert "[int]$MaxAttempts = 2" in script
+    assert "[int]$MaxAttempts = 3" not in script
+    assert not re.search(r"\$null\s*=\s*Invoke-SetupWithRetry", script), (
+        "verify-windows.ps1 must not discard Invoke-SetupWithRetry output with `$null =`"
+    )
+    assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/MERGETASKS=!kiosk")' in script
+    assert 'Invoke-SetupWithRetry -FilePath $setupFile -ArgumentList ($quiet + "/TASKS=kiosk")' in script
+    retry_match = re.search(
+        r"function Invoke-SetupWithRetry\s*\{(?P<body>.*?)^\}",
+        script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert retry_match is not None, "Could not locate Invoke-SetupWithRetry in verify-windows.ps1"
+    retry_body = retry_match.group("body")
+    assert "return $proc" not in retry_body, (
+        "Invoke-SetupWithRetry should return without emitting a Process object to the pipeline"
+    )
+    assert "Write-SetupRefusalDiagnostic" in retry_body
+    assert "-LogPath $logPath" in retry_body
+    assert "Test-CanRetrySetupExit7" in retry_body
+    assert retry_body.index("Write-SetupRefusalDiagnostic") < retry_body.index("Test-CanRetrySetupExit7")
+    assert "if ($retryDecision.CanRetry)" in retry_body
+
+    can_retry_match = re.search(
+        r"function Test-CanRetrySetupExit7\s*\{(?P<body>.*?)^\}",
+        script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert can_retry_match is not None, "Could not locate Test-CanRetrySetupExit7 in verify-windows.ps1"
+    can_retry_body = can_retry_match.group("body")
+    assert "if ($ExitCode -ne 7)" in can_retry_body
+    assert "if ($Attempt -ge $MaxAttempts)" in can_retry_body
+    assert "Get-ActiveTillProcess" in can_retry_body
+    assert "if ($activeProcesses.Count -gt 0)" in can_retry_body
+
+    wait_lock_match = re.search(
+        r"function Wait-FileUnlocked\s*\{(?P<body>.*?)^\}",
+        script,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert wait_lock_match is not None, "Could not locate Wait-FileUnlocked in verify-windows.ps1"
+    assert "Write-SetupRefusalDiagnostic" in wait_lock_match.group("body")
+
+    assert re.search(
+        r'Wait-FileUnlocked\s+-Path\s+\$runtimeBinaries\s+\$finalUninsLog\s*=.*?Start-Process\s+-FilePath\s+"\$app\\unins000\.exe"',
+        script,
+        re.DOTALL,
+    ), "Expected Wait-FileUnlocked before final unins000.exe"
+
+    # Active-till refusal check must remain direct (no retry helper), and no-kiosk/re-enable/data assertions must remain.
+    assert (
+        '$again = Start-Process -FilePath $setupFile -Wait -PassThru -ArgumentList ($quiet + "/LOG=`"$runningSetupLog`"")'
+        in script
+    )
+    assert (
+        'if (Test-Path $startup) { throw "Setting up again without the kiosk task left the Startup shortcut." }'
+        in script
+    )
+    assert 'if (-not (Test-Path $startup)) { throw "Ticking the kiosk task again made no Startup shortcut." }' in script
+    assert 'if (-not (Test-Path "$data\\till.db")) { throw "Uninstalling removed the till\'s data." }' in script
+
+    # Write-TillDiagnostic captures UI Automation dialog text, process state, and log tails
+    # using PSScriptAnalyzer-safe cmdlets and non-empty catch blocks.
+    assert "function Write-TillDiagnostic" in script
+    assert "UIAutomationClient" in script
+    assert "AutomationElement]::FromHandle" in script
+    assert 'Join-Path $DataDir "logs"' in script
+    assert r'Join-Path $env:LOCALAPPDATA "napos\logs"' in script
+    assert "Write-Host" not in script, "verify-windows.ps1 must not use Write-Host (PSScriptAnalyzer)"
+    assert not re.search(r"\bcatch(?:\s*\[[^\]]+\])?\s*\{\s*\}", script), (
+        "verify-windows.ps1 must not contain empty catch blocks (PSScriptAnalyzer)"
+    )
+
+    # Every throw in Wait-ChildTillWindow must dump diagnostics first.
+    match = re.search(r"function Wait-ChildTillWindow\s*\{(?P<body>.*?)^\}", script, re.MULTILINE | re.DOTALL)
+    assert match is not None, "Could not locate Wait-ChildTillWindow in verify-windows.ps1"
+    wait_lines = match.group("body").splitlines()
+    throw_indices = [idx for idx, line in enumerate(wait_lines) if re.search(r"\bthrow\b", line)]
+    assert len(throw_indices) == 6, f"Expected 6 throw sites in Wait-ChildTillWindow, found {len(throw_indices)}"
+    for idx in throw_indices:
+        preceding = "\n".join(wait_lines[max(0, idx - 3) : idx])
+        assert "Write-TillDiagnostic" in preceding, (
+            f"Expected Write-TillDiagnostic before throw on Wait-ChildTillWindow line {idx + 1}: {wait_lines[idx]!r}"
+        )
+
+
+PWSH = shutil.which("pwsh")
+
+
+def _run_pwsh_verify_windows_test(
+    tmp_path: Path, body: str
+) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+    if PWSH is None:
+        if sys.platform == "win32":
+            pytest.fail("pwsh must be available on Windows to run verify-windows.ps1 behavioral tests")
+        pytest.skip("pwsh is not available on this platform")
+
+    log_dir = tmp_path / "setup-logs"
+    log_dir.mkdir()
+    wait_file = tmp_path / "pythonw.exe"
+    wait_file.write_bytes(b"stub")
+    result_file = tmp_path / "result.json"
+    script_file = tmp_path / "test_harness.ps1"
+    script_file.write_text(
+        "$ErrorActionPreference = 'Stop'\n"
+        "$PSNativeCommandUseErrorActionPreference = $true\n"
+        ". $env:VERIFY_WINDOWS_PS1\n" + textwrap.dedent(body),
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "VERIFY_WINDOWS_PS1": str(VERIFY_WINDOWS_PS1),
+        "TEST_LOG_DIR": str(log_dir),
+        "TEST_WAIT_FILE": str(wait_file),
+        "TEST_RESULT_JSON": str(result_file),
+    }
+    proc = subprocess.run(
+        [PWSH, "-NoProfile", "-NonInteractive", "-File", str(script_file)],
+        text=True,
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, (
+        f"pwsh harness failed (rc={proc.returncode}):\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+    )
+    payload = json.loads(result_file.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return proc, payload
+
+
+def test_verify_windows_retry_stops_after_second_exit_7_and_retains_diagnostics(tmp_path: Path) -> None:
+    proc, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            return @(
+                [pscustomobject]@{
+                    ProcessId      = 201
+                    ParentProcessId = 4
+                    Name           = "MsMpEng.exe"
+                    ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"
+                    CommandLine    = ""
+                }
+            )
+        }
+        $script:attempts = 0
+        $threw = $false
+        $errorMessage = ""
+        try {
+            Invoke-SetupWithRetry `
+                -FilePath "stub-setup.exe" `
+                -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
+                -WaitPaths @($env:TEST_WAIT_FILE) `
+                -Context "Setting up again" `
+                -LogDir $env:TEST_LOG_DIR `
+                -LogPrefix "setup-repeat-no-kiosk" `
+                -RetryDelaySeconds 0 `
+                -AppDir "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS" `
+                -DataDir "C:\\Users\\ci\\AppData\\Local\\napos\\till" `
+                -StartSetup {
+                    param($filePath, $attemptArgs, $logPath, $attempt)
+                    $script:attempts++
+                    Set-Content -LiteralPath $logPath -Value "PrepareToInstall refused attempt $attempt"
+                    return [pscustomobject]@{ ExitCode = 7 }
+                }
+        }
+        catch {
+            $threw = $true
+            $errorMessage = $_.Exception.Message
+        }
+        [pscustomobject]@{
+            attempts     = $script:attempts
+            threw        = $threw
+            errorMessage = $errorMessage
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["threw"] is True
+    assert result["attempts"] == 2
+    assert "attempt 2/2" in str(result["errorMessage"])
+
+    log_dir = tmp_path / "setup-logs"
+    attempt_1_log = log_dir / "setup-repeat-no-kiosk-attempt-1.log"
+    attempt_2_log = log_dir / "setup-repeat-no-kiosk-attempt-2.log"
+    attempt_3_log = log_dir / "setup-repeat-no-kiosk-attempt-3.log"
+    assert attempt_1_log.is_file()
+    assert attempt_2_log.is_file()
+    assert not attempt_3_log.exists()
+    assert "PrepareToInstall refused attempt 1" in attempt_1_log.read_text(encoding="utf-8")
+    assert "PrepareToInstall refused attempt 2" in attempt_2_log.read_text(encoding="utf-8")
+
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 1/2)" in proc.stdout
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 2/2)" in proc.stdout
+    assert "PrepareToInstall refused attempt 1" in proc.stdout
+    assert "PrepareToInstall refused attempt 2" in proc.stdout
+
+
+def test_verify_windows_active_till_denial_is_not_retried(tmp_path: Path) -> None:
+    proc, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            return @(
+                [pscustomobject]@{
+                    ProcessId       = 4242
+                    ParentProcessId = 100
+                    Name            = "pythonw.exe"
+                    ExecutablePath  = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe"
+                    CommandLine     = '"C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS\\napos-runtime\\pythonw.exe" -I -m napos'
+                }
+            )
+        }
+        $script:attempts = 0
+        $threw = $false
+        $errorMessage = ""
+        try {
+            Invoke-SetupWithRetry `
+                -FilePath "stub-setup.exe" `
+                -ArgumentList @("/VERYSILENT", "/MERGETASKS=!kiosk") `
+                -WaitPaths @($env:TEST_WAIT_FILE) `
+                -Context "Setting up again" `
+                -LogDir $env:TEST_LOG_DIR `
+                -LogPrefix "setup-repeat-no-kiosk" `
+                -RetryDelaySeconds 0 `
+                -AppDir "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS" `
+                -DataDir "C:\\Users\\ci\\AppData\\Local\\napos\\till" `
+                -StartSetup {
+                    param($filePath, $attemptArgs, $logPath, $attempt)
+                    $script:attempts++
+                    Set-Content -LiteralPath $logPath -Value "Not Another POS is running. Close it, then run setup again."
+                    return [pscustomobject]@{ ExitCode = 7 }
+                }
+        }
+        catch {
+            $threw = $true
+            $errorMessage = $_.Exception.Message
+        }
+        [pscustomobject]@{
+            attempts     = $script:attempts
+            threw        = $threw
+            errorMessage = $errorMessage
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["threw"] is True
+    assert result["attempts"] == 1
+    assert "pid=4242" in str(result["errorMessage"])
+
+    log_dir = tmp_path / "setup-logs"
+    attempt_1_log = log_dir / "setup-repeat-no-kiosk-attempt-1.log"
+    attempt_2_log = log_dir / "setup-repeat-no-kiosk-attempt-2.log"
+    assert attempt_1_log.is_file()
+    assert not attempt_2_log.exists()
+    assert "Not Another POS is running." in attempt_1_log.read_text(encoding="utf-8")
+
+    assert "diag: setup refusal: Setting up again exited with 7 (attempt 1/2)" in proc.stdout
+    assert "Not Another POS is running." in proc.stdout
+    assert "pid=4242" in proc.stdout
+
+
+def test_verify_windows_test_can_retry_default_path_process_enumerator(tmp_path: Path) -> None:
+    _, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $appDir = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS"
+        $script:cimMode = "empty"
+        function Get-CimInstance {
+            param([string]$ClassName, [string]$Filter = "")
+            switch ($script:cimMode) {
+                "empty" {
+                    return @()
+                }
+                "unrelated" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 202; Name = "python.exe"; ExecutablePath = "C:\\Python315\\python.exe"; CommandLine = "python.exe -m pytest" },
+                        [pscustomobject]@{ ProcessId = 203; Name = "unins000.exe"; ExecutablePath = "$appDir\\unins000.exe"; CommandLine = "`"$appDir\\unins000.exe`" /VERYSILENT" }
+                    )
+                }
+                "one" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 4242; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I -m napos" }
+                    )
+                }
+                "multiple" {
+                    return @(
+                        [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                        [pscustomobject]@{ ProcessId = 4101; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I `"$appDir\\napos-kiosk-watch.pyw`"" },
+                        [pscustomobject]@{ ProcessId = 4102; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`" -I -m napos" }
+                    )
+                }
+                "query_failure" {
+                    throw "WMI Win32_Process query failed"
+                }
+                "absent" {
+                    throw [System.Management.Automation.CommandNotFoundException]::new("The term 'Get-CimInstance' is not recognized.")
+                }
+            }
+        }
+
+        $cases = [ordered]@{}
+        foreach ($mode in @("empty", "unrelated", "one", "multiple", "query_failure", "absent")) {
+            $script:cimMode = $mode
+            $decision = Test-CanRetrySetupExit7 -ExitCode 7 -Attempt 1 -MaxAttempts 2 -AppDir $appDir
+            $activeList = @($decision.ActiveProcesses)
+            $cases[$mode] = [pscustomobject]@{
+                canRetry    = $decision.CanRetry
+                activeCount = $activeList.Count
+                pids        = @($activeList | ForEach-Object { $_.ProcessId })
+                reason      = $decision.Reason
+            }
+        }
+        $cases | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["empty"]["canRetry"] is True
+    assert result["empty"]["activeCount"] == 0
+    assert result["empty"]["pids"] == []
+
+    assert result["unrelated"]["canRetry"] is True
+    assert result["unrelated"]["activeCount"] == 0
+    assert result["unrelated"]["pids"] == []
+
+    assert result["one"]["canRetry"] is False
+    assert result["one"]["activeCount"] == 1
+    assert result["one"]["pids"] == [4242]
+    assert "pid=4242 name=pythonw.exe" in result["one"]["reason"]
+
+    assert result["multiple"]["canRetry"] is False
+    assert result["multiple"]["activeCount"] == 2
+    assert result["multiple"]["pids"] == [4101, 4102]
+    assert "pid=4101 name=pythonw.exe, pid=4102 name=pythonw.exe" in result["multiple"]["reason"]
+
+    assert result["query_failure"]["canRetry"] is False
+    assert result["query_failure"]["activeCount"] == 0
+    assert "Cannot verify absence of active till/supervisor processes" in result["query_failure"]["reason"]
+    assert "WMI Win32_Process query failed" in result["query_failure"]["reason"]
+
+    assert result["absent"]["canRetry"] is False
+    assert result["absent"]["activeCount"] == 0
+    assert "Cannot verify absence of active till/supervisor processes" in result["absent"]["reason"]
+    assert "Get-CimInstance" in result["absent"]["reason"]
+
+
+def test_verify_windows_get_active_till_process_filters_processes(tmp_path: Path) -> None:
+    _, result = _run_pwsh_verify_windows_test(
+        tmp_path,
+        """\
+        $appDir = "C:\\Users\\ci\\AppData\\Local\\Programs\\Not Another POS"
+        $emptyFound = @(Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator { @() })
+        $singleFound = @(
+            Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator {
+                @(
+                    [pscustomobject]@{ ProcessId = 101; Name = "napos.exe"; ExecutablePath = "$appDir\\napos.exe"; CommandLine = "$appDir\\napos.exe" }
+                )
+            }
+        )
+        $found = @(
+            Get-ActiveTillProcess -AppDir $appDir -ProcessEnumerator {
+                @(
+                    [pscustomobject]@{ ProcessId = 101; Name = "napos.exe"; ExecutablePath = "$appDir\\napos.exe"; CommandLine = "$appDir\\napos.exe" },
+                    [pscustomobject]@{ ProcessId = 102; Name = "pythonw.exe"; ExecutablePath = "C:\\Other\\pythonw.exe"; CommandLine = "pythonw.exe -I `"$appDir\\napos-kiosk-watch.pyw`"" },
+                    [pscustomobject]@{ ProcessId = 103; Name = "pythonw.exe"; ExecutablePath = "$appDir\\napos-runtime\\pythonw.exe"; CommandLine = "`"$appDir\\napos-runtime\\pythonw.exe`"" },
+                    [pscustomobject]@{ ProcessId = 104; Name = "python.exe"; ExecutablePath = "C:\\Other\\python.exe"; CommandLine = "python.exe -I -m napos --trial C:\\data" },
+                    [pscustomobject]@{ ProcessId = 201; Name = "MsMpEng.exe"; ExecutablePath = "C:\\ProgramData\\Microsoft\\Windows Defender\\MsMpEng.exe"; CommandLine = "" },
+                    [pscustomobject]@{ ProcessId = 202; Name = "python.exe"; ExecutablePath = "C:\\Python315\\python.exe"; CommandLine = "python.exe -m pytest" },
+                    [pscustomobject]@{ ProcessId = 203; Name = "unins000.exe"; ExecutablePath = "$appDir\\unins000.exe"; CommandLine = "`"$appDir\\unins000.exe`" /VERYSILENT" }
+                )
+            }
+        )
+        [pscustomobject]@{
+            emptyCount      = $emptyFound.Count
+            singleCount     = $singleFound.Count
+            singleIsNested  = ($singleFound.Count -gt 0 -and $singleFound[0] -is [System.Array])
+            multiCount      = $found.Count
+            multiIsNested   = ($found.Count -gt 0 -and $found[0] -is [System.Array])
+            pids            = @($found | ForEach-Object { $_.ProcessId })
+        } | ConvertTo-Json | Set-Content -LiteralPath $env:TEST_RESULT_JSON -Encoding utf8
+        """,
+    )
+
+    assert result["emptyCount"] == 0
+    assert result["singleCount"] == 1
+    assert result["singleIsNested"] is False
+    assert result["multiCount"] == 4
+    assert result["multiIsNested"] is False
+    assert result["pids"] == [101, 102, 103, 104]
+
+
+def test_install_rpm_job_keeps_bounded_timeout_unconditional_verification_and_ci_gate() -> None:
+    workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
+    jobs = _parse_workflow_jobs(workflow_text)
+    assert "install-rpm" in jobs, "Expected `install-rpm` job in .github/workflows/ci.yml"
+    rpm_lines = jobs["install-rpm"]
+
+    timeout_matches = [
+        int(match.group("minutes"))
+        for line in rpm_lines
+        if (match := re.match(r"^\s*timeout-minutes:\s*(?P<minutes>\d+)\s*(?:#.*)?$", line))
+    ]
+    assert timeout_matches == [10], (
+        f"Expected `install-rpm` to keep its 10-minute timeout bound without blanket increase, got: {timeout_matches}"
+    )
+    assert not any(re.match(r"^\s*if:", line) for line in rpm_lines), (
+        "`install-rpm` must not declare conditional skip rules"
+    )
+    assert not any(re.match(r"^\s*continue-on-error:\s*true\s*(?:#.*)?$", line) for line in rpm_lines), (
+        "`install-rpm` must not ignore failures via continue-on-error"
+    )
+
+    steps = _iter_step_blocks(rpm_lines)
+    checksum_idx: int | None = None
+    install_idx: int | None = None
+    verify_idx: int | None = None
+
+    for idx, step in enumerate(steps):
+        text = _step_text(step)
+        if "Verify SHA-256 checksums" in text:
+            checksum_idx = idx
+            assert 'test "$actual" = "$(cat SHA256SUMS)"' in text
+        elif "Install the package" in text:
+            install_idx = idx
+            assert "sh packaging/ci/install-rpm.sh" in text
+            assert "--setopt=install_weak_deps=False" in text
+            assert "./download/*.rpm" in text
+        elif "Verify the installed till" in text:
+            verify_idx = idx
+            assert "sh packaging/ci/verify-linux.sh fedora" in text
+
+    assert checksum_idx is not None and install_idx is not None and verify_idx is not None
+    assert checksum_idx < install_idx < verify_idx, (
+        f"`install-rpm` must run checksum -> install -> verify in order "
+        f"(checksum={checksum_idx}, install={install_idx}, verify={verify_idx})"
+    )
+
+    gate_needs = set(_parse_job_needs(jobs["ci-gate"]))
+    assert "install-rpm" in gate_needs, "`install-rpm` must remain required by `ci-gate`"
+    attest_rpm_needs = set(_parse_job_needs(jobs["attest-rpm"]))
+    assert "install-rpm" in attest_rpm_needs, "`install-rpm` must remain required by `attest-rpm`"
+
+    verify_linux = VERIFY_LINUX_SCRIPT.read_text(encoding="utf-8")
+    assert 'fedora) sh "$here/install-rpm.sh" xorg-x11-server-Xvfb xorg-x11-xauth xdotool ;;' in verify_linux
+
+
+def test_install_rpm_script_configures_dnf5_progress_bounds_and_preserves_gpg_checks() -> None:
+    script_text = INSTALL_RPM_SCRIPT.read_text(encoding="utf-8")
+    for required_token in (
+        "--downloadonly",
+        "--cacheonly",
+        "--refresh",
+        "--setopt=timeout=$dnf_timeout",
+        "--setopt=minrate=$dnf_minrate",
+        "--setopt=retries=$dnf_retries",
+        "--setopt=max_downloads_per_mirror=$dnf_max_per_mirror",
+        "--setopt=max_parallel_downloads=$parallel",
+        "--setopt=fastestmirror=1",
+        "--setopt=ip_resolve=4",
+        "max_download_attempts=2",
+    ):
+        assert required_token in script_text, f"Missing {required_token!r} in {INSTALL_RPM_SCRIPT}"
+
+    for forbidden_token in ("--no-gpgchecks", "--nogpgcheck", "gpgcheck=0", "pkg_gpgcheck=0"):
+        assert forbidden_token not in script_text, f"Forbidden GPG-weakening option {forbidden_token!r} in script"
+
+
+def _write_stub_dnf(tmp_path: Path, body: str) -> tuple[Path, Path]:
+    """Create an executable stub `dnf` script that logs each invocation's argv."""
+    calls_file = tmp_path / "dnf-calls.log"
+    stub_path = tmp_path / "stub-dnf"
+    stub_path.write_text(
+        f'#!/bin/sh\nset -eu\nprintf "%s\\n" "$*" >> "{calls_file}"\n{body}\n',
+        encoding="utf-8",
+    )
+    stub_path.chmod(0o755)
+    return stub_path, calls_file
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_clean_first_attempt_succeeds(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, "echo 'Complete!'\nexit 0")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "--setopt=install_weak_deps=False", "findutils", "./download/pkg.rpm"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Expected success, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Expected 1 download call + 1 cacheonly install call, got: {calls}"
+    assert "--downloadonly" in calls[0]
+    assert "--refresh" not in calls[0]
+    assert "--setopt=max_parallel_downloads=3" in calls[0]
+    assert "--setopt=timeout=15" in calls[0]
+    assert "--setopt=minrate=16384" in calls[0]
+    assert "--setopt=retries=4" in calls[0]
+    assert "--setopt=max_downloads_per_mirror=1" in calls[0]
+    assert "--setopt=fastestmirror=1" in calls[0]
+    assert "--setopt=ip_resolve=4" in calls[0]
+    assert "--cacheonly" in calls[1]
+    assert "./download/pkg.rpm" in calls[1]
+    assert "[install-rpm] status=ok" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_retries_once_on_transient_http_500_mirror_error(tmp_path: Path) -> None:
+    state_file = tmp_path / "attempt.count"
+    stub_dnf, calls_file = _write_stub_dnf(
+        tmp_path,
+        textwrap.dedent(
+            f"""\
+            count=0
+            if [ -f "{state_file}" ]; then
+                count=$(cat "{state_file}")
+            fi
+            count=$((count + 1))
+            printf '%s\\n' "$count" > "{state_file}"
+            if [ "$count" -eq 1 ]; then
+                echo "[57/59] libgpg-error-1.51-1.fc45.x86_64 100%"
+                echo ">>> Status code: 500 for https://mirror.fcix.net/fedora/fontconfig.rpm" >&2
+                exit 1
+            fi
+            echo "Complete!"
+            exit 0
+            """
+        ),
+    )
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 0, f"Expected retry recovery, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 3, f"Expected 2 download calls + 1 cacheonly install call, got: {calls}"
+    assert "--downloadonly" in calls[0] and "--setopt=max_parallel_downloads=3" in calls[0]
+    assert "--downloadonly" in calls[1] and "--refresh" in calls[1] and "--setopt=max_parallel_downloads=1" in calls[1]
+    assert "--cacheonly" in calls[2]
+    assert "classification=transient-download" in proc.stderr
+    assert "[install-rpm] status=ok" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_bounds_download_stall_to_two_attempts_no_third_retry(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, "echo '[58/59] waiting on mirror.fcix.net'\nsleep 5\nexit 0")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "1"},
+        check=False,
+    )
+    assert proc.returncode == 124, f"Expected timeout exit 124, got {proc.returncode}: stderr={proc.stderr!r}"
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Expected strictly 2 download attempts (no 3rd blind retry), got {len(calls)}: {calls}"
+    assert all("--downloadonly" in call for call in calls)
+    assert not any("--cacheonly" in call for call in calls)
+    assert "classification=transient-download-stall" in proc.stderr
+    assert "aborting (no further retries)" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+@pytest.mark.parametrize(
+    ("error_output", "expected_classification"),
+    [
+        ('OpenPGP check for package "fontconfig" failed: bad signature', "checksum-or-signature"),
+        ("Checksum mismatch for package fontconfig-2.18.4-1.fc45.x86_64.rpm", "checksum-or-signature"),
+        ("Problem: conflicting requests - nothing provides libmissing.so.1", "package-or-dependency"),
+        ("Unexpected internal dnf5 state error", "unclassified-download-error"),
+    ],
+)
+def test_install_rpm_script_never_retries_non_transient_download_failures(
+    tmp_path: Path,
+    error_output: str,
+    expected_classification: str,
+) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(tmp_path, f"echo {shlex.quote(error_output)} >&2\nexit 1")
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "fontconfig"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 1
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 1, f"Non-transient failure ({expected_classification}) must never retry, got: {calls}"
+    assert f"classification={expected_classification}" in proc.stderr
+    assert "not retrying non-transient failure" in proc.stderr
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX shell and GNU timeout helper")
+def test_install_rpm_script_classifies_cacheonly_install_failure_without_retry(tmp_path: Path) -> None:
+    stub_dnf, calls_file = _write_stub_dnf(
+        tmp_path,
+        textwrap.dedent(
+            """\
+            case "$*" in
+                *--cacheonly*)
+                    echo "Transaction failed: file conflict" >&2
+                    exit 1
+                    ;;
+                *)
+                    echo "Complete!"
+                    exit 0
+                    ;;
+            esac
+            """
+        ),
+    )
+    proc = subprocess.run(
+        ["sh", str(INSTALL_RPM_SCRIPT), "./download/pkg.rpm"],
+        text=True,
+        capture_output=True,
+        env={**os.environ, "NAPOS_DNF_BIN": str(stub_dnf), "NAPOS_DNF_DOWNLOAD_TIMEOUT": "10"},
+        check=False,
+    )
+    assert proc.returncode == 1
+    calls = calls_file.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2, f"Cacheonly install failure must not retry, got: {calls}"
+    assert "--downloadonly" in calls[0]
+    assert "--cacheonly" in calls[1]
+    assert "phase=install classification=install-transaction" in proc.stderr

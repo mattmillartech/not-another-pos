@@ -34,7 +34,7 @@ from napos.data.database import (
     connect,
     open_encrypted,
 )
-from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key
+from napos.data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key, validate_key, write_key
 from napos.data.lock import FolderLock, TillInUse
 from napos.data.permissions import restrict_dir, restrict_file, try_to_restrict
 from napos.data.store import (
@@ -194,6 +194,56 @@ def test_read_key_rejects_wrong_length_files(tmp_path: Path, key: bytes, payload
     path.write_bytes(payload)
     with pytest.raises(ValueError, match="not a database key"):
         read_key(path)
+
+
+INVALID_KEYS: list[Any] = [
+    b"",
+    b"short",
+    b"x" * (keys.LENGTH - 1),
+    b"x" * (keys.LENGTH + 1),
+    bytearray(b"x" * keys.LENGTH),
+    "x" * keys.LENGTH,
+    None,
+]
+
+
+def test_validate_key_accepts_32_byte_bytes(key: bytes) -> None:
+    assert validate_key(key) == key
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_write_key_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.key"
+    with pytest.raises(ValueError, match="32 bytes"):
+        write_key(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_open_encrypted_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        open_encrypted(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_connect_rejects_invalid_keys_without_creating_file(tmp_path: Path, bad_key: Any) -> None:
+    path = tmp_path / "bad.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        connect(path, bad_key)
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("bad_key", INVALID_KEYS)
+def test_export_rejects_invalid_keys_without_creating_file(tmp_path: Path, key: bytes, bad_key: Any) -> None:
+    source = tmp_path / "source.db"
+    conn = connect(source, key)
+    conn.close()
+    local = tmp_path / "export.db"
+    with pytest.raises(ValueError, match="32 bytes"):
+        database._export(str(source), local, bad_key)
+    assert not local.exists()
 
 
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
@@ -2609,3 +2659,83 @@ def test_prune_pre_migration_backups_logs_warning_and_continues_on_unlink_error(
     assert locked.exists()
     assert not removable.exists()
     assert any("old pre-migration backup could not be removed" in record.message for record in caplog.records)
+
+
+def test_stock_mutations_enforce_whole_piece_decimal_and_weighed_steps(store: Store) -> None:
+    twine = Product("twine", "Twine", 400, "Hardware", decimals=True, stock=0)
+    cheese = Product("cheese", "Cheese", 1899, "Food", weighed=True, unit="kg", stock=0)
+    store.put_product(twine)
+    store.put_product(cheese)
+    till = Till(store)
+
+    # Whole-piece counted product rejects fractional mutations in Store (ValueError) and Till (SaveFailed).
+    for kind, quantity in (("received", 500), ("thrown out", -250), ("corrected", 250)):
+        with pytest.raises(ValueError, match="quantity"):
+            store.move_stock("bread", kind, quantity, "fractional")
+    with pytest.raises(ValueError, match="quantity"):
+        store.receive("bread", 250, "delivery")
+    with pytest.raises(ValueError, match="quantity"):
+        store.correct_stock("bread", 5500, "recount")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.receive_stock("bread", 500, "delivery")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("bread", 5500, "recount")
+    assert store.stock("bread") == 8000
+
+    # Whole-piece quantities succeed.
+    till.receive_stock("bread", 2000, "delivery")
+    assert store.stock("bread") == 10000
+    till.correct_stock("bread", 9000, "recount")
+    assert store.stock("bread") == 9000
+
+    # Two-decimal product rejects thousandths (step = 10) and allows hundredths.
+    with pytest.raises(ValueError, match="quantity"):
+        store.move_stock("twine", "received", 5, "too fine")
+    with pytest.raises(ValueError, match="quantity"):
+        store.receive("twine", 5, "too fine")
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("twine", 15, "too fine")
+    till.receive_stock("twine", 1500, "delivery")
+    till.correct_stock("twine", 1250, "recount")
+    assert store.stock("twine") == 1250
+
+    # Weighed product allows thousandths (step = 1).
+    till.receive_stock("cheese", 375, "delivery")
+    till.correct_stock("cheese", 1255, "recount")
+    assert store.stock("cheese") == 1255
+
+
+def test_correct_stock_allows_bringing_legacy_fractional_stock_to_whole_number(store: Store) -> None:
+    twine = Product("twine", "Twine", 400, "Hardware", decimals=True, stock=1500)
+    store.put_product(twine)
+    # Switch product to whole-piece while legacy 1.5 stock remains in stock_movement.
+    store.put_product(replace(twine, decimals=False))
+    assert store.stock("twine") == 1500
+
+    till = Till(store)
+    with pytest.raises(SaveFailed, match="quantity"):
+        till.correct_stock("twine", 1500, "recount")
+    with pytest.raises(ValueError, match="quantity"):
+        store.correct_stock("twine", 2500, "recount")
+
+    # Correcting to a whole number writes the fractional delta (+500) via _movement.
+    till.correct_stock("twine", 2000, "round up to whole")
+    assert store.stock("twine") == 2000
+    movements, _ = store.stock_history("twine")
+    assert movements[0].kind == "corrected"
+    assert movements[0].quantity == 500
+
+
+def test_uncounted_and_missing_products_are_no_ops_for_stock_correction_and_till_receive(store: Store) -> None:
+    till = Till(store)
+
+    # SOAP is an uncounted whole-piece product (stock=None).
+    store.correct_stock("soap", 500, "recount")
+    till.correct_stock("soap", 500, "recount")
+    till.receive_stock("soap", 500, "delivery")
+    assert store.stock("soap") == 0
+    assert store.stock_history("soap")[1] == 0
+
+    # Missing product key is handled safely as a no-op in correct_stock.
+    store.correct_stock("no-such-product", 500, "recount")
+    assert store.stock_history("no-such-product")[1] == 0

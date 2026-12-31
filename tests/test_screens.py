@@ -2950,6 +2950,71 @@ def test_import_screen_export_blocks_concurrent_taps(screen, monkeypatch: pytest
     assert (tmp_path / "napos-catalogue-template.csv").exists()
 
 
+def test_import_screen_export_catalog_completes_and_refreshes_entries(screen, tmp_path: Path) -> None:
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    controller.exportCatalog()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    dest = tmp_path / "napos-catalogue-export.csv"
+    assert imp["busy"] is False
+    assert imp["error"] == ""
+    assert imp["notice"] == f"Exported {len(controller.products)} products to napos-catalogue-export.csv"
+    assert dest.exists()
+    assert "bread,Bread loaf,6.50" in dest.read_text(encoding="utf-8")
+    assert any(entry["name"] == "napos-catalogue-export.csv" for entry in imp["entries"])
+
+
+def test_import_screen_export_write_errors_clear_busy_and_notice(
+    screen, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from napos.ui import controller as controller_mod
+
+    controller, _, _ = screen
+    controller.set_import_folder(tmp_path)
+    admin(controller, "import")
+
+    # Seed a notice before testing template export write failure
+    controller.exportTemplate()
+    wait_idle(controller)
+    assert controller.view["importing"]["notice"] == "Saved template: napos-catalogue-template.csv"
+
+    def failing_template(folder: Path) -> Path:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(controller_mod, "write_template_file", failing_template)
+    controller.exportTemplate()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    assert imp["busy"] is False
+    assert imp["error"] == "Could not export template: disk full"
+    assert imp["notice"] == ""
+
+    # Seed a notice before testing catalogue export write failure
+    controller.exportCatalog()
+    wait_idle(controller)
+    assert controller.view["importing"]["notice"] == (
+        f"Exported {len(controller.products)} products to napos-catalogue-export.csv"
+    )
+    assert controller.view["importing"]["error"] == ""
+
+    def failing_catalog(folder: Path, products, methods) -> Path:
+        raise OSError("read-only media")
+
+    monkeypatch.setattr(controller_mod, "write_catalog_file", failing_catalog)
+    controller.exportCatalog()
+    wait_idle(controller)
+
+    imp = controller.view["importing"]
+    assert imp["busy"] is False
+    assert imp["error"] == "Could not export catalogue: read-only media"
+    assert imp["notice"] == ""
+
+
 def preview_file(controller: Controller, path: Path, text: str) -> dict:
     path.write_text(text, encoding="utf-8")
     controller.importSelectFile(str(path))
@@ -4539,10 +4604,15 @@ def test_voucher_count_is_readonly_without_press_highlight(screen) -> None:
     assert controller.view["pay"]["other"]["count"] == 2
     QTest.qWait(40)
 
+    # The count box, not the keypad's "2" key: same 104x72 size, but the
+    # count box sits in the left column, left of the keypad.
     box = next(
         item
         for item in shown(view, "2")
-        if item.property("text") == "2" and item.width() == 120 and item.height() == 72
+        if item.property("text") == "2"
+        and item.width() == 104
+        and item.height() == 72
+        and item.mapToScene(item.boundingRect().topLeft()).x() < 272
     )
     assert not any(child.metaObject().className() == "QQuickMouseArea" for child in box.childItems())
     before = box.property("color").name()
@@ -5304,3 +5374,35 @@ def test_reload_does_not_commit_old_preview_or_silently_drop_keys(screen, tmp_pa
     wait_idle(controller)
     assert controller.view["importing"]["step"] == "mapping"
     assert not controller.view["importing"]["canCommit"]
+
+
+def test_receipt_font_fits_both_paper_previews(screen) -> None:
+    from PySide6.QtQuick import QQuickItem
+
+    controller, view, _ = screen
+
+    def check_paper(name: str) -> None:
+        QTest.qWait(50)
+        paper = view.rootObject().findChild(QQuickItem, name)
+        assert paper is not None and paper.isVisible()
+        font = paper.property("font")
+        # The Windows font database may not mark Consolas as fixed pitch.
+        # Exercise the actual resolved glyphs, including any Qt substitution.
+        metrics = QFontMetrics(font)
+        widths = {metrics.horizontalAdvance(char * 48) for char in "iW1.0 $"}
+        assert len(widths) == 1 and 0 < max(widths) <= paper.width()
+
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.go("pay")
+    controller.quickCash(0)
+    controller.acceptCash()
+    receipt = int(controller.view["saved"]["receipt"])
+    controller.newSale()
+    admin(controller, "refund")
+    controller.refundOpen(receipt)
+    controller.refundViewReceipt()
+    check_paper("modalReceiptPaper")
+    controller.closeReceiptPreview()
+    admin(controller, "shop")
+    check_paper("shopReceiptPaper")

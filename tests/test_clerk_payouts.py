@@ -109,6 +109,14 @@ def test_clerk_daily_limit_sums_rounded_cash_payouts(tmp_path: Path) -> None:
                 first = payout
 
         assert service.paid_today(clerk.name) == 1000
+        till.rename_clerk(clerk.name, "Renamed")
+        assert service.paid_today("Renamed") == 1000
+        assert service.paid_today(clerk.name) == 0
+        assert service.refusal("Renamed", 5)
+        till.rename_clerk("Renamed", "Second")
+        assert service.paid_today("Second") == 1000
+        till.rename_clerk("Second", clerk.name)
+        assert service.paid_today(clerk.name) == 1000
         with pytest.raises(ValueError, match="admin"):
             service.pay("over-daily", Order(payee, 5, CASH, ""), clerk.name, "", 0.0, verified=verified)
 
@@ -296,3 +304,174 @@ def test_cash_limits_use_the_rounded_drawer_amount(tmp_path: Path) -> None:
             service.pay("daily", order, clerk.name, "", 0.0, verified=verified)
     finally:
         till.close()
+
+
+def _setup_clerk_payout_controller(clerk_name: str = "Alex", clerk_code: str = "2468") -> Controller:
+    controller = Controller()
+    controller.start(clerk_name)
+    controller.till.set_clerk_payout_limit(5000)
+    controller.till.set_clerk_daily_limit(20000)
+    admin(controller, "staff")
+    controller.choosePasscode(clerk_name)
+    enter(controller, clerk_code)
+    enter(controller, clerk_code)
+    controller.go("sell")
+    return controller
+
+
+def _start_within_limit_payout(controller: Controller, dollars: str = "12") -> None:
+    controller.go("payouts")
+    payee = next(p for p in controller._payout_service.payees.values() if p.name == "Ash")
+    controller.payoutKind(payee.kind_id)
+    controller.payoutPayee(payee.id)
+    controller.payoutRate(0)
+    for digit in dollars:
+        controller.key(digit)
+    controller.payoutReview()
+    controller.payoutConfirm()
+
+
+def _db_lockout_state(controller: Controller, name: str) -> tuple[int, float]:
+    row = controller.till.store.db.execute(
+        "SELECT failures, locked_until FROM person WHERE name = ?", (name,)
+    ).fetchone()
+    assert row is not None
+    return int(row[0]), float(row[1])
+
+
+def test_clerk_self_approved_payout_does_not_reset_admin_failures_in_sqlite(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        controller.go("admin")
+        for _ in range(4):
+            enter(controller, "9999")
+        assert _db_lockout_state(controller, admin_name)[0] == 4
+        controller.lockCancel()
+
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        enter(controller, "2468")
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 4 and admin_locked == 0.0
+
+        controller.go("sell")
+        controller.go("admin")
+        enter(controller, "9999")
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 5 and admin_locked > 0.0
+        assert "Wait" in controller.view["lock"]["message"]
+    finally:
+        controller.till.close()
+
+
+def test_five_wrong_clerk_payout_guesses_lock_only_clerk_and_leave_admins_unlocked(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_names = [person.name for person in controller.till.admins()]
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+
+        for _ in range(5):
+            enter(controller, "9999")
+
+        clerk_failures, clerk_locked = _db_lockout_state(controller, "Alex")
+        assert clerk_failures == 5 and clerk_locked > 0.0
+        assert "Wait" in controller.view["lock"]["message"]
+
+        for name in admin_names:
+            assert _db_lockout_state(controller, name) == (0, 0.0)
+
+        controller.lockCancel()
+        controller.go("sell")
+        admin(controller, "admin")
+        assert controller.view["screen"] == "admin"
+    finally:
+        controller.till.close()
+
+
+def test_locked_admin_does_not_block_clerk_self_approved_payout(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        controller.go("admin")
+        for _ in range(5):
+            enter(controller, "9999")
+        admin_failures, admin_locked = _db_lockout_state(controller, admin_name)
+        assert admin_failures == 5 and admin_locked > 0.0
+        controller.lockCancel()
+
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        enter(controller, "2468")
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+
+        assert _db_lockout_state(controller, admin_name) == (admin_failures, admin_locked)
+        assert _db_lockout_state(controller, "Alex") == (0, 0.0)
+    finally:
+        controller.till.close()
+
+
+def test_within_limit_clerk_payout_supports_explicit_admin_escalation_in_separate_context(app) -> None:
+    controller = _setup_clerk_payout_controller()
+    try:
+        admin_name = controller.till.admins()[0].name
+        _start_within_limit_payout(controller, "12")
+        assert controller.view["lock"]["title"] == "Alex's passcode"
+        assert controller.view["lock"]["escalate"] == "Admin passcode"
+        assert controller.view["lock"]["canEscalate"] is True
+
+        # Clerk gets locked out after 5 wrong guesses; admin remains untouched.
+        for _ in range(5):
+            enter(controller, "9999")
+        clerk_failures, clerk_locked = _db_lockout_state(controller, "Alex")
+        assert clerk_failures == 5 and clerk_locked > 0.0
+        assert _db_lockout_state(controller, admin_name) == (0, 0.0)
+
+        # Escalate to a separate admin-scoped approval context.
+        controller.lockEscalate()
+        assert controller.view["lock"]["title"] == "Admin passcode"
+        assert controller.view["lock"]["escalate"] == ""
+        assert controller.view["lock"]["canEscalate"] is False
+
+        # Wrong attempt on the admin context increments only admin failures, not the clerk's.
+        enter(controller, "9999")
+        assert _db_lockout_state(controller, admin_name) == (1, 0.0)
+        assert _db_lockout_state(controller, "Alex") == (clerk_failures, clerk_locked)
+
+        # Valid admin passcode approves the payout and leaves the clerk's lockout intact.
+        enter(controller, demo.ADMIN_PASSCODE)
+        assert controller.view["payouts"]["mode"] == "done", controller.view["message"]
+        assert controller.till.store.db.execute(
+            "SELECT clerk, authorised_by FROM payout ORDER BY id DESC"
+        ).fetchone() == ("Alex", admin_name)
+        assert _db_lockout_state(controller, admin_name) == (0, 0.0)
+        assert _db_lockout_state(controller, "Alex") == (clerk_failures, clerk_locked)
+    finally:
+        controller.till.close()
+
+
+def test_clerk_payout_lock_screen_escalation_button_fits_without_clipping(app, qt_messages: list[str]) -> None:
+    controller = _setup_clerk_payout_controller()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        _start_within_limit_payout(controller, "12")
+        QTest.qWait(50)
+        root = view.rootObject()
+        assert root is not None
+        shown = visible_labels(root)
+        assert any(text == "Admin passcode" and not cut for text, _, cut in shown), shown
+        assert any(text == "Cancel" and not cut for text, _, cut in shown), shown
+        for text, rect, cut in shown:
+            assert not cut, text
+            assert rect.left() >= 0 and rect.right() <= 1024, (text, rect)
+            assert rect.top() >= 0 and rect.bottom() <= 768, (text, rect)
+        shot(view, "payout-lock-escalate")
+    finally:
+        view.close()
+        controller.till.close()
+    assert not [message for message in qt_messages if ".qml" in message]

@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from .keys import sync_folder
+from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from .permissions import try_to_restrict
 
@@ -1034,6 +1034,92 @@ MIGRATIONS = (
         ON CONFLICT(code) DO UPDATE SET balance = balance + excluded.balance;
     END;
     """,
+    """
+    -- An automatic rowid can appear as -1 before insertion. Check that
+    -- reserved value after allocation so existing -1 rows cannot block appends.
+    -- Keep automatic rowids nonnegative even with only negative legacy
+    -- ids. No transaction data or references use these implicit rowids.
+    DROP TRIGGER refund_method_no_update;
+    UPDATE refund_method SET rowid = 0
+    WHERE rowid = (SELECT max(rowid) FROM refund_method) AND rowid < 0;
+    CREATE TRIGGER refund_method_no_update BEFORE UPDATE ON refund_method
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never changed'); END;
+    CREATE TRIGGER refund_method_reserved_rowid AFTER INSERT ON refund_method
+    WHEN NEW.rowid < 0
+    BEGIN SELECT RAISE(ABORT, 'reserved ledger rowid'); END;
+    CREATE TRIGGER refund_method_no_replace BEFORE INSERT ON refund_method
+    WHEN (NEW.rowid <> -1 AND EXISTS (SELECT 1 FROM refund_method WHERE rowid = NEW.rowid))
+    BEGIN SELECT RAISE(ABORT, 'refund methods are never replaced'); END;
+
+    -- An automatic rowid can appear as -1 before insertion. Check that
+    -- reserved value after allocation so existing -1 rows cannot block appends.
+    -- Keep automatic rowids nonnegative even with only negative legacy
+    -- ids. No transaction data or references use these implicit rowids.
+    DROP TRIGGER payout_receipt_no_update;
+    UPDATE payout_receipt SET rowid = 0
+    WHERE rowid = (SELECT max(rowid) FROM payout_receipt) AND rowid < 0;
+    CREATE TRIGGER payout_receipt_no_update BEFORE UPDATE ON payout_receipt
+    BEGIN SELECT RAISE(ABORT, 'payouts are never changed'); END;
+    CREATE TRIGGER payout_receipt_reserved_rowid AFTER INSERT ON payout_receipt
+    WHEN NEW.rowid < 0
+    BEGIN SELECT RAISE(ABORT, 'reserved ledger rowid'); END;
+    CREATE TRIGGER payout_receipt_no_replace BEFORE INSERT ON payout_receipt
+    WHEN (NEW.rowid <> -1 AND EXISTS (SELECT 1 FROM payout_receipt WHERE rowid = NEW.rowid))
+      OR EXISTS (SELECT 1 FROM payout_receipt WHERE payout_id = NEW.payout_id AND movement_id = NEW.movement_id)
+    BEGIN SELECT RAISE(ABORT, 'payout receipts are never replaced'); END;
+    """,
+    """
+    CREATE TABLE payout_limit_owner (
+        payout_id INTEGER PRIMARY KEY REFERENCES payout(id),
+        name TEXT NOT NULL
+    );
+    INSERT INTO payout_limit_owner SELECT id, authorised_by FROM payout;
+    CREATE TRIGGER payout_record_owner AFTER INSERT ON payout
+    BEGIN
+        INSERT INTO payout_limit_owner(payout_id, name) VALUES (NEW.id, NEW.authorised_by);
+    END;
+    CREATE INDEX payout_limit_by_name ON payout_limit_owner(name);
+    """,
+    """
+    ALTER TABLE customer ADD COLUMN latest_sale INTEGER NOT NULL DEFAULT 0;
+    UPDATE customer SET latest_sale = coalesce((SELECT max(id) FROM sale WHERE customer_id = customer.id), 0);
+    CREATE INDEX customer_recent ON customer(active, latest_sale DESC, name COLLATE NOCASE);
+    CREATE TRIGGER customer_note_sale AFTER INSERT ON sale WHEN NEW.customer_id IS NOT NULL
+    BEGIN
+        UPDATE customer SET latest_sale = NEW.id WHERE id = NEW.customer_id AND latest_sale < NEW.id;
+    END;
+    """,
+    # 48: trigger-maintained index of unpaid received stock movements for payout picking.
+    """
+    CREATE TABLE unpaid_stock_receipt (
+        movement_id INTEGER PRIMARY KEY REFERENCES stock_movement(id)
+    );
+    INSERT INTO unpaid_stock_receipt (movement_id)
+    SELECT m.id
+    FROM stock_movement m
+    WHERE m.kind = 'received'
+      AND NOT EXISTS (
+          SELECT 1 FROM payout_receipt l
+          WHERE l.movement_id = m.id
+            AND NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = l.payout_id)
+      );
+    CREATE TRIGGER unpaid_stock_receipt_on_receive AFTER INSERT ON stock_movement
+    WHEN NEW.kind = 'received'
+    BEGIN
+        INSERT INTO unpaid_stock_receipt (movement_id) VALUES (NEW.id);
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_pay AFTER INSERT ON payout_receipt
+    WHEN NOT EXISTS (SELECT 1 FROM payout r WHERE r.reverses = NEW.payout_id)
+    BEGIN
+        DELETE FROM unpaid_stock_receipt WHERE movement_id = NEW.movement_id;
+    END;
+    CREATE TRIGGER unpaid_stock_receipt_on_reverse AFTER INSERT ON payout
+    WHEN NEW.reverses IS NOT NULL
+    BEGIN
+        INSERT OR IGNORE INTO unpaid_stock_receipt (movement_id)
+        SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
+    END;
+    """,
 )
 
 
@@ -1062,8 +1148,14 @@ JOURNAL_SIZE_LIMIT = 64 * 1024 * 1024  # 64 MiB cap on retained WAL size
 MAX_PRE_MIGRATION_BACKUPS = 2
 
 
+def _casefold_compare(left: str, right: str) -> int:
+    a, b = left.casefold(), right.casefold()
+    return (a > b) - (a < b)
+
+
 def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -> Connection:
     """Open a SQLCipher connection with key, untrusted schema mode, in-memory temp storage, and busy timeout."""
+    validate_key(key)
     if mode is not None:
         connection = sqlcipher.connect(f"file:{quote(str(target))}?mode={mode}", isolation_level=None, uri=True)
     else:
@@ -1074,6 +1166,7 @@ def open_encrypted(target: Path | str, key: bytes, *, mode: str | None = None) -
         connection.execute("PRAGMA trusted_schema = OFF")
         connection.execute("PRAGMA temp_store = MEMORY")
         connection.execute(f"PRAGMA busy_timeout = {BUSY_TIMEOUT_MS}")
+        connection.create_collation("CASEFOLD", _casefold_compare)
     except BaseException:
         connection.close()
         raise
@@ -1265,6 +1358,7 @@ def _check_log_of_closed_till(path: Path, key: bytes) -> Iterator[None]:
 
 def connect(path: Path, key: bytes) -> Connection:
     """Open the database, creating it if needed, and apply any migrations."""
+    validate_key(key)
     is_memory = str(path) == ":memory:"
     if not is_memory:
         _check_log(path, key)
@@ -1397,6 +1491,12 @@ def transaction(connection: Connection) -> Iterator[None]:
         raise
 
 
+def like_pattern(text: str) -> str:
+    """Escape SQLite LIKE wildcards with `\\` and wrap `text` for substring matching."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
 def _sales_in(connection: Connection) -> int:
     if not connection.execute("SELECT 1 FROM sqlite_master WHERE name = 'sale'").fetchone():
         return 0
@@ -1430,6 +1530,9 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
         except sqlcipher.OperationalError:
             raise
         except sqlcipher.DatabaseError as error:
+            # A later schema page may be damaged even after the key opened page one.
+            if getattr(error, "sqlite_errorcode", None) != sqlcipher.SQLITE_NOTADB:
+                raise RuntimeError("the backup does not read back") from error
             raise WrongKey(f"{path} cannot be read with this key") from error
         if (
             check.execute("PRAGMA cipher_integrity_check").fetchall()
@@ -1458,6 +1561,7 @@ def _private_file(path: Path) -> None:
 
 def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
     """Write one moment of the database at `source` into `local`. Returns its schema version and sales."""
+    validate_key(key)
     _private_file(local)
     # mode=rw: a database that has been moved or unmounted is an error, not a new empty one,
     # and a closed WAL database without a -shm file needs write access to initialize -shm.

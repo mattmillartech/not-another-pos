@@ -22,7 +22,8 @@ from napos.data.store import Store
 from napos.devices.drawer import CashDrawerSimulator
 from napos.domain.access import Person
 from napos.domain.invoices import WAYS, due_date_for
-from napos.domain.refunds import CASH, INVOICE
+from napos.domain.refunds import CASH, GIFT_CARD, INVOICE
+from napos.domain.reports import reconcile
 from napos.domain.sale import Product, Sale
 from napos.domain.tax import TaxSettings
 from napos.services.access import hash_passcode
@@ -594,6 +595,136 @@ def test_a_full_refund_returns_exactly_what_was_taken(tmp_path: Path, parts: lis
     assert (cash, card) == (took[CASH], took.get("Debit", 0))
 
 
+def test_full_store_credit_refund_of_cash_rounded_invoice_emits_no_cash(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("honey", "Jar of honey", 1003, "Pantry"))
+    number = _invoiced_sale(till, "honey")
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 1003))  # rounds to $10.05 cash taken
+
+    code = "SC-1003-0001"
+    quote = till.quotes(number, [1000], False, to_store_credit=True, store_credit_code=code)[0]
+    done = till.refund(
+        "sc-full",
+        number,
+        "Alex",
+        "Returned",
+        quote,
+        frozenset(),
+        False,
+        to_store_credit=True,
+        store_credit_code=code,
+    )
+
+    assert done.cash == 0
+    assert done.cash % 5 == 0
+    assert {back.method: back.amount for back in done.other} == {GIFT_CARD: 1005}
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+    # Invoice settlement is reported separately from the original sale.
+    assert check.rounding == -2
+    assert all(way.back == 0 for way in paid.ways if way.method == CASH)
+
+
+def test_cash_instead_of_card_full_refund_of_mixed_invoice_stays_on_cash_step(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("coffee", "Coffee bag", 1006, "Coffee"))
+    number = _invoiced_sale(till, "coffee")
+    service = InvoiceService(till, cash_step=5)
+    # $6.03 cash rounds to $6.05 + $4.03 debit = $10.08 taken in all.
+    _pay_parts(till, service, number, (CASH, 603), ("Debit", 403))
+
+    quote = till.quotes(number, [1000], True)[0]
+    done = till.refund("mixed-cash", number, "Alex", "Returned", quote, frozenset(), True)
+
+    assert done.cash == 1005
+    assert done.cash % 5 == 0
+    assert done.other == ()
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+
+
+def test_multiturn_invoice_refund_after_store_credit_emits_no_phantom_cash(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("a", "Item A", 609, "Pantry"))
+    till.put_product(Product("b", "Item B", 400, "Pantry"))
+    # Sale split between Debit ($4.00) and Invoice ($6.09), with the invoice paid by 3 rounded cash parts ($6.15).
+    sale = Sale(cash_step=5)
+    sale.add(till.products["a"])
+    sale.add(till.products["b"])
+    sale.pay_exact("Debit", 400)
+    sale.pay_invoice(609, "Harbour Cafe")
+    number = till.complete("split-inv-sc", "Alex", sale)
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 203), (CASH, 203), (CASH, 203))
+
+    # Turn 1: refund the invoice-funded portion to store credit (cash_before stays 0).
+    code = "SC-6090-0001"
+    quote1 = next(
+        q
+        for q in till.quotes(number, [1000, 0], False, to_store_credit=True, store_credit_code=code)
+        if any(part.key == INVOICE for part in q.choice.money_parts)
+    )
+    done1 = till.refund(
+        "turn1-sc",
+        number,
+        "Alex",
+        "Returned",
+        quote1,
+        frozenset(),
+        False,
+        to_store_credit=True,
+        store_credit_code=code,
+    )
+    assert done1.cash == 0
+    assert {back.method: back.amount for back in done1.other} == {GIFT_CARD: 609}
+
+    # Turn 2: refund the remaining Debit item normally (to_store_credit=False, cash_now=0, cash_before=0).
+    # Even though invoice cash rounding left $0.06 in `_taken - on_cards`, no phantom cash may be emitted.
+    quote2 = till.quotes(number, [0, 1000], False)[0]
+    done2 = till.refund("turn2-debit", number, "Alex", "Returned", quote2, frozenset(), False)
+    assert done2.cash == 0
+    assert {back.method: back.amount for back in done2.other} == {"Debit": 400}
+    reports = ReportStore(till.store)
+    paid = reports.payments(Reach())
+    check = reconcile(reports.entries(Reach()), paid)
+    assert check.missing == 0
+    assert all(way.back == 0 for way in paid.ways if way.method == CASH)
+
+
+def test_multiturn_invoice_refund_reconciles_rounding_on_final_debit_turn(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path, cash_step=5)
+    till.put_product(Product("a", "Item A", 609, "Pantry"))
+    till.put_product(Product("b", "Item B", 400, "Pantry"))
+    sale = Sale(cash_step=5)
+    sale.add(till.products["a"])
+    sale.add(till.products["b"])
+    sale.pay_exact("Debit", 400)
+    sale.pay_invoice(609, "Harbour Cafe")
+    number = till.complete("split-inv-cash", "Alex", sale)
+    service = InvoiceService(till, cash_step=5)
+    _pay_parts(till, service, number, (CASH, 203), (CASH, 203), (CASH, 203))  # $6.15 cash taken
+
+    # Turn 1: refund the invoice-funded portion in cash ($6.10 handed over, $0.05 rounding still held).
+    quote1 = next(
+        q for q in till.quotes(number, [1000, 0], False) if any(part.key == INVOICE for part in q.choice.money_parts)
+    )
+    done1 = till.refund("turn1-cash", number, "Alex", "Returned", quote1, frozenset(), False)
+    assert done1.cash == 610
+
+    # Turn 2: final turn returns only Debit (cash_now == 0, cash_before > 0); remaining $0.05 cash rounding reconciles.
+    quote2 = till.quotes(number, [0, 1000], False)[0]
+    done2 = till.refund("turn2-debit", number, "Alex", "Returned", quote2, frozenset(), False)
+    assert done2.cash == 5
+    assert done2.cash % 5 == 0
+    assert {back.method: back.amount for back in done2.other} == {"Debit": 400}
+    assert done1.cash + done2.cash == 615
+
+
 @pytest.mark.parametrize("step, amount", [(5, 1), (5, 2), (10, 4)])
 def test_cash_that_rounds_to_nothing_clears_no_debt(tmp_path: Path, step: int, amount: int) -> None:
     till, drawer = _make_till(tmp_path, cash_step=step)
@@ -866,3 +997,55 @@ def test_detail_heavy_custom_amount_scrolls_and_clears_message(tmp_path: Path) -
             assert key.bottom() < msg.at.top(), (key, msg)
     finally:
         shop.close()
+
+
+def test_full_credit_includes_invoice_cash_rounding_without_opening_drawer(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    code = till.store.stored_value.generate_unique_code("SC")
+    before = dict(till.day_totals().refunds_by_method).get(CASH, 0)
+    quote = till.store.quotes(number, [2000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 405
+    assert dict(till.day_totals().refunds_by_method).get(CASH, 0) == before
+
+
+def test_mixed_invoice_cash_refund_never_requires_unavailable_coins(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 203), ("Debit", 201))
+    assert _given_back(till, number, [2000], cash=True) == (405, {})
+
+
+def test_final_credit_reconciles_previous_rounded_cash_refund(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, 404))
+    assert _given_back(till, number, [1000]) == (200, {})
+    code = till.store.stored_value.generate_unique_code("SC")
+    quote = till.store.quotes(number, [1000], to_store_credit=True, store_credit_code=code)[0]
+    hand = till.store.save_refund(
+        "credit", number, "Alex", "Return", quote, to_store_credit=True, store_credit_code=code
+    )
+    assert hand.cash == 0
+    assert hand.other[0].amount == 205
+
+
+def test_converting_debit_preserves_cash_collected_after_coin_change(tmp_path: Path) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, "jam", "jam")
+    _pay_parts(till, InvoiceService(till, cash_step=1), number, (CASH, 204), ("Debit", 200))
+    assert _given_back(till, number, [2000], cash=True) == (404, {})
+
+
+@pytest.mark.parametrize("initial_cash", [100, 300])
+def test_split_cash_conversions_include_previous_rounding(tmp_path: Path, initial_cash: int) -> None:
+    till, _ = _make_till(tmp_path)
+    number = _invoiced_sale(till, *["jam"] * 5)
+    _pay_parts(till, InvoiceService(till, cash_step=5), number, (CASH, initial_cash), ("Debit", 1010 - initial_cash))
+    assert _given_back(till, number, [1000], cash=True) == (200, {})
+    assert _given_back(till, number, [4000], cash=True) == (810, {})

@@ -584,6 +584,20 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
     qt_app: QGuiApplication, qt_messages: list[str]
 ) -> None:
     assert qt_app
+    from PySide6.QtCore import QRectF
+    from PySide6.QtQuick import QQuickItem
+    from ui_helpers import assert_no_text_overlap
+    from ui_helpers import tap as tap_point
+
+    def find_btn(root: QQuickItem, text: str) -> QQuickItem | None:
+        stack = [root]
+        while stack:
+            item = stack.pop()
+            if item.isVisible() and item.metaObject().className().startswith("Btn_") and item.property("text") == text:
+                return item
+            stack.extend(item.childItems())
+        return None
+
     shop = ScreenHarness(messages=qt_messages, start_clerk="Alex")
     try:
         shop.app.till.set_tax(_tax_added())
@@ -591,12 +605,33 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         shop.app.tap("coffee")
         shop.app.tap("pie")
         tax_btn = max((w for w in shop.words() if w.text == "Tax"), key=lambda w: w.at.y())
-        from ui_helpers import tap as tap_point
 
         tap_point(shop.view, int(tax_btn.at.center().x()), int(tax_btn.at.center().y()))
         assert cast(dict[str, Any], shop.app.view)["lock"]["title"] == "Admin passcode"
         enter(shop.app)
         assert cast(dict[str, Any], shop.app.view)["taxExemptOpen"] is True
+
+        root = cast(QQuickItem, shop.view.rootObject())
+        assert root is not None
+
+        # Tapping long reason tiles keeps them centered without rightText or clipping.
+        for reason in ("Charity / non-profit", "School / government", "Reseller"):
+            shop.tap(reason)
+            assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["reason"] == reason
+            words = shop.words()
+            assert not any(w.text == "Selected" for w in words)
+            assert any(w.text == reason and not w.cut for w in words)
+            tile = find_btn(root, reason)
+            assert tile is not None
+            assert tile.property("rightText") == ""
+            assert tile.property("selected") is True
+
+        # Verify all five preset reason buttons render without clipping, including the full-width fifth button.
+        words = shop.words()
+        for reason in TAX_EXEMPT_REASONS:
+            assert any(w.text == reason and not w.cut for w in words), reason
+        shop.tap("Other")
+        assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["reason"] == "Other"
 
         # Select a reason and apply via QML buttons.
         shop.tap("Reseller")
@@ -604,11 +639,41 @@ def test_qml_tax_exemption_panel_renders_without_overlap_or_clipping(
         words = shop.words()
         assert any(w.text == "Tax exemption" and not w.cut for w in words)
         assert any(w.text == "Apply tax-exempt" and not w.cut for w in words)
-        assert any(w.text == "Restore tax" and not w.cut for w in words)
+        # Restore tax is hidden during initial setup (when exemption is not yet active).
+        assert not any(w.text == "Restore tax" for w in words)
+        assert find_btn(root, "Restore tax") is None
+
+        # Cancel and Apply tax-exempt span the 600px left pane and sit < 48px below the summary card.
+        cancel_btn = find_btn(root, "Cancel")
+        apply_btn = find_btn(root, "Apply tax-exempt")
+        assert cancel_btn is not None and apply_btn is not None
+        cancel_rect = cancel_btn.mapRectToScene(QRectF(0, 0, cancel_btn.width(), cancel_btn.height()))
+        apply_rect = apply_btn.mapRectToScene(QRectF(0, 0, apply_btn.width(), apply_btn.height()))
+        assert round(cancel_rect.left()) == 8
+        assert round(apply_rect.right()) == 608
+        # Summary card sits at panel y=400..484 (scene y=464..548).
+        summary_bottom_scene_y = 64 + 400 + 84
+        gap = cancel_rect.top() - summary_bottom_scene_y
+        assert 0 <= gap < 48, f"Expected gap < 48px, got {gap}px"
+        assert_no_text_overlap(shop.view)
 
         shop.tap("Apply tax-exempt")
         assert shop.app.sale.tax_exempt is True
         assert shop.app.sale.tax_exempt_reason == "Reseller"
+
+        # Reopening while exemption is active shows Restore tax cleanly.
+        shop.app.openTaxExempt()
+        if cast(dict[str, Any], shop.app.view)["lock"]:
+            enter(shop.app)
+        assert cast(dict[str, Any], shop.app.view)["taxExemptOpen"] is True
+        assert cast(dict[str, Any], shop.app.view)["taxExemptPanel"]["active"] is True
+        words = shop.words()
+        assert any(w.text == "Restore tax" and not w.cut for w in words)
+        restore_btn = find_btn(root, "Restore tax")
+        assert restore_btn is not None
+        restore_rect = restore_btn.mapRectToScene(QRectF(0, 0, restore_btn.width(), restore_btn.height()))
+        assert round(restore_rect.right()) == 608
+        assert_no_text_overlap(shop.view)
         assert not qt_messages
     finally:
         shop.close()
