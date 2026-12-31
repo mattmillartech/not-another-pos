@@ -162,7 +162,7 @@ def test_approved_batch_invalidates_previous_basket_undo(app) -> None:
         draft = portal.catalogue.review(batch(portal.catalogue))
         controller._undo = ([], {})
         reply = Future()
-        portal.requests.put(("/approve", {"token": draft["token"]}, reply))
+        portal.requests.put(("/approve", {"token": draft["token"]}, demo.ADMIN, reply))
         portal.dispatch()
         assert reply.result()["saved"]
         assert controller._undo is None
@@ -489,9 +489,9 @@ def test_portal_uses_queued_qt_dispatch_without_qtimer_and_drains_batch(app) -> 
         cancelled: Future = Future()
         third: Future = Future()
         cancelled.cancel()
-        portal.requests.put(("/catalogue", {}, first))
-        portal.requests.put(("/catalogue", {}, cancelled))
-        portal.requests.put(("/catalogue", {}, third))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, first))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, cancelled))
+        portal.requests.put(("/catalogue", {}, demo.ADMIN, third))
         portal.dispatch()
         assert portal.requests.empty()
         assert "products" in first.result()
@@ -562,7 +562,7 @@ def test_portal_host_boundary_and_fake_host_rejection(app) -> None:
         portal = web_server.Portal(host, demo.ADMIN)
         draft = portal.catalogue.review(batch(portal.catalogue))
         reply: Future = Future()
-        portal.requests.put(("/approve", {"token": draft["token"]}, reply))
+        portal.requests.put(("/approve", {"token": draft["token"]}, demo.ADMIN, reply))
         portal.dispatch()
         with pytest.raises(ValueError, match="Sign in"):
             reply.result()
@@ -674,20 +674,20 @@ def test_portal_dispatch_bounds_turn_under_replenishing_producer(app) -> None:
         def enqueue_available() -> None:
             nonlocal next_to_enqueue
             while next_to_enqueue < total and not portal.requests.full():
-                portal.requests.put_nowait(("/catalogue", {}, replies[next_to_enqueue]))
+                portal.requests.put_nowait(("/catalogue", {}, demo.ADMIN, replies[next_to_enqueue]))
                 next_to_enqueue += 1
 
         real_snapshot = portal.catalogue.snapshot
         consumed = 0
 
-        def replenishing_snapshot():
+        def replenishing_snapshot(administrator=None):
             nonlocal consumed
             consumed += 1
             events.append(f"op:{consumed}")
             if consumed == 1:
                 QTimer.singleShot(0, lambda: events.append("qt_turn"))
             enqueue_available()
-            return real_snapshot()
+            return real_snapshot(administrator)
 
         portal.catalogue.snapshot = replenishing_snapshot  # type: ignore[method-assign]
         enqueue_available()
@@ -856,7 +856,7 @@ def test_portal_held_server_stop_reports_timeout_closes_listener_and_blocks_disp
 
         # No further dispatch or controller/till access is permitted once stopping/stopped.
         canary: Future = Future()
-        portal.requests.put_nowait(("/approve", {"token": "synthetic"}, canary))
+        portal.requests.put_nowait(("/approve", {"token": "synthetic"}, demo.ADMIN, canary))
         portal.dispatch()
         assert canary.cancelled()
         assert host.apply_threads == []
