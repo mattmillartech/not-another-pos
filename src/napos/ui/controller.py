@@ -2915,6 +2915,11 @@ class Controller(QObject):
         return {
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
+            "headerLogoSource": (
+                logo_picture_url(self.till.branding.logo_png)
+                if (self.till.branding.header_logo and self.till.branding.has_logo)
+                else ""
+            ),
             "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
             "offerRefunds": bool(self._clerk and self.till.clerk_can_refund(self._clerk)),
             "activePanel": self._sell_panel.value,
@@ -5921,6 +5926,9 @@ class Controller(QObject):
             ],
             "hasLogo": branding.has_logo,
             "logoSource": logo_picture_url(branding.logo_png),
+            "headerLogo": branding.header_logo,
+            "shopName": self.till.shop_profile.name or demo.SHOP,
+            "clerkName": self._seller or next(iter(self.till.clerks()), "Alex"),
             "receiptLogo": branding.receipt_logo,
             "receiptLogoSource": (receipt_logo_preview_url(branding.logo_png, columns) if branding.has_logo else ""),
             "receiptColumns": columns,
@@ -6073,8 +6081,20 @@ class Controller(QObject):
     def removeLogo(self) -> None:
         if not (self._elevated and self._screen == "branding") or not self.till.branding.has_logo:
             return
-        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False)
+        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False, header_logo=False)
         self._save_branding(updated, ok_message="Merchant logo removed.")
+
+    @Slot()
+    def toggleHeaderLogo(self) -> None:
+        if not (self._elevated and self._screen == "branding"):
+            return
+        if not self.till.branding.has_logo:
+            self._emit("Add a merchant logo first.")
+            return
+        want = not self.till.branding.header_logo
+        updated = replace(self.till.branding, header_logo=want)
+        note = "Clerk header logo enabled." if want else "Clerk header logo disabled."
+        self._save_branding(updated, ok_message=note)
 
     @Slot()
     def toggleReceiptLogo(self) -> None:

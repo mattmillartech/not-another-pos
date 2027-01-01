@@ -64,7 +64,7 @@ _CONFIG_SECTION_KEYS = frozenset(
     }
 )
 _SHOP_KEYS = frozenset({"name", "receipt_header", "receipt_footer", "cash_step", "currency_precision"})
-_BRANDING_KEYS = frozenset({"theme", "receipt_logo", "logo_png_base64"})
+_BRANDING_KEYS = frozenset({"theme", "receipt_logo", "header_logo", "logo_png_base64"})
 _PREFERENCES_KEYS = frozenset(
     {
         "manual_weight_admin",
@@ -407,6 +407,7 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
             "branding": {
                 "theme": clean_branding.theme,
                 "receipt_logo": clean_branding.receipt_logo,
+                "header_logo": clean_branding.header_logo,
                 "logo_png_base64": encoded_logo,
             },
             "preferences": {
@@ -564,6 +565,11 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         raise ConfigValidationError(f"Unknown theme preset: {theme_raw!r}.")
     theme = canonical_theme_key(theme_raw)
     receipt_logo = _require_bool(branding_raw, "receipt_logo", section="config.branding")
+    header_logo = (
+        _require_bool(branding_raw, "header_logo", section="config.branding")
+        if "header_logo" in branding_raw
+        else False
+    )
     logo_b64 = _require_str(
         branding_raw,
         "logo_png_base64",
@@ -582,7 +588,12 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         if not decoded.startswith(_PNG_SIGNATURE):
             raise ConfigValidationError("Embedded merchant logo must be a valid PNG image.")
         logo_png = decoded
-    branding = BrandingSettings(theme=theme, logo_png=logo_png, receipt_logo=receipt_logo).normalized()
+    branding = BrandingSettings(
+        theme=theme,
+        logo_png=logo_png,
+        receipt_logo=receipt_logo,
+        header_logo=header_logo,
+    ).normalized()
     try:
         branding.check()
     except (TypeError, ValueError) as error:
