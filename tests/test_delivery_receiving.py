@@ -695,12 +695,15 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
             assert row["on"] is True
     assert seen_ids == set(movement_ids)
 
-    # Deselecting the oldest receipt (beyond top 100) removes it from selection and review,
-    # while retaining it in the selectable list so the operator can reselect it
+    # Deselecting the oldest receipt (beyond top 100) invalidates the whole-batch prefilled
+    # amount, removes it from selection, and retains it in the selectable list for reselection
     oldest_id = min(movement_ids)
     desk.toggle_receipt(oldest_id)
     assert oldest_id not in desk.receipts
     assert len(desk.receipts) == 104
+    assert desk.amount_text == ""
+    assert desk.view()["ready"] is False
+    assert desk.review() == "Type an amount above zero."
 
     deselected_rows: dict[int, bool] = {}
     for page_idx in range(expected_pages):
@@ -710,9 +713,13 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
     assert set(deselected_rows) == set(movement_ids)
     assert deselected_rows[oldest_id] is False
 
+    # Entering an updated deliberate amount allows review of the remaining 104 receipts
+    desk.close_stock()
+    desk.typed = "104.00"
     assert desk.review() == ""
     review_view = desk.view()
     assert review_view["mode"] == "review"
+    assert review_view["paid"] == "$104.00"
     assert len(review_view["lines"]) == 104
 
     # Operator can go back and reselect the previously deselected older receipt
@@ -721,16 +728,22 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
     desk.toggle_receipt(oldest_id)
     assert oldest_id in desk.receipts
     assert len(desk.receipts) == 105
+    # Manually entered amount is preserved after toggling receipts
+    assert desk.amount_text == "104.00"
     assert desk.review() == ""
     assert len(desk.view()["lines"]) == 105
 
-    # Staged pending-receipt handoff (manual payee selection) also retains delivery IDs for reselection
+    # Staged pending-receipt handoff (manual payee selection) also invalidates prefilled amount
+    # and retains delivery IDs for reselection
     desk_pending = PayoutDesk(service, lambda: date(2027, 1, 1))
     desk_pending.prepare_delivery_payout("Unmatched Supplier", movement_ids, 10500)
     desk_pending.choose_payee(supplier_payee_id)
     assert desk_pending.receipts == set(movement_ids)
+    assert desk_pending.amount_text == "105.00"
     desk_pending.toggle_receipt(oldest_id)
     assert oldest_id not in desk_pending.receipts
+    assert desk_pending.amount_text == ""
+    assert desk_pending.view()["ready"] is False
     pending_visible: dict[int, bool] = {}
     for page_idx in range(expected_pages):
         desk_pending.pages["stock"] = page_idx
@@ -740,3 +753,105 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
     assert pending_visible[oldest_id] is False
     desk_pending.toggle_receipt(oldest_id)
     assert oldest_id in desk_pending.receipts
+
+
+def test_deselecting_delivery_receipt_invalidates_prefilled_amount_until_reentered() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", 5 * ONE), DeliveryLine("loaf", 4 * ONE)],
+        supplier="Orchard Valley Farms",
+    )
+    service = PayoutService(till, till.cash_step)
+    supplier_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
+
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 2760)
+    assert desk.amount_text == "27.60"
+    assert desk.view()["ready"] is True
+
+    # Visiting the amount stage without editing keeps the prefill marked as auto-prefilled
+    desk.close_stock()
+    assert desk.typed == "27.60"
+    desk.open_stock()
+    desk.toggle_receipt(movement_ids[0])
+    assert desk.receipts == {movement_ids[1]}
+    assert desk.amount_text == ""
+    assert desk.view()["paid"] == "$0.00"
+    assert desk.view()["ready"] is False
+    assert desk.review() == "Type an amount above zero."
+
+    # Once the operator enters a deliberate amount, toggling receipts keeps their manual amount
+    desk.close_stock()
+    desk.typed = "13.60"
+    desk.open_stock()
+    desk.toggle_receipt(movement_ids[0])
+    assert desk.amount_text == "13.60"
+    assert desk.view()["ready"] is True
+    assert desk.review() == ""
+    assert desk.view()["paid"] == "$13.60"
+
+
+def test_changing_to_another_stock_kind_retains_delivery_receipts_beyond_100() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", ONE) for _ in range(105)],
+        supplier="Orchard Valley Farms",
+    )
+    oldest_id = min(movement_ids)
+
+    service = PayoutService(till, till.cash_step)
+    suppliers_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    farms_kind = service.put_kind(PayeeKind(0, "Local Farms", brings_stock=True))
+    workers_kind = service.put_kind(PayeeKind(0, "Workers", brings_stock=False))
+    wrong_payee = service.put_payee(Payee(0, suppliers_kind, "Wrong Supplier"))
+    correct_payee = service.put_payee(Payee(0, farms_kind, "Right Farm"))
+    worker_payee = service.put_payee(Payee(0, workers_kind, "Alex"))
+
+    # Staged handoff consumed by a payee in one stock-bringing kind, then corrected to another
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Unmatched Supplier", movement_ids, 10500)
+    desk.choose_payee(wrong_payee)
+    assert desk.receipts == set(movement_ids)
+    assert desk._pending_receipts == set()
+
+    # Correcting to a payee in another stock-bringing kind clears selected receipts/amount
+    # but retains the delivery receipt IDs so older receipts (>100) can still be reselected
+    desk.change_payee()
+    desk.choose_payee(correct_payee)
+    assert desk.payee == correct_payee
+    assert desk.receipts == set()
+    assert desk.amount_text == ""
+    desk.open_stock()
+    desk.stock_by("before")
+    expected_pages = (105 - 1) // STOCK_ROWS + 1
+    visible_ids: set[int] = set()
+    for page_idx in range(expected_pages):
+        desk.pages["stock"] = page_idx
+        for row in desk.view()["stock"]["rows"]:
+            visible_ids.add(int(row["id"]))
+            assert row["on"] is False
+    assert visible_ids == set(movement_ids)
+    desk.toggle_receipt(oldest_id)
+    assert desk.receipts == {oldest_id}
+
+    # Passing through a non-stock kind and back to a stock-bringing kind also preserves visibility
+    # while never leaving receipts attached to the non-stock payee
+    desk.change_payee()
+    desk.choose_payee(worker_payee)
+    assert desk.receipts == set()
+    assert desk.view()["bringsStock"] is False
+    desk.change_payee()
+    desk.choose_payee(correct_payee)
+    desk.open_stock()
+    desk.stock_by("before")
+    rechecked_ids: set[int] = set()
+    for page_idx in range(expected_pages):
+        desk.pages["stock"] = page_idx
+        for row in desk.view()["stock"]["rows"]:
+            rechecked_ids.add(int(row["id"]))
+    assert rechecked_ids == set(movement_ids)
+    desk.toggle_receipt(oldest_id)
+    assert desk.receipts == {oldest_id}
