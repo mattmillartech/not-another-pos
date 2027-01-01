@@ -1035,7 +1035,7 @@ def test_no_hardlink_low_space_replacement_accounts_for_rollback_without_sacrifi
     assert list(folder.glob("*.rollback-*")) == []
 
 
-def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_on_swap(
+def test_recover_rollbacks_holds_readback_handle_and_preserves_foreign_target_on_swap(
     till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert till.backups is not None
@@ -1080,10 +1080,10 @@ def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_o
                 readback_open_during_replace.append(True)
             except OSError:
                 readback_open_during_replace.append(False)
-        # Swap the candidate entry to an unverified file right before rename.
-        unverified = self.folder / f"{src_name}.swapped"
-        unverified.write_bytes(b"unverified tampered payload")
-        unverified.replace(self.folder / src_name)
+        # Swap the candidate entry to a different inode right before rename.
+        swapped = self.folder / f"{src_name}.swapped"
+        swapped.write_bytes(b"foreign identity payload")
+        swapped.replace(self.folder / src_name)
         real_promote(self, src_name, dst_name)
 
     monkeypatch.setattr(database, "check_copy", spy_check_copy)
@@ -1096,9 +1096,10 @@ def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_o
         assert seen_proc_fd == [True]
         assert readback_open_during_replace == [True]
 
-    # Failed post-replace identity check must remove the unverified file under the final name
-    # and preserve the remaining older rollback copy.
-    assert not destination.exists()
+    # When destination's identity no longer belongs to the recovery operation, recovery must
+    # preserve destination instead of unlinking it, and stop without deleting older rollbacks.
+    assert destination.exists()
+    assert destination.read_bytes() == b"foreign identity payload"
     assert rb_older.exists()
     assert rb_older.read_bytes() == older_bytes
     assert check_copy(rb_older, key)[1] == 1
@@ -4632,3 +4633,120 @@ def test_recover_rollbacks_missing_destination_preserves_concurrent_destination_
     assert rb.exists()
     assert rb.read_bytes() == older_bytes
     assert check_copy(rb, key)[1] == 1
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "post_replace_independent_valid_backup",
+        "post_sync_independent_valid_backup",
+        "post_replace_corrupt_dest_independent_valid_backup",
+        "post_replace_in_place_corruption",
+    ],
+)
+def test_recover_rollbacks_preserves_independently_replaced_destination_on_mismatch(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """After a post-replace or post-sync FileIdentityMismatchError, rollback recovery must
+    preserve destination if its identity no longer belongs to recovery (e.g. another operation
+    published a valid backup), while still removing a damaged file that retains recovery's identity."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    rollback_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    sell(till, 3)
+    database.backup(till.backups.database, destination, key, replace=True)
+    independent_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 3
+
+    if mode == "post_replace_corrupt_dest_independent_valid_backup":
+        # Corrupt the destination (passing decryption as CORRUPT rather than WrongKey by corrupting after header
+        # or using a truncated valid-header copy) — simpler: keep valid SQLCipher page 1 and corrupt a later page.
+        corrupt = bytearray(older_bytes)
+        corrupt[-16:] = bytes(b ^ 0xFF for b in corrupt[-16:])
+        destination.write_bytes(bytes(corrupt))
+    else:
+        destination.unlink()
+
+    rb_older = folder / f"{destination.name}.rollback-00000001"
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_older.write_bytes(older_bytes)
+    rb_newer.write_bytes(rollback_bytes)
+    os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    real_promote = permissions.PinnedDirectory._promote_exclusive
+    real_replace = permissions.PinnedDirectory.replace
+    real_sync = permissions.PinnedDirectory.sync
+    injected = False
+    promoted = False
+
+    def publish_independent_backup() -> None:
+        independent = folder / f"{destination.name}.independent"
+        independent.write_bytes(independent_bytes)
+        independent.replace(destination)
+
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal injected, promoted
+        real_promote(self, src_name, dst_name)
+        if dst_name == destination.name:
+            promoted = True
+            if mode == "post_replace_independent_valid_backup" and not injected:
+                injected = True
+                publish_independent_backup()
+            elif mode == "post_replace_in_place_corruption" and not injected:
+                injected = True
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.truncate(16)
+                    handle.write(b"corrupt-in-place")
+                    handle.flush()
+
+    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal injected, promoted
+        real_replace(self, src_name, dst_name)
+        if dst_name == destination.name:
+            promoted = True
+            if mode == "post_replace_corrupt_dest_independent_valid_backup" and not injected:
+                injected = True
+                publish_independent_backup()
+
+    def spy_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal injected
+        real_sync(self)
+        if mode == "post_sync_independent_valid_backup" and promoted and not injected:
+            injected = True
+            publish_independent_backup()
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert promoted and injected
+    assert rb_older.exists()
+    assert rb_older.read_bytes() == older_bytes
+    assert check_copy(rb_older, key)[1] == 1
+
+    if mode == "post_replace_in_place_corruption":
+        # The damaged file still belonged to the recovery operation (same FileIdentity), so it is removed.
+        assert not destination.exists()
+    else:
+        # The independently published valid backup has a different FileIdentity and must be preserved intact.
+        assert destination.exists()
+        assert destination.read_bytes() == independent_bytes
+        assert check_copy(destination, key)[1] == 3

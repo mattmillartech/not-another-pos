@@ -1713,6 +1713,53 @@ def _destination_state_unchanged(
     return False
 
 
+def _cleanup_owned_restored_target(
+    pinned: PinnedDirectory,
+    target: str,
+    expected_id: FileIdentity,
+    folder: Path,
+    log: logging.Logger,
+    stage: str,
+    error: FileIdentityMismatchError,
+) -> None:
+    """Remove `target` after a mismatch only if its file identity still belongs to this recovery operation."""
+    try:
+        removed = pinned.unlink_verified(target, expected_id, missing_ok=True)
+    except FileIdentityMismatchError as identity_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            identity_error,
+        )
+        return
+    except (OSError, ValueError) as cleanup_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and could not confirm ownership before removal (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            cleanup_error,
+        )
+        return
+    if removed:
+        log.warning(
+            "restored rollback %s failed %s metadata check (%s); removed damaged entry owned by recovery",
+            folder / target,
+            stage,
+            error,
+        )
+        try:
+            pinned.sync()
+        except (OSError, ValueError) as sync_error:
+            log.warning(
+                "could not sync directory after removing damaged restored entry %s: %s",
+                folder / target,
+                sync_error,
+            )
+
+
 def _publish_restored_rollback(
     pinned: PinnedDirectory,
     candidate: str,
@@ -1724,7 +1771,7 @@ def _publish_restored_rollback(
     *,
     expected_metadata: FileMetadata | None = None,
 ) -> FileMetadata | None:
-    """Publish verified rollback `candidate` to `target`, removing any unverified entry on post-replace mismatch."""
+    """Publish verified rollback `candidate` to `target`, preserving `target` if its identity no longer belongs to recovery."""
     if not pinned.supports_transactional_publish:
         log.warning(
             "rollback copy %s cannot be restored transactionally; preserving it",
@@ -1753,20 +1800,7 @@ def _publish_restored_rollback(
         return None
     except FileIdentityMismatchError as error:
         if replaced and not verified:
-            log.warning(
-                "restored rollback %s failed post-replace identity check (%s); removing unverified entry",
-                folder / target,
-                error,
-            )
-            try:
-                pinned.unlink(target, missing_ok=True)
-                pinned.sync()
-            except (OSError, ValueError) as cleanup_error:
-                log.warning(
-                    "could not remove unverified restored entry %s: %s",
-                    folder / target,
-                    cleanup_error,
-                )
+            _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, "post-replace", error)
         else:
             log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
         return None
@@ -1799,20 +1833,7 @@ def _publish_restored_rollback(
     try:
         pinned._verify_file_metadata(target, expected_id, restored_metadata, check_ctime=True)
     except FileIdentityMismatchError as post_sync_error:
-        log.warning(
-            "restored verified backup %s failed post-sync identity check (%s); removing unverified entry",
-            folder / target,
-            post_sync_error,
-        )
-        try:
-            pinned.unlink(target, missing_ok=True)
-            pinned.sync()
-        except (OSError, ValueError) as cleanup_error:
-            log.warning(
-                "could not remove unverified restored entry %s: %s",
-                folder / target,
-                cleanup_error,
-            )
+        _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, "post-sync", post_sync_error)
         return None
     except (OSError, ValueError) as post_sync_error:
         log.warning(
