@@ -948,10 +948,14 @@ def audit_amount_kind(kind: str, amount: int) -> str:
     return "neutral"
 
 
+def audit_authorised_by(authorised_by: str) -> str:
+    """Approver attribution label for an audit event row on screen."""
+    return f"Allowed by {authorised_by}" if authorised_by else ""
+
+
 def audit_detail(
     kind: str,
     reason: str = "",
-    authorised_by: str = "",
     method: str = "",
     sale_id: int = 0,
     old_method: str = "",
@@ -960,7 +964,7 @@ def audit_detail(
     new_amount: int = 0,
     method_name: Callable[[str], str] = str,
 ) -> str:
-    """Secondary detail line for an audit event on screen, including approver attribution."""
+    """Secondary detail line for an audit event on screen (approver attribution is shown separately)."""
     parts: list[str] = []
     if kind == "payment_reversal":
         parts.append(f"{method_name(method)} aborted before sale finished")
@@ -973,8 +977,6 @@ def audit_detail(
             parts.append(reason)
     elif reason:
         parts.append(reason)
-    if authorised_by:
-        parts.append(f"Allowed by {authorised_by}")
     return " \u00b7 ".join(parts)
 
 

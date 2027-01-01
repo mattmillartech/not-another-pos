@@ -13,18 +13,22 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import wait_for_passcode
 
 from napos.__main__ import till_for
 from napos.data import database
+from napos.data.corrections import REASON_LENGTH
 from napos.data.keys import create_key
 from napos.data.reports import ReportStore, local
 from napos.domain.methods import OtherMethod
 from napos.domain.reports import (
     AUDIT,
     audit_amount_kind,
+    audit_authorised_by,
     audit_detail,
     audit_event_label,
     audit_signed_amount,
@@ -294,26 +298,22 @@ def test_domain_audit_formatting_and_csv_sanitization() -> None:
     assert audit_amount_kind("no_sale", 0) == "neutral"
     assert audit_amount_kind("payment_correction", 1800) == "neutral"
 
-    assert (
-        audit_detail("no_sale", reason="Change for customer", authorised_by="Hannah")
-        == "Change for customer \u00b7 Allowed by Hannah"
-    )
-    assert (
-        audit_detail("payment_reversal", method="Card", authorised_by="Hannah")
-        == "Card aborted before sale finished \u00b7 Allowed by Hannah"
-    )
+    assert audit_authorised_by("Hannah") == "Allowed by Hannah"
+    assert audit_authorised_by("") == ""
+
+    assert audit_detail("no_sale", reason="Change for customer") == "Change for customer"
+    assert audit_detail("payment_reversal", method="Card") == "Card aborted before sale finished"
     assert (
         audit_detail(
             "payment_correction",
             reason="Wrong button",
-            authorised_by="Hannah",
             sale_id=1084,
             old_method="Cash",
             old_amount=1800,
             new_method="Card",
             new_amount=1800,
         )
-        == "Sale #1084: Cash to Card \u00b7 Wrong button \u00b7 Allowed by Hannah"
+        == "Sale #1084: Cash to Card \u00b7 Wrong button"
     )
 
     # CSV formula injection sanitization + exact cent amounts
@@ -753,6 +753,107 @@ def test_audit_log_qml_screen_admin_gate_filters_and_off_thread_csv_export(
         rows = list(csv.reader(exported.read_text(encoding="utf-8-sig").splitlines()))
         assert rows[0] == ["Timestamp", "Event", "Detail", "Clerk", "Allowed by", "Reference", "Amount"]
         assert rows[1][1] == "Cash drop" and rows[1][6] == "-200.00"
+    finally:
+        view.setSource(view.source().fromEncoded(b""))
+        view.close()
+        controller.close()
+
+    errors = [m for m in qt_messages if ".qml" in m]
+    assert not errors, errors
+
+
+def _walk_items(item: QQuickItem) -> list[QQuickItem]:
+    items = [item]
+    for child in item.childItems():
+        items.extend(_walk_items(child))
+    return items
+
+
+def _scene_rect(item: QQuickItem) -> QRectF:
+    return item.mapRectToScene(QRectF(0, 0, item.width(), item.height()))
+
+
+def test_audit_log_payment_correction_long_reason_keeps_approver_visible(
+    tmp_path: Path, qt_messages: list[str]
+) -> None:
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+
+    now = datetime(2026, 6, 15, 16, 0).astimezone()
+    long_reason = "Customer switched payment method after terminal receipt fail"
+    assert len(long_reason) == REASON_LENGTH
+
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    till.store.clock = lambda: now.isoformat(timespec="seconds")
+    till.put_method(OtherMethod(key="custom-voucher-1", name="Market Voucher", active=True))
+    _seed_sale(
+        till.store.db,
+        1084,
+        (now - timedelta(hours=2)).isoformat(timespec="seconds"),
+        "Sam",
+        2500,
+        method="custom-voucher-1",
+    )
+    _seed_correction(
+        till.store.db,
+        "cor-long",
+        (now - timedelta(minutes=15)).isoformat(timespec="seconds"),
+        1084,
+        "custom-voucher-1",
+        2500,
+        "Card",
+        1800,
+        long_reason,
+        "Sam",
+        "Hannah",
+    )
+
+    controller = Controller(till)
+    controller.now = lambda: now.timestamp()
+    controller.setupToggleConfirm()
+    for _ in range(2):
+        for digit in "1234":
+            controller.setupKey(digit)
+        controller.setupOk()
+        wait_for_passcode(controller)
+    controller.start("Alex")
+
+    qt_messages.clear()
+    view = make_view(controller)
+    view.show()
+    try:
+        _unlock(controller, "reports")
+        controller.reports.reportTab(AUDIT)
+        QTest.qWait(50)
+
+        rows = controller.view["reports"]["rows"]
+        assert len(rows) == 1
+        assert rows[0]["event"] == "Payment correction"
+        assert rows[0]["authorisedBy"] == "Allowed by Hannah"
+        assert long_reason in rows[0]["detail"]
+
+        root = view.rootObject()
+        assert isinstance(root, QQuickItem)
+        labels = [
+            item
+            for item in _walk_items(root)
+            if item.isVisible() and isinstance(item.property("text"), str) and item.property("text")
+        ]
+        event_item = next(item for item in labels if item.property("text") == "Payment correction")
+        approver_item = next(item for item in labels if item.property("text") == "Allowed by Hannah")
+        detail_item = next(item for item in labels if item.property("text").startswith("Sale #1084:"))
+        clerk_item = next(item for item in labels if item.property("text") == "Sam")
+
+        assert bool(event_item.property("truncated")) is False
+        assert bool(approver_item.property("truncated")) is False
+
+        approver_rect = _scene_rect(approver_item)
+        assert approver_rect.left() >= 0 and approver_rect.right() <= 1024
+        assert approver_rect.top() >= 0 and approver_rect.bottom() <= 768
+        assert not approver_rect.intersects(_scene_rect(event_item))
+        assert not approver_rect.intersects(_scene_rect(detail_item))
+        assert not approver_rect.intersects(_scene_rect(clerk_item))
     finally:
         view.setSource(view.source().fromEncoded(b""))
         view.close()

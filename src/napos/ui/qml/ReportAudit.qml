@@ -130,7 +130,7 @@ Item {
                 Label {
                     x: 212
                     y: 8
-                    width: 508
+                    width: 208
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontMd
                     font.bold: true
@@ -138,9 +138,19 @@ Item {
                     text: rowItem.modelData.event
                 }
                 Label {
+                    x: 428
+                    y: 10
+                    width: 284
+                    horizontalAlignment: Text.AlignRight
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.textMuted
+                    text: rowItem.modelData.authorisedBy || ""
+                }
+                Label {
                     x: 212
                     y: 34
-                    width: 508
+                    width: 500
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm
                     color: Theme.textMuted

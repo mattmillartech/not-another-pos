@@ -31,6 +31,7 @@ from ..domain.reports import (
     Layout,
     Table,
     audit_amount_kind,
+    audit_authorised_by,
     audit_detail,
     audit_event_label,
     audit_signed_amount,
@@ -760,10 +761,10 @@ class ReportDesk:
                 {
                     "when": _moment(r.at),
                     "event": audit_event_label(r.kind),
+                    "authorisedBy": audit_authorised_by(r.authorised_by),
                     "detail": audit_detail(
                         r.kind,
                         reason=r.reason,
-                        authorised_by=r.authorised_by,
                         method=r.method,
                         sale_id=r.sale_id,
                         old_method=r.old_method,
