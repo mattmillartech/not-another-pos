@@ -6532,6 +6532,7 @@ def test_unlink_verified_preserves_concurrent_replacement_between_check_and_dele
         assert replaced
         assert target_path.exists()
         assert target_path.read_bytes() == replacement_bytes
+        assert list(folder.glob("*.napos-rm-*")) == []
         assert list(folder.glob(".napos-rm-*")) == []
     else:
         import ctypes
@@ -6966,3 +6967,215 @@ def test_unlink_verified_posix_fails_closed_when_renameat2_unavailable(
 
     assert target_path.exists()
     assert target_path.read_bytes() == payload
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions-only chmod alters ctime")
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "chmod_only_single_rollback",
+        "chmod_only_with_older_rollback",
+        "in_place_corruption_same_size_and_mtime",
+    ],
+)
+def test_recover_rollbacks_post_sync_preserves_valid_backup_after_metadata_only_change(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A POSIX metadata-only change (e.g. `chmod` altering `ctime`) after directory sync must not
+    delete a valid restored backup, whereas same-size/same-mtime in-place byte corruption must
+    still be caught by content revalidation and removed."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    destination.unlink()
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_newer.write_bytes(newer_bytes)
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    rb_older: Path | None = None
+    if mode != "chmod_only_single_rollback":
+        rb_older = folder / f"{destination.name}.rollback-00000001"
+        rb_older.write_bytes(older_bytes)
+        os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    real_promote = permissions.PinnedDirectory._promote_exclusive
+    real_sync = permissions.PinnedDirectory.sync
+    promoted = False
+    mutated = False
+    ctime_before_mutation: int | None = None
+
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal promoted
+        real_promote(self, src_name, dst_name)
+        if dst_name == destination.name:
+            promoted = True
+
+    def spy_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal mutated, ctime_before_mutation
+        real_sync(self)
+        if promoted and not mutated:
+            mutated = True
+            st_before = os.lstat(destination)
+            ctime_before_mutation = st_before.st_ctime_ns
+            if mode == "in_place_corruption_same_size_and_mtime":
+                # Corrupt bytes in place while preserving size and mtime_ns (only ctime_ns changes).
+                corrupt = bytearray(newer_bytes)
+                corrupt[-32:] = bytes(b ^ 0xFF for b in corrupt[-32:])
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.write(corrupt)
+                    handle.flush()
+                os.utime(destination, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+            else:
+                # Permissions-only change alters st_ctime_ns without touching backup bytes.
+                new_mode = 0o640 if (stat.S_IMODE(st_before.st_mode) != 0o640) else 0o600
+                os.chmod(destination, new_mode)
+                # Ensure ctime_ns advances even on coarse-grained filesystems.
+                if os.lstat(destination).st_ctime_ns == ctime_before_mutation:
+                    time.sleep(0.01)
+                    os.chmod(destination, 0o600 if new_mode == 0o640 else 0o640)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert promoted and mutated
+    if mode == "in_place_corruption_same_size_and_mtime":
+        assert not destination.exists()
+        assert rb_older is not None and rb_older.exists()
+        assert check_copy(rb_older, key)[1] == 1
+    else:
+        assert destination.exists()
+        assert destination.read_bytes() == newer_bytes
+        assert check_copy(destination, key)[1] == 2
+        assert not rb_newer.exists()
+        if rb_older is not None:
+            assert not rb_older.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Linux renameat2 quarantine reconciliation")
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "obsolete_rollback_reclaimed",
+        "displaced_valid_target_recovered",
+        "corrupt_quarantine_reclaimed",
+        "quarantine_name_does_not_nest",
+    ],
+)
+def test_unlink_verified_interrupted_quarantine_reconciles_on_next_run(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """Interrupted POSIX `unlink_verified()` quarantines preserve provenance (`{base}.napos-rm-*`)
+    so subsequent `recover_rollbacks()` / `backups.snapshot()` runs safely reclaim obsolete or
+    corrupt orphans and restore displaced valid backups without nesting quarantine suffixes."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    class _SimulatedCrash(RuntimeError):
+        pass
+
+    def simulate_crash_after_quarantine(entry_name: str) -> list[Path]:
+        real_unlink = permissions.PinnedDirectory.unlink
+
+        def crashing_unlink(
+            self: permissions.PinnedDirectory, name: str, *, missing_ok: bool = False, verify: bool = True
+        ) -> None:
+            if ".napos-rm-" in name:
+                raise _SimulatedCrash("simulated power loss after renameat2 quarantine")
+            real_unlink(self, name, missing_ok=missing_ok, verify=verify)
+
+        monkeypatch.setattr(permissions.PinnedDirectory, "unlink", crashing_unlink)
+        try:
+            with permissions.pin_directory(folder) as pinned:
+                st = pinned.lstat(entry_name)
+                entry_id = permissions.FileIdentity(posix=(st.st_dev, st.st_ino))
+                with pytest.raises(_SimulatedCrash):
+                    pinned.unlink_verified(entry_name, entry_id)
+        finally:
+            monkeypatch.setattr(permissions.PinnedDirectory, "unlink", real_unlink)
+        return sorted(folder.glob("*.napos-rm-*"))
+
+    if mode == "obsolete_rollback_reclaimed":
+        rb = folder / f"{destination.name}.rollback-11111111"
+        rb.write_bytes(older_bytes)
+        os.utime(rb, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        quarantined = simulate_crash_after_quarantine(rb.name)
+        assert len(quarantined) == 1
+        assert quarantined[0].name.startswith(f"{rb.name}.napos-rm-")
+        assert not rb.exists()
+
+        # Next snapshot reconciles and reclaims the interrupted quarantine.
+        backups.snapshot(till.backups.database, key, folder, START + backups.SNAPSHOT_EVERY)
+        assert list(folder.glob("*.napos-rm-*")) == []
+        assert list(folder.glob(".napos-rm-*")) == []
+        assert destination.exists()
+        assert check_copy(destination, key)[1] == 2
+
+    elif mode == "displaced_valid_target_recovered":
+        quarantined = simulate_crash_after_quarantine(destination.name)
+        assert len(quarantined) == 1
+        assert quarantined[0].name.startswith(f"{destination.name}.napos-rm-")
+        assert not destination.exists()
+
+        # Next recovery run recognizes provenance, verifies content, and restores the valid backup.
+        database.recover_rollbacks(folder, backups._NAME.pattern, key)
+        assert list(folder.glob("*.napos-rm-*")) == []
+        assert destination.exists()
+        assert destination.read_bytes() == newer_bytes
+        assert check_copy(destination, key)[1] == 2
+
+    elif mode == "corrupt_quarantine_reclaimed":
+        corrupt = bytearray(older_bytes)
+        corrupt[-32:] = bytes(b ^ 0xFF for b in corrupt[-32:])
+        rb = folder / f"{destination.name}.rollback-22222222"
+        rb.write_bytes(bytes(corrupt))
+        quarantined = simulate_crash_after_quarantine(rb.name)
+        assert len(quarantined) == 1
+        assert quarantined[0].name.startswith(f"{rb.name}.napos-rm-")
+
+        database.recover_rollbacks(folder, backups._NAME.pattern, key)
+        assert list(folder.glob("*.napos-rm-*")) == []
+        assert destination.exists()
+        assert check_copy(destination, key)[1] == 2
+
+    else:
+        existing_q = folder / f"{destination.name}.rollback-33333333.napos-rm-aaaa1111"
+        existing_q.write_bytes(older_bytes)
+        os.utime(existing_q, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+        quarantined = simulate_crash_after_quarantine(existing_q.name)
+        assert len(quarantined) == 1
+        assert quarantined[0].name.count(".napos-rm-") == 1
+        assert quarantined[0].name.startswith(f"{destination.name}.rollback-33333333.napos-rm-")
+
+        database.recover_rollbacks(folder, backups._NAME.pattern, key)
+        assert list(folder.glob("*.napos-rm-*")) == []
+        assert destination.exists()
+        assert check_copy(destination, key)[1] == 2

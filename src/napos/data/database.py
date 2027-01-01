@@ -1758,6 +1758,85 @@ def _cleanup_owned_restored_target(
             )
 
 
+def _handle_restored_target_mismatch(
+    pinned: PinnedDirectory,
+    target: str,
+    expected_id: FileIdentity,
+    key: bytes,
+    folder: Path,
+    log: logging.Logger,
+    stage: str,
+    error: FileIdentityMismatchError,
+    *,
+    restored_metadata: FileMetadata | None = None,
+) -> FileMetadata | None:
+    """Revalidate `target` content after a same-identity metadata mismatch; preserve foreign, valid, or inconclusive entries and remove only confirmed damaged owned entries."""
+    try:
+        pinned.verify_file(target, expected_id)
+    except FileIdentityMismatchError as identity_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            identity_error,
+        )
+        return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as verify_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and ownership could not be reconfirmed (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            verify_error,
+        )
+        return None
+
+    recheck = _verify_pinned_backup(pinned, target, key)
+    if recheck.status is _BackupCheckStatus.VALID:
+        log.warning(
+            "restored verified backup %s had metadata change during %s check (%s), "
+            "but content revalidation succeeded; preserving restored entry",
+            folder / target,
+            stage,
+            error,
+        )
+        if (
+            restored_metadata is not None
+            and recheck.file_id == expected_id
+            and recheck.size == restored_metadata.size
+            and recheck.mtime_ns == restored_metadata.mtime_ns
+        ):
+            return FileMetadata(
+                size=recheck.size,
+                mtime_ns=recheck.mtime_ns,
+                ctime_ns=recheck.ctime_ns,
+            )
+        return None
+    if recheck.status is _BackupCheckStatus.INCONCLUSIVE and not isinstance(recheck.error, WrongKey):
+        log.warning(
+            "restored verified backup %s failed %s metadata check (%s) and content "
+            "revalidation was inconclusive (%s); preserving restored entry",
+            folder / target,
+            stage,
+            error,
+            recheck.error,
+        )
+        return None
+    if recheck.file_id is not None and recheck.file_id != expected_id:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery; preserving destination",
+            folder / target,
+            stage,
+            error,
+        )
+        return None
+    _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, stage, error)
+    return None
+
+
 def _publish_restored_rollback(
     pinned: PinnedDirectory,
     candidate: str,
@@ -1765,6 +1844,7 @@ def _publish_restored_rollback(
     expected_id: FileIdentity,
     target_check: _BackupCheckResult,
     folder: Path,
+    key: bytes,
     log: logging.Logger,
     *,
     expected_metadata: FileMetadata | None = None,
@@ -1815,7 +1895,7 @@ def _publish_restored_rollback(
         return None
     except FileIdentityMismatchError as error:
         if replaced and not verified:
-            _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, "post-replace", error)
+            _handle_restored_target_mismatch(pinned, target, expected_id, key, folder, log, "post-replace", error)
         else:
             log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
         return None
@@ -1848,8 +1928,17 @@ def _publish_restored_rollback(
     try:
         pinned._verify_file_metadata(target, expected_id, restored_metadata, check_ctime=True)
     except FileIdentityMismatchError as post_sync_error:
-        _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, "post-sync", post_sync_error)
-        return None
+        return _handle_restored_target_mismatch(
+            pinned,
+            target,
+            expected_id,
+            key,
+            folder,
+            log,
+            "post-sync",
+            post_sync_error,
+            restored_metadata=restored_metadata,
+        )
     except (OSError, ValueError) as post_sync_error:
         log.warning(
             "restored verified backup %s could not be reconfirmed after directory sync (%s); preserving restored entry and remaining rollback copies",
@@ -1979,8 +2068,10 @@ def _cleanup_obsolete_rollbacks(
 
 
 def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
-    """Recover verified `.rollback-*` copies left by a failed rollback before disposable cleanup."""
-    pattern = re.compile(rf"(?P<target>{name})\.rollback-[0-9a-f]{{8}}")
+    """Recover verified `.rollback-*` copies and reconcile interrupted `.napos-rm-*` quarantines before disposable cleanup."""
+    pattern = re.compile(
+        rf"(?P<target>{name})(?:\.rollback-[0-9a-f]{{8}}(?:\.napos-rm-[0-9a-f]{{8}})?|\.napos-rm-[0-9a-f]{{8}})"
+    )
     log = logging.getLogger(__name__)
     try:
         cm = pin_directory(folder)
@@ -2002,15 +2093,18 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
         if not grouped:
             return
         for target, candidates in grouped.items():
-            # Prefer the newest rollback entry if more than one exists for the same destination.
-            timed: list[tuple[int, str]] = []
+            # Prefer the newest rollback entry if more than one exists for the same destination,
+            # breaking ties in favor of non-quarantined rollback entries over interrupted quarantines.
+            ranked: list[tuple[int, int, str]] = []
             for candidate in candidates:
                 try:
                     info = pinned.lstat(candidate)
                 except OSError:
                     continue
-                timed.append((info.st_mtime_ns, candidate))
-            timed.sort(reverse=True)
+                priority = 0 if ".napos-rm-" in candidate else 1
+                ranked.append((info.st_mtime_ns, priority, candidate))
+            ranked.sort(reverse=True)
+            timed: list[tuple[int, str]] = [(mtime_ns, candidate) for mtime_ns, _priority, candidate in ranked]
             if not timed:
                 continue
             target_check = _verify_pinned_backup(pinned, target, key)
@@ -2101,6 +2195,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                                     file_id,
                                     target_check,
                                     folder,
+                                    key,
                                     log,
                                     expected_metadata=cand_metadata,
                                 )
@@ -2142,6 +2237,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                         restored_id,
                         target_check,
                         folder,
+                        key,
                         log,
                         expected_metadata=cand_metadata,
                     )

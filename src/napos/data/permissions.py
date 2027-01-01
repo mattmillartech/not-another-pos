@@ -605,6 +605,13 @@ _HARDLINK_UNSUPPORTED_WINERRORS = (1, 50, 1142)
 _RENAME_NOREPLACE = 1
 _RENAME_EXCHANGE = 2
 _MAX_ROLLBACK_NAME_ATTEMPTS = 16
+_QUARANTINE_SUFFIX = re.compile(r"\.napos-rm-[0-9a-f]{8}$")
+
+
+def _quarantine_name(name: str) -> str:
+    """Return a provenance-preserving quarantine sibling name without nesting `.napos-rm-*` suffixes."""
+    base = _QUARANTINE_SUFFIX.sub("", name)
+    return f"{base}.napos-rm-{secrets.token_hex(4)}"
 
 
 @lru_cache(maxsize=1)
@@ -2045,10 +2052,11 @@ class PinnedDirectory:
         verifies identity and optional metadata on the open handle, and marks that exact handle for
         deletion via `SetFileInformationByHandle(FileDispositionInfo)` so a concurrent replacement
         cannot be deleted by name.
-        On Linux (`dir_fd` + `renameat2`), atomically quarantines `name` to a private sibling via
-        `renameat2(..., RENAME_NOREPLACE)`, re-verifies the quarantined entry before unlinking, and
-        restores it to `name` via `_promote_exclusive` if a replacement occurred between check and
-        quarantine.
+        On Linux (`dir_fd` + `renameat2`), atomically quarantines `name` to a provenance-preserving
+        sibling (`{base}.napos-rm-<8hex>`) via `renameat2(..., RENAME_NOREPLACE)`, re-verifies the
+        quarantined entry before unlinking, and restores it to `name` via `_promote_exclusive` if a
+        replacement occurred between check and quarantine. Interrupted quarantines retain their
+        origin name so later `recover_rollbacks()` runs can safely reconcile them.
         """
         _validate_entry_name(name)
         self.verify()
@@ -2124,7 +2132,7 @@ class PinnedDirectory:
                 )
             quarantine: str | None = None
             for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
-                candidate = f".napos-rm-{secrets.token_hex(4)}"
+                candidate = _quarantine_name(name)
                 rc = int(
                     renameat2(
                         self._fd,
