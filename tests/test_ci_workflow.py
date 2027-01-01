@@ -1472,39 +1472,99 @@ def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
     return scripts
 
 
+def _split_shell_command_segments(line: str) -> list[str]:
+    """Split a shell line on unquoted separators (`&&`, `||`, `;`, `|`, `&`), stopping at comments."""
+    segments: list[str] = []
+    current: list[str] = []
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(line)
+
+    while idx < n:
+        ch = line[idx]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            current.append(ch)
+            idx += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                current.append(line[idx : idx + 2])
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            current.append(ch)
+            idx += 1
+            continue
+
+        if ch == "\\" and idx + 1 < n:
+            current.append(line[idx : idx + 2])
+            idx += 2
+            continue
+        if ch == "'":
+            in_single = True
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == '"':
+            in_double = True
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == "#" and (idx == 0 or line[idx - 1] in " \t;&|()"):
+            break
+
+        if ch in {";", "|", "&"}:
+            # Preserve redirection operators such as `2>&1`, `<&0`, and `&>/dev/null`.
+            if ch == "&" and ((idx > 0 and line[idx - 1] in {">", "<"}) or (idx + 1 < n and line[idx + 1] == ">")):
+                current.append(ch)
+                idx += 1
+                continue
+            seg = "".join(current).strip()
+            if seg:
+                segments.append(seg)
+            current = []
+            if idx + 1 < n and line[idx : idx + 2] in {"&&", "||", "|&"}:
+                idx += 2
+            else:
+                idx += 1
+            continue
+
+        current.append(ch)
+        idx += 1
+
+    seg = "".join(current).strip()
+    if seg:
+        segments.append(seg)
+    return segments
+
+
 def _extract_uv_commands_from_script(script: str) -> list[str]:
     """Extract `uv sync` and `uv run ... (mypy|pytest)` commands from a shell script."""
     normalized = re.sub(r"[\\`]\r?\n\s*", " ", script)
     commands: list[str] = []
-    separators = {"&&", "||", ";", "|", "&"}
 
     for raw_line in normalized.splitlines():
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#") or not re.search(r"\buv\b", stripped):
             continue
 
-        lexer = shlex.shlex(stripped, posix=True, punctuation_chars=";&|")
-        lexer.whitespace_split = True
-        lexer.commenters = "#"
-        try:
-            tokens = list(lexer)
-        except ValueError:
-            if re.search(r"\buv\s+(?:sync|run)\b", stripped):
-                raise
-            continue
-
-        segment: list[str] = []
-        for token in tokens:
-            if token in separators:
-                if segment:
-                    cmd = shlex.join(segment)
-                    if _is_uv_sync_mypy_or_pytest_command(cmd):
-                        commands.append(cmd)
-                    segment = []
-            else:
-                segment.append(token)
-        if segment:
-            cmd = shlex.join(segment)
+        for raw_segment in _split_shell_command_segments(stripped):
+            if not re.search(r"\buv\b", raw_segment):
+                continue
+            try:
+                tokens = shlex.split(raw_segment, comments=False, posix=True)
+            except ValueError:
+                if re.search(r"\buv\s+(?:sync|run)\b", raw_segment):
+                    raise
+                continue
+            if not tokens:
+                continue
+            cmd = shlex.join(tokens)
             if _is_uv_sync_mypy_or_pytest_command(cmd):
                 commands.append(cmd)
 
@@ -1644,19 +1704,39 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
                 f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
             )
 
-    test_pytest_conditions: set[str | None] = set()
+    expected_condition_variants: dict[str, str] = {
+        "runner.os != 'Windows'": "non-windows",
+        "runner.os == 'Windows'": "windows",
+    }
+    test_pytest_variants_by_condition: dict[str | None, set[str | None]] = {}
     for step in _iter_step_blocks(jobs["test"]):
         step_scripts = _iter_job_run_scripts([line for _, line in step])
         step_commands = [cmd for script in step_scripts for cmd in _extract_uv_commands_from_script(script)]
-        if any(_uv_command_kind(cmd) == "pytest" for cmd in step_commands):
-            test_pytest_conditions.add(_step_if_condition(step))
+        pytest_commands = [cmd for cmd in step_commands if _uv_command_kind(cmd) == "pytest"]
+        if not pytest_commands:
+            continue
+        cond = _step_if_condition(step)
+        variants = test_pytest_variants_by_condition.setdefault(cond, set())
+        for cmd in pytest_commands:
+            variant = _pytest_variant_from_uv_command(cmd)
+            variants.add(variant)
+            if cond in expected_condition_variants:
+                expected_variant = expected_condition_variants[cond]
+                assert variant == expected_variant, (
+                    f"Expected platform-specific pytest variant {expected_variant!r} for CI job 'test' "
+                    f"step condition {cond!r}, found {variant!r} in command {cmd!r}"
+                )
 
-    expected_test_pytest_conditions = {"runner.os != 'Windows'", "runner.os == 'Windows'"}
-    assert expected_test_pytest_conditions <= test_pytest_conditions, (
-        "Expected both platform-specific pytest steps in CI job 'test' "
-        f"({sorted(expected_test_pytest_conditions)}), "
-        f"found: {sorted(c or '<unconditional>' for c in test_pytest_conditions)}"
-    )
+    found_summary = {
+        cond or "<unconditional>": sorted(v or "<other>" for v in vals)
+        for cond, vals in test_pytest_variants_by_condition.items()
+    }
+    for cond, expected_variant in expected_condition_variants.items():
+        actual_variants = test_pytest_variants_by_condition.get(cond, set())
+        assert expected_variant in actual_variants, (
+            "Expected both platform-specific pytest steps in CI job 'test' "
+            f"({expected_condition_variants}), found: {found_summary}"
+        )
 
     for job_name, cmd in ci_commands:
         missing = _missing_extras_from_uv_command(cmd, declared_extras)
@@ -1773,10 +1853,56 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
     with pytest.raises(AssertionError, match="pytest"):
         _assert_ci_workflow_extras_coverage(test_uv_run_echo_pytest, declared)
 
+    test_windows_using_auto = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_windows_using_auto, declared)
+
+    test_swapped_platform_args = base_workflow.replace(
+        "        if: runner.os != 'Windows'\n        run: uv run --locked --all-extras pytest -n auto\n",
+        "        if: runner.os != 'Windows'\n        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    ).replace(
+        "        if: runner.os == 'Windows'\n        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        if: runner.os == 'Windows'\n        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_swapped_platform_args, declared)
+
+    test_windows_missing_dist = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_windows_missing_dist, declared)
+
+    test_non_windows_missing_auto = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+        "        run: uv run --locked --all-extras pytest\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_non_windows_missing_auto, declared)
+
+    test_windows_extra_auto_command = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: |\n          uv run --locked --all-extras pytest -n 4 --dist loadscope\n          uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_windows_extra_auto_command, declared)
+
 
 def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
     non_uv_commands = [
         "echo uv run --locked --all-extras pytest -n auto",
+        "echo ';' uv run --locked --all-extras pytest -n auto",
+        'echo ";" uv run --locked --all-extras pytest -n auto',
+        r"echo \; uv run --locked --all-extras pytest -n auto",
+        "echo '&&' uv run --locked --all-extras pytest -n auto",
+        'echo "||" uv run --locked --all-extras pytest -n auto',
+        "echo '|' uv run --locked --all-extras pytest -n auto",
+        "echo '&' uv run --locked --all-extras pytest -n auto",
+        "echo foo # ; uv run --locked --all-extras pytest -n auto",
         "printf '%s\\n' uv run --locked --all-extras pytest -n auto",
         "command -v uv run --locked --all-extras pytest -n auto",
         "env echo uv run --locked --all-extras pytest -n auto",
@@ -1791,6 +1917,19 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
     for cmd in non_uv_commands:
         assert _uv_command_kind(cmd) is None, f"Expected non-target command to be ignored: {cmd!r}"
         assert _extract_uv_commands_from_script(cmd) == [], f"Expected no uv commands extracted from: {cmd!r}"
+
+    chained_after_quoted_separators = [
+        ("echo ';'; uv run --locked --all-extras pytest -n auto", "uv run --locked --all-extras pytest -n auto"),
+        (
+            'echo "a\\"b;c" && uv run --locked --all-extras pytest -n auto',
+            "uv run --locked --all-extras pytest -n auto",
+        ),
+        ('echo "#" && uv run --locked --all-extras pytest -n auto', "uv run --locked --all-extras pytest -n auto"),
+        ("uv run --locked --all-extras pytest -n auto 2>&1", "uv run --locked --all-extras pytest -n auto '2>&1'"),
+    ]
+    for script, expected_cmd in chained_after_quoted_separators:
+        assert _extract_uv_commands_from_script(script) == [expected_cmd]
+        assert _missing_extras_from_uv_command(expected_cmd, {"agent", "web"}) == []
 
     wrapped_uv_commands = [
         ("QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto", "pytest"),
