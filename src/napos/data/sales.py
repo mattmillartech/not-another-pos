@@ -243,6 +243,12 @@ class SaleStore:
         self.stored_value = stored_value
         self.customers = customers
         self.invoices = invoices
+        self._has_line_product_snapshot = (
+            self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sale_line_product_snapshot'"
+            ).fetchone()
+            is not None
+        )
 
     def _check_staff_discounts(self, sale: Sale) -> None:
         limit = self.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
@@ -314,6 +320,11 @@ class SaleStore:
                      line.gift_card_code, line.gift_card_action,
                      p.pack_name, p.pack_size, p.pack_price, p.decimals),
                 )  # fmt: skip
+                if self._has_line_product_snapshot:
+                    self.db.execute(
+                        "INSERT INTO sale_line_product_snapshot (sale_id, position, code, barcode) VALUES (?, ?, ?, ?)",
+                        (number, position, "" if line.custom else p.code, "" if line.custom else p.barcode),
+                    )
                 if line.is_gift_card:
                     gc_req = f"sale:{number}:line:{position}"
                     if line.gift_card_action == "reload":
@@ -481,18 +492,32 @@ class SaleStore:
             item_clean = filters.item_query.strip()
             if item_clean:
                 item_pattern = like_pattern(item_clean)
-                clauses.append(
-                    "EXISTS ("
-                    "SELECT 1 FROM sale_line l LEFT JOIN product p ON p.key = l.product_key"
-                    " WHERE l.sale_id = s.id AND ("
-                    "l.name LIKE ? ESCAPE '\\'"
-                    " OR l.product_key LIKE ? ESCAPE '\\'"
-                    " OR l.gift_card_code LIKE ? ESCAPE '\\'"
-                    " OR (p.code IS NOT NULL AND p.code LIKE ? ESCAPE '\\')"
-                    " OR (p.barcode IS NOT NULL AND p.barcode LIKE ? ESCAPE '\\')"
-                    "))"
-                )
-                params.extend([item_pattern, item_pattern, item_pattern, item_pattern, item_pattern])
+                if self._has_line_product_snapshot:
+                    clauses.append(
+                        "EXISTS ("
+                        "SELECT 1 FROM sale_line l"
+                        " LEFT JOIN sale_line_product_snapshot snap"
+                        " ON snap.sale_id = l.sale_id AND snap.position = l.position"
+                        " WHERE l.sale_id = s.id AND ("
+                        "l.name LIKE ? ESCAPE '\\'"
+                        " OR l.product_key LIKE ? ESCAPE '\\'"
+                        " OR l.gift_card_code LIKE ? ESCAPE '\\'"
+                        " OR (snap.code IS NOT NULL AND snap.code LIKE ? ESCAPE '\\')"
+                        " OR (snap.barcode IS NOT NULL AND snap.barcode LIKE ? ESCAPE '\\')"
+                        "))"
+                    )
+                    params.extend([item_pattern, item_pattern, item_pattern, item_pattern, item_pattern])
+                else:
+                    clauses.append(
+                        "EXISTS ("
+                        "SELECT 1 FROM sale_line l"
+                        " WHERE l.sale_id = s.id AND ("
+                        "l.name LIKE ? ESCAPE '\\'"
+                        " OR l.product_key LIKE ? ESCAPE '\\'"
+                        " OR l.gift_card_code LIKE ? ESCAPE '\\'"
+                        "))"
+                    )
+                    params.extend([item_pattern, item_pattern, item_pattern])
             clerk_clean = filters.clerk.strip()
             if clerk_clean:
                 clauses.append("s.clerk = ? COLLATE NOCASE")

@@ -403,12 +403,15 @@ def parse_filter_amount(text: str) -> int | None:
 
 
 def validate_date_range(date_from: str, date_to: str) -> tuple[str, str]:
-    """Validate optional YYYY-MM-DD start/end dates and reject reversed ranges."""
+    """Validate optional YYYY-MM-DD start/end dates and reject reversed or unrepresentable ranges."""
     start = parse_filter_date(date_from)
     end = parse_filter_date(date_to)
     if start is not None and end is not None and start > end:
         raise ValueError("Start date must be on or before end date.")
-    return (start.isoformat() if start else "", end.isoformat() if end else "")
+    start_iso = start.isoformat() if start else ""
+    end_iso = end.isoformat() if end else ""
+    local_date_bounds(start_iso, end_iso)
+    return start_iso, end_iso
 
 
 def validate_time_range(time_from: str, time_to: str) -> tuple[str, str]:
@@ -435,7 +438,12 @@ def local_date_bounds(date_from: str, date_to: str) -> tuple[int | None, int | N
     """Convert validated local YYYY-MM-DD bounds to inclusive start / exclusive end epoch seconds."""
     start = parse_filter_date(date_from)
     end = parse_filter_date(date_to)
+    if start is not None and end is not None and start > end:
+        raise ValueError("Start date must be on or before end date.")
     midnight = datetime.min.time()
-    start_ts = int(datetime.combine(start, midnight).timestamp()) if start is not None else None
-    end_ts = int(datetime.combine(end + timedelta(days=1), midnight).timestamp()) if end is not None else None
+    try:
+        start_ts = int(datetime.combine(start, midnight).timestamp()) if start is not None else None
+        end_ts = int(datetime.combine(end + timedelta(days=1), midnight).timestamp()) if end is not None else None
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValueError("Date is outside the supported range.") from error
     return start_ts, end_ts

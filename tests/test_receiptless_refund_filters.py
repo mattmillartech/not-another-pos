@@ -15,16 +15,22 @@ from PySide6.QtCore import QRectF
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
+from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from trial import wait_for_passcode
 from ui_helpers import ScreenHarness
 
 from napos.__main__ import till_for
+from napos.data import database
+from napos.data.database import MIGRATIONS, connect
+from napos.data.store import Store
 from napos.domain.access import Person
 from napos.domain.methods import OtherMethod
 from napos.domain.refunds import (
     CARDS,
     CASH,
     INVOICE,
+    SaleFilter,
+    local_date_bounds,
     parse_filter_amount,
     parse_filter_date,
     parse_filter_time,
@@ -32,7 +38,7 @@ from napos.domain.refunds import (
     validate_date_range,
     validate_time_range,
 )
-from napos.domain.sale import Product
+from napos.domain.sale import ONE, Product, Sale
 from napos.services.refunds import SALES
 from napos.services.till import Till
 from napos.ui.controller import Controller
@@ -153,6 +159,12 @@ def test_filter_parsers_and_range_validators() -> None:
     assert validate_date_range("2026-06-15", "") == ("2026-06-15", "")
     with pytest.raises(ValueError, match="on or before end date"):
         validate_date_range("2026-06-16", "2026-06-15")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        validate_date_range("", "9999-12-31")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        validate_date_range("2026-06-15", "9999-12-31")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        local_date_bounds("", "9999-12-31")
 
     assert validate_time_range("9:00", "17:30") == ("09:00", "17:30")
     with pytest.raises(ValueError, match="on or before end time"):
@@ -284,13 +296,24 @@ def test_combined_and_filters_boundaries_and_similar_sales(tmp_path: Path) -> No
         rf.refundSetPaymentMethod("localpass")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s6]
 
-        # 10. Invalid & reversed ranges return clear error messages without corrupting existing state
+        # 10. Invalid, reversed, and unrepresentable date ranges return clear errors without corrupting state
         rf.refundResetFilters()
         rf.refundSetDateRange("2026-06-14", "2026-06-15")
+        rf.refundSetClerkFilter("Alex")
         rf.refundSetDateRange("2026-06-20", "2026-06-10")
         assert "on or before end date" in app.view["message"]
         assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
         assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
+        assert app.view["refund"]["filters"]["clerk"] == "Alex"
+
+        # 9999-12-31 overflows end + timedelta(days=1): must reject before committing state and never crash
+        rf.refundSetDateRange("2026-06-14", "9999-12-31")
+        assert "outside the supported range" in app.view["message"]
+        assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
+        assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
+        assert app.view["refund"]["filters"]["clerk"] == "Alex"
+        assert app.view["refund"]["datePreset"] == "custom"
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s5, s4, s3]
 
         rf.refundSetTimeRange("16:00", "08:00")
         assert "on or before end time" in app.view["message"]
@@ -311,6 +334,44 @@ def test_combined_and_filters_boundaries_and_similar_sales(tmp_path: Path) -> No
         app.till.close()
 
 
+def test_local_timestamp_conversion_failure_keeps_previous_filters_intact(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qt = QGuiApplication.instance() or QGuiApplication([])
+    assert qt
+    app, now = _trial_controller(tmp_path)
+    try:
+        now[0] = datetime(2026, 6, 15, 10, 0, 0).astimezone()
+        s1 = _record_sale(app, "bread", clerk="Alex", method=CASH)
+        _unlock(app, "refund")
+        rf = app.refunds
+        rf.refundSetDateRange("2026-06-14", "2026-06-15")
+        rf.refundSetClerkFilter("Alex")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
+
+        # Simulate platform OSError (e.g. Windows mktime failure on pre-1970 or far-future dates)
+        from napos.domain import refunds as domain_refunds
+
+        real_datetime = domain_refunds.datetime
+
+        class _FailingTimestampDatetime(real_datetime):
+            def timestamp(self) -> float:
+                if self.year < 1970:
+                    raise OSError(22, "Invalid argument")
+                return super().timestamp()
+
+        monkeypatch.setattr(domain_refunds, "datetime", _FailingTimestampDatetime)
+        rf.refundSetDateRange("1969-12-31", "2026-06-15")
+        assert "outside the supported range" in app.view["message"]
+        assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
+        assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
+        assert app.view["refund"]["filters"]["clerk"] == "Alex"
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
+    finally:
+        app.close()
+        app.till.close()
+
+
 def test_historical_renamed_archived_product_and_renamed_clerk(tmp_path: Path) -> None:
     qt = QGuiApplication.instance() or QGuiApplication([])
     assert qt
@@ -318,7 +379,7 @@ def test_historical_renamed_archived_product_and_renamed_clerk(tmp_path: Path) -
     try:
         # Add a synthetic product with code and barcode
         sourdough = Product(
-            key="sourdough_loaf",
+            key="bakery_item_42",
             name="Sourdough Loaf",
             price=750,
             category="Bakery",
@@ -328,10 +389,19 @@ def test_historical_renamed_archived_product_and_renamed_clerk(tmp_path: Path) -
         app.till.put_product(sourdough)
 
         now[0] = datetime(2026, 6, 15, 10, 30, 0).astimezone()
-        sale_historical = _record_sale(app, "sourdough_loaf", clerk="Sam", method=CASH)
+        sale_historical = _record_sale(app, "bakery_item_42", clerk="Sam", method=CASH)
 
-        # Rename AND archive the product
-        app.till.put_product(replace(sourdough, name="Country Boule", hidden=True))
+        # Rename, edit SKU/code & barcode, sell again, then archive the product
+        edited_product = replace(
+            sourdough,
+            name="Country Boule",
+            code="BL-99",
+            barcode="880099002",
+        )
+        app.till.put_product(edited_product)
+        now[0] = datetime(2026, 6, 15, 11, 0, 0).astimezone()
+        sale_after_edit = _record_sale(app, "bakery_item_42", clerk="Alex", method=CASH)
+        app.till.put_product(replace(edited_product, hidden=True))
 
         # Rename clerk "Sam" -> "Samira" and make a new sale under the new name
         app.go("start")
@@ -343,16 +413,24 @@ def test_historical_renamed_archived_product_and_renamed_clerk(tmp_path: Path) -
         _unlock(app, "refund")
         rf = app.refunds
 
-        # Historical sold product name matches even after rename + archive
+        # Historical sold product name matches ONLY the historical sale even after rename + code edit + archive
         rf.refundSetItemQuery("Sourdough")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_historical]
         assert "Sourdough Loaf" in app.view["refund"]["sales"][0]["items"]
 
-        # Product lookup code and barcode still match even after rename + archive
+        # Historical product SKU/code and barcode match ONLY the historical sale (not falsely overwritten)
         rf.refundSetItemQuery("SRD-42")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_historical]
         rf.refundSetItemQuery("990042001")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_historical]
+
+        # New product name, edited SKU/code, and edited barcode match ONLY the post-edit sale (never the historical sale!)
+        rf.refundSetItemQuery("Country Boule")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_after_edit]
+        rf.refundSetItemQuery("BL-99")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_after_edit]
+        rf.refundSetItemQuery("880099002")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_after_edit]
 
         # Historical clerk attribution "Sam" is offered in clerkOptions and matches only historical sales
         rf.refundResetFilters()
@@ -365,11 +443,84 @@ def test_historical_renamed_archived_product_and_renamed_clerk(tmp_path: Path) -
 
         # Combine historical item + historical clerk (AND)
         rf.refundSetClerkFilter("Sam")
-        rf.refundSetItemQuery("Sourdough")
+        rf.refundSetItemQuery("SRD-42")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [sale_historical]
     finally:
         app.close()
         app.till.close()
+
+
+def test_migration_49_preserves_legacy_sales_and_snapshot_immutability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "upgrade_snapshot.db"
+    key = bytes(range(32))
+    prior_version = len(MIGRATIONS) - 1
+
+    # 1. Seed a legacy sale before migration #49 (no sale_line_product_snapshot table)
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:prior_version])
+        prior_db = connect(path, key)
+        try:
+            assert prior_db.execute("PRAGMA user_version").fetchone()[0] == prior_version
+            prior_store = Store(prior_db)
+            soap = Product("legacy_soap", "Legacy Soap", 500, "Goods", code="OLD-SKU", barcode="111222333")
+            prior_store.put_product(soap)
+            sale = Sale()
+            sale.add(soap, ONE)
+            sale.pay_cash(500)
+            legacy_id = prior_store.save_sale("legacy-chk-1", "Alex", sale)
+            before_lines = prior_db.execute("SELECT * FROM sale_line").fetchall()
+        finally:
+            prior_db.close()
+
+    # 2. Upgrade to latest schema (migration #49)
+    upgraded = connect(path, key)
+    try:
+        assert upgraded.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
+        assert upgraded.execute("SELECT * FROM sale_line").fetchall() == before_lines
+        # Legacy sale must have NO invented snapshot row (historical code/barcode unknown)
+        assert (
+            upgraded.execute(
+                "SELECT count(*) FROM sale_line_product_snapshot WHERE sale_id = ?", (legacy_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+        store = Store(upgraded)
+        # Edit the product's code and barcode after upgrade
+        edited = Product("legacy_soap", "Modern Soap", 500, "Goods", code="NEW-SKU", barcode="999888777")
+        store.put_product(edited)
+
+        # Legacy sale still matches by its historical sold name, and does NOT falsely match edited or invented codes
+        assert [r[0] for r in store.recent_sales(10, filters=SaleFilter(item_query="Legacy Soap"))] == [legacy_id]
+        assert store.recent_sales(10, filters=SaleFilter(item_query="OLD-SKU")) == []
+        assert store.recent_sales(10, filters=SaleFilter(item_query="NEW-SKU")) == []
+        assert store.recent_sales(10, filters=SaleFilter(item_query="999888777")) == []
+
+        # New sale after upgrade records immutable snapshot of code/barcode at time of sale
+        sale2 = Sale()
+        sale2.add(edited, ONE)
+        sale2.pay_cash(500)
+        new_id = store.save_sale("post-mig-chk-2", "Alex", sale2)
+
+        # Edit product again to a third SKU -> post-migration sale keeps its sold snapshot
+        store.put_product(replace(edited, code="FUTURE-SKU", barcode="555444333"))
+        assert [r[0] for r in store.recent_sales(10, filters=SaleFilter(item_query="NEW-SKU"))] == [new_id]
+        assert [r[0] for r in store.recent_sales(10, filters=SaleFilter(item_query="999888777"))] == [new_id]
+        assert store.recent_sales(10, filters=SaleFilter(item_query="FUTURE-SKU")) == []
+
+        # Snapshot table is append-only (UPDATE, DELETE, INSERT OR REPLACE blocked by triggers)
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("UPDATE sale_line_product_snapshot SET code = 'TAMPERED'")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("DELETE FROM sale_line_product_snapshot")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute(
+                "INSERT OR REPLACE INTO sale_line_product_snapshot SELECT * FROM sale_line_product_snapshot LIMIT 1"
+            )
+    finally:
+        upgraded.close()
 
 
 def test_pagination_preserved_on_return_from_sale_and_barcode_still_works(tmp_path: Path) -> None:
@@ -548,27 +699,99 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert chips is not None and chips.isVisible()
         shop.read("Filters (2)")
 
-        # Open candidate sale and return -> filters remain intact
-        app.refunds.refundOpen(s2)
-        QTest.qWait(30)
+        # Open candidate sale by tapping the QML ListRow directly, then return via QML back button
+        shop.tap(f"Sale {s2}")
+        QTest.qWait(40)
         assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == s2
+        shop.clear()
         shop.tap("\u2039 Sales list")
         QTest.qWait(40)
         assert app.view["refund"]["mode"] == "list"
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s2]
         assert app.view["refund"]["structuredFilterCount"] == 2
+        shop.read("Filters (2)")
+        shop.clear()
 
-        # Impossible filter shows explicit no-results card cleanly without overlap
-        app.refunds.refundSetItemQuery("Nonexistent Item")
-        QTest.qWait(30)
+        # Enter an impossible item filter through the QML Filters modal + NameScreen -> explicit no-results state
+        shop.tap("Filters (2)")
+        QTest.qWait(40)
+        assert modal.isVisible()
+        shop.tap("Any product")
+        QTest.qWait(40)
+        assert app.view["naming"]
+        shop.write("NoSuchItem")
+        QTest.qWait(40)
+        shop.tap("Done")
+        QTest.qWait(40)
+        assert not modal.isVisible()
         shop.clear()
         shop.read("No sales match the current filters.")
+        shop.read("Filters (3)")
 
-        # One-tap Reset clears everything
+        # One-tap Reset in QML clears everything
         shop.tap("Reset")
-        QTest.qWait(30)
+        QTest.qWait(40)
         shop.clear()
         assert app.view["refund"]["filtered"] is False
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s2, s1]
+        shop.read(f"Sale {s1}")
+        shop.read(f"Sale {s2}")
+
+        # Cashier authorization journey in QML at 1024x768
+        app.till.keep([*app.till.people.values(), Person("Jordan", admin=False)])
+        app.go("start")
+        app.start("Jordan")
+        QTest.qWait(40)
+
+        # 1. Cashier without refund permission is blocked (admin lock shown, RefundScreen inaccessible)
+        app.go("refund")
+        QTest.qWait(40)
+        assert app.view["screen"] != "refund"
+        assert app.view["lock"]
+        shop.read("Locked")
+        shop.tap("Cancel")
+        QTest.qWait(30)
+
+        # 2. Grant clerk refund permission -> cashier opens RefundScreen directly without admin passcode
+        app.till.set_clerk_can_refund("Jordan", True)
+        app.go("refund")
+        QTest.qWait(40)
+        assert app.view["screen"] == "refund"
+        assert app.view["refund"]["clerkRefunds"] is True
+        assert not app.view["lock"]
+        shop.clear()
+
+        # Cashier uses QML Filters modal to locate s1, taps candidate row, and has no admin correction controls
+        shop.tap("Filters")
+        QTest.qWait(40)
+        cashier_modal = root.findChild(QQuickItem, "refundFilterModal")
+        assert cashier_modal is not None and cashier_modal.isVisible()
+        shop.tap("Any clerk")
+        QTest.qWait(30)
+        shop.tap("Alex")
+        QTest.qWait(30)
+        shop.tap("Done")
+        QTest.qWait(40)
+        assert not cashier_modal.isVisible()
+        shop.clear()
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
+        shop.read("Filters (1)")
+
+        shop.tap(f"Sale {s1}")
+        QTest.qWait(40)
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["clerkRefunds"] is True
+        assert app.view["refund"]["showCorrect"] is False
+        assert not any(w.text == "Correct payment" for w in shop.words())
+        shop.clear()
+
+        # Cashier returns to Sales list -> filter state stays intact
+        shop.tap("\u2039 Sales list")
+        QTest.qWait(40)
+        assert app.view["refund"]["mode"] == "list"
+        assert app.view["refund"]["structuredFilterCount"] == 1
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
+        shop.clear()
     finally:
         shop.view.close()
