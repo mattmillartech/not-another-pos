@@ -1164,6 +1164,7 @@ MIGRATIONS = (
     BEGIN SELECT RAISE(ABORT, 'committed stocktakes are never deleted'); END;
     CREATE TRIGGER stocktake_line_committed_no_update BEFORE UPDATE ON stocktake_line
     WHEN EXISTS (SELECT 1 FROM stocktake_session WHERE id = OLD.session_id AND status = 'committed')
+      OR EXISTS (SELECT 1 FROM stocktake_session WHERE id = NEW.session_id AND status = 'committed')
     BEGIN SELECT RAISE(ABORT, 'committed stocktake lines are never changed'); END;
     CREATE TRIGGER stocktake_line_committed_no_delete BEFORE DELETE ON stocktake_line
     WHEN EXISTS (SELECT 1 FROM stocktake_session WHERE id = OLD.session_id AND status = 'committed')

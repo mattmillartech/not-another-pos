@@ -119,24 +119,21 @@ class StocktakeStore:
         if scope_kind == SCOPE_ALL:
             cleaned_value = ""
 
-        where = ["p.counted = 1"]
-        params: list[object] = []
-        if scope_kind == SCOPE_CATEGORY:
-            where.append("lower(p.category) = lower(?)")
-            params.append(cleaned_value)
-        elif scope_kind == SCOPE_SUPPLIER:
-            where.append("lower(p.supplier) = lower(?)")
-            params.append(cleaned_value)
-
         now = self.clock()
+        folded_scope = cleaned_value.casefold()
         with transaction(self.db):
-            products = self.db.execute(
+            raw_products = self.db.execute(
                 "SELECT p.key, p.name, p.size_label, p.category, p.supplier, p.weighed, p.unit, p.decimals, p.cost,"
                 " coalesce((SELECT sum(m.quantity) FROM stock_movement m WHERE m.product_key = p.key), 0)"
-                f" FROM product p WHERE {' AND '.join(where)}"
-                " ORDER BY lower(p.name) ASC, lower(p.size_label) ASC, p.key ASC",
-                params,
+                " FROM product p WHERE p.counted = 1",
             ).fetchall()
+            if scope_kind == SCOPE_CATEGORY:
+                products = [r for r in raw_products if str(r[3]).strip().casefold() == folded_scope]
+            elif scope_kind == SCOPE_SUPPLIER:
+                products = [r for r in raw_products if str(r[4]).strip().casefold() == folded_scope]
+            else:
+                products = list(raw_products)
+            products.sort(key=lambda r: (str(r[1]).casefold(), str(r[2]).casefold(), str(r[0])))
             if not products:
                 raise ValueError("No counted products match this stocktake scope.")
             cursor = self.db.execute(
@@ -177,17 +174,33 @@ class StocktakeStore:
         with transaction(self.db):
             self._require_draft(session_id)
             row = self.db.execute(
-                "SELECT weighed, decimals FROM stocktake_line WHERE session_id = ? AND product_key = ?",
+                "SELECT l.product_name, p.counted, p.weighed, p.unit, p.decimals"
+                " FROM stocktake_line l"
+                " JOIN product p ON p.key = l.product_key"
+                " WHERE l.session_id = ? AND l.product_key = ?",
                 (session_id, product_key),
             ).fetchone()
             if row is None:
                 raise ValueError("That product is not in this stocktake.")
-            if counted_qty is not None and part_of_a_piece(counted_qty, bool(row[0]), bool(row[1])):
-                raise ValueError("The stock quantity is too precise for this product.")
+            product_name, is_counted, prod_weighed, prod_unit, prod_decimals = row
+            if counted_qty is not None:
+                if not bool(is_counted):
+                    raise ValueError(f"{product_name} does not track stock.")
+                if part_of_a_piece(counted_qty, bool(prod_weighed), bool(prod_decimals)):
+                    raise ValueError("The stock quantity is too precise for this product.")
             now = self.clock()
             self.db.execute(
-                "UPDATE stocktake_line SET counted_qty = ? WHERE session_id = ? AND product_key = ?",
-                (counted_qty, session_id, product_key),
+                "UPDATE stocktake_line"
+                " SET counted_qty = ?, weighed = ?, unit = ?, decimals = ?"
+                " WHERE session_id = ? AND product_key = ?",
+                (
+                    counted_qty,
+                    int(bool(prod_weighed)),
+                    str(prod_unit),
+                    int(bool(prod_decimals)),
+                    session_id,
+                    product_key,
+                ),
             )
             self.db.execute(
                 "UPDATE stocktake_session SET updated_at = ? WHERE id = ?",
@@ -202,21 +215,44 @@ class StocktakeStore:
         with transaction(self.db):
             self._require_draft(session_id)
             row = self.db.execute(
-                "SELECT weighed, decimals, counted_qty FROM stocktake_line WHERE session_id = ? AND product_key = ?",
+                "SELECT l.product_name, l.weighed, l.unit, l.counted_qty,"
+                " p.counted, p.weighed, p.unit, p.decimals"
+                " FROM stocktake_line l"
+                " JOIN product p ON p.key = l.product_key"
+                " WHERE l.session_id = ? AND l.product_key = ?",
                 (session_id, product_key),
             ).fetchone()
             if row is None:
                 raise ValueError("That product is not in this stocktake.")
-            current = 0 if row[2] is None else int(row[2])
+            product_name, line_weighed, line_unit, counted_qty, is_counted, prod_weighed, prod_unit, prod_decimals = row
+            if not bool(is_counted):
+                raise ValueError(f"{product_name} does not track stock.")
+            if counted_qty is not None and (
+                bool(prod_weighed) != bool(line_weighed) or str(prod_unit) != str(line_unit)
+            ):
+                raise ValueError(
+                    f"{product_name} changed unit or weighing rules since this draft started."
+                    " Update or clear its count before scanning."
+                )
+            current = 0 if counted_qty is None else int(counted_qty)
             new_qty = current + delta
             if new_qty < 0:
                 raise ValueError("counted quantity cannot be negative")
-            if part_of_a_piece(new_qty, bool(row[0]), bool(row[1])):
+            if part_of_a_piece(new_qty, bool(prod_weighed), bool(prod_decimals)):
                 raise ValueError("The stock quantity is too precise for this product.")
             now = self.clock()
             self.db.execute(
-                "UPDATE stocktake_line SET counted_qty = ? WHERE session_id = ? AND product_key = ?",
-                (new_qty, session_id, product_key),
+                "UPDATE stocktake_line"
+                " SET counted_qty = ?, weighed = ?, unit = ?, decimals = ?"
+                " WHERE session_id = ? AND product_key = ?",
+                (
+                    new_qty,
+                    int(bool(prod_weighed)),
+                    str(prod_unit),
+                    int(bool(prod_decimals)),
+                    session_id,
+                    product_key,
+                ),
             )
             self.db.execute(
                 "UPDATE stocktake_session SET updated_at = ? WHERE id = ?",
@@ -247,21 +283,43 @@ class StocktakeStore:
         with transaction(self.db):
             self._require_draft(session_id)
             rows = self.db.execute(
-                "SELECT l.product_key, l.weighed, l.decimals, l.snapshot_qty, l.counted_qty, l.unit_cost,"
-                " p.counted, p.cost"
+                "SELECT l.product_key, l.product_name, l.weighed, l.unit, l.decimals,"
+                " l.snapshot_qty, l.counted_qty, l.unit_cost,"
+                " p.counted, p.cost, p.weighed, p.unit, p.decimals"
                 " FROM stocktake_line l"
                 " JOIN product p ON p.key = l.product_key"
                 " WHERE l.session_id = ?"
                 " ORDER BY l.product_key ASC",
                 (session_id,),
             ).fetchall()
-            for product_key, weighed, decimals, snapshot_qty, counted_qty, line_cost, is_counted, prod_cost in rows:
+            for (
+                product_key,
+                product_name,
+                line_weighed,
+                line_unit,
+                _line_decimals,
+                snapshot_qty,
+                counted_qty,
+                line_cost,
+                is_counted,
+                prod_cost,
+                prod_weighed,
+                prod_unit,
+                prod_decimals,
+            ) in rows:
                 if counted_qty is None:
                     continue
-                counted_total += 1
+                if not bool(is_counted):
+                    raise ValueError(f"{product_name} no longer tracks stock. Clear its count before committing.")
+                if bool(prod_weighed) != bool(line_weighed) or str(prod_unit) != str(line_unit):
+                    raise ValueError(
+                        f"{product_name} changed unit or weighing rules since this draft started."
+                        " Update or clear its count before committing."
+                    )
                 counted_int = int(counted_qty)
-                if part_of_a_piece(counted_int, bool(weighed), bool(decimals)):
-                    raise ValueError("The stock quantity is too precise for this product.")
+                if part_of_a_piece(counted_int, bool(prod_weighed), bool(prod_decimals)):
+                    raise ValueError(f"{product_name}: stock quantity is too precise for its current quantity rules.")
+                counted_total += 1
                 live_expected = self._stock(str(product_key))
                 if live_expected != int(snapshot_qty):
                     drifted += 1
@@ -273,7 +331,7 @@ class StocktakeStore:
                 if impact is not None:
                     net_cost += impact
                 movement_id: int | None = None
-                if delta != 0 and bool(is_counted):
+                if delta != 0:
                     note = f"Stocktake #{session_id}: {cleaned}"
                     inserted = self.db.execute(
                         "INSERT INTO stock_movement"
@@ -286,10 +344,14 @@ class StocktakeStore:
                     affected_keys.append(str(product_key))
                 self.db.execute(
                     "UPDATE stocktake_line"
-                    " SET unit_cost = ?, committed_expected_qty = ?, variance_qty = ?,"
+                    " SET weighed = ?, unit = ?, decimals = ?, unit_cost = ?,"
+                    "     committed_expected_qty = ?, variance_qty = ?,"
                     "     cost_impact = ?, movement_id = ?"
                     " WHERE session_id = ? AND product_key = ?",
                     (
+                        int(bool(prod_weighed)),
+                        str(prod_unit),
+                        int(bool(prod_decimals)),
                         effective_cost,
                         live_expected,
                         delta,

@@ -290,6 +290,7 @@ Item {
                 height: 48
                 size: Theme.fontMd
                 text: "Scan barcode"
+                enabled: !screen.editing.open
                 onTapped: screen.app.stocktake.stocktakeScanInput()
             }
             Btn {

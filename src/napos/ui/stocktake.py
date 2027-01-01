@@ -259,6 +259,8 @@ class StocktakeController(QObject):
             self._page = keys.index(key) // STOCKTAKE_ROWS
 
     def _manual_scan(self, code: str) -> str:
+        if self._selected_key:
+            return "Save or cancel the current count before scanning."
         cleaned = code.strip()
         if not cleaned:
             return "Scan or type a barcode."
@@ -398,6 +400,9 @@ class StocktakeController(QObject):
     def stocktakeScanInput(self) -> None:
         if not self._in_stocktake() or not self._session_id:
             return
+        if self._selected_key:
+            self._host.emit("Save or cancel the current count before scanning.")
+            return
         self._asking_discard = False
         self._host.open_naming(
             "stocktake_scan",
@@ -433,7 +438,11 @@ class StocktakeController(QObject):
         if not self._in_stocktake() or session is None or not self._selected_key:
             return
         line = next((item for item in session.lines if item.product_key == self._selected_key), None)
-        if line is None or line.weighed:
+        if line is None:
+            return
+        product = self._products().get(line.product_key)
+        weighed = product.weighed if product is not None else line.weighed
+        if weighed:
             return
         entry = self._get_entry()
         try:
@@ -467,13 +476,17 @@ class StocktakeController(QObject):
         line = next((item for item in session.lines if item.product_key == self._selected_key), None)
         if line is None:
             return
+        product = self._products().get(line.product_key)
+        weighed = product.weighed if product is not None else line.weighed
+        decimals = product.decimals if product is not None else line.decimals
+        unit = product.unit if product is not None else line.unit
         try:
             counted = parse_decimal(self._get_entry(), 3)
         except ValueError:
             self._host.emit("Enter a valid count.")
             return
-        if part_of_a_piece(counted, line.weighed, line.decimals):
-            self._host.emit("Use at most two decimal places." if line.decimals else "Count whole items.")
+        if part_of_a_piece(counted, weighed, decimals):
+            self._host.emit("Use at most two decimal places." if decimals else "Count whole items.")
             return
         key = line.product_key
 
@@ -483,7 +496,7 @@ class StocktakeController(QObject):
         if self._save(do_save):
             self._selected_key = ""
             self._set_entry("")
-            self._host.emit(Good(f"{line.product_name} counted as {format_qty(counted, line.unit)}."))
+            self._host.emit(Good(f"{line.product_name} counted as {format_qty(counted, unit)}."))
 
     # ----- reason, discard, commit -----
 
@@ -639,13 +652,17 @@ class StocktakeController(QObject):
         editing_view: dict[str, Any] = {"open": False}
         entry = self._get_entry()
         if editing_row is not None:
+            edit_product = self._products().get(str(editing_row["key"]))
+            edit_weighed = edit_product.weighed if edit_product is not None else bool(editing_row["weighed"])
+            edit_decimals = edit_product.decimals if edit_product is not None else bool(editing_row["decimals"])
+            edit_unit = edit_product.unit if edit_product is not None else str(editing_row["unit"])
             editing_view = {
                 "open": True,
                 "key": editing_row["key"],
                 "name": editing_row["name"],
-                "unit": editing_row["unit"],
-                "weighed": editing_row["weighed"],
-                "allowDecimal": editing_row["weighed"] or editing_row["decimals"],
+                "unit": edit_unit,
+                "weighed": edit_weighed,
+                "allowDecimal": edit_weighed or edit_decimals,
                 "expected": editing_row["expected"],
                 "entry": entry,
                 "canSave": entry != "",

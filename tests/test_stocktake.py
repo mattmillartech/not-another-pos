@@ -115,7 +115,7 @@ def test_migration_upgrade_and_committed_stocktake_immutability(
     try:
         assert db.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS)
         store = Store(db)
-        session = store.start_stocktake(SCOPE_ALL, started_by="Alex")
+        session = store.start_stocktake(SCOPE_CATEGORY, "Dairy", started_by="Alex")
         assert session.status == STATUS_DRAFT
         store.set_stocktake_count(session.id, "milk", 8 * ONE)
         result = store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
@@ -136,6 +136,17 @@ def test_migration_upgrade_and_committed_stocktake_immutability(
                 " VALUES (?, 'coffee', 'Flat White', 0)",
                 (session.id,),
             )
+
+        # Reassigning a draft line into a committed session must also be rejected.
+        draft = store.start_stocktake(SCOPE_CATEGORY, "Produce", started_by="Alex")
+        with pytest.raises(sqlcipher.IntegrityError, match="never changed"):
+            db.execute(
+                "UPDATE stocktake_line SET session_id = ? WHERE session_id = ? AND product_key = 'apples'",
+                (session.id, draft.id),
+            )
+        committed_after = store.stocktake_session(session.id)
+        assert committed_after is not None
+        assert {line.product_key for line in committed_after.lines} == {"milk", "cheese"}
     finally:
         db.close()
 
@@ -445,3 +456,260 @@ def test_stocktake_screen_and_reports_qml_render_cleanly(stocktake_shop: ScreenH
 
     # No QML errors or warnings throughout the entire flow.
     assert not stocktake_shop.messages
+
+
+def test_commit_revalidates_current_product_quantity_rules_and_unit(tmp_path: Path) -> None:
+    db = connect(tmp_path / "rules.db", KEY)
+    try:
+        store = Store(db)
+        fabric = Product(
+            key="fabric",
+            name="Linen Roll",
+            price=1200,
+            category="Craft",
+            supplier="Mill Co",
+            decimals=True,
+            unit="m",
+            stock=0,
+            cost=600,
+        )
+        apples = Product(
+            key="apples",
+            name="Royal Gala Apples",
+            price=400,
+            category="Produce",
+            supplier="Orchard Fresh",
+            weighed=True,
+            unit="kg",
+            stock=0,
+            cost=200,
+        )
+        store.put_product(fabric, actor="Alex")
+        store.put_product(apples, actor="Alex")
+        store.move_stock("fabric", "received", 5 * ONE, "opening")
+        store.move_stock("apples", "received", 2500, "opening")
+
+        session = store.start_stocktake(SCOPE_ALL, started_by="Alex")
+        store.set_stocktake_count(session.id, "fabric", 1500)  # 1.50 m
+        store.set_stocktake_count(session.id, "apples", 2250)  # 2.25 kg
+
+        # Switch fabric to whole numbers while the draft is paused.
+        store.put_product(
+            Product(
+                key="fabric",
+                name="Linen Roll",
+                price=1200,
+                category="Craft",
+                supplier="Mill Co",
+                decimals=False,
+                unit="m",
+                stock=0,
+                cost=600,
+            ),
+            actor="Admin",
+        )
+        with pytest.raises(ValueError, match="too precise"):
+            store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
+        # Transaction rolled back: still a draft and no correction movements recorded.
+        still_draft = store.stocktake_session(session.id)
+        assert still_draft is not None and still_draft.status == STATUS_DRAFT
+        assert db.execute("SELECT count(*) FROM stock_movement WHERE kind = 'corrected'").fetchone()[0] == 0
+
+        # Fix fabric to a whole number, then change apples' unit from kg to g.
+        store.set_stocktake_count(session.id, "fabric", 4 * ONE)
+        store.put_product(
+            Product(
+                key="apples",
+                name="Royal Gala Apples",
+                price=400,
+                category="Produce",
+                supplier="Orchard Fresh",
+                weighed=True,
+                unit="g",
+                stock=0,
+                cost=200,
+            ),
+            actor="Admin",
+        )
+        with pytest.raises(ValueError, match="changed unit or weighing rules"):
+            store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
+        still_draft = store.stocktake_session(session.id)
+        assert still_draft is not None and still_draft.status == STATUS_DRAFT
+        assert db.execute("SELECT count(*) FROM stock_movement WHERE kind = 'corrected'").fetchone()[0] == 0
+
+        # Re-entering apples' count under the new unit syncs the draft line and allows commit.
+        store.set_stocktake_count(session.id, "apples", 2000)
+        result = store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
+        assert result.adjusted_lines == 2
+        committed = store.stocktake_session(session.id)
+        assert committed is not None
+        by_key = {line.product_key: line for line in committed.lines}
+        assert by_key["fabric"].decimals is False
+        assert by_key["apples"].unit == "g"
+    finally:
+        db.close()
+
+
+def test_commit_rejects_disabled_stock_tracking_consistently(tmp_path: Path) -> None:
+    db = connect(tmp_path / "untracked.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        session = store.start_stocktake(SCOPE_ALL, started_by="Alex")
+        store.set_stocktake_count(session.id, "milk", 7 * ONE)
+        store.set_stocktake_count(session.id, "cheese", 5 * ONE)
+
+        # Disable stock tracking on milk while the draft is paused.
+        store.put_product(
+            Product(
+                key="milk",
+                name="Whole Milk 1L",
+                price=450,
+                category="Dairy",
+                supplier="Valley Dairy",
+                barcode="9400001000011",
+                stock=None,
+                cost=250,
+            ),
+            actor="Admin",
+        )
+
+        # Commit must reject rather than skipping the movement while keeping variance/cost impact.
+        with pytest.raises(ValueError, match="no longer tracks stock"):
+            store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
+        still_draft = store.stocktake_session(session.id)
+        assert still_draft is not None and still_draft.status == STATUS_DRAFT
+        assert db.execute("SELECT count(*) FROM stock_movement WHERE kind = 'corrected'").fetchone()[0] == 0
+        assert store.completed_stocktakes() == ([], 0)
+
+        # Setting a new non-null count on the untracked product is also rejected, while clearing succeeds.
+        with pytest.raises(ValueError, match="does not track stock"):
+            store.set_stocktake_count(session.id, "milk", 6 * ONE)
+        store.set_stocktake_count(session.id, "milk", None)
+
+        # Now commit succeeds and excludes milk consistently from adjustments and report totals.
+        result = store.commit_stocktake(session.id, "Stock count", committed_by="Admin")
+        assert result.counted_lines == 1
+        assert result.adjusted_lines == 1
+        assert result.affected_keys == ("cheese",)
+        assert result.net_cost_impact == 500
+
+        completed_list, total = store.completed_stocktakes()
+        assert total == 1
+        assert completed_list[0].counted_lines == 1
+        assert completed_list[0].changed_lines == 1
+        assert completed_list[0].net_cost_impact == 500
+
+        committed = store.stocktake_session(session.id)
+        assert committed is not None
+        by_key = {line.product_key: line for line in committed.lines}
+        assert by_key["milk"].counted_qty is None
+        assert by_key["milk"].variance_qty is None
+        assert by_key["milk"].cost_impact is None
+        assert by_key["milk"].movement_id is None
+    finally:
+        db.close()
+
+
+def test_manual_barcode_scan_blocked_during_active_count_edit(tmp_path: Path) -> None:
+    db = connect(tmp_path / "manual_scan_block.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        app = Controller(Till(store))
+        try:
+            app.start("Alex")
+            admin(app, "stocktake")
+            app.stocktakeStart()
+            session_id = cast(dict[str, Any], app.view)["stocktake"]["id"]
+
+            # Open count editor for milk and type partial input.
+            app.stocktakeEditLine("milk")
+            type_keys(app, "5")
+            st = cast(dict[str, Any], app.view)["stocktake"]
+            assert st["editing"]["open"]
+            assert st["editing"]["entry"] == "5"
+
+            # Manual barcode input must be blocked while editing.
+            app.stocktakeScanInput()
+            view = cast(dict[str, Any], app.view)
+            assert not view["naming"]
+            assert "Save or cancel the current count before scanning" in view["message"]
+            assert view["stocktake"]["editing"]["open"]
+            assert view["stocktake"]["editing"]["entry"] == "5"
+
+            # Direct callback guard also refuses to mutate persisted counts while editing.
+            err = app.stocktake._manual_scan("9400001000011")
+            assert "Save or cancel" in err
+            session = store.stocktake_session(session_id)
+            assert session is not None
+            milk_line = next(line for line in session.lines if line.product_key == "milk")
+            assert milk_line.counted_qty is None
+
+            # Cancelling the edit re-enables manual barcode scanning.
+            app.stocktakeCancelEdit()
+            app.stocktakeScanInput()
+            assert cast(dict[str, Any], app.view)["naming"]
+            for ch in "9400001000011":
+                app.nameKey(ch)
+            app.nameOk()
+            session = store.stocktake_session(session_id)
+            assert session is not None
+            milk_line = next(line for line in session.lines if line.product_key == "milk")
+            assert milk_line.counted_qty == ONE
+        finally:
+            app.stop_timers()
+            app.close()
+    finally:
+        db.close()
+
+
+def test_unicode_casefold_scope_preview_matches_session_creation(tmp_path: Path) -> None:
+    db = connect(tmp_path / "unicode_scope.db", KEY)
+    try:
+        store = Store(db)
+        for prod in (
+            Product(
+                key="espresso",
+                name="Espresso Beans",
+                price=1200,
+                category="Café",
+                supplier="Éclair Co",
+                stock=0,
+                cost=600,
+            ),
+            Product(
+                key="latte",
+                name="Oat Latte Pack",
+                price=900,
+                category="CAFÉ",
+                supplier="éclair co",
+                stock=0,
+                cost=400,
+            ),
+        ):
+            store.put_product(prod, actor="Alex")
+        people = demo.people()
+        store.put_people(people)
+        store.finish_setup(next(person for person in people if person.admin))
+
+        app = Controller(Till(store))
+        try:
+            app.start("Alex")
+            admin(app, "stocktake")
+            app.stocktakePickScope(SCOPE_CATEGORY)
+            app.choose("Café")
+            st = cast(dict[str, Any], app.view)["stocktake"]
+            assert st["matchingCount"] == 2
+            app.stocktakeStart()
+            started = cast(dict[str, Any], app.view)["stocktake"]
+            assert started["allCount"] == 2
+            assert {r["key"] for r in started["rows"]} == {"espresso", "latte"}
+        finally:
+            app.stop_timers()
+            app.close()
+
+        sup_session = store.start_stocktake(SCOPE_SUPPLIER, "éclair co", started_by="Alex")
+        assert {line.product_key for line in sup_session.lines} == {"espresso", "latte"}
+    finally:
+        db.close()
