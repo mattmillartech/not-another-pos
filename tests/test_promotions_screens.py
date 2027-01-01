@@ -386,3 +386,246 @@ def test_held_basket_display_total_and_same_name_savings_change_notice(promo_scr
         f"Promotion savings changed for {AUTO}Afternoon Special: was -$2.00, now -$1.00." in line
         for line in notice["lines"]
     )
+
+
+def test_declined_first_card_repriced_free_persists_pending_removal(app: QGuiApplication, tmp_path: Path) -> None:
+    """Declining a first card after a 100%-off promo starts must still delete pending_checkout from disk."""
+    till, _ = open_past_setup(tmp_path)
+    till.put_product(Product(key="sourdough", name="Sourdough", price=600, category="Bakery"))
+    till.save_promotion(
+        Promotion(
+            id=0,
+            name="Free Hour",
+            active=True,
+            rule_type="percent",
+            discount_points=10_000,
+            target_kind="all",
+            start_time="15:00",
+            end_time="16:00",
+        )
+    )
+    clock = [datetime(2026, 6, 10, 14, 59).timestamp()]
+    controller = Controller(till=till)
+    try:
+        controller.now = lambda: clock[0]
+        controller.start("Alex")
+        controller.tap("sourdough")
+        controller.go("pay")
+        controller.payMode("card")
+        assert controller.sale.pending is not None
+        assert len(till.store.pending_checkouts()) == 1
+
+        # 100%-off promotion starts while the card is pending; card is then declined.
+        clock[0] = datetime(2026, 6, 10, 15, 0).timestamp()
+        controller.cardResult("declined")
+
+        assert controller.sale.pending is None
+        assert not controller.sale.frozen
+        assert controller.sale.total == 0
+        assert controller.sale.complete is True
+        assert till.store.pending_checkouts() == []
+    finally:
+        controller.close()
+        till.close()
+
+    reopened, _ = open_past_setup(tmp_path)
+    try:
+        assert reopened.pending is None
+    finally:
+        reopened.close()
+
+
+def test_invoice_amount_revalidated_after_promotion_change_during_details_entry(
+    app: QGuiApplication, tmp_path: Path
+) -> None:
+    """Staged invoice amount must revalidate without raising if a promotion starts during details entry."""
+    till, _ = open_past_setup(tmp_path)
+    till.put_product(Product(key="sourdough", name="Sourdough", price=600, category="Bakery"))
+    promo_20 = till.save_promotion(
+        Promotion(
+            id=0,
+            name="Happy Hour 20%",
+            active=True,
+            rule_type="percent",
+            discount_points=2000,
+            target_kind="all",
+            start_time="15:00",
+            end_time="16:00",
+        )
+    )
+    clock = [datetime(2026, 6, 10, 14, 59).timestamp()]
+    controller = Controller(till=till)
+    try:
+        controller.now = lambda: clock[0]
+        controller.start("Alex")
+        controller.tap("sourdough")
+        controller.go("pay")
+        controller.payMode("others")
+        controller.paying.payInvoice()
+        assert controller.pay["invoice"]["amount"] == "$6.00"
+
+        # Enter customer name while promo has not started yet.
+        controller.paying.invoiceTypeCustomer()
+        for ch in "Acme Co":
+            controller.nameKey(ch)
+        controller.nameOk()
+        assert controller.pay["invoice"]["customer"] == "Acme Co"
+
+        # Promotion starts before cashier taps Record invoice -> due drops from $6.00 to $4.80.
+        clock[0] = datetime(2026, 6, 10, 15, 0).timestamp()
+        controller.paying.acceptInvoice()
+        assert controller.sale.invoice is None  # not recorded yet; cashier must confirm updated amount
+        assert controller.pay["invoice"]["amount"] == "$4.80"
+        assert "$6.00" in controller.status["message"] and "$4.80" in controller.status["message"]
+
+        # Cashier confirms the updated $4.80 invoice amount.
+        controller.paying.acceptInvoice()
+        assert controller.view["screen"] == "saved"
+        assert till.store.sale_count() == 1
+
+        # Case B: 100%-off promotion starts during details entry -> exits invoice mode cleanly.
+        till.save_promotion(
+            Promotion(
+                id=promo_20.id,
+                name="Free Hour",
+                active=True,
+                rule_type="percent",
+                discount_points=10_000,
+                target_kind="all",
+                start_time="15:00",
+                end_time="16:00",
+            )
+        )
+        clock[0] = datetime(2026, 6, 10, 14, 59).timestamp()
+        controller.newSale()
+        controller.tap("sourdough")
+        controller.go("pay")
+        controller.payMode("others")
+        controller.paying.payInvoice()
+        controller.paying.invoiceTypeCustomer()
+        for ch in "Acme Co":
+            controller.nameKey(ch)
+        controller.nameOk()
+
+        clock[0] = datetime(2026, 6, 10, 15, 0).timestamp()
+        controller.paying.acceptInvoice()
+        assert controller.sale.invoice is None
+        assert controller.pay["mode"] == "cash"
+        assert "$0.00" in controller.status["message"]
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_scheduled_promotion_boundary_refreshes_views_and_guards_stale_card_tender(
+    app: QGuiApplication, tmp_path: Path
+) -> None:
+    """Crossing a promotion boundary refreshes unfrozen checkout views and guards stale card tender amounts."""
+    till, _ = open_past_setup(tmp_path)
+    till.put_product(Product(key="sourdough", name="Sourdough", price=600, category="Bakery"))
+    till.save_promotion(
+        Promotion(
+            id=0,
+            name="Happy Hour 20%",
+            active=True,
+            rule_type="percent",
+            discount_points=2000,
+            target_kind="all",
+            start_time="15:00",
+            end_time="16:00",
+        )
+    )
+    clock = [datetime(2026, 6, 10, 14, 59, 59).timestamp()]
+    controller = Controller(till=till)
+    try:
+        controller.now = lambda: clock[0]
+        cart_signals: list[str] = []
+        customer_signals: list[str] = []
+        pay_signals: list[str] = []
+        controller.cartChanged.connect(lambda: cart_signals.append(controller.cart["total"]))
+        controller.customerChanged.connect(lambda: customer_signals.append(controller.customer["total"]))
+        controller.payChanged.connect(lambda: pay_signals.append(controller.pay.get("due", "")))
+
+        controller.start("Alex")
+        controller.tap("sourdough")
+        assert controller.cart["total"] == "$6.00"
+        assert controller._promotions_ctrl._boundary_timer.isActive()
+        cart_signals.clear()
+        customer_signals.clear()
+
+        # Boundary fires at 15:00 -> Sell cart and customer display are notified immediately.
+        clock[0] = datetime(2026, 6, 10, 15, 0, 0).timestamp()
+        controller._promotions_ctrl.refresh_boundary()
+        assert "$4.80" in cart_signals
+        assert "$4.80" in customer_signals
+        assert controller.cart["total"] == "$4.80"
+        assert f"{AUTO}Happy Hour 20%" in controller.cart["discountText"]
+
+        # Stale card tender guard: enter Pay at 14:59 ($6.00 presented), then clock crosses 15:00 before refresh.
+        clock[0] = datetime(2026, 6, 10, 14, 59, 59).timestamp()
+        controller.newSale()
+        controller.tap("sourdough")
+        controller.go("pay")
+        assert controller.pay["due"] == "$6.00"
+        pay_signals.clear()
+
+        clock[0] = datetime(2026, 6, 10, 15, 0, 0).timestamp()
+        controller.paying.startCard()
+        assert controller.sale.pending is None  # did not silently charge a mismatched amount
+        assert "$6.00" in controller.status["message"] and "$4.80" in controller.status["message"]
+        assert "$4.80" in pay_signals
+
+        # Second tap after reviewing the updated $4.80 total starts card for the exact presented amount.
+        controller.paying.startCard()
+        assert controller.sale.pending is not None
+        assert controller.sale.pending.applied == 480
+
+        # Frozen sale must not reprice or stop being frozen across the 16:00 end boundary.
+        clock[0] = datetime(2026, 6, 10, 16, 0, 0).timestamp()
+        controller._promotions_ctrl.refresh_boundary()
+        assert controller.sale.total == 480
+        assert controller.sale.pending.applied == 480
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_cart_discount_text_pins_clock_across_promotion_expiry(app: QGuiApplication, tmp_path: Path) -> None:
+    """_discount_text() must pin one pricing instant and never crash if a promo expires mid-call."""
+    till, _ = open_past_setup(tmp_path)
+    till.put_product(Product(key="sourdough", name="Sourdough", price=600, category="Bakery"))
+    till.save_promotion(
+        Promotion(
+            id=0,
+            name="Flash 20%",
+            active=True,
+            rule_type="percent",
+            discount_points=2000,
+            target_kind="all",
+            start_time="15:00",
+            end_time="16:00",
+        )
+    )
+    controller = Controller(till=till)
+    try:
+        controller.now = lambda: datetime(2026, 6, 10, 15, 59).timestamp()
+        controller.start("Alex")
+        controller.tap("sourdough")
+
+        # Inject a clock that crosses 16:00 expiry after the first read inside _discount_text().
+        ticks = iter(
+            [
+                datetime(2026, 6, 10, 15, 59),
+                datetime(2026, 6, 10, 16, 0),
+                datetime(2026, 6, 10, 16, 0),
+                datetime(2026, 6, 10, 16, 0),
+            ]
+        )
+        controller.sale.promo_clock = lambda: next(ticks, datetime(2026, 6, 10, 16, 0))
+        controller.sale._invalidate_pricing()
+
+        text = controller._discount_text()
+        assert text == f"{AUTO}Flash 20% (-$1.20)"
+    finally:
+        controller.close()
+        till.close()

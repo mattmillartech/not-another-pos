@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
-from PySide6.QtCore import Property, QObject, Signal, Slot
+from PySide6.QtCore import Property, QCoreApplication, QObject, QTimer, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from ..domain.sale import Sale
+from ..domain.money import money
+from ..domain.promotions import next_schedule_boundary
+from ..domain.sale import ParkedCart, Sale
 from ..services.promotions import PromotionDesk
 from ..services.till import SaveFailed
 from .state import Good, ShellHost
@@ -31,6 +35,8 @@ class PromotionController(QObject):
         sale: Callable[[], Sale],
         get_entry: Callable[[], str],
         set_entry: Callable[[str], None],
+        on_boundary: Callable[[], str] | None = None,
+        note_pay_presented: Callable[[int], None] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -38,7 +44,84 @@ class PromotionController(QObject):
         self._sale = sale
         self._get_entry = get_entry
         self._set_entry = set_entry
+        self._on_boundary = on_boundary
+        self._note_pay_presented = note_pay_presented
         self._promotions = PromotionDesk(self._host.till)
+        self._boundary_timer = QTimer(self)
+        self._boundary_timer.setSingleShot(True)
+        self._boundary_timer.timeout.connect(self.refresh_boundary)
+        self._last_signature: tuple[object, ...] | None = None
+
+    def stop_timer(self) -> None:
+        self._boundary_timer.stop()
+
+    def sync_boundary_timer(self) -> None:
+        """Arm a single-shot timer for the next promotion schedule boundary while an unfrozen checkout is visible."""
+        screen = self._host.screen()
+        sale = self._sale()
+        if (
+            screen not in ("sell", "pay")
+            or sale.frozen
+            or not sale.lines
+            or sale.discount is not None
+            or not sale.promotions
+        ):
+            self._boundary_timer.stop()
+            self._last_signature = None
+            return
+        with sale.pin_pricing_instant():
+            self._last_signature = (id(sale), sale.total, sale.applied_promotion)
+            if screen == "pay" and self._note_pay_presented is not None:
+                self._note_pay_presented(sale.due)
+        now_dt = datetime.fromtimestamp(self._host.now()).astimezone()
+        boundary = next_schedule_boundary(sale.promotions, now_dt)
+        if boundary is None or QCoreApplication.instance() is None:
+            self._boundary_timer.stop()
+            return
+        delta_ms = math.ceil((boundary - now_dt).total_seconds() * 1000)
+        self._boundary_timer.start(max(50, min(60_000, delta_ms)))
+
+    def refresh_boundary(self) -> None:
+        """Refresh visible unfrozen checkout views when a promotion schedule boundary changes pricing."""
+        screen = self._host.screen()
+        sale = self._sale()
+        if (
+            screen not in ("sell", "pay")
+            or sale.frozen
+            or not sale.lines
+            or sale.discount is not None
+            or not sale.promotions
+        ):
+            self._boundary_timer.stop()
+            self._last_signature = None
+            return
+        with sale.pin_pricing_instant():
+            sig: tuple[object, ...] = (id(sale), sale.total, sale.applied_promotion)
+        if sig != self._last_signature:
+            self._last_signature = sig
+            notice = self._on_boundary() if self._on_boundary is not None else ""
+            self._host.emit(notice)
+            return
+        self.sync_boundary_timer()
+
+    @staticmethod
+    def resume_note(cart: ParkedCart, sale: Sale) -> str:
+        """Return a resume notice when a parked basket's automatic promotion ended or changed."""
+        old_promo = cart.auto_promo_label
+        if not old_promo or sale.discount:
+            return ""
+        with sale.pin_pricing_instant():
+            current_promo = sale.applied_promotion
+        if current_promo is None:
+            return f"Promotion ended and was removed: {old_promo}."
+        if current_promo.label != old_promo:
+            return f"Promotion changed from {old_promo} to {current_promo.label}."
+        if current_promo.discount_cents != cart.auto_promo_cents:
+            return (
+                f"Promotion savings changed for {old_promo}: was -{money(cart.auto_promo_cents)}, "
+                f"now -{money(current_promo.discount_cents)}."
+            )
+        return ""
 
     def reset(self) -> None:
         self._promotions = PromotionDesk(self._host.till)

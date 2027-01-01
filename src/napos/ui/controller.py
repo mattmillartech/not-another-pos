@@ -640,6 +640,8 @@ class Controller(QObject):
             sale=lambda: self.sale,
             get_entry=lambda: self._entry,
             set_entry=self._set_entry,
+            on_boundary=self._paying_ctrl.on_promo_boundary,
+            note_pay_presented=self._paying_ctrl.note_pay_presented,
             parent=self,
         )
         self._methods_ctrl = MethodsController(
@@ -1714,6 +1716,7 @@ class Controller(QObject):
                 self._idle.stop()
             self._sync_scale_poll()
             self._sync_lockout_timer()
+        self._promotions_ctrl.sync_boundary_timer()
         prev_live = self._live
         self._live = self._sample()
         weighing_active = self._weighing_product() is not None
@@ -2468,16 +2471,16 @@ class Controller(QObject):
 
     def _discount_text(self) -> str:
         sale = self.sale
-        if not sale.discount_total:
-            return ""
-        shown_off = self._shown_subtotal() - (sale.total - sale.tax_added)
-        if not shown_off:
-            return ""
-        if sale.discount:
-            return f"{money(shown_off)} off"
-        if sale.applied_promotion is not None:
-            return f"{sale.applied_promotion.label} (-{money(shown_off)})"
-        return ""
+        with sale.pin_pricing_instant():
+            if not sale.discount_total:
+                return ""
+            shown_off = self._shown_subtotal() - (sale.total - sale.tax_added)
+            if not shown_off:
+                return ""
+            if sale.discount:
+                return f"{money(shown_off)} off"
+            promo = sale.applied_promotion
+            return f"{promo.label} (-{money(shown_off)})" if promo is not None else ""
 
     def _typed_discount(self) -> Discount | None:
         """The discount as typed so far, if it is one."""
@@ -5505,17 +5508,8 @@ class Controller(QObject):
         notes = [f"Taken off, because the code has gone or changed: {gone}." for gone in resumed.gone]
         if resumed.staff_discounts_cleared:
             notes.append(STAFF_DISCOUNTS_CLEARED)
-        old_promo = resumed.cart.auto_promo_label
-        if old_promo and not self.sale.discount:
-            current_promo = self.sale.applied_promotion
-            if current_promo is None:
-                notes.append(f"Promotion ended and was removed: {old_promo}.")
-            elif current_promo.label != old_promo:
-                notes.append(f"Promotion changed from {old_promo} to {current_promo.label}.")
-            elif current_promo.discount_cents != resumed.cart.auto_promo_cents:
-                notes.append(
-                    f"Promotion savings changed for {old_promo}: was -{money(resumed.cart.auto_promo_cents)}, now -{money(current_promo.discount_cents)}."
-                )
+        if note := self._promotions_ctrl.resume_note(resumed.cart, self.sale):
+            notes.append(note)
         notes += self._take_marks()
         short: set[str] = set()
 
@@ -5680,7 +5674,7 @@ class Controller(QObject):
         before = (list(sale.payments), sale.pending, sale.rounding, sale.expected)
         before_promo = sale.frozen_promotion
         change()
-        problem = "" if sale.complete else self._keep()
+        problem = "" if sale.complete and sale.frozen else self._keep()
         if problem:
             sale.payments, sale.pending, sale.rounding, sale.expected = before
             sale.restore_frozen_promotion(before_promo)
@@ -5846,6 +5840,7 @@ class Controller(QObject):
         self._lockout_timer.stop()
         self._agent_ctrl.stop()
         self._backups.stop_timer()
+        self._promotions_ctrl.stop_timer()
 
     def close(self) -> None:
         """Stop timers, cancel pending UI work, finish final backup and drawer work, and release devices."""

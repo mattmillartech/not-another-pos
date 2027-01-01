@@ -214,10 +214,13 @@ class Promotion:
             deal = f"{self.discount_text()} {' & '.join(conds)} \u00b7 {self.target_text(products)}"
         else:
             deal = f"{self.discount_text()} \u00b7 {self.target_text(products)}"
+            conds = []
             if self.min_spend:
-                deal += f" ({money(self.min_spend)}+)"
-            elif self.min_qty:
-                deal += f" ({quantity_text(self.min_qty)}+)"
+                conds.append(f"{money(self.min_spend)}+")
+            if self.min_qty:
+                conds.append(f"{quantity_text(self.min_qty)}+ items")
+            if conds:
+                deal += f" ({' & '.join(conds)})"
         tail = "Paused" if not self.active else self.schedule_text()
         return f"{deal} \u00b7 {tail}"
 
@@ -235,6 +238,28 @@ def _scope_text(kind: str, value: str, products: Mapping[str, Product] | None = 
     if products and value in products:
         return products[value].display_name
     return value or "Product"
+
+
+def next_schedule_boundary(promotions: Sequence[Promotion], when: datetime) -> datetime | None:
+    """Return the earliest local datetime strictly after `when` where any active schedule can change."""
+    candidates: list[datetime] = []
+    next_midnight = (when + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    for promo in promotions:
+        if not promo.active:
+            continue
+        has_date_or_day = bool(promo.start_date or promo.end_date or promo.days)
+        if promo.start_time and promo.end_time:
+            for hhmm in (promo.start_time, promo.end_time):
+                hour, minute = int(hhmm[:2]), int(hhmm[3:])
+                for offset in (0, 1):
+                    candidate = when.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=offset)
+                    if candidate > when:
+                        candidates.append(candidate)
+            if has_date_or_day:
+                candidates.append(next_midnight)
+        elif has_date_or_day:
+            candidates.append(next_midnight)
+    return min(candidates) if candidates else None
 
 
 @dataclass(frozen=True)

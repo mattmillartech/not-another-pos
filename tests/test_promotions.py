@@ -1044,3 +1044,93 @@ def test_fractional_percentage_formatting_has_single_percent_sign(tmp_path: Path
         assert "%%" not in view["previewLabel"]
     finally:
         till.close()
+
+
+def test_promotion_summary_displays_both_min_spend_and_min_qty() -> None:
+    pct = Promotion(
+        id=1,
+        name="Big Basket %",
+        active=True,
+        rule_type="percent",
+        discount_points=1500,
+        target_kind="all",
+        min_spend=2500,
+        min_qty=3 * ONE,
+    )
+    assert "$25.00+ & 3+ items" in pct.summary_text()
+
+    amt = Promotion(
+        id=2,
+        name="Big Basket $",
+        active=True,
+        rule_type="amount",
+        discount_amount=500,
+        target_kind="category",
+        target_value="Bakery",
+        min_spend=1500,
+        min_qty=2 * ONE,
+    )
+    assert "$15.00+ & 2+ items" in amt.summary_text()
+
+    spend_only = Promotion(
+        id=3,
+        name="Spend Only",
+        active=True,
+        rule_type="percent",
+        discount_points=1000,
+        target_kind="all",
+        min_spend=2000,
+    )
+    assert "($20.00+)" in spend_only.summary_text()
+    assert "+ items" not in spend_only.summary_text()
+
+    qty_only = Promotion(
+        id=4,
+        name="Qty Only",
+        active=True,
+        rule_type="amount",
+        discount_amount=300,
+        target_kind="all",
+        min_qty=4 * ONE,
+    )
+    assert "(4+ items)" in qty_only.summary_text()
+
+
+def test_next_schedule_boundary_computes_exact_transition_times() -> None:
+    from napos.domain.promotions import next_schedule_boundary
+
+    now = datetime(2026, 6, 10, 14, 59, 30)
+    always_on = Promotion(id=1, name="Always", active=True, rule_type="percent", discount_points=1000)
+    paused = Promotion(
+        id=2,
+        name="Paused",
+        active=False,
+        rule_type="percent",
+        discount_points=1000,
+        start_time="15:00",
+        end_time="16:00",
+    )
+    assert next_schedule_boundary((always_on, paused), now) is None
+
+    happy = Promotion(
+        id=3,
+        name="Happy Hour",
+        active=True,
+        rule_type="percent",
+        discount_points=2000,
+        start_time="15:00",
+        end_time="16:00",
+    )
+    assert next_schedule_boundary((happy,), now) == datetime(2026, 6, 10, 15, 0, 0)
+    assert next_schedule_boundary((happy,), datetime(2026, 6, 10, 15, 0, 0)) == datetime(2026, 6, 10, 16, 0, 0)
+    assert next_schedule_boundary((happy,), datetime(2026, 6, 10, 16, 0, 0)) == datetime(2026, 6, 11, 15, 0, 0)
+
+    day_only = Promotion(
+        id=4,
+        name="Thursday Deal",
+        active=True,
+        rule_type="percent",
+        discount_points=1000,
+        days=(3,),
+    )
+    assert next_schedule_boundary((day_only,), now) == datetime(2026, 6, 11, 0, 0, 0)
