@@ -40,7 +40,7 @@ Choose a folder, best on a USB stick, under Admin, Settings, Backups and a trial
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
 
-The screens use the Inter font, which is under the SIL Open Font License 1.1. See [its licence](src/napos/ui/fonts/LICENSE.txt).
+The screens use the Inter font and JetBrains Mono for receipt previews, both under the SIL Open Font License 1.1. See the [Inter licence](src/napos/ui/fonts/LICENSE.txt) and [JetBrains Mono licence](src/napos/ui/fonts/OFL-JetBrainsMono.txt).
 
 ## Agent connector
 
