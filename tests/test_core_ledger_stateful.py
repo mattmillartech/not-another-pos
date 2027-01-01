@@ -137,6 +137,7 @@ class ShadowSale:
     sale_id: int
     checkout: str
     cash_step: int
+    sale: Sale
     lines: list[ShadowSaleLine]
     collected: int  # net money collected across all tenders (sum of payment.applied)
     refunded_cash: int = 0
@@ -164,7 +165,7 @@ class ShadowLedger:
     stock: dict[str, int] = field(default_factory=dict)
     card_balances: dict[str, int] = field(default_factory=dict)
     card_kinds: dict[str, str] = field(default_factory=dict)
-    checkout_holds: dict[tuple[str, str], int] = field(default_factory=dict)
+    unfinished_holds: dict[tuple[str, str], int] = field(default_factory=dict)
     sales: dict[int, ShadowSale] = field(default_factory=dict)
     refunds: dict[int, ShadowRefund] = field(default_factory=dict)
     sales_by_method: dict[str, int] = field(default_factory=dict)
@@ -217,25 +218,26 @@ class ShadowLedger:
         self.card_balances[normalized] += amount
         self.sv_reloaded += amount
 
-    def record_card_redeem(self, code: str, amount: int, checkout: str = "") -> None:
+    def record_card_redeem(self, code: str, amount: int, *, unfinished_checkout: str = "") -> None:
         normalized = validate_code(code)
         self.card_balances[normalized] -= amount
         self.sv_redeemed += amount
-        if checkout:
-            key = (checkout, normalized)
-            self.checkout_holds[key] = self.checkout_holds.get(key, 0) + amount
+        if unfinished_checkout:
+            key = (unfinished_checkout, normalized)
+            self.unfinished_holds[key] = self.unfinished_holds.get(key, 0) + amount
 
-    def record_card_reverse(self, code: str, amount: int, checkout: str = "") -> None:
+    def record_card_reverse(self, code: str, amount: int, *, unfinished_checkout: str) -> None:
         normalized = validate_code(code)
+        key = (unfinished_checkout, normalized)
+        held = self.unfinished_holds[key]
+        assert 0 < amount <= held
         self.card_balances[normalized] += amount
         self.sv_reversed += amount
-        if checkout:
-            key = (checkout, normalized)
-            remaining = self.checkout_holds.get(key, 0) - amount
-            if remaining > 0:
-                self.checkout_holds[key] = remaining
-            else:
-                self.checkout_holds.pop(key, None)
+        remaining = held - amount
+        if remaining > 0:
+            self.unfinished_holds[key] = remaining
+        else:
+            self.unfinished_holds.pop(key)
 
     def record_card_refund_credit(self, code: str, amount: int) -> None:
         normalized = validate_code(code)
@@ -286,7 +288,6 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
     """
 
     sales = Bundle("sales")
-    cards = Bundle("cards")
     refunds = Bundle("refunds")
 
     def __init__(self) -> None:
@@ -315,6 +316,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             "sale",
             "sale_line",
             "payment",
+            "payment_reversal",
             "refund",
             "refund_line",
             "refund_method",
@@ -329,6 +331,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
     def _commit_sale(self, sale: Sale) -> int:
         """Persist `sale`, verify idempotent retry row counts, and mirror into `self.shadow`."""
+        assert sale.cash_step == self.shadow.cash_step
         checkout = self._next_id("chk")
         # Sale.priced() is the persistence-parity input/oracle for expected sale_line rows.
         priced = sale.priced()
@@ -372,12 +375,14 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             )
             collected += payment.applied
             if payment.method == GIFT_CARD:
-                self.shadow.record_card_redeem(payment.gift_card_code, payment.applied, checkout=checkout)
+                # Completed-sale redemptions are NOT unfinished checkout holds.
+                self.shadow.record_card_redeem(payment.gift_card_code, payment.applied)
 
         self.shadow.sales[sale_id] = ShadowSale(
             sale_id=sale_id,
             checkout=checkout,
             cash_step=sale.cash_step,
+            sale=sale,
             lines=shadow_lines,
             collected=collected,
         )
@@ -399,15 +404,14 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
     # ----- initialization -----
 
-    @initialize(target=cards, amount=st.integers(min_value=500, max_value=10_000))
-    def seed_initial_card(self, amount: int) -> str:
+    @initialize(amount=st.integers(min_value=500, max_value=10_000))
+    def seed_initial_card(self, amount: int) -> None:
         """Seed one initial gift card so card-funded sales and lifecycle rules are enabled immediately."""
         code = self._next_card_code("GC")
         request = self._next_id("sv-init")
         bal = self.store.stored_value.issue(request=request, code=code, amount=amount, clerk=CLERK, kind=KIND_GIFT_CARD)
         assert bal == amount
         self.shadow.record_card_issue(code, amount, KIND_GIFT_CARD)
-        return code
 
     # ----- cash rounding rules -----
 
@@ -457,26 +461,16 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
         return self._commit_sale(sale)
 
-    @precondition(lambda self: any(bal > 0 for bal in self.shadow.card_balances.values()))
-    @rule(
-        target=sales,
-        code=cards,
-        items=_product_items_st,
-        redeem_pct=st.integers(min_value=20, max_value=100),
-        remainder_mode=st.sampled_from(("cash", "Debit", "Credit")),
-        extra_cash_steps=st.integers(min_value=0, max_value=3),
-    )
-    def save_gift_card_funded_sale(
+    def _save_gift_card_funded_sale(
         self,
         code: str,
         items: list[tuple[str, int]],
         redeem_pct: int,
         remainder_mode: str,
         extra_cash_steps: int,
-    ) -> MultipleResults[int]:
-        balance = self.shadow.card_balances.get(code, 0)
-        if balance <= 0:
-            return multiple()
+    ) -> int:
+        balance = self.shadow.card_balances[code]
+        assert balance > 0
 
         sale = self._new_sale()
         for key, pieces in items:
@@ -492,7 +486,28 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             else:
                 sale.pay_exact(remainder_mode, sale.due)
 
-        return multiple(self._commit_sale(sale))
+        return self._commit_sale(sale)
+
+    @precondition(lambda self: any(bal > 0 for bal in self.shadow.card_balances.values()))
+    @rule(
+        target=sales,
+        data=st.data(),
+        items=_product_items_st,
+        redeem_pct=st.integers(min_value=20, max_value=100),
+        remainder_mode=st.sampled_from(("cash", "Debit", "Credit")),
+        extra_cash_steps=st.integers(min_value=0, max_value=3),
+    )
+    def save_gift_card_funded_sale(
+        self,
+        data: st.DataObject,
+        items: list[tuple[str, int]],
+        redeem_pct: int,
+        remainder_mode: str,
+        extra_cash_steps: int,
+    ) -> int:
+        funded = [code for code, bal in self.shadow.card_balances.items() if bal > 0]
+        code = data.draw(st.sampled_from(funded))
+        return self._save_gift_card_funded_sale(code, items, redeem_pct, remainder_mode, extra_cash_steps)
 
     @rule(
         target=sales,
@@ -523,18 +538,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
         return self._commit_sale(sale)
 
-    @rule(
-        target=sales,
-        code=cards,
-        amount=st.integers(min_value=100, max_value=5_000),
-        tender_mode=st.sampled_from(("cash", "Debit", "Credit")),
-    )
-    def save_sale_reloading_gift_card(
-        self,
-        code: str,
-        amount: int,
-        tender_mode: str,
-    ) -> int:
+    def _save_sale_reloading_gift_card(self, code: str, amount: int, tender_mode: str) -> int:
         sale = self._new_sale()
         sale.add_gift_card(amount, code, reload=True)
         if tender_mode == "cash":
@@ -542,6 +546,22 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         else:
             sale.pay_exact(tender_mode, sale.total)
         return self._commit_sale(sale)
+
+    @precondition(lambda self: bool(self.shadow.card_balances))
+    @rule(
+        target=sales,
+        data=st.data(),
+        amount=st.integers(min_value=100, max_value=5_000),
+        tender_mode=st.sampled_from(("cash", "Debit", "Credit")),
+    )
+    def save_sale_reloading_gift_card(
+        self,
+        data: st.DataObject,
+        amount: int,
+        tender_mode: str,
+    ) -> int:
+        code = data.draw(st.sampled_from(list(self.shadow.card_balances)))
+        return self._save_sale_reloading_gift_card(code, amount, tender_mode)
 
     # ----- refund rules -----
 
@@ -705,11 +725,10 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
     # ----- stored-value lifecycle rules + idempotent retry checks -----
 
     @rule(
-        target=cards,
         amount=st.integers(min_value=1, max_value=20_000),
         card_kind=st.sampled_from((KIND_GIFT_CARD, KIND_STORE_CREDIT)),
     )
-    def sv_issue(self, amount: int, card_kind: str) -> str:
+    def sv_issue(self, amount: int, card_kind: str) -> None:
         code = self._next_card_code("GC" if card_kind == KIND_GIFT_CARD else "SC")
         request = self._next_id("sv-issue")
         entries_before = self._sv_entry_count()
@@ -737,10 +756,11 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert self._sv_entry_count() == entries_before + 1
 
         self.shadow.record_card_issue(code, amount, card_kind)
-        return code
 
-    @rule(code=cards, amount=st.integers(min_value=1, max_value=10_000))
-    def sv_reload(self, code: str, amount: int) -> None:
+    @precondition(lambda self: bool(self.shadow.card_balances))
+    @rule(data=st.data(), amount=st.integers(min_value=1, max_value=10_000))
+    def sv_reload(self, data: st.DataObject, amount: int) -> None:
+        code = data.draw(st.sampled_from(list(self.shadow.card_balances)))
         request = self._next_id("sv-reload")
         entries_before = self._sv_entry_count()
         expected = self.shadow.card_balances[code] + amount
@@ -766,8 +786,8 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
         self.shadow.record_card_reload(code, amount)
 
-    @rule(code=cards, pct=st.integers(min_value=1, max_value=100))
-    def sv_redeem(self, code: str, pct: int) -> None:
+    def _sv_redeem_unfinished(self, code: str, pct: int) -> str:
+        """Redeem from `code` as an unfinished checkout hold and return the checkout token."""
         balance = self.shadow.card_balances[code]
         entries_before = self._sv_entry_count()
 
@@ -782,7 +802,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert self._sv_entry_count() == entries_before
 
         if balance <= 0:
-            return
+            return ""
 
         amount = max(1, balance * pct // 100)
         request = self._next_id("sv-redeem")
@@ -800,25 +820,37 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert retry_bal == expected
         assert self._sv_entry_count() == entries_before + 1
 
-        self.shadow.record_card_redeem(code, amount, checkout=checkout)
+        self.shadow.record_card_redeem(code, amount, unfinished_checkout=checkout)
+        assert self.store.stored_value.held(checkout, code) == self.shadow.unfinished_holds[(checkout, code)]
+        return checkout
 
-    @rule(code=cards, amount=st.integers(min_value=1, max_value=2_000))
-    def sv_reverse(self, code: str, amount: int) -> None:
-        # Prefer reversing an active checkout hold for this card if one exists.
-        matching_hold = next(
-            ((chk, held) for (chk, card), held in self.shadow.checkout_holds.items() if card == code and held > 0),
-            None,
-        )
-        if matching_hold is not None:
-            checkout, held = matching_hold
-            rev_amount = min(amount, held)
-        else:
-            checkout = self._next_id("sv-rev-chk")
-            rev_amount = amount
+    @precondition(lambda self: bool(self.shadow.card_balances))
+    @rule(data=st.data(), pct=st.integers(min_value=1, max_value=100))
+    def sv_redeem(self, data: st.DataObject, pct: int) -> None:
+        code = data.draw(st.sampled_from(list(self.shadow.card_balances)))
+        self._sv_redeem_unfinished(code, pct)
 
+    def _sv_reverse_unfinished(self, checkout: str, code: str, pct: int) -> None:
+        """Reverse part or all of an outstanding unfinished-checkout hold."""
+        held = self.shadow.unfinished_holds[(checkout, code)]
+        assert self.store.stored_value.held(checkout, code) == held > 0
+
+        rev_amount = max(1, held * pct // 100)
         request = self._next_id("sv-rev")
         entries_before = self._sv_entry_count()
         expected = self.shadow.card_balances[code] + rev_amount
+
+        # Non-positive reversal amounts must be rejected without modifying the ledger.
+        with pytest.raises(ValueError, match="above zero"):
+            self.store.stored_value.reverse(
+                request=self._next_id("sv-rev-zero"),
+                code=code,
+                amount=0,
+                clerk=CLERK,
+                authorised_by=ADMIN,
+                checkout=checkout,
+            )
+        assert self._sv_entry_count() == entries_before
 
         bal = self.store.stored_value.reverse(
             request=request,
@@ -830,6 +862,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         )
         assert bal == expected
         assert self._sv_entry_count() == entries_before + 1
+        assert self.store.stored_value.held(checkout, code) == held - rev_amount
 
         # Idempotent retry
         retry_bal = self.store.stored_value.reverse(
@@ -843,14 +876,60 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert retry_bal == expected
         assert self._sv_entry_count() == entries_before + 1
 
-        self.shadow.record_card_reverse(code, rev_amount, checkout=checkout)
+        # Conflicting retry
+        with pytest.raises(ValueError, match="different card operation"):
+            self.store.stored_value.reverse(
+                request=request,
+                code=code,
+                amount=rev_amount + 1,
+                clerk=CLERK,
+                authorised_by=ADMIN,
+                checkout=checkout,
+            )
+        assert self._sv_entry_count() == entries_before + 1
 
+        self.shadow.record_card_reverse(code, rev_amount, unfinished_checkout=checkout)
+
+    @precondition(lambda self: bool(self.shadow.unfinished_holds))
+    @rule(data=st.data(), pct=st.integers(min_value=1, max_value=100))
+    def sv_reverse(self, data: st.DataObject, pct: int) -> None:
+        checkout, code = data.draw(st.sampled_from(list(self.shadow.unfinished_holds)))
+        self._sv_reverse_unfinished(checkout, code, pct)
+
+    @rule(sale_id=sales)
+    def reject_reversal_of_completed_sale(self, sale_id: int) -> None:
+        """Completed sales must not be reversed through Store.save_reversal()."""
+        shadow_sale = self.shadow.sales[sale_id]
+        counts_before = self._ledger_row_counts()
+
+        # A completed Sale is not reversible.
+        with pytest.raises(ValueError, match="no payments to reverse"):
+            self.store.save_reversal(
+                self._next_id("bad-rev-done"), shadow_sale.checkout, CLERK, ADMIN, shadow_sale.sale
+            )
+
+        # Even with a part-paid Sale reusing a completed sale's checkout token, save_reversal must refuse.
+        part_paid = self._new_sale()
+        part_paid.add(PRODUCT_BY_KEY["jar"], ONE)
+        part_paid.pay_exact("Debit", 100)
+        assert part_paid.reversible
+        with pytest.raises(ValueError, match="already saved; refund it instead"):
+            self.store.save_reversal(self._next_id("bad-rev-chk"), shadow_sale.checkout, CLERK, ADMIN, part_paid)
+
+        # Missing admin approval must also be rejected.
+        with pytest.raises(ValueError, match="admin's approval"):
+            self.store.save_reversal(self._next_id("bad-rev-auth"), shadow_sale.checkout, CLERK, "", part_paid)
+
+        assert self._ledger_row_counts() == counts_before
+
+    @precondition(lambda self: bool(self.shadow.card_balances))
     @rule(
-        code=cards,
+        data=st.data(),
         positive=st.booleans(),
         magnitude=st.integers(min_value=1, max_value=5_000),
     )
-    def sv_adjust(self, code: str, positive: bool, magnitude: int) -> None:
+    def sv_adjust(self, data: st.DataObject, positive: bool, magnitude: int) -> None:
+        code = data.draw(st.sampled_from(list(self.shadow.card_balances)))
         balance = self.shadow.card_balances[code]
         entries_before = self._sv_entry_count()
 
@@ -883,19 +962,16 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         self.shadow.record_card_adjust(code, delta)
 
     @rule(
-        target=cards,
         refund_id=refunds,
         amount=st.integers(min_value=1, max_value=5_000),
         use_new_card=st.booleans(),
     )
-    def sv_refund_credit(self, refund_id: int, amount: int, use_new_card: bool) -> MultipleResults[str]:
+    def sv_refund_credit(self, refund_id: int, amount: int, use_new_card: bool) -> None:
         existing_codes = list(self.shadow.card_balances)
         if use_new_card or not existing_codes:
             code = self._next_card_code("SC")
-            is_new = True
         else:
             code = existing_codes[refund_id % len(existing_codes)]
-            is_new = False
 
         request = self._next_id("sv-ref-cred")
         entries_before = self._sv_entry_count()
@@ -925,17 +1001,17 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert self._sv_entry_count() == entries_before + 1
 
         self.shadow.record_card_refund_credit(code, amount)
-        return multiple(code) if is_new else multiple()
 
+    @precondition(lambda self: any(bal > 0 for bal in self.shadow.card_balances.values()))
     @rule(
         refund_id=refunds,
-        code=cards,
+        data=st.data(),
         pct=st.integers(min_value=1, max_value=100),
     )
-    def sv_refund_debit(self, refund_id: int, code: str, pct: int) -> None:
+    def sv_refund_debit(self, refund_id: int, data: st.DataObject, pct: int) -> None:
+        funded = [code for code, bal in self.shadow.card_balances.items() if bal > 0]
+        code = data.draw(st.sampled_from(funded))
         balance = self.shadow.card_balances[code]
-        if balance <= 0:
-            return
 
         amount = max(1, balance * pct // 100)
         request = self._next_id("sv-ref-deb")
@@ -989,6 +1065,12 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert trigger_balances == ledger_balances == self.shadow.card_balances
         assert all(bal >= 0 for bal in trigger_balances.values())
 
+        # Unfinished holds must match held() and must never belong to a completed sale.
+        for (checkout, code), held in self.shadow.unfinished_holds.items():
+            assert held > 0
+            assert self.store.stored_value.held(checkout, code) == held
+            assert db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone() is None
+
     @invariant()
     def check_stock_conservation(self) -> None:
         products_by_key = {product.key: product for product in self.store.products()}
@@ -1007,12 +1089,12 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
     def check_refund_bounds(self) -> None:
         db = self.store.db
 
-        # Complete persisted sale and refund identity sets must match the shadow exactly.
+        # Complete persisted sale (id, checkout, cash_step) and refund identity sets must match the shadow exactly.
         persisted_sales = {
-            (int(sale_id), str(checkout))
-            for sale_id, checkout in db.execute("SELECT id, checkout FROM sale").fetchall()
+            (int(sale_id), str(checkout), int(cash_step))
+            for sale_id, checkout, cash_step in db.execute("SELECT id, checkout, cash_step FROM sale").fetchall()
         }
-        expected_sales = {(sale.sale_id, sale.checkout) for sale in self.shadow.sales.values()}
+        expected_sales = {(sale.sale_id, sale.checkout, sale.cash_step) for sale in self.shadow.sales.values()}
         assert persisted_sales == expected_sales
 
         persisted_refunds = {
@@ -1183,5 +1265,117 @@ def test_negative_control_extra_refund_receipt_trips_invariant() -> None:
 
         with pytest.raises(AssertionError):
             machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+def test_negative_control_corrupted_sale_cash_step_trips_invariant() -> None:
+    """Deterministic negative control: mutating persisted sale.cash_step trips check_refund_bounds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        machine.set_cash_step(5)
+        sale_id = machine.save_product_sale([("mug", 2)], "cash", 50, 0)
+        assert isinstance(sale_id, int)
+        machine.check_refund_bounds()
+
+        machine.store.db.execute("DROP TRIGGER sale_no_update")
+        machine.store.db.execute("UPDATE sale SET cash_step = ? WHERE id = ?", (10, sale_id))
+        machine.store.db.commit()
+
+        with pytest.raises(AssertionError):
+            machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+def test_sale_issued_gift_card_and_refund_credit_lifecycle() -> None:
+    """Verify sale-issued gift cards and refund-created store credits are exercised through redemption and refunds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        # 1. Issue a gift card via a sale; its code enters shadow.card_balances for later rules.
+        gc_sale_id = machine.save_sale_issuing_gift_card(2000, False, "apple", "cash", 0)
+        assert isinstance(gc_sale_id, int)
+        assert len(machine.shadow.card_balances) == 1
+        gc_code = next(iter(machine.shadow.card_balances))
+        assert machine.shadow.card_balances[gc_code] == 2000
+
+        # 2. Redeem part of the sale-issued gift card in a subsequent sale.
+        redemption_sale_id = machine._save_gift_card_funded_sale(gc_code, [("apple", 2)], 50, "cash", 0)
+        assert machine.shadow.card_balances[gc_code] < 2000
+
+        # 3. Attempting to refund the original gift-card-issuing sale while balance < loaded must be blocked.
+        blocked_result = machine.refund_sale(gc_sale_id, 100, True, 0, "original")
+        assert not blocked_result.values
+        assert machine.shadow.sales[gc_sale_id].has_returnable
+
+        # 4. Reload the card back above its issued amount, then refund the original gift-card-issuing sale.
+        machine._save_sale_reloading_gift_card(gc_code, 2000, "Debit")
+        gc_refund_result = machine.refund_sale(gc_sale_id, 100, True, 0, "original")
+        assert len(gc_refund_result.values) == 1
+        assert not machine.shadow.sales[gc_sale_id].has_returnable
+
+        # 5. Refund the product sale to a brand-new store credit card, then redeem that store credit in a new sale.
+        known_before = set(machine.shadow.card_balances)
+        credit_refund_result = machine.refund_sale(redemption_sale_id, 100, True, 1, "store_credit_new")
+        assert len(credit_refund_result.values) == 1
+        new_credit_codes = set(machine.shadow.card_balances) - known_before
+        assert len(new_credit_codes) == 1
+        sc_code = next(iter(new_credit_codes))
+        assert machine.shadow.card_balances[sc_code] > 0
+
+        machine._save_gift_card_funded_sale(sc_code, [("loaf", 1)], 100, "cash", 0)
+
+        machine.check_stored_value_trigger_parity()
+        machine.check_stock_conservation()
+        machine.check_refund_bounds()
+        machine.check_day_totals_parity()
+    finally:
+        machine.teardown()
+
+
+def test_unfinished_checkout_reversal_and_completed_sale_rejection() -> None:
+    """Verify unfinished-checkout holds reverse cleanly while completed sales cannot be reversed."""
+    machine = CoreLedgerStateMachine()
+    try:
+        machine.seed_initial_card(5000)
+        code = next(iter(machine.shadow.card_balances))
+
+        # 1. Completed gift-card sale does NOT create an unfinished hold and cannot be reversed.
+        completed_sale_id = machine._save_gift_card_funded_sale(code, [("mug", 1)], 100, "cash", 0)
+        assert not machine.shadow.unfinished_holds
+        machine.reject_reversal_of_completed_sale(completed_sale_id)
+
+        # 2. Unfinished checkout hold via sv_redeem enters unfinished_holds and reverses cleanly.
+        bal_before_hold = machine.shadow.card_balances[code]
+        unfinished_chk = machine._sv_redeem_unfinished(code, 50)
+        assert unfinished_chk
+        assert (unfinished_chk, code) in machine.shadow.unfinished_holds
+        machine._sv_reverse_unfinished(unfinished_chk, code, 100)
+        assert not machine.shadow.unfinished_holds
+        assert machine.shadow.card_balances[code] == bal_before_hold
+
+        # 3. Full public pending-checkout -> save_reversal path restores gift-card balance idempotently.
+        pending_chk = machine._next_id("pend-chk")
+        pending_sale = machine._new_sale()
+        pending_sale.add(PRODUCT_BY_KEY["jar"], ONE)
+        hold_amount = min(500, machine.shadow.card_balances[code])
+        pending_sale.pay_gift_card(code, hold_amount, machine.shadow.card_balances[code])
+        assert pending_sale.reversible
+        machine.store.save_pending(pending_chk, CLERK, pending_sale)
+        assert machine.store.stored_value.held(pending_chk, code) == hold_amount
+        assert machine.store.stored_value.balance(code) == bal_before_hold - hold_amount
+
+        rev_req = machine._next_id("pend-rev")
+        machine.store.save_reversal(rev_req, pending_chk, CLERK, ADMIN, pending_sale)
+        machine.store.save_reversal(rev_req, pending_chk, CLERK, ADMIN, pending_sale)
+        assert machine.store.stored_value.held(pending_chk, code) == 0
+        assert machine.store.stored_value.balance(code) == bal_before_hold
+        machine.shadow.sv_redeemed += hold_amount
+        machine.shadow.sv_reversed += hold_amount
+
+        machine.check_stored_value_trigger_parity()
+        machine.check_stock_conservation()
+        machine.check_refund_bounds()
+        machine.check_day_totals_parity()
     finally:
         machine.teardown()
