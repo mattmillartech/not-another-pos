@@ -538,6 +538,15 @@ class FileIdentity:
     windows: tuple[int, int, int] | None = None
 
 
+@dataclass(frozen=True)
+class FileMetadata:
+    """Stable file metadata used to detect in-place truncation or rewrites across verification and publication."""
+
+    size: int
+    mtime_ns: int
+    ctime_ns: int | None = None
+
+
 _HAS_DIR_FD = (
     os.name != "nt"
     and os.open in os.supports_dir_fd
@@ -1069,7 +1078,40 @@ class PinnedDirectory:
             log.warning("staged rollback %s could not be removed (%s); preserving it", self.folder / name, error)
             return False
 
-    def publish_verified(self, src_name: str, dst_name: str, expected: FileIdentity) -> None:
+    def _verify_file_metadata(
+        self,
+        name: str,
+        expected: FileIdentity,
+        expected_metadata: FileMetadata | None,
+        *,
+        check_ctime: bool,
+    ) -> os.stat_result:
+        """Verify `name` matches `expected` identity and optional stable `expected_metadata`."""
+        self.verify_file(name, expected)
+        info = self.lstat(name)
+        if not stat.S_ISREG(info.st_mode):
+            raise FileIdentityMismatchError(f"{self.folder / name} is not a regular file")
+        if self._fd is not None and expected.posix is not None and (info.st_dev, info.st_ino) != expected.posix:
+            raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
+        if expected_metadata is not None:
+            if info.st_size != expected_metadata.size or info.st_mtime_ns != expected_metadata.mtime_ns:
+                raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
+            if (
+                check_ctime
+                and expected_metadata.ctime_ns is not None
+                and info.st_ctime_ns != expected_metadata.ctime_ns
+            ):
+                raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
+        return info
+
+    def publish_verified(
+        self,
+        src_name: str,
+        dst_name: str,
+        expected: FileIdentity,
+        *,
+        expected_metadata: FileMetadata | None = None,
+    ) -> None:
         """Transactionally publish `src_name` (verified as `expected`) to `dst_name`.
 
         Takes ownership of `src_name` and unlinks it if publication fails before `replace`.
@@ -1077,8 +1119,9 @@ class PinnedDirectory:
         If `dst_name` already exists as a regular file, preserves a rollback entry before
         replacing; if post-replace verification fails, restores the previous good file (or
         removes any unverified entry when no previous file existed) before raising.
-        Syncs the verified replacement directory entry before removing the staged rollback
-        (using identity-checked cleanup) and syncs cleanup.
+        Syncs the verified replacement directory entry, revalidates the destination after
+        sync (preserving the staged rollback on uncertainty or change), then removes the
+        staged rollback (using identity-checked cleanup) and syncs cleanup.
         """
         _validate_entry_name(src_name)
         _validate_entry_name(dst_name)
@@ -1090,23 +1133,39 @@ class PinnedDirectory:
         rollback_name: str | None = None
         rollback_id: FileIdentity | None = None
         try:
-            self.verify_file(src_name, expected)
+            self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
             prev_id = self._probe_existing_regular_file(dst_name)
             if prev_id is not None:
                 rollback_name, rollback_id = self._stage_rollback_copy(dst_name, prev_id)
-            self.verify_file(src_name, expected)
+            self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
             self.replace(src_name, dst_name)
             replaced = True
             try:
-                self.verify_file(dst_name, expected)
+                published_info = self._verify_file_metadata(dst_name, expected, expected_metadata, check_ctime=False)
             except BaseException as verify_error:
                 self._rollback_failed_publish(dst_name, rollback_name, rollback_id, verify_error)
                 raise
+            published_metadata = FileMetadata(
+                size=published_info.st_size,
+                mtime_ns=published_info.st_mtime_ns,
+                ctime_ns=published_info.st_ctime_ns,
+            )
             # Sync the verified replacement directory entry while retaining the rollback entry
             # so a sync failure never leaves the directory without a recovery copy.
             self.sync()
-            if rollback_name is not None and self._cleanup_staged_rollback(rollback_name, rollback_id):
-                self.sync()
+            if rollback_name is not None:
+                try:
+                    self._verify_file_metadata(dst_name, expected, published_metadata, check_ctime=True)
+                except (OSError, ValueError) as post_sync_error:
+                    logging.getLogger(__name__).warning(
+                        "verified destination %s could not be reconfirmed after directory sync (%s); preserving rollback %s",
+                        self.folder / dst_name,
+                        post_sync_error,
+                        self.folder / rollback_name,
+                    )
+                    raise
+                if self._cleanup_staged_rollback(rollback_name, rollback_id):
+                    self.sync()
         finally:
             if not replaced:
                 self.unlink(src_name, missing_ok=True, verify=False)

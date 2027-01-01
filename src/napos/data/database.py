@@ -27,6 +27,7 @@ from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
 from .permissions import (
     FileIdentity,
     FileIdentityMismatchError,
+    FileMetadata,
     PinnedDirectory,
     active_pinned_directory,
     pin_directory,
@@ -1524,6 +1525,7 @@ class _BackupCheckResult:
     status: _BackupCheckStatus
     file_id: FileIdentity | None = None
     mtime_ns: int | None = None
+    ctime_ns: int | None = None
     size: int | None = None
     sales: int | None = None
     error: Exception | None = None
@@ -1564,6 +1566,7 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
                     _BackupCheckStatus.CORRUPT,
                     file_id=file_id,
                     mtime_ns=post_info.st_mtime_ns,
+                    ctime_ns=post_info.st_ctime_ns,
                     size=post_info.st_size,
                     error=error,
                 )
@@ -1578,6 +1581,7 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
                 _BackupCheckStatus.VALID,
                 file_id=file_id,
                 mtime_ns=post_info.st_mtime_ns,
+                ctime_ns=post_info.st_ctime_ns,
                 size=post_info.st_size,
                 sales=sales,
             )
@@ -1659,8 +1663,10 @@ def _destination_state_unchanged(
                 error,
             )
             return False
-        if (target_check.size is not None and current_info.st_size != target_check.size) or (
-            target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns
+        if (
+            (target_check.size is not None and current_info.st_size != target_check.size)
+            or (target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns)
+            or (target_check.ctime_ns is not None and current_info.st_ctime_ns != target_check.ctime_ns)
         ):
             log.warning(
                 "destination %s changed before rollback restore; stopping recovery",
@@ -1685,8 +1691,10 @@ def _destination_state_unchanged(
                 error,
             )
             return False
-        if (target_check.size is not None and current_info.st_size != target_check.size) or (
-            target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns
+        if (
+            (target_check.size is not None and current_info.st_size != target_check.size)
+            or (target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns)
+            or (target_check.ctime_ns is not None and current_info.st_ctime_ns != target_check.ctime_ns)
         ):
             log.warning(
                 "verified destination %s changed during rollback cleanup; preserving remaining rollback copies",
@@ -1705,6 +1713,8 @@ def _publish_restored_rollback(
     target_check: _BackupCheckResult,
     folder: Path,
     log: logging.Logger,
+    *,
+    expected_metadata: FileMetadata | None = None,
 ) -> bool:
     """Publish verified rollback `candidate` to `target`, removing any unverified entry on post-replace mismatch."""
     if not pinned.supports_transactional_publish:
@@ -1716,12 +1726,12 @@ def _publish_restored_rollback(
     replaced = False
     verified = False
     try:
-        pinned.verify_file(candidate, expected_id)
+        pinned._verify_file_metadata(candidate, expected_id, expected_metadata, check_ctime=True)
         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
             return False
         pinned.replace(candidate, target)
         replaced = True
-        pinned.verify_file(target, expected_id)
+        pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
         verified = True
     except FileIdentityMismatchError as error:
         if replaced and not verified:
@@ -1894,6 +1904,17 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 continue
             target_check = _verify_pinned_backup(pinned, target, key)
             if target_check.status is _BackupCheckStatus.VALID:
+                try:
+                    pinned.sync()
+                except OSError as sync_error:
+                    log.warning(
+                        "verified destination %s could not be synced before rollback cleanup (%s); preserving rollback copies",
+                        folder / target,
+                        sync_error,
+                    )
+                    continue
+                if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                    continue
                 _cleanup_obsolete_rollbacks(pinned, target, target_check, folder, key, timed, log)
                 continue
             if target_check.status is _BackupCheckStatus.INCONCLUSIVE:
@@ -1919,7 +1940,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     )
                     continue
 
-                deferred_restore: tuple[FileIdentity, int, int, int] | None = None
+                deferred_restore: tuple[FileIdentity, FileMetadata, int] | None = None
                 deferred_corrupt_id: FileIdentity | None = None
                 stop_recovery = False
                 restored_id: FileIdentity | None = None
@@ -1949,18 +1970,30 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                             cand_info = pinned.lstat(candidate)
                             if _stat_signature(cand_info) != _stat_signature(pre_info):
                                 raise OSError(f"{folder / candidate} changed during verification")
+                            cand_metadata = FileMetadata(
+                                size=cand_info.st_size,
+                                mtime_ns=cand_info.st_mtime_ns,
+                                ctime_ns=cand_info.st_ctime_ns,
+                            )
                             restored_id = file_id
                             restored_mtime_ns = cand_info.st_mtime_ns
                             restored_size = cand_info.st_size
                             restored_sales = sales
                             if pinned.keeps_open_across_replace:
                                 restored = _publish_restored_rollback(
-                                    pinned, candidate, target, file_id, target_check, folder, log
+                                    pinned,
+                                    candidate,
+                                    target,
+                                    file_id,
+                                    target_check,
+                                    folder,
+                                    log,
+                                    expected_metadata=cand_metadata,
                                 )
                                 if not restored:
                                     stop_recovery = True
                             else:
-                                deferred_restore = (file_id, restored_mtime_ns, restored_size, sales)
+                                deferred_restore = (file_id, cand_metadata, sales)
                 except FileNotFoundError:
                     continue
                 except (OSError, WrongKey, sqlcipher.Error) as error:
@@ -1976,9 +2009,18 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                         pinned.sync()
                     continue
                 if deferred_restore is not None:
-                    restored_id, restored_mtime_ns, restored_size, restored_sales = deferred_restore
+                    restored_id, cand_metadata, restored_sales = deferred_restore
+                    restored_mtime_ns = cand_metadata.mtime_ns
+                    restored_size = cand_metadata.size
                     restored = _publish_restored_rollback(
-                        pinned, candidate, target, restored_id, target_check, folder, log
+                        pinned,
+                        candidate,
+                        target,
+                        restored_id,
+                        target_check,
+                        folder,
+                        log,
+                        expected_metadata=cand_metadata,
                     )
                     if not restored:
                         stop_recovery = True
@@ -2134,15 +2176,34 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 copy.flush()
                 os.fsync(copy.fileno())
                 readback_path = pinned.readback_path(copy.fileno(), partial_name, partial_id)
+                pre_info = pinned.lstat(partial_name)
                 if check_copy(readback_path, key) != expected:
                     raise RuntimeError("the backup does not read back")
                 pinned.verify_file(partial_name, partial_id)
+                post_info = pinned.lstat(partial_name)
+                if _stat_signature(post_info) != _stat_signature(pre_info):
+                    raise OSError(f"{destination.parent / partial_name} changed during verification")
+                partial_metadata = FileMetadata(
+                    size=post_info.st_size,
+                    mtime_ns=post_info.st_mtime_ns,
+                    ctime_ns=post_info.st_ctime_ns,
+                )
                 if pinned.keeps_open_across_replace:
                     created = False
-                    pinned.publish_verified(partial_name, destination.name, partial_id)
+                    pinned.publish_verified(
+                        partial_name,
+                        destination.name,
+                        partial_id,
+                        expected_metadata=partial_metadata,
+                    )
             if not pinned.keeps_open_across_replace:
                 created = False
-                pinned.publish_verified(partial_name, destination.name, partial_id)
+                pinned.publish_verified(
+                    partial_name,
+                    destination.name,
+                    partial_id,
+                    expected_metadata=partial_metadata,
+                )
         finally:
             if created:
                 pinned.unlink(partial_name, missing_ok=True, verify=False)
