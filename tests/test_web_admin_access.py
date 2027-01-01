@@ -117,7 +117,7 @@ def test_batch_is_attributed_to_and_only_approved_by_its_administrator() -> None
             {
                 "shop": view["shop"],
                 "footer": view["footer"],
-                "previous": [view["shop"], view["footer"]],
+                "previous": [view["shop"], view["footer"], view["currency"]["code"]],
                 "products": [dict(bread, cents=787)],
             },
             "Second",
@@ -144,7 +144,7 @@ def test_settings_only_batch_is_audited_with_its_administrator() -> None:
             {
                 "shop": "Renamed Shop",
                 "footer": view["footer"],
-                "previous": [view["shop"], view["footer"]],
+                "previous": [view["shop"], view["footer"], view["currency"]["code"]],
                 "products": [],
             },
             "Second",

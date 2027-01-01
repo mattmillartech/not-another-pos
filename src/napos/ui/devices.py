@@ -212,12 +212,13 @@ def build_saved_receipt(
         if saved.tax_exempt
         else tuple((line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt)
     )
+    tx_currency = saved.currency_code or shop.currency_code
     return format_receipt(
         shop,
         number=saved.number,
         clerk=saved.clerk,
         when=when,
-        lines=format_receipt_lines(saved.lines),
+        lines=format_receipt_lines(saved.lines, currency=tx_currency),
         total=saved.total,
         payments=payments,
         discounts=saved.discount,
@@ -234,6 +235,7 @@ def build_saved_receipt(
             *(("Way of paying corrected after the sale",) if saved.corrected else ()),
         ),
         customer=saved.customer_name,
+        currency=tx_currency,
     )
 
 

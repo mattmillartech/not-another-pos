@@ -141,7 +141,7 @@ class Catalogue:
         if not isinstance(rows, list) or len(rows) > MAX_PENDING:
             raise CatalogueError("Review up to 16 products together.", code="batch_limit")
         current = self.till.shop_profile
-        if body.get("previous") != [current.name, current.receipt_footer]:
+        if body.get("previous") != [current.name, current.receipt_footer, current.currency_code]:
             raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
         profile = replace(
             current,

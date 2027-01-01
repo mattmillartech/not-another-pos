@@ -1120,6 +1120,40 @@ MIGRATIONS = (
         SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
     END;
     """,
+    # 49: immutable currency recorded per sale and refund so historical reprints keep the currency
+    # in effect when each transaction was recorded. Legacy rows without an explicit currency inherit
+    # the shop's configured currency at upgrade time, defaulting to USD.
+    """
+    CREATE TABLE sale_currency (
+        sale_id INTEGER PRIMARY KEY REFERENCES sale(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO sale_currency (sale_id, currency)
+    SELECT id, coalesce(nullif((SELECT value FROM setting WHERE name = 'shop.currency'), ''), 'USD')
+    FROM sale;
+    CREATE TRIGGER sale_currency_no_update BEFORE UPDATE ON sale_currency
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never changed'); END;
+    CREATE TRIGGER sale_currency_no_delete BEFORE DELETE ON sale_currency
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never deleted'); END;
+    CREATE TRIGGER sale_currency_no_replace BEFORE INSERT ON sale_currency
+    WHEN EXISTS (SELECT 1 FROM sale_currency WHERE sale_id = NEW.sale_id)
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never replaced'); END;
+
+    CREATE TABLE refund_currency (
+        refund_id INTEGER PRIMARY KEY REFERENCES refund(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO refund_currency (refund_id, currency)
+    SELECT r.id, coalesce((SELECT sc.currency FROM sale_currency sc WHERE sc.sale_id = r.sale_id), 'USD')
+    FROM refund r;
+    CREATE TRIGGER refund_currency_no_update BEFORE UPDATE ON refund_currency
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never changed'); END;
+    CREATE TRIGGER refund_currency_no_delete BEFORE DELETE ON refund_currency
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never deleted'); END;
+    CREATE TRIGGER refund_currency_no_replace BEFORE INSERT ON refund_currency
+    WHEN EXISTS (SELECT 1 FROM refund_currency WHERE refund_id = NEW.refund_id)
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never replaced'); END;
+    """,
 )
 
 

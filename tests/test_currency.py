@@ -59,7 +59,8 @@ def test_all_ten_currency_presets_defined_and_valid() -> None:
         assert len(spec.quick_cash) == 5
         assert len(spec.gift_card_quick) == 4
         assert len(spec.denominations) >= 10
-        assert spec.cash_steps == (1, 5, 10)
+        assert spec.cash_steps[0] == 1
+        assert min(spec.denominations) in spec.cash_steps
         assert currency_spec(code.lower()) is spec
 
     with pytest.raises(ValueError, match="unsupported currency"):
@@ -128,6 +129,11 @@ def test_cash_step_labels_and_denominations_per_currency() -> None:
     assert cash_step_label(10, "JPY") == "¥10"
 
     assert cash_step_label(1, "SEK") == "Off (1 öre)"
+    assert cash_step_label(50, "SEK") == "50 öre"
+    assert cash_step_label(100, "SEK") == "1 kr"
+    assert cash_step_label(1, "MXN") == "Off (1¢)"
+    assert cash_step_label(50, "MXN") == "50¢"
+    assert cash_step_label(100, "MXN") == "MX$1"
     assert cash_step_label(5, "CHF") == "5 Rp"
 
     assert denomination_text(2000, "EUR") == "€20"
@@ -603,3 +609,301 @@ def test_currency_switch_and_drawer_count_clear_are_atomic_across_failure_and_re
     finally:
         final_controller.close()
         final_till.close()
+
+
+def test_historical_sale_and_refund_receipts_preserve_transaction_currency_across_switch(tmp_path: Path) -> None:
+    """Reprinting a USD sale or refund after switching to EUR keeps USD formatting and codepage."""
+    from napos.domain.sale import ONE, Sale
+    from napos.ui.devices import build_saved_receipt
+
+    till_dir = tmp_path / "hist_currency"
+    till = open_trial(till_dir, [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 650, "Bakery")
+        till.put_product(loaf)
+
+        # Record a USD sale and partial refund.
+        sale1 = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale1.add(loaf, 2 * ONE)
+        sale1.pay_cash(1500)
+        sale1_id = till.complete("chk-usd-1", "Alex", sale1)
+
+        quote1 = till.store.quotes(sale1_id, [ONE])[0]
+        till.store.save_refund("ref-usd-1", sale1_id, "Alex", "damaged", quote1)
+        refund1_id = till.store.sale_refund_ids(sale1_id)[0]
+
+        saved_sale1 = till.sale_receipt(sale1_id)
+        saved_refund1 = till.refund_receipt(refund1_id)
+        assert saved_sale1.currency_code == "USD"
+        assert saved_refund1.currency_code == "USD"
+
+        # Switch shop currency from USD to EUR (same 2-decimal precision).
+        till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # Historical USD sale and refund receipts must still render in USD, not EUR.
+        reprinted_sale1 = build_saved_receipt(
+            till.shop_profile,
+            till.sale_receipt(sale1_id),
+            method_name=controller._method_name,
+            trial=False,
+        )
+        sale1_text = "\n".join(reprinted_sale1)
+        assert "$13.00" in sale1_text
+        assert "$15.00" in sale1_text
+        assert "€" not in sale1_text
+
+        reprinted_refund1 = controller._refund_receipt_for_saved(till.refund_receipt(refund1_id))
+        refund1_text = "\n".join(reprinted_refund1)
+        assert "$6.50" in refund1_text
+        assert "€" not in refund1_text
+
+        # A new sale and refund after the switch record and render in EUR.
+        sale2 = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale2.add(loaf, ONE)
+        sale2.pay_cash(1000)
+        sale2_id = till.complete("chk-eur-2", "Alex", sale2)
+
+        quote2 = till.store.quotes(sale2_id, [ONE])[0]
+        till.store.save_refund("ref-eur-2", sale2_id, "Alex", "returned", quote2)
+        refund2_id = till.store.sale_refund_ids(sale2_id)[0]
+
+        saved_sale2 = till.sale_receipt(sale2_id)
+        saved_refund2 = till.refund_receipt(refund2_id)
+        assert saved_sale2.currency_code == "EUR"
+        assert saved_refund2.currency_code == "EUR"
+
+        sale2_text = "\n".join(
+            build_saved_receipt(till.shop_profile, saved_sale2, method_name=controller._method_name, trial=False)
+        )
+        assert "€6.50" in sale2_text
+        assert "$" not in sale2_text
+
+        refund2_text = "\n".join(controller._refund_receipt_for_saved(saved_refund2))
+        assert "€6.50" in refund2_text
+        assert "$" not in refund2_text
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_migration_49_backfills_legacy_sale_and_refund_currency_and_enforces_immutability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Upgrading from pre-migration-49 backfills USD on legacy rows and protects currency tables from mutation."""
+    from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+    from napos.data import database
+    from napos.data.database import MIGRATIONS, connect
+    from napos.data.store import Store
+    from napos.domain.sale import ONE, Sale
+
+    key = bytes(range(32))
+    db_path = tmp_path / "legacy.db"
+    version_48 = next(i for i, sql in enumerate(MIGRATIONS) if "CREATE TABLE sale_currency" in sql)
+
+    # Create a pre-migration-49 database with a legacy sale and refund (no shop.currency setting).
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:version_48])
+        db = connect(db_path, key)
+        try:
+            store = Store(db)
+            soap = Product("soap", "Soap", 500, "Goods")
+            store.put_product(soap)
+            sale = Sale()
+            sale.add(soap, ONE)
+            sale.pay_cash(500)
+            sale_id = store.save_sale("legacy-1", "Alex", sale)
+            quote = store.quotes(sale_id, [ONE])[0]
+            store.save_refund("legacy-ref-1", sale_id, "Alex", "damaged", quote)
+            refund_id = store.sale_refund_ids(sale_id)[0]
+        finally:
+            db.close()
+
+    # Reopen with latest migrations: legacy sale/refund inherit USD and are immutable.
+    upgraded = connect(db_path, key)
+    try:
+        store = Store(upgraded)
+        assert store.sale_receipt(sale_id).currency_code == "USD"
+        assert store.refund_receipt(refund_id).currency_code == "USD"
+
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("UPDATE sale_currency SET currency = 'EUR'")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("DELETE FROM sale_currency")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("INSERT OR REPLACE INTO sale_currency (sale_id, currency) VALUES (?, 'EUR')", (sale_id,))
+
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("UPDATE refund_currency SET currency = 'EUR'")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("DELETE FROM refund_currency")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute(
+                "INSERT OR REPLACE INTO refund_currency (refund_id, currency) VALUES (?, 'EUR')", (refund_id,)
+            )
+    finally:
+        upgraded.close()
+
+
+def test_precision_lock_blocks_switch_when_cash_movement_payout_or_day_close_exists(tmp_path: Path) -> None:
+    """Decimal precision changes are locked once cash movements, payouts, or day closes exist — not only sales/products."""
+    from napos.data.payouts import PayoutStore
+    from napos.domain.payouts import Order, Payee, PayeeKind
+
+    # 1. Cash drawer movement (float_top_up) locks precision; zero-amount no_sale does not.
+    till_cash = open_trial(tmp_path / "cash_move", [], demo.TAX, demo.people())
+    try:
+        till_cash.complete_setup("4821", shop=ShopProfile(name="Shop", currency_code="USD", cash_step=1))
+        assert till_cash.currency_precision_locked is False
+
+        till_cash.store.save_drawer_event("ns-1", "no_sale", 0, "Alex", "check tray", "Alex")
+        assert till_cash.currency_precision_locked is False
+
+        till_cash.store.save_drawer_event("top-1", "float_top_up", 5000, "Alex", "opening change", "Alex")
+        assert till_cash.currency_precision_locked is True
+        with pytest.raises(ValueError, match="locked"):
+            till_cash.set_shop_profile(ShopProfile(name="Shop", currency_code="JPY", cash_step=1))
+        # Same-precision switch remains allowed.
+        till_cash.set_shop_profile(ShopProfile(name="Shop", currency_code="EUR", cash_step=1))
+        assert till_cash.shop_profile.currency_code == "EUR"
+    finally:
+        till_cash.close()
+
+    # 2. Payout locks precision even with zero products/sales.
+    till_payout = open_trial(tmp_path / "payout_only", [], demo.TAX, demo.people())
+    try:
+        till_payout.complete_setup("4821", shop=ShopProfile(name="Shop", currency_code="USD", cash_step=1))
+        assert till_payout.currency_precision_locked is False
+        payouts = PayoutStore(till_payout.store)
+        kind_id = payouts.put_kind(PayeeKind(0, "Supplier", False))
+        payee_id = payouts.put_payee(Payee(0, kind_id, "Local Farm"))
+        order = Order(
+            payee_id=payee_id,
+            rate=None,
+            unit="",
+            quantity=None,
+            amount=1500,
+            source="cash",
+            note="supplies",
+            receipts=(),
+            received=(),
+        )
+        payouts.save("pay-lock-1", order, 1500, "Alex", "Admin")
+        assert till_payout.currency_precision_locked is True
+        with pytest.raises(ValueError, match="locked"):
+            till_payout.set_shop_profile(ShopProfile(name="Shop", currency_code="JPY", cash_step=1))
+    finally:
+        till_payout.close()
+
+    # 3. Day close (persisted opening float for next day) locks precision even with zero products/sales.
+    till_close = open_trial(tmp_path / "day_close_only", [], demo.TAX, demo.people())
+    try:
+        till_close.complete_setup("4821", shop=ShopProfile(name="Shop", currency_code="USD", cash_step=1))
+        assert till_close.currency_precision_locked is False
+        day = till_close.store.day_totals()
+        till_close.store.close_day("Admin", day, 0, 10000)
+        assert till_close.currency_precision_locked is True
+        with pytest.raises(ValueError, match="locked"):
+            till_close.set_shop_profile(ShopProfile(name="Shop", currency_code="JPY", cash_step=1))
+    finally:
+        till_close.close()
+
+
+def test_save_pack_in_jpy_preserves_whole_unit_entry_and_allows_resave(tmp_path: Path) -> None:
+    """Saving a pack in JPY keeps the pack price formatted as whole yen (not '28.00') so editor stays clean."""
+    app = QGuiApplication.instance() or QGuiApplication([])
+    assert app is not None
+
+    till = open_trial(tmp_path / "jpy_pack", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Kyoto Tea", currency_code="JPY", cash_step=1))
+        till.put_product(Product("tea", "Green Tea", 500, "Drinks"))
+        controller.go("admin")
+        _type_lock(controller, "4821")
+        controller.pick("tea")
+        controller.editSelling()
+
+        controller._pack_name = "Case"
+        controller.pickPackField("size")
+        controller._entry = "6"
+        controller.pickPackField("price")
+        controller._entry = "2800"
+        controller.savePack()
+
+        assert till.products["tea"].pack_name == "Case"
+        assert till.products["tea"].pack_size == 6
+        assert till.products["tea"].pack_price == 2800
+        assert controller._pack_price == "2800"
+        assert controller._entry == "2800"
+        assert controller._pack_dirty(till.products["tea"]) is False
+
+        # Saving again succeeds cleanly without rejecting a decimal string.
+        controller.savePack()
+        assert controller._pack_price == "2800"
+        assert "Saved: 6 a Case for ¥2,800" in controller._pack_notice
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_sek_and_mxn_cash_rounding_steps_persist_and_validate(tmp_path: Path) -> None:
+    """SEK (100-unit min denom) and MXN (50-unit min denom) support, validate, and persist matching rounding steps."""
+    app = QGuiApplication.instance() or QGuiApplication([])
+    assert app is not None
+
+    assert CURRENCIES["SEK"].cash_steps == (1, 50, 100)
+    assert CURRENCIES["MXN"].cash_steps == (1, 50, 100)
+
+    # Validation rejects steps outside the currency's supported cash_steps.
+    with pytest.raises(ValueError, match="cash rounding step"):
+        ShopProfile(name="Shop", currency_code="USD", cash_step=50).check()
+    with pytest.raises(ValueError, match="cash rounding step"):
+        ShopProfile(name="Shop", currency_code="SEK", cash_step=5).check()
+
+    # SEK 1 kr (100 öre) rounding persists across reopen and works in ShopController.
+    sek_dir = tmp_path / "sek_step"
+    till = open_trial(sek_dir, [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Fika", currency_code="SEK", cash_step=100))
+        assert till.shop_profile.cash_step == 100
+        controller.go("shop")
+        _type_lock(controller, "4821")
+        # Invalid step for SEK (e.g. 5) is ignored.
+        controller.setCashStep(5)
+        assert till.shop_profile.cash_step == 100
+        # Valid step for SEK (50) is saved.
+        controller.setCashStep(50)
+        assert till.shop_profile.cash_step == 50
+        controller.setCashStep(100)
+        assert till.shop_profile.cash_step == 100
+    finally:
+        controller.close()
+        till.close()
+
+    reopened = open_trial(sek_dir, [], demo.TAX, demo.people())
+    try:
+        assert reopened.shop_profile.currency_code == "SEK"
+        assert reopened.shop_profile.cash_step == 100
+    finally:
+        reopened.close()
+
+    # MXN 50¢ rounding persists across reopen.
+    mxn_dir = tmp_path / "mxn_step"
+    mxn_till = open_trial(mxn_dir, [], demo.TAX, demo.people())
+    try:
+        mxn_till.complete_setup("4821", shop=ShopProfile(name="Tienda", currency_code="MXN", cash_step=50))
+        assert mxn_till.shop_profile.cash_step == 50
+    finally:
+        mxn_till.close()
+
+    mxn_reopened = open_trial(mxn_dir, [], demo.TAX, demo.people())
+    try:
+        assert mxn_reopened.shop_profile.currency_code == "MXN"
+        assert mxn_reopened.shop_profile.cash_step == 50
+    finally:
+        mxn_reopened.close()

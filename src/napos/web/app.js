@@ -265,7 +265,8 @@ review.onclick = async () => {
             key:r.product.key, revision:r.product.revision, name:r.name.value, cents:r.parsedCents
         }));
         const result = await post("/review", {
-            previous:[initial.shop, initial.footer], shop:find("#shop").value, footer:find("#footer").value, products
+            previous:[initial.shop, initial.footer, initial.currency ? initial.currency.code : ""],
+            shop:find("#shop").value, footer:find("#footer").value, products
         });
         token = result.token;
         find("ul").replaceChildren(...result.summary.map(text => {

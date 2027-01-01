@@ -10,7 +10,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.access import DIGITS, usable
-from ..domain.money import CASH_STEPS, CURRENCIES, cash_step_label, currency_spec
+from ..domain.money import CURRENCIES, cash_step_label, currency_spec
 from ..services.access import hash_passcode
 from ..services.till import SaveFailed
 from .currency import currency_picker_view, currency_summary
@@ -150,7 +150,8 @@ class SetupController(QObject):
 
     @Slot(int)
     def setupCashStep(self, step: int) -> None:
-        if not self._host.till.needs_setup or self.busy or step not in CASH_STEPS:
+        spec = currency_spec(self.currency_code)
+        if not self._host.till.needs_setup or self.busy or step not in spec.cash_steps:
             return
         self.cash_step = step
         self.message = ""

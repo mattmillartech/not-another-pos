@@ -261,11 +261,11 @@ def format_receipt_line(line: ReceiptLine, *, currency: str | None = None) -> st
     return f"{base}\n  {line.detail}" if line.detail else base
 
 
-def format_receipt_lines(lines: Sequence[ReceiptLine]) -> list[str]:
+def format_receipt_lines(lines: Sequence[ReceiptLine], *, currency: str | None = None) -> list[str]:
     """Format sale lines for printed receipts, placing any per-line note directly underneath its line."""
     formatted: list[str] = []
     for line in lines:
-        formatted.append(format_receipt_line(line))
+        formatted.append(format_receipt_line(line, currency=currency))
         if line.note:
             formatted.append(f" Note: {line.note}")
     return formatted
@@ -335,9 +335,11 @@ def format_receipt(
     sale_note: str = "",
     prefix: Sequence[str] = (),
     customer: str = "",
+    currency: str | None = None,
 ) -> tuple[str, ...]:
     """Format a complete plain-text receipt from shop identity, sale lines, totals, and payments."""
     clean = shop.normalized()
+    currency_code = currency or clean.currency_code
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
         receipt.append(clean.name)
@@ -349,10 +351,10 @@ def format_receipt(
     if sale_note:
         receipt.append(f"Note: {sale_note}")
     if discounts > 0:
-        receipt.append(f"Discounts, taken off above  {money(discounts, clean.currency_code)}")
-    receipt.append(f"Total  {money(total, clean.currency_code)}")
+        receipt.append(f"Discounts, taken off above  {money(discounts, currency_code)}")
+    receipt.append(f"Total  {money(total, currency_code)}")
     if tax_total:
-        receipt.append(f"Tax, included above  {money(tax_total, clean.currency_code)}")
+        receipt.append(f"Tax, included above  {money(tax_total, currency_code)}")
     if tax_exempt:
         reason = " ".join(tax_exempt_reason.split())
         ref = " ".join(tax_exempt_ref.split())
@@ -378,13 +380,13 @@ def format_receipt(
             else:
                 receipt.append(prefix_label)
     if rounding:
-        receipt.append(f"Cash rounding  {money(rounding, clean.currency_code)}")
+        receipt.append(f"Cash rounding  {money(rounding, currency_code)}")
     for label, amount_cents, note in payments:
-        receipt.append(f"{label}  {money(amount_cents, clean.currency_code)}")
+        receipt.append(f"{label}  {money(amount_cents, currency_code)}")
         if note:
             receipt.append(note)
     if change:
-        receipt.append(f"Change  {money(change, clean.currency_code)}")
+        receipt.append(f"Change  {money(change, currency_code)}")
     if clean.receipt_footer:
         receipt.append(clean.receipt_footer)
     return tuple(receipt)
@@ -404,9 +406,11 @@ def format_refund_receipt(
     forfeited: int = 0,
     reason: str = "",
     prefix: Sequence[str] = (),
+    currency: str | None = None,
 ) -> tuple[str, ...]:
     """Format a complete plain-text refund receipt from shop identity, returned lines, tax, tenders, and reason."""
     clean = shop.normalized()
+    currency_code = currency or clean.currency_code
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
         receipt.append(clean.name)
@@ -420,15 +424,15 @@ def format_refund_receipt(
             *lines,
         )
     )
-    receipt.append(f"Refund total  {money(total, clean.currency_code)}")
+    receipt.append(f"Refund total  {money(total, currency_code)}")
     if tax_total:
-        receipt.append(f"Tax returned, included above  {money(tax_total, clean.currency_code)}")
+        receipt.append(f"Tax returned, included above  {money(tax_total, currency_code)}")
     for label, amount_cents, note in tenders:
-        receipt.append(f"{label}  {money(amount_cents, clean.currency_code)}" if amount_cents else label)
+        receipt.append(f"{label}  {money(amount_cents, currency_code)}" if amount_cents else label)
         if note:
             receipt.append(note)
     if forfeited > 0:
-        receipt.append(f"Forfeited  {money(forfeited, clean.currency_code)}")
+        receipt.append(f"Forfeited  {money(forfeited, currency_code)}")
     if reason:
         receipt.append(f"Reason: {reason}")
     if clean.receipt_footer:

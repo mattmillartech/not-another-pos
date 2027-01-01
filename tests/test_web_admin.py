@@ -24,7 +24,7 @@ def batch(editor):
     return {
         "shop": "Example Shop",
         "footer": "Thank you",
-        "previous": [view["shop"], view["footer"]],
+        "previous": [view["shop"], view["footer"], view["currency"]["code"]],
         "products": [dict(product, cents=787)],
     }
 
@@ -1277,7 +1277,7 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
         proposal = {
             "shop": "Synthetic Test Shop",
             "footer": "Thank you",
-            "previous": [catalogue_view["shop"], catalogue_view["footer"]],
+            "previous": [catalogue_view["shop"], catalogue_view["footer"], catalogue_view["currency"]["code"]],
             "products": [dict(bread, cents=787)],
         }
         status, _, body = https_request("POST", "/review", proposal)
@@ -1347,7 +1347,7 @@ def test_web_admin_currency_labels_and_summaries_for_jpy_eur_and_usd(tmp_path) -
             {
                 "shop": snap["shop"],
                 "footer": snap["footer"],
-                "previous": [snap["shop"], snap["footer"]],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
                 "products": [dict(row, cents=600)],
             }
         )
@@ -1362,7 +1362,7 @@ def test_web_admin_currency_labels_and_summaries_for_jpy_eur_and_usd(tmp_path) -
                 {
                     "shop": snap["shop"],
                     "footer": snap["footer"],
-                    "previous": [snap["shop"], snap["footer"]],
+                    "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
                     "products": [dict(row, cents=-1)],
                 }
             )
@@ -1388,7 +1388,7 @@ def test_web_admin_currency_labels_and_summaries_for_jpy_eur_and_usd(tmp_path) -
             {
                 "shop": snap["shop"],
                 "footer": snap["footer"],
-                "previous": [snap["shop"], snap["footer"]],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
                 "products": [dict(row, cents=500)],
             }
         )
@@ -1399,3 +1399,39 @@ def test_web_admin_currency_labels_and_summaries_for_jpy_eur_and_usd(tmp_path) -
         assert "¢" not in summary_text
     finally:
         eur_till.close()
+
+
+def test_web_review_rejects_stale_snapshot_after_currency_switch(editor) -> None:
+    from napos.web.catalogue import CatalogueError
+
+    snap = editor.snapshot()
+    assert snap["currency"]["code"] == "USD"
+    row = next(r for r in snap["products"] if r["key"] == "bread")
+
+    # Switch shop currency from USD to CAD while the web editor still holds the USD snapshot.
+    editor.till.set_shop_profile(replace(editor.till.shop_profile, currency_code="CAD"))
+
+    with pytest.raises(CatalogueError, match="Reload first") as exc_info:
+        editor.review(
+            {
+                "shop": snap["shop"],
+                "footer": snap["footer"],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
+                "products": [dict(row, cents=row["cents"] + 50)],
+            }
+        )
+    assert exc_info.value.code == "stale_revision"
+
+    # After reloading the snapshot under CAD, review succeeds.
+    reloaded = editor.snapshot()
+    assert reloaded["currency"]["code"] == "CAD"
+    reloaded_row = next(r for r in reloaded["products"] if r["key"] == "bread")
+    result = editor.review(
+        {
+            "shop": reloaded["shop"],
+            "footer": reloaded["footer"],
+            "previous": [reloaded["shop"], reloaded["footer"], reloaded["currency"]["code"]],
+            "products": [dict(reloaded_row, cents=reloaded_row["cents"] + 50)],
+        }
+    )
+    assert result["token"]

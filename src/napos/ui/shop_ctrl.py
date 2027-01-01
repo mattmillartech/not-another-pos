@@ -13,7 +13,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.escpos import lay_out
 from ..domain.invoices import TERM_DAYS, TERMS
-from ..domain.money import CASH_STEPS, CURRENCIES, QUICK_CURRENCIES, active_currency, cash_step_label, currency_spec
+from ..domain.money import CURRENCIES, QUICK_CURRENCIES, active_currency, cash_step_label, currency_spec
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
 from ..domain.shop import ShopProfile
 from ..services.till import SaveFailed
@@ -101,7 +101,7 @@ class ShopController(QObject):
             ],
             "currencyPrecisionLocked": locked,
             "currencyLockNote": (
-                "Decimal places are locked after sales or products exist. Start a new till database to switch between 0 and 2 decimals."
+                "Decimal places are locked after products or monetary records exist. Start a new till database to switch between 0 and 2 decimals."
                 if locked
                 else ""
             ),
@@ -262,7 +262,8 @@ class ShopController(QObject):
 
     @Slot(int)
     def setCashStep(self, step: int) -> None:
-        if not (self._host.elevated() and self._host.screen() == "shop") or step not in CASH_STEPS:
+        spec = currency_spec(self._host.till.shop_profile.currency_code)
+        if not (self._host.elevated() and self._host.screen() == "shop") or step not in spec.cash_steps:
             return
         problem = self._save_shop_profile(replace(self._host.till.shop_profile, cash_step=step))
         self._host.emit(problem)

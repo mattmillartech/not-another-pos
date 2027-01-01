@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 ONE = 1000  # one unit, in thousandths
-CASH_STEPS = (1, 5, 10)  # supported cash rounding steps in minor units (1 means off)
+CASH_STEPS = (1, 5, 10, 50, 100)  # supported cash rounding steps in minor units (1 means off)
 DEFAULT_CURRENCY = "USD"
 QUICK_CURRENCIES: tuple[str, ...] = ("USD", "EUR", "GBP", "JPY")
 
@@ -195,7 +195,7 @@ CURRENCIES: dict[str, CurrencySpec] = {
             minor_unit="\u00a2",
             minor_space=False,
             coin_unit="c",
-            cash_steps=(1, 5, 10),
+            cash_steps=(1, 50, 100),
             quick_cash=(2000, 5000, 10000, 20000, 50000),
             gift_card_quick=(10000, 25000, 50000, 100000),
             denominations=(100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100, 50),
@@ -213,7 +213,7 @@ CURRENCIES: dict[str, CurrencySpec] = {
             minor_unit="\u00f6re",
             minor_space=True,
             coin_unit="\u00f6re",
-            cash_steps=(1, 5, 10),
+            cash_steps=(1, 50, 100),
             quick_cash=(2000, 5000, 10000, 20000, 50000),
             gift_card_quick=(10000, 25000, 50000, 100000),
             denominations=(100000, 50000, 20000, 10000, 5000, 2000, 1000, 500, 200, 100),
@@ -340,13 +340,17 @@ def format_entry(entry: str, currency: CurrencySpec | str | None = None) -> str:
 
 
 def cash_step_label(step: int, currency: CurrencySpec | str | None = None) -> str:
-    """Short touch-friendly label for a cash rounding button (e.g. 'Off (1¢)', '5c', 'Off (¥1)')."""
+    """Short touch-friendly label for a cash rounding button (e.g. 'Off (1¢)', '5c', '1 kr', 'Off (¥1)')."""
     spec = currency_spec(currency)
     if spec.decimals == 0:
         unit = _attach_symbol(str(step), spec)
     else:
-        gap = " " if spec.minor_space else ""
-        unit = f"{step}{gap}{spec.minor_unit}"
+        factor = 10**spec.decimals
+        if step >= factor and step % factor == 0:
+            unit = _attach_symbol(str(step // factor), spec)
+        else:
+            gap = " " if spec.minor_space else ""
+            unit = f"{step}{gap}{spec.minor_unit}"
     return f"Off ({unit})" if step == 1 else unit
 
 

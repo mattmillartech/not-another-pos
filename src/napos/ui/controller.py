@@ -6576,6 +6576,7 @@ class Controller(QObject):
 
     def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
         """Format a persisted refund receipt with the current shop header and method names."""
+        tx_currency = saved.currency_code or self.till.shop_profile.currency_code
         when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
         tenders: list[tuple[str, int, str]] = []
         # What the coins added or took off: the cash handed over, less what was owed in cash.
@@ -6593,7 +6594,7 @@ class Controller(QObject):
                 label = "Store credit" if back.originally == 0 else "Back on gift card"
                 if back.gift_card_code:
                     bal = self.till.store.stored_value.balance_after(back.gift_card_code, refund_id=saved.refund_id)
-                    note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal)}"
+                    note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal, tx_currency)}"
             elif back.method in CARDS:
                 label = f"Back on {back.method}"
             elif back.method in WAYS:
@@ -6604,7 +6605,7 @@ class Controller(QObject):
         if saved.handover.vouchers:
             name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
             face = saved.handover.vouchers * saved.voucher_denomination
-            note = f"Face value {money(face)}" if face > saved.voucher_amount else ""
+            note = f"Face value {money(face, tx_currency)}" if face > saved.voucher_amount else ""
             tenders.append((f"{saved.handover.vouchers} \u00d7 {name}", saved.voucher_amount, note))
         return format_refund_receipt(
             self.till.shop_profile,
@@ -6612,13 +6613,14 @@ class Controller(QObject):
             sale_number=saved.sale_number,
             clerk=saved.clerk,
             when=when,
-            lines=[format_receipt_line(line) for line in saved.lines],
+            lines=[format_receipt_line(line, currency=tx_currency) for line in saved.lines],
             total=saved.total,
             tenders=tenders,
             tax_total=saved.tax_total,
             forfeited=saved.handover.forfeited,
             reason=saved.reason,
             prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+            currency=tx_currency,
         )
 
     def _clear_refund_print(self) -> None:
@@ -6642,21 +6644,20 @@ class Controller(QObject):
         mode: str,
         reprint: bool,
         token: object,
+        currency: CurrencySpec | str | None = None,
     ) -> None:
         def on_done(problem: str, unconfirmed: bool) -> None:
             status = (
                 ""
                 if problem
-                else (
-                    f"Refund receipt {'reprinted' if reprint else 'printed'}"
-                    f"  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
-                )
+                else f"Refund receipt {'reprinted' if reprint else 'printed'}  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
             )
             current = self._refund_print.get("token") is token
-            if unconfirmed:
-                note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
-            else:
-                note = f"The refund receipt #{refund_id} did not print. The refund is saved."
+            note = (
+                f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+                if unconfirmed
+                else f"The refund receipt #{refund_id} did not print. The refund is saved."
+            )
             if problem and not current:
                 self._emit(f"{self._message} {note}".strip())
             if current:
@@ -6675,7 +6676,6 @@ class Controller(QObject):
                 self._emit(message)
 
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
-        logo = self._active_receipt_logo()
         self._dispatch_print(
             printer=printer,
             gate=gate,
@@ -6686,7 +6686,8 @@ class Controller(QObject):
             on_done=on_done,
             reprint=reprint,
             barcode=barcode,
-            logo=logo,
+            currency=currency,
+            logo=self._active_receipt_logo(),
         )
 
     def _clear_past_reprint(self) -> None:
@@ -6798,6 +6799,7 @@ class Controller(QObject):
             on_done=on_done,
             reprint=reprint_flag,
             barcode=barcode,
+            currency=saved.currency_code or None,
             logo=logo,
         )
 
@@ -7941,7 +7943,7 @@ class Controller(QObject):
             return
         if self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price):
             self._pack_size = str(size)
-            self._pack_price = f"{price // 100}.{price % 100:02d}"
+            self._pack_price = currency_ui.quick_cash_entry(price)
             self._entry = self._pack_size if self._pack_field == "size" else self._pack_price
             self._pack_notice = f"Saved: {size} a {self._pack_name} for {money(price)}"
             self._emit()

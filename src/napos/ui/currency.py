@@ -65,7 +65,7 @@ def currency_picker_view(selected_code: str, page: int, *, is_open: bool, locked
         "pages": pages,
         "locked": locked,
         "lockNote": (
-            "Switching between 0-decimal and 2-decimal currencies is locked after sales or products exist. "
+            "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
             "You can still switch currencies with the same decimal places, or start a new till database."
             if locked
             else ""

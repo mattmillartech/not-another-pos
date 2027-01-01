@@ -731,7 +731,7 @@ class Till:
 
     @property
     def currency_precision_locked(self) -> bool:
-        """Whether decimal-place changes are locked because sales or products already exist."""
+        """Whether decimal-place changes are locked because products or monetary records already exist."""
         return not self.needs_setup and self.store.has_sales_or_products()
 
     def set_shop_profile(self, profile: ShopProfile) -> None:
@@ -741,7 +741,7 @@ class Till:
         target_spec = currency_spec(clean.currency_code)
         if target_spec.decimals != current_spec.decimals and self.currency_precision_locked:
             raise ValueError(
-                "Switching between 0-decimal and 2-decimal currencies is locked after sales or products exist. "
+                "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
                 "Start a new till database to change decimal places."
             )
         with writing():

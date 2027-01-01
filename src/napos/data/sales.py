@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..domain.discount import Discount, code_in
 from ..domain.invoices import WAYS
-from ..domain.money import CASH_STEPS, active_currency, line_total, money, round_cash
+from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY, active_currency, line_total, money, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import (
     CARDS,
@@ -128,6 +128,7 @@ class SavedReceipt:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     tax_exempt_by: str = ""
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class SavedRefundReceipt:
     voucher_method: str = ""
     voucher_denomination: int = 0
     voucher_amount: int = 0  # what the vouchers settled, which can be less than their face value
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -233,10 +235,20 @@ class SaleStore:
         self.stored_value = stored_value
         self.customers = customers
         self.invoices = invoices
+        self._has_currency_tables = (
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sale_currency'").fetchone()
+            is not None
+        )
 
     def _check_staff_discounts(self, sale: Sale) -> None:
         if not sale.staff_discounts_fit(self.staff.staff_discount_limit()):
             raise ValueError("Staff discounts exceed the current limit.")
+
+    def _sale_currency(self, sale_id: int) -> str:
+        if not self._has_currency_tables:
+            return ""
+        row = self.db.execute("SELECT currency FROM sale_currency WHERE sale_id = ?", (sale_id,)).fetchone()
+        return str(row[0]).strip().upper() if row and row[0] else ""
 
     # ----- sales -----
 
@@ -282,6 +294,12 @@ class SaleStore:
                  sale.cash_step, sale.note, customer_id, customer_name,
                  sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by),
             ).lastrowid  # fmt: skip
+            if self._has_currency_tables:
+                self.db.execute(
+                    "INSERT INTO sale_currency (sale_id, currency)"
+                    " VALUES (?, coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?))",
+                    (number, DEFAULT_CURRENCY),
+                )
             for position, line in enumerate(sale.priced()):
                 p = line.product
                 self.db.execute(
@@ -537,6 +555,8 @@ class SaleStore:
         ).fetchone()
         if not sale:
             raise KeyError(number)
+        tx_currency = self._sale_currency(number)
+        money_currency = tx_currency or None
         line_rows = self.db.execute(
             "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
             " gross_weight, tare_weight, tare_source, note, tax_exempt, tax_exempt_reason, tax_exempt_ref, gift_card_code,"
@@ -559,7 +579,7 @@ class SaleStore:
                 tax_exempt_reason=line_exempt_reason if bool(line_tax_exempt) and not whole_exempt else "",
                 tax_exempt_ref=line_exempt_ref if bool(line_tax_exempt) and not whole_exempt else "",
                 detail=(
-                    f"Card {mask_code(gc_code)}  \u00b7  Balance {money(self.stored_value.balance_after(gc_code, sale_id=number))}"
+                    f"Card {mask_code(gc_code)}  \u00b7  Balance {money(self.stored_value.balance_after(gc_code, sale_id=number), money_currency)}"
                     if gc_code
                     else ""
                 ),
@@ -608,7 +628,7 @@ class SaleStore:
                     inv_note
                     if method == INVOICE
                     else (
-                        f"Card {mask_code(gc_code)}  \u00b7  Remaining {money(self.stored_value.balance_after(gc_code, sale_id=number, checkout=self._checkout_of(number)))}"
+                        f"Card {mask_code(gc_code)}  \u00b7  Remaining {money(self.stored_value.balance_after(gc_code, sale_id=number, checkout=self._checkout_of(number)), money_currency)}"
                         if method == GIFT_CARD and gc_code
                         else ""
                     )
@@ -636,6 +656,7 @@ class SaleStore:
             tax_exempt_reason=sale[9],
             tax_exempt_ref=sale[10],
             tax_exempt_by=sale[11],
+            currency_code=tx_currency,
         )
 
     def refund_id_for_request(self, request: str) -> int | None:
@@ -702,6 +723,12 @@ class SaleStore:
                 (refund_id,),
             ).fetchone()
             voucher_amount = int(settled[0])
+        cur_row = (
+            self.db.execute("SELECT currency FROM refund_currency WHERE refund_id = ?", (refund_id,)).fetchone()
+            if self._has_currency_tables
+            else None
+        )
+        tx_currency = str(cur_row[0]).strip().upper() if cur_row and cur_row[0] else self._sale_currency(sale_number)
         return SavedRefundReceipt(
             refund_id=int(row[0]),
             sale_number=sale_number,
@@ -715,6 +742,7 @@ class SaleStore:
             voucher_method=voucher_method,
             voucher_denomination=voucher_denomination,
             voucher_amount=voucher_amount,
+            currency_code=tx_currency,
         )
 
     # ----- refunds -----
@@ -1147,6 +1175,15 @@ class SaleStore:
                  confirmed.choice.money - confirmed.choice.rounding, handover.cash,
                  _handover_text(handover)),
             ).lastrowid  # fmt: skip
+            if self._has_currency_tables:
+                self.db.execute(
+                    "INSERT INTO refund_currency (refund_id, currency)"
+                    " VALUES (?, coalesce("
+                    "(SELECT currency FROM sale_currency WHERE sale_id = ?),"
+                    " nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''),"
+                    " ?))",
+                    (refund_id, number, DEFAULT_CURRENCY),
+                )
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
                 if not quantity:
                     continue

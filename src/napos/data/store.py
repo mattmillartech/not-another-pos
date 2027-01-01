@@ -15,7 +15,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY
+from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY, currency_spec
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.refunds import Plan
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
@@ -464,9 +464,21 @@ class Store:
         ).normalized()
 
     def has_sales_or_products(self) -> bool:
-        """Whether any sale or product row exists, locking decimal precision changes."""
+        """Whether any persisted monetary ledger or catalog data exists, locking decimal precision changes."""
         row = self.db.execute(
-            "SELECT EXISTS(SELECT 1 FROM sale LIMIT 1) OR EXISTS(SELECT 1 FROM product LIMIT 1)"
+            "SELECT EXISTS(SELECT 1 FROM sale LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM product LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM cash_drawer_event WHERE amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout_rate LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM day_close LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_card LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_entry LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_reversal LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM parked_cart LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM pending_checkout LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM discount_code WHERE amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_method WHERE denomination > 0 LIMIT 1)"
         ).fetchone()
         return bool(row and row[0])
 
@@ -581,8 +593,10 @@ class Store:
         return step
 
     def put_cash_step(self, step: int) -> None:
-        if isinstance(step, bool) or step not in CASH_STEPS:
-            raise ValueError(f"cash step must be one of {CASH_STEPS}")
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'shop.currency'").fetchone()
+        spec = currency_spec(row[0] if row and row[0] else DEFAULT_CURRENCY)
+        if isinstance(step, bool) or step not in spec.cash_steps:
+            raise ValueError(f"cash step must be one of {spec.cash_steps}")
         with transaction(self.db):
             self.db.execute(
                 "INSERT INTO setting VALUES ('cash.step', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
