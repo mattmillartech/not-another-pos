@@ -32,7 +32,7 @@ Item {
                     size: 14
                     selected: (deliveryRoot.d.supplier || "") !== ""
                     enabled: !deliveryRoot.d.supplierLocked
-                    reason: "Clear batch to change"
+                    reason: (deliveryRoot.d.lineCount || 0) > 0 ? "Clear batch to change" : "Cancel entry to change"
                     text: deliveryRoot.d.supplier ? "Supplier: " + deliveryRoot.d.supplier : "All suppliers"
                     onTapped: deliveryRoot.app.picker.openPicker("delivery_supplier")
                 }

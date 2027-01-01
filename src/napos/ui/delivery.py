@@ -91,9 +91,17 @@ class DeliveryController(QObject):
         catalogue = self._products() if products is None else products
         return [d for d in self._lines if d.key in catalogue and catalogue[d.key].stock is not None]
 
+    def _has_active_entry(self, products: dict[str, Product] | None = None) -> bool:
+        if not self._edit_key:
+            return False
+        catalogue = self._products() if products is None else products
+        product = catalogue.get(self._edit_key)
+        return product is not None and product.stock is not None
+
     @property
     def can_change_supplier(self) -> bool:
-        return not self._valid_lines()
+        products = self._products()
+        return not self._valid_lines(products) and not self._has_active_entry(products)
 
     def set_supplier(self, value: str) -> bool:
         if not self.can_change_supplier and value.casefold() != self._supplier.casefold():
@@ -157,7 +165,7 @@ class DeliveryController(QObject):
 
         valid_lines = self._valid_lines(products)
         in_batch = {d.key for d in valid_lines}
-        supplier_locked = bool(valid_lines)
+        supplier_locked = bool(valid_lines) or self._has_active_entry(products)
         batch_pages = max((len(valid_lines) - 1) // DELIVERY_BATCH_ROWS + 1, 1)
         batch_page = min(self._batch_page, batch_pages - 1)
         shown_lines = valid_lines[batch_page * DELIVERY_BATCH_ROWS : (batch_page + 1) * DELIVERY_BATCH_ROWS]
@@ -189,7 +197,7 @@ class DeliveryController(QObject):
             summary_note = f"Updates stock and {cost_updates} unit costs in one save"
 
         editing: dict[str, Any] | None = None
-        if self._edit_key and (ep := products.get(self._edit_key)) is not None:
+        if self._edit_key and (ep := products.get(self._edit_key)) is not None and ep.stock is not None:
             if self._edit_field == "cost":
                 typed_cost = self._typed_cents()
                 cost_invalid = entry != "" and (typed_cost is None or typed_cost < 0)

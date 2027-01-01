@@ -534,6 +534,23 @@ def test_supplier_is_bound_while_delivery_batch_is_nonempty(shop: ScreenHarness)
     shop.tap("Orchard Valley Farms")
     assert app.admin["delivery"]["supplierLocked"] is False
 
+    # Starting first-line quantity entry locks supplier changes before the line is added
+    app.editDeliveryQty("apples")
+    assert app.admin["delivery"]["lineCount"] == 0
+    assert app.admin["delivery"]["supplierLocked"] is True
+    app.picker.openPicker("delivery_supplier")
+    assert app.admin["activePanel"] != "picker"
+    assert "Clear the batch" in app.status["message"]
+    assert app._delivery_ctrl.set_supplier("Hilltop Roasters") is False
+    assert app.admin["delivery"]["supplier"] == "Orchard Valley Farms"
+    # Clearing filters during active entry also preserves the bound supplier
+    app.clearDeliveryFilters()
+    assert app.admin["delivery"]["supplier"] == "Orchard Valley Farms"
+
+    # Canceling the in-progress first-line entry unlocks supplier selection again
+    app.cancelDeliveryEntry()
+    assert app.admin["delivery"]["supplierLocked"] is False
+
     # Adding a line binds the batch supplier
     app.editDeliveryQty("apples")
     shop.press("4")
@@ -656,7 +673,7 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
 
     service = PayoutService(till, till.cash_step)
     supplier_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
-    service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
+    supplier_payee_id = service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
 
     desk = PayoutDesk(service, lambda: date(2027, 1, 1))
     desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 10500)
@@ -678,13 +695,48 @@ def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_
             assert row["on"] is True
     assert seen_ids == set(movement_ids)
 
-    # Deselecting the oldest receipt (beyond top 100) removes it from both selection and review
+    # Deselecting the oldest receipt (beyond top 100) removes it from selection and review,
+    # while retaining it in the selectable list so the operator can reselect it
     oldest_id = min(movement_ids)
     desk.toggle_receipt(oldest_id)
     assert oldest_id not in desk.receipts
     assert len(desk.receipts) == 104
 
+    deselected_rows: dict[int, bool] = {}
+    for page_idx in range(expected_pages):
+        desk.pages["stock"] = page_idx
+        for row in desk.view()["stock"]["rows"]:
+            deselected_rows[int(row["id"])] = bool(row["on"])
+    assert set(deselected_rows) == set(movement_ids)
+    assert deselected_rows[oldest_id] is False
+
     assert desk.review() == ""
     review_view = desk.view()
     assert review_view["mode"] == "review"
     assert len(review_view["lines"]) == 104
+
+    # Operator can go back and reselect the previously deselected older receipt
+    desk.change()
+    desk.open_stock()
+    desk.toggle_receipt(oldest_id)
+    assert oldest_id in desk.receipts
+    assert len(desk.receipts) == 105
+    assert desk.review() == ""
+    assert len(desk.view()["lines"]) == 105
+
+    # Staged pending-receipt handoff (manual payee selection) also retains delivery IDs for reselection
+    desk_pending = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk_pending.prepare_delivery_payout("Unmatched Supplier", movement_ids, 10500)
+    desk_pending.choose_payee(supplier_payee_id)
+    assert desk_pending.receipts == set(movement_ids)
+    desk_pending.toggle_receipt(oldest_id)
+    assert oldest_id not in desk_pending.receipts
+    pending_visible: dict[int, bool] = {}
+    for page_idx in range(expected_pages):
+        desk_pending.pages["stock"] = page_idx
+        for row in desk_pending.view()["stock"]["rows"]:
+            pending_visible[int(row["id"])] = bool(row["on"])
+    assert set(pending_visible) == set(movement_ids)
+    assert pending_visible[oldest_id] is False
+    desk_pending.toggle_receipt(oldest_id)
+    assert oldest_id in desk_pending.receipts

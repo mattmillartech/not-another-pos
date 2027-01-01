@@ -217,7 +217,7 @@ class PickerController(QObject):
         if not self._in_products() or purpose not in TITLES:
             return
         if purpose == "delivery_supplier" and not self._can_change_delivery_supplier():
-            self._host.emit("Clear the batch before changing supplier.")
+            self._host.emit("Clear the batch or cancel the current entry before changing supplier.")
             return
         key = "" if purpose in NO_KEY else self._get_admin()
         if purpose not in NO_KEY and key not in self._products():
@@ -274,7 +274,7 @@ class PickerController(QObject):
             self._reset_admin_page()
         elif picking.purpose == "delivery_supplier":
             if not self._set_delivery_supplier(value):
-                self._host.emit("Clear the batch before changing supplier.")
+                self._host.emit("Clear the batch or cancel the current entry before changing supplier.")
                 return
         elif picking.purpose == "bulk_category":
             if not value:

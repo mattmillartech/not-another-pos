@@ -265,6 +265,7 @@ class PayoutDesk:
         self.note = ""
         self.received: dict[str, int] = {}
         self.receipts: set[int] = set()
+        self._delivery_receipts: set[int] = set()
         self._pending_receipts: set[int] = set()
         self._pending_amount_cents: int | None = None
         self.stock_mode = "now"  # "now", or "before" for lots already received
@@ -352,11 +353,12 @@ class PayoutDesk:
             self.payee, self.kind = number, payee.kind_id
             if old is None or old.kind_id != payee.kind_id:  # other rates, and perhaps no stock
                 self.rate, self.by_hand, self.amount_text, self.typed = None, False, "", ""
-                self.received, self.receipts = {}, set()
+                self.received, self.receipts, self._delivery_receipts = {}, set(), set()
             if not self._rates():
                 self.by_hand = True
             if self._pending_receipts and self._brings_stock():
                 self.receipts = set(self._pending_receipts)
+                self._delivery_receipts = set(self._pending_receipts)
                 self.stock_mode = "before"
                 self._pending_receipts = set()
                 if self._pending_amount_cents is not None and self._pending_amount_cents > 0:
@@ -396,7 +398,8 @@ class PayoutDesk:
         prefill_cents = total_cents if total_cents is not None and total_cents > 0 else None
         if matched is not None:
             self.choose_payee(matched.id)
-            self.receipts = ids
+            self.receipts = set(ids)
+            self._delivery_receipts = set(ids)
             self.stock_mode = "before"
             if prefill_cents is not None:
                 self.rate = None
@@ -812,7 +815,7 @@ class PayoutDesk:
             kind = self.service.kinds[self.edited]
             self.service.put_kind(replace(kind, brings_stock=not kind.brings_stock))
             if not self._brings_stock():
-                self.received, self.receipts = {}, set()
+                self.received, self.receipts, self._delivery_receipts = {}, set(), set()
 
     def next_kind(self) -> str:
         """Move a payee to the next kind, or a rate to the next kind it is for."""
@@ -999,7 +1002,7 @@ class PayoutDesk:
                     "detail": f"{_when(receipt.at)}{'  ' if receipt.note else ''}{receipt.note}",
                     "on": receipt.id in self.receipts,
                 }
-                for receipt in self.service.book.unpaid_receipts(include=self.receipts)
+                for receipt in self.service.book.unpaid_receipts(include=self.receipts | self._delivery_receipts)
             ]
         page = self._page("stock", len(rows), STOCK_ROWS)
         product = self.service.till.products.get(self.counting)
