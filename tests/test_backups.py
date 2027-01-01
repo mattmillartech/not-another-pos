@@ -353,7 +353,7 @@ def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
         nonlocal swapped
         readback_paths.append(path)
         result = real_check(path, check_key)
-        is_deliver_readback = path.parent == folder or path.parent == Path("/proc/self/fd")
+        is_deliver_readback = path.parent == folder or path.parent.name.startswith("napos-readback-")
         if is_deliver_readback and not swapped:
             swapped = True
             partial = next(folder.glob("*.partial-*"))
@@ -365,8 +365,11 @@ def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
     with pytest.raises(OSError, match=r"not a regular file|changed while writing"):
         backups.snapshot(till.backups.database, key, folder, START)
     assert swapped
-    if sys.platform.startswith("linux"):
-        assert any(p.parent == Path("/proc/self/fd") for p in readback_paths)
+    if os.name != "nt":
+        assert any(
+            p.parent != folder and p.parent != Path("/proc/self/fd") and p.parent.name.startswith("napos-readback-")
+            for p in readback_paths
+        )
     assert outside_target.read_bytes() == b"do-not-clobber"
     assert copies(folder) == []
 
@@ -470,9 +473,13 @@ def test_deliver_post_replace_identity_mismatch_fails_closed(
         real_replace(self, src_name, dst_name)
         if not swapped:
             swapped = True
-            replacement = self.folder / f"{dst_name}.other"
-            replacement.write_bytes(b"different-inode")
-            replacement.replace(self.folder / dst_name)
+            # Corrupt the writer-owned destination in-place (same FileIdentity, changed metadata)
+            # so post-replace verification fails and unlinks the damaged owned entry.
+            with (self.folder / dst_name).open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(15)
+                handle.write(b"corrupted-owned")
+                handle.flush()
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", swapped_replace)
     with pytest.raises(OSError, match="changed while writing"):
@@ -520,9 +527,12 @@ def test_deliver_post_replace_mismatch_restores_existing_verified_destination(
         real_replace(self, src_name, dst_name)
         if dst_name == destination.name and not swapped:
             swapped = True
-            replacement = self.folder / f"{dst_name}.other"
-            replacement.write_bytes(b"unverified-synthetic-copy")
-            replacement.replace(self.folder / dst_name)
+            # Corrupt the writer-owned destination in-place so rollback owns dst_name and restores previous_bytes.
+            with (self.folder / dst_name).open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(25)
+                handle.write(b"unverified-synthetic-copy")
+                handle.flush()
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", swapped_publish_replace)
     with pytest.raises(OSError, match="changed while writing"):
@@ -577,9 +587,11 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
         replace_calls += 1
         if replace_calls == 1:
             real_replace(self, src_name, dst_name)
-            replacement = self.folder / f"{dst_name}.other"
-            replacement.write_bytes(corrupted_payload)
-            replacement.replace(self.folder / dst_name)
+            with (self.folder / dst_name).open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(len(corrupted_payload))
+                handle.write(corrupted_payload)
+                handle.flush()
             return
         raise OSError(errno.EIO, "transient rollback failure")
 
@@ -739,7 +751,7 @@ def test_recover_rollbacks_preserves_newer_destination_on_inconclusive_destinati
     real_check_copy = database.check_copy
 
     def faulty_destination_check(path: Path, check_key: bytes) -> tuple[int, int]:
-        if path.samefile(destination):
+        if path.name == destination.name:
             if fault == "transient_oserror":
                 raise OSError(errno.EIO, "transient destination read error")
             if fault == "transient_sqlcipher_error":
@@ -800,7 +812,7 @@ def test_recover_rollbacks_preserves_unresolved_newer_candidate_across_two_passe
 
     # Pass 1: rb_newer is inconclusive; recovery skips it and restores rb_older.
     def pass1_check(path: Path, check_key: bytes) -> tuple[int, int]:
-        if path.samefile(rb_newer):
+        if path.name == rb_newer.name:
             raise sqlcipher.OperationalError("transient read error on newer rollback")
         return real_check_copy(path, check_key)
 
@@ -819,7 +831,7 @@ def test_recover_rollbacks_preserves_unresolved_newer_candidate_across_two_passe
     if second_pass_state == "still_inconclusive":
 
         def pass2_inconclusive(path: Path, check_key: bytes) -> tuple[int, int]:
-            if path.samefile(rb_newer):
+            if path.name == rb_newer.name:
                 raise OSError(errno.EIO, "still unreadable")
             return real_check_copy(path, check_key)
 
@@ -838,7 +850,7 @@ def test_recover_rollbacks_preserves_unresolved_newer_candidate_across_two_passe
     else:
 
         def pass2_corrupt(path: Path, check_key: bytes) -> tuple[int, int]:
-            if path.samefile(rb_newer):
+            if path.name == rb_newer.name:
                 raise RuntimeError("the backup does not read back")
             return real_check_copy(path, check_key)
 
@@ -1062,15 +1074,27 @@ def test_recover_rollbacks_holds_readback_handle_and_preserves_foreign_target_on
     os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
 
     readback_open_during_replace: list[bool] = []
-    seen_proc_fd: list[bool] = []
+    seen_bound_readback: list[bool] = []
     real_check_copy = database.check_copy
+    real_bound_readback = permissions.PinnedDirectory.bound_readback
     real_promote = permissions.PinnedDirectory._promote_exclusive
     active_readback_fd: list[int | None] = [None]
 
+    @contextmanager
+    def spy_bound_readback(
+        self: permissions.PinnedDirectory, fd: int, name: str, expected: permissions.FileIdentity
+    ) -> Iterator[Path]:
+        active_readback_fd[0] = fd
+        with real_bound_readback(self, fd, name, expected) as snapshot:
+            yield snapshot
+
     def spy_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
-        if str(path).startswith("/proc/self/fd/"):
-            seen_proc_fd.append(True)
-            active_readback_fd[0] = int(path.name)
+        if (
+            path.parent != folder
+            and path.parent != Path("/proc/self/fd")
+            and path.parent.name.startswith("napos-readback-")
+        ):
+            seen_bound_readback.append(True)
         return real_check_copy(path, check_key)
 
     def swap_before_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
@@ -1086,14 +1110,15 @@ def test_recover_rollbacks_holds_readback_handle_and_preserves_foreign_target_on
         swapped.replace(self.folder / src_name)
         real_promote(self, src_name, dst_name)
 
+    monkeypatch.setattr(permissions.PinnedDirectory, "bound_readback", spy_bound_readback)
     monkeypatch.setattr(database, "check_copy", spy_check_copy)
     monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", swap_before_promote)
 
     database.recover_rollbacks(folder, re.escape(destination.name), key)
 
-    # On Linux, readback used /proc/self/fd/{fd} and kept the verified fd open across replace.
-    if sys.platform.startswith("linux"):
-        assert seen_proc_fd == [True]
+    # On POSIX, readback used a private fd-bound snapshot (not /proc/self/fd/) and kept the verified fd open across replace.
+    if os.name != "nt":
+        assert seen_bound_readback == [True]
         assert readback_open_during_replace == [True]
 
     # When destination's identity no longer belongs to the recovery operation, recovery must
@@ -1138,11 +1163,7 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
     swapped = False
 
     def race_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
-        is_rb = False
-        try:
-            is_rb = rollback.exists() and path.samefile(rollback)
-        except OSError:
-            is_rb = False
+        is_rb = rollback.exists() and path.name == rollback.name
         if is_rb and mode != "obsolete_valid":
             raise RuntimeError("the backup does not read back")
         return real_check_copy(path, check_key)
@@ -1247,11 +1268,7 @@ def test_rollback_cleanup_preserves_candidate_modified_in_place_before_unlink(
     if mode.startswith("corrupt_") or mode == "missing_dest_corrupt_deferred":
 
         def race_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
-            is_rb = False
-            try:
-                is_rb = rollback.exists() and path.samefile(rollback)
-            except OSError:
-                is_rb = False
+            is_rb = rollback.exists() and path.name == rollback.name
             if is_rb:
                 raise RuntimeError("the backup does not read back")
             return real_check_copy(path, check_key)
@@ -1380,11 +1397,7 @@ def test_recover_rollbacks_stops_when_destination_appears_or_changes_before_repl
     def publish_concurrent_destination(path: Path, check_key: bytes) -> tuple[int, int]:
         nonlocal mutated
         result = real_check_copy(path, check_key)
-        is_rb = False
-        try:
-            is_rb = rollback.exists() and path.samefile(rollback)
-        except OSError:
-            is_rb = False
+        is_rb = rollback.exists() and path.name == rollback.name
         if is_rb and not mutated:
             mutated = True
             if mode == "modified_corrupt_dest_in_place":
@@ -1439,10 +1452,12 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
         replace_calls += 1
         real_replace(self, src_name, dst_name)
         if replace_calls == 1:
-            # Corrupt the published destination so publish_verified triggers _rollback_failed_publish.
-            tampered_dst = self.folder / f"{dst_name}.tampered"
-            tampered_dst.write_bytes(b"unverified published bytes")
-            tampered_dst.replace(self.folder / dst_name)
+            # Corrupt the writer-owned published destination in-place so publish_verified triggers _rollback_failed_publish.
+            with (self.folder / dst_name).open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(24)
+                handle.write(b"unverified published byt")
+                handle.flush()
             if mode == "swapped_before_replace":
                 # Swap the staged rollback entry before _rollback_failed_publish runs.
                 rb = next(self.folder.glob("*.rollback-*"))
@@ -1450,7 +1465,7 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
                 tampered_rb.write_bytes(b"tampered rollback before replace")
                 tampered_rb.replace(rb)
         elif replace_calls == 2 and mode == "swapped_after_replace":
-            # Swap destination right after rollback replace so post-replace verify_file fails.
+            # Swap destination to a foreign entry right after rollback replace so post-replace verify_file fails.
             tampered_dst = self.folder / f"{dst_name}.post-tampered"
             tampered_dst.write_bytes(b"tampered destination after rollback replace")
             tampered_dst.replace(self.folder / dst_name)
@@ -1470,13 +1485,14 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
 
     if mode == "swapped_before_replace":
         # Pre-replace identity check must prevent replacing dst_name with the swapped rollback,
-        # and must unlink the unverified dst_name.
+        # and must unlink the writer's own damaged dst_name.
         assert replace_calls == 1
         assert not destination.exists()
     elif mode == "swapped_after_replace":
-        # Post-replace identity mismatch must unlink the unverified dst_name instead of only logging.
+        # Post-replace identity mismatch where destination now belongs to a foreign entry must preserve it.
         assert replace_calls == 2
-        assert not destination.exists()
+        assert destination.exists()
+        assert destination.read_bytes() == b"tampered destination after rollback replace"
     else:
         # Durability failure after verified rollback restore must retain the verified previous backup.
         assert replace_calls == 2
@@ -1514,9 +1530,11 @@ def test_rollback_failed_publish_preserves_restored_copy_on_inconclusive_verify(
         if dst_name == destination.name:
             replace_calls += 1
             if replace_calls == 1:
-                tampered_dst = self.folder / f"{dst_name}.tampered"
-                tampered_dst.write_bytes(b"unverified published bytes")
-                tampered_dst.replace(self.folder / dst_name)
+                with (self.folder / dst_name).open("r+b") as handle:
+                    handle.seek(0)
+                    handle.truncate(24)
+                    handle.write(b"unverified published byt")
+                    handle.flush()
 
     def inconclusive_rollback_verify(
         self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity
@@ -1645,11 +1663,7 @@ def test_valid_destination_cleanup_revalidates_destination_before_deleting_rollb
     def mutate_destination_during_cleanup_check(path: Path, check_key: bytes) -> tuple[int, int]:
         nonlocal mutated
         result = real_check_copy(path, check_key)
-        is_rb_older = False
-        try:
-            is_rb_older = rb_older.exists() and path.samefile(rb_older)
-        except OSError:
-            is_rb_older = False
+        is_rb_older = rb_older.exists() and path.name == rb_older.name
         if is_rb_older and not mutated:
             mutated = True
             if mode in ("disappeared", "post_restore_disappeared"):
@@ -1789,11 +1803,7 @@ def test_verify_pinned_backup_treats_concurrent_in_place_rewrite_as_inconclusive
 
     def racing_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
         nonlocal rewrote
-        is_dest = False
-        try:
-            is_dest = destination.exists() and path.samefile(destination)
-        except OSError:
-            is_dest = False
+        is_dest = destination.exists() and path.name == destination.name
         if mode == "rewrite_after_valid_read":
             result = real_check_copy(path, check_key)
             if is_dest and not rewrote:
@@ -2763,10 +2773,12 @@ def test_rollback_failed_publish_revalidates_rollback_metadata(
             replace_calls += 1
             if replace_calls == 1:
                 real_replace(self, src_name, dst_name)
-                # Force post-replace verification failure so _rollback_failed_publish runs.
-                corrupt = self.folder / "corrupt-published.tmp"
-                corrupt.write_bytes(b"corrupt published destination")
-                corrupt.replace(destination)
+                # Corrupt writer-owned destination in-place so _rollback_failed_publish runs on owned entry.
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.truncate(24)
+                    handle.write(b"corrupt published destin")
+                    handle.flush()
                 triggered_publish_fail = True
                 rollbacks = list(self.folder.glob(f"{destination.name}.rollback-*"))
                 assert len(rollbacks) == 1
@@ -4750,3 +4762,231 @@ def test_recover_rollbacks_preserves_independently_replaced_destination_on_misma
         assert destination.exists()
         assert destination.read_bytes() == independent_bytes
         assert check_copy(destination, key)[1] == 3
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "post_replace_with_rollback",
+        "post_sync_with_rollback",
+        "post_replace_new_dest",
+        "post_sync_new_dest",
+    ],
+)
+def test_publish_verified_preserves_foreign_destination_on_post_replace_and_post_sync_mismatch(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """If another operation independently publishes a newer backup at destination before post-replace
+    or post-sync verification, _rollback_failed_publish must preserve that newer destination untouched
+    rather than overwriting it with the old rollback or unlinking it."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    # Build a synthetic independent valid backup (3 sales) to simulate another writer winning the race.
+    sell(till, 1)
+    earlier_bytes_path = tmp_path / "v1.db"
+    database.backup(till.backups.database, earlier_bytes_path, key)
+    v1_bytes = earlier_bytes_path.read_bytes()
+
+    sell(till, 2)
+    sell(till, 3)
+    independent_path = tmp_path / "independent_v3.db"
+    database.backup(till.backups.database, independent_path, key)
+    independent_bytes = independent_path.read_bytes()
+    assert check_copy(independent_path, key)[1] == 3
+
+    destination = folder / backups.name_for(START)
+    with_rollback = mode.endswith("_with_rollback")
+    if with_rollback:
+        destination.write_bytes(v1_bytes)
+        assert check_copy(destination, key)[1] == 1
+
+    real_replace = permissions.PinnedDirectory.replace
+    real_sync = permissions.PinnedDirectory.sync
+    replaced_dest = False
+    injected = False
+
+    def publish_foreign_backup() -> None:
+        foreign = folder / "foreign-writer.tmp"
+        foreign.write_bytes(independent_bytes)
+        foreign.replace(destination)
+
+    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal replaced_dest, injected
+        real_replace(self, src_name, dst_name)
+        if dst_name == destination.name:
+            replaced_dest = True
+            if mode.startswith("post_replace_") and not injected:
+                injected = True
+                publish_foreign_backup()
+
+    def spy_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal injected
+        real_sync(self)
+        if mode.startswith("post_sync_") and replaced_dest and not injected:
+            injected = True
+            publish_foreign_backup()
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
+
+    with pytest.raises(permissions.FileIdentityMismatchError):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert replaced_dest and injected
+    # The independently published valid backup must be preserved intact (never overwritten or unlinked).
+    assert destination.exists()
+    assert destination.read_bytes() == independent_bytes
+    assert check_copy(destination, key)[1] == 3
+    if with_rollback:
+        rollbacks = list(folder.glob(f"{destination.name}.rollback-*"))
+        assert len(rollbacks) == 1
+        assert rollbacks[0].read_bytes() == v1_bytes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX fd-bound readback against pathname substitution")
+def test_bound_readback_reads_pinned_fd_despite_pathname_substitution(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """SQLCipher resolves `/proc/self/fd/<fd>` back to the ordinary pathname; `bound_readback` must
+    read directly from the opened file descriptor so pathname substitution before `check_copy` cannot
+    feed a substituted database into verification."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    good_v1 = tmp_path / "good_v1.db"
+    database.backup(till.backups.database, good_v1, key)
+    v1_bytes = good_v1.read_bytes()
+    assert check_copy(good_v1, key)[1] == 1
+
+    sell(till, 2)
+    good_v2 = tmp_path / "good_v2.db"
+    database.backup(till.backups.database, good_v2, key)
+    v2_bytes = good_v2.read_bytes()
+    assert check_copy(good_v2, key)[1] == 2
+
+    # Plant a corrupt file at `target` and open its fd; immediately replace `target` at its pathname
+    # with a valid database (`v2_bytes`). Reading through `bound_readback` must read the pinned fd's
+    # bytes (corrupt) and NOT the substituted pathname (`v2_bytes`).
+    target = folder / backups.name_for(START)
+    corrupt_v1 = bytearray(v1_bytes)
+    corrupt_v1[-1] ^= 0xFF
+    target.write_bytes(bytes(corrupt_v1))
+
+    with permissions.pin_directory(folder) as pinned:
+        fd = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=pinned._fd)
+        try:
+            info = os.fstat(fd)
+            file_id = permissions.FileIdentity(posix=(info.st_dev, info.st_ino))
+            with pinned.bound_readback(fd, target.name, file_id) as snapshot:
+                # Substitute the pathname AFTER bound_readback captured the pinned fd and BEFORE check_copy.
+                substituted = folder / "substituted.tmp"
+                substituted.write_bytes(v2_bytes)
+                substituted.replace(target)
+                # SQLCipher check_copy on `snapshot` must read the pinned fd's corrupt bytes, not `v2_bytes`.
+                assert snapshot.parent != folder
+                assert snapshot.parent != Path("/proc/self/fd")
+                with pytest.raises(RuntimeError, match="does not read back"):
+                    database.check_copy(snapshot, key)
+        finally:
+            os.close(fd)
+
+    # End-to-end negative control: substituting a rollback candidate's pathname during readback in
+    # `recover_rollbacks` must fail closed instead of restoring the substituted file.
+    target.unlink()
+    rb = folder / f"{target.name}.rollback-11111111"
+    rb.write_bytes(bytes(corrupt_v1))
+    real_check_copy = database.check_copy
+    substituted_during_check = False
+
+    def swap_before_check(path: Path, check_key: bytes) -> tuple[int, int]:
+        nonlocal substituted_during_check
+        if path.name == rb.name and not substituted_during_check:
+            substituted_during_check = True
+            swap = folder / "swap.tmp"
+            swap.write_bytes(v2_bytes)
+            swap.replace(rb)
+        return real_check_copy(path, check_key)
+
+    monkeypatch.setattr(database, "check_copy", swap_before_check)
+    database.recover_rollbacks(folder, re.escape(target.name), key)
+
+    assert substituted_during_check
+    assert not target.exists()
+    # The substituted file at `rb` has a different FileIdentity and is preserved untouched.
+    assert rb.exists()
+    assert rb.read_bytes() == v2_bytes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks FAT USB path")
+def test_no_renameat2_no_hardlinks_backup_replacement_succeeds_and_preserves_existing_rollback(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On POSIX filesystems supporting neither RENAME_NOREPLACE nor hard links (such as Linux exFAT
+    or FUSE-mounted FAT USB drives), replacing an existing backup must succeed while still preserving
+    any pre-existing rollback entry on random token collision."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    assert check_copy(destination, key)[1] == 1
+
+    # Simulate a pre-existing unresolved rollback whose token collides with the first random candidate.
+    existing_rollback = folder / f"{destination.name}.rollback-deadbeef"
+    existing_sentinel = b"preexisting-fat-rollback-must-not-be-overwritten"
+    existing_rollback.write_bytes(existing_sentinel)
+
+    # Simulate Linux exFAT / FUSE FAT: no renameat2(RENAME_NOREPLACE) and no hard links.
+    monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+
+    def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+        self._hardlinks_unsupported = True
+        return False
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+    monkeypatch.setattr(database, "recover_rollbacks", lambda *_args, **_kwargs: None)
+
+    tokens = iter(["deadbeef", "cafebabe"])
+    real_token_hex = permissions.secrets.token_hex
+    real_promote_staging = permissions.PinnedDirectory._promote_staging_to_rollback
+    in_promote_staging = False
+
+    def colliding_token_hex(nbytes: int | None = None) -> str:
+        if in_promote_staging:
+            try:
+                return next(tokens)
+            except StopIteration:
+                pass
+        return real_token_hex(nbytes)
+
+    def wrap_promote_staging(self: permissions.PinnedDirectory, staging_name: str, dst_name: str) -> str:
+        nonlocal in_promote_staging
+        in_promote_staging = True
+        try:
+            return real_promote_staging(self, staging_name, dst_name)
+        finally:
+            in_promote_staging = False
+
+    monkeypatch.setattr(permissions.secrets, "token_hex", colliding_token_hex)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_staging_to_rollback", wrap_promote_staging)
+
+    sell(till, 2)
+    backups.snapshot(till.backups.database, key, folder, START)
+
+    assert check_copy(destination, key)[1] == 2
+    assert existing_rollback.exists()
+    assert existing_rollback.read_bytes() == existing_sentinel
+    assert list(folder.glob("*.partial-*")) == []
+    assert [p.name for p in folder.glob("*.rollback-*")] == [existing_rollback.name]

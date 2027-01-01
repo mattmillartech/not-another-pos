@@ -2272,15 +2272,19 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
     - Exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on POSIX `dir_fd`, `CREATE_NEW` without
       `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE` on Windows) yields a non-zero `FileIdentity` (or fails
       closed if the filesystem cannot provide one).
-    - On Linux, `copy` stays open across readback (`/proc/self/fd/{fd}` verified against `partial_id`)
-      and transactional publication (`publish_verified`), preventing inode reuse while verifying the
-      published entry matches the exact verified inode.
+    - On POSIX (`dir_fd`), `copy` stays open across readback (`bound_readback`, which copies bytes
+      directly from the open file descriptor into a private local temporary file so SQLCipher
+      never re-resolves a pathname inside the backup folder) and transactional publication
+      (`publish_verified`), preventing inode reuse while verifying the published entry matches the
+      exact verified inode.
     - On Windows, `copy` is flushed, fsynced, and closed first so any writer-close LastWriteTime
       finalization completes, then reopened read-only via `verified_readback` (`FILE_SHARE_READ`
       only) for `check_copy` and metadata capture immediately before `publish_verified`.
     - `publish_verified` preserves any pre-existing verified regular file at `destination` before
-      replacing; if post-replace identity verification fails, it restores the previous good backup
-      (or removes any unverified final-named entry when none existed) before raising.
+      replacing; if post-replace identity verification fails while `destination` still belongs to
+      this publication, it restores the previous good backup (or removes the damaged owned entry
+      when none existed) before raising, while preserving any destination whose identity no longer
+      belongs to this publication.
     """
     # Written beside the destination and renamed, so a half copy never takes its name.
     partial_name = f"{destination.name}.partial-{secrets.token_hex(4)}"
@@ -2302,10 +2306,10 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 copy.flush()
                 os.fsync(copy.fileno())
                 if pinned.keeps_open_across_replace:
-                    readback_path = pinned.readback_path(copy.fileno(), partial_name, partial_id)
                     pre_info = pinned.lstat(partial_name)
-                    if check_copy(readback_path, key) != expected:
-                        raise RuntimeError("the backup does not read back")
+                    with pinned.bound_readback(copy.fileno(), partial_name, partial_id) as readback_path:
+                        if check_copy(readback_path, key) != expected:
+                            raise RuntimeError("the backup does not read back")
                     pinned.verify_file(partial_name, partial_id)
                     post_info = pinned.lstat(partial_name)
                     if _stat_signature(post_info) != _stat_signature(pre_info):

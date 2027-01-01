@@ -18,6 +18,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from ctypes import wintypes
@@ -777,19 +778,65 @@ class PinnedDirectory:
             self.unlink(name, missing_ok=True, verify=False)
             raise
 
-    def readback_path(self, fd: int, name: str, expected: FileIdentity) -> Path:
-        """Return a verified path for readback of `fd` (preferring `/proc/self/fd/{fd}` on Linux)."""
+    @contextmanager
+    def bound_readback(self, fd: int, name: str, expected: FileIdentity) -> Iterator[Path]:
+        """Yield a readback path bound to the already-opened `fd` without pathname re-resolution.
+
+        SQLCipher resolves `/proc/self/fd/<fd>` back to its ordinary pathname via `readlink`/`realpath`,
+        which would allow pathname substitution between resolution and `open()`. On POSIX `dir_fd`,
+        copy the bytes directly from `fd` into a private local temporary file so `check_copy()` reads
+        exclusively from the pinned open file descriptor.
+        """
         self.verify_file(name, expected)
         if self._fd is not None and expected.posix is not None:
-            proc_fd = Path(f"/proc/self/fd/{fd}")
-            try:
-                info = os.stat(proc_fd)
-            except OSError:
-                pass
-            else:
-                if stat.S_ISREG(info.st_mode) and (info.st_dev, info.st_ino) == expected.posix:
-                    return proc_fd
-        return self.folder / name
+            pre_stat = os.fstat(fd)
+            if not stat.S_ISREG(pre_stat.st_mode) or (pre_stat.st_dev, pre_stat.st_ino) != expected.posix:
+                raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
+            with tempfile.TemporaryDirectory(prefix="napos-readback-") as tmpdir:
+                snapshot = Path(tmpdir) / name
+                out_fd = os.open(
+                    snapshot,
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
+                    0o600,
+                )
+                try:
+                    out_file = os.fdopen(out_fd, "wb")
+                except BaseException:
+                    os.close(out_fd)
+                    raise
+                bytes_copied = 0
+                pread = getattr(os, "pread", None)
+                with out_file:
+                    if callable(pread):
+                        offset = 0
+                        while True:
+                            chunk = pread(fd, 1024 * 1024, offset)
+                            if not chunk:
+                                break
+                            out_file.write(chunk)
+                            bytes_copied += len(chunk)
+                            offset += len(chunk)
+                    else:
+                        os.lseek(fd, 0, os.SEEK_SET)
+                        while True:
+                            chunk = os.read(fd, 1024 * 1024)
+                            if not chunk:
+                                break
+                            out_file.write(chunk)
+                            bytes_copied += len(chunk)
+                    out_file.flush()
+                post_stat = os.fstat(fd)
+                if (
+                    not stat.S_ISREG(post_stat.st_mode)
+                    or (post_stat.st_dev, post_stat.st_ino) != expected.posix
+                    or (post_stat.st_size, post_stat.st_mtime_ns, post_stat.st_ctime_ns)
+                    != (pre_stat.st_size, pre_stat.st_mtime_ns, pre_stat.st_ctime_ns)
+                    or bytes_copied != post_stat.st_size
+                ):
+                    raise OSError(f"{self.folder / name} changed during readback")
+                yield snapshot
+            return
+        yield self.folder / name
 
     def verify_file(self, name: str, expected: FileIdentity) -> None:
         """Confirm `name` in the pinned directory is still the exact regular file `expected`, failing closed."""
@@ -873,7 +920,8 @@ class PinnedDirectory:
                 if info.st_ino == 0:
                     raise OSError(f"{self.folder / name} has no verifiable file identity")
                 file_id = FileIdentity(posix=(info.st_dev, info.st_ino))
-                yield self.readback_path(fd, name, file_id), file_id
+                with self.bound_readback(fd, name, file_id) as snapshot:
+                    yield snapshot, file_id
             finally:
                 os.close(fd)
             return
@@ -977,6 +1025,18 @@ class PinnedDirectory:
             try:
                 self._promote_exclusive(staging_name, candidate)
             except FileExistsError:
+                continue
+            except OSError as error:
+                if error.errno != errno.ENOTSUP or self._fd is None:
+                    raise
+                # Compatible path for POSIX filesystems supporting neither RENAME_NOREPLACE nor
+                # hard links (for example Linux exFAT or FUSE-mounted FAT USB drives): `candidate`
+                # is a fresh random sibling name, so verify absence before renaming inside `dir_fd`.
+                try:
+                    self.lstat(candidate)
+                except FileNotFoundError:
+                    self.replace(staging_name, candidate)
+                    return candidate
                 continue
             return candidate
         raise FileExistsError(errno.EEXIST, f"could not allocate unique rollback name for {self.folder / dst_name}")
@@ -1127,6 +1187,53 @@ class PinnedDirectory:
                     )
             raise
 
+    def _unlink_owned_destination(
+        self,
+        dst_name: str,
+        expected_id: FileIdentity | None,
+        cause: BaseException,
+        label: str,
+    ) -> None:
+        """Remove `dst_name` only if its identity still belongs to `expected_id`, preserving foreign entries."""
+        log = logging.getLogger(__name__)
+        if expected_id is None:
+            log.warning(
+                "%s %s (%s) has no established ownership identity; preserving destination",
+                label,
+                self.folder / dst_name,
+                cause,
+            )
+            return
+        try:
+            removed = self.unlink_verified(dst_name, expected_id, missing_ok=True)
+        except FileIdentityMismatchError as identity_error:
+            log.warning(
+                "%s %s (%s) no longer belongs to this publication (%s); preserving destination",
+                label,
+                self.folder / dst_name,
+                cause,
+                identity_error,
+            )
+            return
+        except (OSError, ValueError) as cleanup_error:
+            log.warning(
+                "%s %s (%s) could not confirm ownership before removal (%s); preserving destination",
+                label,
+                self.folder / dst_name,
+                cause,
+                cleanup_error,
+            )
+            return
+        if removed:
+            try:
+                self.sync()
+            except (OSError, ValueError) as sync_error:
+                log.warning(
+                    "could not sync directory after removing damaged entry %s: %s",
+                    self.folder / dst_name,
+                    sync_error,
+                )
+
     def _rollback_failed_publish(
         self,
         dst_name: str,
@@ -1134,11 +1241,37 @@ class PinnedDirectory:
         rollback_id: FileIdentity | None,
         cause: BaseException,
         *,
+        expected_id: FileIdentity | None = None,
         rollback_metadata: FileMetadata | None = None,
         rollback_is_hardlink: bool = False,
     ) -> None:
-        """Undo a failed publication so no unverified final-named copy remains and any previous good copy is restored."""
+        """Undo a failed publication only while `dst_name` still belongs to the publication being rolled back."""
         log = logging.getLogger(__name__)
+        dst_missing = False
+        if expected_id is not None:
+            try:
+                self.verify_file(dst_name, expected_id)
+            except FileNotFoundError:
+                dst_missing = True
+            except FileIdentityMismatchError as identity_error:
+                log.warning(
+                    "failed publication %s (%s) no longer belongs to this writer (%s); preserving destination%s",
+                    self.folder / dst_name,
+                    cause,
+                    identity_error,
+                    f" and rollback {self.folder / rollback_name}" if rollback_name is not None else "",
+                )
+                return
+            except (OSError, ValueError) as ownership_error:
+                log.warning(
+                    "failed publication %s (%s) could not confirm ownership (%s); preserving destination%s",
+                    self.folder / dst_name,
+                    cause,
+                    ownership_error,
+                    f" and rollback {self.folder / rollback_name}" if rollback_name is not None else "",
+                )
+                return
+
         if rollback_name is not None and rollback_id is not None:
             try:
                 # Replacing dst_name unlinked the original hard link, updating the shared inode's
@@ -1151,26 +1284,24 @@ class PinnedDirectory:
                 )
             except (OSError, ValueError) as verify_error:
                 log.warning(
-                    "rollback copy %s failed pre-replace verification (%s): %s; removing unverified destination %s",
+                    "rollback copy %s failed pre-replace verification (%s): %s; removing owned damaged destination %s if still owned",
                     self.folder / rollback_name,
                     cause,
                     verify_error,
                     self.folder / dst_name,
                 )
-                try:
-                    self.unlink(dst_name, missing_ok=True)
-                    self.sync()
-                except (OSError, ValueError) as cleanup_error:
-                    log.warning(
-                        "could not remove unverified destination %s: %s",
-                        self.folder / dst_name,
-                        cleanup_error,
-                    )
+                if not dst_missing:
+                    self._unlink_owned_destination(dst_name, expected_id, cause, "failed publication")
                 return
             replaced = False
             verified = False
             try:
-                self.replace(rollback_name, dst_name)
+                if dst_missing:
+                    self._promote_exclusive(rollback_name, dst_name)
+                else:
+                    if expected_id is not None:
+                        self.verify_file(dst_name, expected_id)
+                    self.replace(rollback_name, dst_name)
                 replaced = True
                 # Renaming rollback_name to dst_name updates st_ctime_ns on POSIX; size and mtime_ns stay stable.
                 self._verify_file_metadata(
@@ -1180,23 +1311,24 @@ class PinnedDirectory:
                     check_ctime=False,
                 )
                 verified = True
+            except FileExistsError:
+                log.warning(
+                    "destination %s appeared concurrently before rollback restore; preserving destination and rollback %s",
+                    self.folder / dst_name,
+                    self.folder / rollback_name,
+                )
+                return
             except FileIdentityMismatchError as rollback_error:
                 if replaced and not verified:
+                    self._unlink_owned_destination(dst_name, rollback_id, rollback_error, "restored rollback")
+                else:
                     log.warning(
-                        "rollback of %s failed post-replace identity check (%s): %s; removing unverified entry",
+                        "failed publication %s (%s) no longer belongs to this writer (%s); preserving destination and rollback %s",
                         self.folder / dst_name,
                         cause,
                         rollback_error,
+                        self.folder / rollback_name,
                     )
-                    try:
-                        self.unlink(dst_name, missing_ok=True)
-                        self.sync()
-                    except (OSError, ValueError) as cleanup_error:
-                        log.warning(
-                            "could not remove unverified destination %s: %s",
-                            self.folder / dst_name,
-                            cleanup_error,
-                        )
                 return
             except (OSError, ValueError) as rollback_error:
                 if replaced and not verified:
@@ -1223,16 +1355,8 @@ class PinnedDirectory:
                     sync_error,
                 )
             return
-        try:
-            self.unlink(dst_name, missing_ok=True)
-            self.sync()
-        except (OSError, ValueError) as rollback_error:
-            log.warning(
-                "could not roll back failed publication of %s (%s): %s",
-                self.folder / dst_name,
-                cause,
-                rollback_error,
-            )
+        if not dst_missing:
+            self._unlink_owned_destination(dst_name, expected_id, cause, "failed publication")
 
     def _cleanup_staged_rollback(
         self,
@@ -1356,6 +1480,7 @@ class PinnedDirectory:
                     rollback_name,
                     rollback_id,
                     verify_error,
+                    expected_id=expected,
                     rollback_metadata=rollback_metadata,
                     rollback_is_hardlink=rollback_is_hardlink,
                 )
@@ -1376,6 +1501,7 @@ class PinnedDirectory:
                     rollback_name,
                     rollback_id,
                     post_sync_error,
+                    expected_id=expected,
                     rollback_metadata=rollback_metadata,
                     rollback_is_hardlink=rollback_is_hardlink,
                 )
