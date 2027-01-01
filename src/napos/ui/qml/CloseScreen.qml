@@ -6,9 +6,18 @@ Item {
     id: screen
     property var st: screen.app.status
     property var c: screen.app.closing.view
-    // A day with cash put right has a row more, so all of them stand a little closer.
-    readonly property int rowHeight: c.cashCorrections ? 21 : 24
-    readonly property int rowSize: c.cashCorrections ? 17 : 18
+    // Compact the summary rows when extra reconciliation details make the left column vertically tight.
+    readonly property bool compactRows: !!screen.c.cashCorrections
+        || !!screen.c.storedValue
+        || (!!screen.c.invoicesPaid && invoicesPaidLabel.lineCount > 1)
+        || ((screen.c.methodPages || 1) > 1 && (!!screen.c.invoicesPaid || !!screen.c.invoiceCash))
+    readonly property int rowHeight: screen.compactRows ? 21 : 24
+    readonly property int rowSize: screen.compactRows ? 17 : 18
+    readonly property bool summaryOverflows: closeSummaryColumn.implicitHeight > 560
+    readonly property bool staleWarningVisibleInViewport: staleWarning.visible
+        && staleWarning.height > 0
+        && staleWarning.y >= closeSummaryFlickable.contentY
+        && (staleWarning.y + staleWarning.height) <= (closeSummaryFlickable.contentY + closeSummaryFlickable.height + 1)
     property bool listing: false
     readonly property string backTarget: topBar.backText
     Header {
@@ -46,90 +55,145 @@ Item {
     }
     CorrectionsList { visible: screen.listing; ways: screen.c.correctionWays || []; entries: screen.c.correctionEntries || []; note: screen.c.correctionNote || ""; onDone: screen.listing = false }
 
-    Column {
+    Flickable {
+        id: closeSummaryFlickable
+        objectName: "closeSummaryFlickable"
         visible: !screen.listing
         x: 24
         y: 64
         width: 560
-        spacing: 4
+        height: screen.summaryOverflows ? 504 : 560
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
+        flickableDirection: Flickable.VerticalFlick
+        contentWidth: width
+        contentHeight: closeSummaryColumn.implicitHeight
+        interactive: contentHeight > height
+        onContentHeightChanged: {
+            var maxOffset = Math.max(0, contentHeight - height)
+            if (contentY > maxOffset) contentY = maxOffset
+        }
+        onHeightChanged: {
+            var maxOffset = Math.max(0, contentHeight - height)
+            if (contentY > maxOffset) contentY = maxOffset
+        }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.c.since || "" }
         Column {
-            spacing: 0
-            Repeater {
-                model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(screen.c.pagedMethods || [], [{ "method": "Total", "sales": screen.c.totalSales, "refunds": screen.c.totalRefunds }])
-                Item {
-                    id: delegateItem
-                    required property var modelData
-                    property bool strong: modelData.method === "" || modelData.method === "Total"
-                    width: 560
-                    height: screen.rowHeight
-                    Label { width: 250; elide: Text.ElideRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.method }
-                    Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.sales || "" }
-                    Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.refunds || "" }
+            id: closeSummaryColumn
+            width: closeSummaryFlickable.width
+            spacing: 4
+
+            Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.c.since || "" }
+            Column {
+                spacing: 0
+                Repeater {
+                    model: [{ "method": "", "sales": "Sales", "refunds": "Refunds" }].concat(screen.c.pagedMethods || [], [{ "method": "Total", "sales": screen.c.totalSales, "refunds": screen.c.totalRefunds }])
+                    Item {
+                        id: delegateItem
+                        required property var modelData
+                        property bool strong: modelData.method === "" || modelData.method === "Total"
+                        width: 560
+                        height: screen.rowHeight
+                        Label { width: 250; elide: Text.ElideRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.method }
+                        Label { x: 260; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.sales || "" }
+                        Label { x: 420; width: 140; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: parent.strong; text: delegateItem.modelData.refunds || "" }
+                    }
                 }
             }
-        }
-        Pager {
-            visible: (screen.c.methodPages || 1) > 1
-            barHeight: 48
-            buttonWidth: 176
-            labelWidth: 192
-            page: screen.c.methodPage || 0
-            pages: screen.c.methodPages || 1
-            onTurned: function(delta) { screen.app.closing.closeTurnMethods(delta) }
-        }
-        Label { visible: !!screen.c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (screen.c.invoicesPaid || "") }
-        Label { visible: !!screen.c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: screen.c.storedValue || "" }
+            Pager {
+                visible: (screen.c.methodPages || 1) > 1
+                barHeight: 48
+                buttonWidth: 176
+                labelWidth: 192
+                page: screen.c.methodPage || 0
+                pages: screen.c.methodPages || 1
+                onTurned: function(delta) { screen.app.closing.closeTurnMethods(delta) }
+            }
+            Label {
+                id: invoicesPaidLabel
+                visible: !!screen.c.invoicesPaid
+                width: 560
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontBodySm
+                color: Theme.textMuted
+                text: "Besides that, invoices paid: " + (screen.c.invoicesPaid || "")
+            }
+            Label { visible: !!screen.c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: screen.c.storedValue || "" }
 
-        Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
+            Rectangle { width: 560; height: 1; color: Theme.borderSubtle }
 
-        Label { font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Cash drawer" }
-        Column {
-            spacing: 0
-            Repeater {
-                model: [["Opening float", screen.c.float], ["Cash sales", screen.c.sales]].concat(screen.c.invoiceCash ? [["Invoices paid in cash", screen.c.invoiceCash]] : [], screen.c.cashCorrections ? [["Cash corrections", screen.c.cashCorrections]] : [], [["Float top-ups", screen.c.topUps], ["Cash refunds", screen.c.refunds], ["Cash payouts", screen.c.payouts], ["Cash drops", screen.c.drops]])
-                Item {
-                    id: delegateItem2
-                    required property var modelData
-                    width: 560
-                    height: screen.rowHeight
-                    Label { font.pixelSize: screen.rowSize; text: delegateItem2.modelData[0] }
-                    Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: delegateItem2.modelData[1] || "" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; color: Theme.textMuted; text: "Cash drawer" }
+            Column {
+                spacing: 0
+                Repeater {
+                    model: [["Opening float", screen.c.float], ["Cash sales", screen.c.sales]].concat(screen.c.invoiceCash ? [["Invoices paid in cash", screen.c.invoiceCash]] : [], screen.c.cashCorrections ? [["Cash corrections", screen.c.cashCorrections]] : [], [["Float top-ups", screen.c.topUps], ["Cash refunds", screen.c.refunds], ["Cash payouts", screen.c.payouts], ["Cash drops", screen.c.drops]])
+                    Item {
+                        id: delegateItem2
+                        required property var modelData
+                        width: 560
+                        height: screen.rowHeight
+                        Label { font.pixelSize: screen.rowSize; text: delegateItem2.modelData[0] }
+                        Label { x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: delegateItem2.modelData[1] || "" }
+                    }
                 }
             }
+            // The totals stand in the same columns as the figures they are made of.
+            Item {
+                width: 560
+                height: 30
+                Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer" }
+                Label { objectName: "closeExpectedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.c.expected || "" }
+            }
+            Item {
+                visible: !!screen.c.counted
+                width: 560
+                height: screen.rowHeight
+                Label { font.pixelSize: screen.rowSize; text: screen.c.countedLabel || "" }
+                Label { objectName: "closeCountedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: screen.c.counted || "" }
+            }
+            Item {
+                visible: !!screen.c.difference
+                width: 560
+                height: screen.rowHeight
+                Label { font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: "Difference" }
+                Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: screen.c.difference || "" }
+            }
+            Label {
+                id: staleWarning
+                objectName: "closeStaleWarning"
+                visible: !!screen.c.stale
+                width: 560
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontBody
+                font.bold: true
+                color: Theme.danger
+                text: "The drawer changed after this count. Count again."
+            }
         }
-        // The totals stand in the same columns as the figures they are made of.
-        Item {
-            width: 560
-            height: 30
-            Label { font.pixelSize: Theme.fontHeading; font.bold: true; text: "Expected in drawer" }
-            Label { objectName: "closeExpectedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.c.expected || "" }
-        }
-        Item {
-            visible: !!screen.c.counted
-            width: 560
-            height: screen.rowHeight
-            Label { font.pixelSize: screen.rowSize; text: screen.c.countedLabel || "" }
-            Label { objectName: "closeCountedAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; text: screen.c.counted || "" }
-        }
-        Item {
-            visible: !!screen.c.difference
-            width: 560
-            height: screen.rowHeight
-            Label { font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: "Difference" }
-            Label { objectName: "closeDifferenceAmount"; x: 360; width: 200; horizontalAlignment: Text.AlignRight; font.pixelSize: screen.rowSize; font.bold: !!screen.c.hasVariance; color: screen.c.hasVariance ? Theme.danger : Theme.textPrimary; text: screen.c.difference || "" }
-        }
-        Label {
-            id: staleWarning
-            visible: !!screen.c.stale
-            width: 560
-            wrapMode: Text.WordWrap
-            font.pixelSize: Theme.fontBody
-            font.bold: true
-            color: Theme.danger
-            text: "The drawer changed after this count. Count again."
-        }
+    }
+
+    Rectangle {
+        objectName: "closeSummaryScrollDivider"
+        visible: !screen.listing
+            && closeSummaryFlickable.contentHeight > closeSummaryFlickable.height
+            && closeSummaryFlickable.contentY + closeSummaryFlickable.height < closeSummaryFlickable.contentHeight - 1
+        x: closeSummaryFlickable.x
+        y: closeSummaryFlickable.y + closeSummaryFlickable.height
+        width: closeSummaryFlickable.width
+        height: 1
+        color: Theme.divider
+    }
+
+    ScrollButtons {
+        id: closeSummaryScrollButtons
+        objectName: "closeSummaryScrollButtons"
+        x: 24
+        y: 576
+        width: 560
+        height: 48
+        buttonWidth: 176
+        subject: "Summary"
+        viewport: closeSummaryFlickable
     }
 
     Column {
@@ -144,8 +208,8 @@ Item {
             Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: screen.app.closing.openDrawer("cash_drop") }
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.closing.openDrawer("float_top_up") }
         }
-        // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
+        // Finishing a stale count answers with the warning when it is already visible above.
+        Label { objectName: "closeStatusMessageLabel"; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.staleWarningVisibleInViewport && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
     }
 
     // Entry column (default when not confirming)
@@ -315,12 +379,13 @@ Item {
             width: 392
             spacing: 8
             Label {
+                objectName: "closeFinishReasonLabel"
                 width: 392
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontBody
                 font.bold: true
                 color: Theme.danger
-                visible: !screen.c.canFinish && !!screen.c.finishReason && screen.c.finishReason !== staleWarning.text
+                visible: !screen.c.canFinish && !!screen.c.finishReason && !(screen.staleWarningVisibleInViewport && screen.c.finishReason === staleWarning.text)
                 text: screen.c.finishReason || ""
             }
             Label {
