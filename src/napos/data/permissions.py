@@ -791,7 +791,9 @@ class PinnedDirectory:
         _validate_entry_name(name)
         self.verify()
         if self._fd is not None:
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            flags = (
+                os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0)
+            )
             fd = os.open(name, flags, dir_fd=self._fd)
             try:
                 info = os.fstat(fd)
@@ -852,7 +854,12 @@ class PinnedDirectory:
                 raise
             with rb_file:
                 if self._fd is not None:
-                    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+                    flags = (
+                        os.O_RDONLY
+                        | getattr(os, "O_NOFOLLOW", 0)
+                        | getattr(os, "O_CLOEXEC", 0)
+                        | getattr(os, "O_NONBLOCK", 0)
+                    )
                     src_fd = os.open(dst_name, flags, dir_fd=self._fd)
                     try:
                         src_info = os.fstat(src_fd)

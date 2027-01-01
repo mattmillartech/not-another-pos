@@ -15,6 +15,8 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -1504,15 +1506,30 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
-def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> FileIdentity | None:
-    """Return `FileIdentity` if `entry_name` is a readable, integrity-checked regular backup, else `None`."""
+class _BackupCheckStatus(Enum):
+    VALID = "valid"
+    CORRUPT = "corrupt"
+    INCONCLUSIVE = "inconclusive"
+
+
+@dataclass(frozen=True)
+class _BackupCheckResult:
+    status: _BackupCheckStatus
+    file_id: FileIdentity | None = None
+    error: Exception | None = None
+
+
+def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> _BackupCheckResult:
+    """Verify `entry_name` via `pinned`, distinguishing valid, definitively corrupt, and inconclusive results."""
     try:
         with pinned.verified_readback(entry_name) as (readback_path, file_id):
             check_copy(readback_path, key)
             pinned.verify_file(entry_name, file_id)
-            return file_id
-    except (OSError, RuntimeError, WrongKey, sqlcipher.Error):
-        return None
+            return _BackupCheckResult(_BackupCheckStatus.VALID, file_id=file_id)
+    except RuntimeError as error:
+        return _BackupCheckResult(_BackupCheckStatus.CORRUPT, error=error)
+    except (OSError, WrongKey, sqlcipher.Error) as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
 
 
 def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
@@ -1551,7 +1568,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
             ordered = [candidate for _, candidate in timed]
             if not ordered:
                 continue
-            if _verify_pinned_backup(pinned, target, key) is not None:
+            if _verify_pinned_backup(pinned, target, key).status is _BackupCheckStatus.VALID:
                 for candidate in ordered:
                     try:
                         pinned.unlink(candidate, missing_ok=True)
@@ -1561,9 +1578,16 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 continue
             restored = False
             for index, candidate in enumerate(ordered):
-                rb_id = _verify_pinned_backup(pinned, candidate, key)
-                if rb_id is None:
-                    # Incomplete or damaged rollback copy (e.g. power cut mid-stage); do not overwrite target.
+                candidate_check = _verify_pinned_backup(pinned, candidate, key)
+                if candidate_check.status is _BackupCheckStatus.INCONCLUSIVE:
+                    log.warning(
+                        "rollback copy %s could not be verified (%s); preserving it",
+                        folder / candidate,
+                        candidate_check.error,
+                    )
+                    continue
+                if candidate_check.status is _BackupCheckStatus.CORRUPT:
+                    # Definitively damaged rollback copy (decrypted with key, failed integrity check); do not restore.
                     try:
                         info = pinned.lstat(candidate)
                         if stat.S_ISREG(info.st_mode):
@@ -1571,6 +1595,8 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     except OSError as error:
                         log.warning("a damaged rollback copy could not be removed: %s", error)
                     continue
+                rb_id = candidate_check.file_id
+                assert rb_id is not None
                 try:
                     pinned.replace(candidate, target)
                     pinned.verify_file(target, rb_id)
@@ -1781,6 +1807,8 @@ def backup(
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
     recover_rollbacks(destination.parent, re.escape(destination.name), key)
+    if destination.exists() and not replace:
+        raise FileExistsError(destination)
     clear_partials(destination.parent, re.escape(destination.name))
     # Beside the database, as before an upgrade, the export is the copy: a second one would only need the room.
     beside = destination.parent.resolve() == Path(source).parent.resolve()

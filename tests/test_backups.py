@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+import re
 import shutil
 import stat
 import sys
@@ -619,6 +620,169 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
     assert check_copy(later, key)[1] == 2
     assert list(folder.glob("*.rollback-*")) == []
     assert list(folder.glob("*.partial-*")) == []
+
+
+@pytest.mark.parametrize("fault", ["wrong_key", "transient_oserror", "transient_sqlcipher_error"])
+def test_recover_rollbacks_preserves_candidate_on_inconclusive_verification(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    rollback = folder / f"{destination.name}.rollback-12345678"
+    destination.replace(rollback)
+    assert not destination.exists()
+
+    if fault == "wrong_key":
+        wrong_key = bytes(byte ^ 0xFF for byte in key)
+        database.recover_rollbacks(folder, re.escape(destination.name), wrong_key)
+    elif fault == "transient_oserror":
+        real_check = database.check_copy
+
+        def io_fault(path: Path, check_key: bytes) -> tuple[int, int]:
+            raise OSError(errno.EIO, "transient read error")
+
+        monkeypatch.setattr(database, "check_copy", io_fault)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        monkeypatch.setattr(database, "check_copy", real_check)
+    else:
+        real_check = database.check_copy
+
+        def sqlcipher_fault(path: Path, check_key: bytes) -> tuple[int, int]:
+            raise sqlcipher.OperationalError("disk I/O error")
+
+        monkeypatch.setattr(database, "check_copy", sqlcipher_fault)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        monkeypatch.setattr(database, "check_copy", real_check)
+
+    # Inconclusive verification must never delete the rollback candidate.
+    assert rollback.exists()
+    assert rollback.read_bytes() == previous_bytes
+    assert not destination.exists()
+
+    # Once the right key is provided / transient fault clears, recovery restores the backup.
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+    assert destination.exists()
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert list(folder.glob("*.rollback-*")) == []
+
+
+def test_recover_rollbacks_removes_definitively_corrupt_candidate(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    rollback = folder / f"{destination.name}.rollback-deadbeef"
+    destination.replace(rollback)
+
+    def corrupt_check(path: Path, check_key: bytes) -> tuple[int, int]:
+        raise RuntimeError("the backup does not read back")
+
+    monkeypatch.setattr(database, "check_copy", corrupt_check)
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+    assert not destination.exists()
+    assert not rollback.exists()
+
+
+def test_backup_no_replace_rejects_overwrite_when_recovery_recreates_destination(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    destination = folder / backups.name_for(START)
+    database.backup(till.store.db, destination, key, replace=False)
+    recovered_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    # Simulate a missing destination whose last verified copy lives in a rollback file.
+    rollback = folder / f"{destination.name}.rollback-abcdef01"
+    destination.replace(rollback)
+    assert not destination.exists()
+
+    sell(till, 2)
+    with pytest.raises(FileExistsError):
+        database.backup(till.store.db, destination, key, replace=False)
+
+    assert destination.exists()
+    assert destination.read_bytes() == recovered_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert list(folder.glob("*.rollback-*")) == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="requires POSIX mkfifo")
+def test_verified_readback_and_recover_rollbacks_reject_fifo_without_blocking(till: Till, tmp_path: Path) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    destination = folder / backups.name_for(START)
+    fifo_rollback = folder / f"{destination.name}.rollback-11223344"
+    os.mkfifo(fifo_rollback)
+
+    def run_bounded(action: Any) -> OSError | None:
+        outcome: list[OSError | None] = []
+
+        def worker() -> None:
+            try:
+                action()
+            except OSError as exc:
+                outcome.append(exc)
+            else:
+                outcome.append(None)
+
+        thread = threading.Thread(target=worker, daemon=True)
+        thread.start()
+        thread.join(timeout=2.0)
+        assert not thread.is_alive(), "operation blocked on FIFO"
+        return outcome[0]
+
+    # 1. Direct verified_readback on a FIFO must reject non-regular files without blocking.
+    def probe_rollback_fifo() -> None:
+        with permissions.pin_directory(folder) as pinned, pinned.verified_readback(fifo_rollback.name):
+            pass
+
+    err = run_bounded(probe_rollback_fifo)
+    assert isinstance(err, OSError)
+    assert "not a regular file" in str(err)
+
+    # 2. recover_rollbacks with a rollback-named FIFO must not block or delete the FIFO.
+    assert run_bounded(lambda: database.recover_rollbacks(folder, re.escape(destination.name), key)) is None
+    assert stat.S_ISFIFO(os.lstat(fifo_rollback).st_mode)
+    assert not destination.exists()
+
+    # 3. A FIFO matching the destination name must also be rejected without blocking.
+    os.mkfifo(destination)
+
+    def probe_destination_fifo() -> None:
+        with permissions.pin_directory(folder) as pinned, pinned.verified_readback(destination.name):
+            pass
+
+    err = run_bounded(probe_destination_fifo)
+    assert isinstance(err, OSError)
+    assert "not a regular file" in str(err)
+    assert run_bounded(lambda: database.recover_rollbacks(folder, re.escape(destination.name), key)) is None
+    assert stat.S_ISFIFO(os.lstat(destination).st_mode)
+    assert stat.S_ISFIFO(os.lstat(fifo_rollback).st_mode)
 
 
 @pytest.mark.parametrize("enough_room", [False, True])
