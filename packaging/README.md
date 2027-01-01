@@ -9,7 +9,7 @@ Packages for Not Another POS and fullscreen kiosk startup on the target operatin
 | Fedora `.rpm` (x86_64) | `fedora/not-another-pos.spec` | Fedora's `python3` | `/usr/lib/napos-runtime` |
 | Windows 10/11 installer (x64), per user | `windows/napos.iss` | Its own Python 3.15 | `%LOCALAPPDATA%\Programs\Not Another POS` |
 
-All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) is not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
+All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) and local web administration (`web` extra) are not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
 
 `pyproject.toml` is the single source of truth for the version. When cutting a release, update it, `pkgver` in the PKGBUILD, `Version` and `%changelog` in the spec and `debian/changelog`.
 
@@ -31,7 +31,7 @@ The Linux scripts fetch the wheels and, for the `.deb`, the Python first; `dpkg-
 
 ## What CI verifies
 
-For each of the four packages, one job builds it, writes a `SHA256SUMS` file alongside the package, and (on `main`) publishes a GitHub build provenance attestation; a second job downloads the artifact, verifies `SHA256SUMS`, installs the package on a fresh runner or container, and runs the installed program from outside the checkout:
+For each of the four packages, one job builds it and writes a `SHA256SUMS` file alongside the package; a second job downloads the artifact, verifies `SHA256SUMS`, installs the package on a fresh runner or container, and runs the installed program from outside the checkout; and on `main`, a third job publishes a GitHub build provenance attestation after the install job passes:
 
 - The downloaded package matches `SHA256SUMS` before installation begins.
 - The installed Python, `napos`, `sqlcipher3` and PySide6 are the packaged ones.

@@ -13,6 +13,7 @@ from ui_helpers import ScreenHarness, assert_no_text_overlap, enter, sell
 from napos.data.invoices import InvoiceStore
 from napos.data.reports import Close, Reach, ReportStore
 from napos.data.store import Store
+from napos.devices import BarcodeScannerSimulator
 from napos.domain.money import ONE
 from napos.domain.refunds import CASH, GIFT_CARD, INVOICE
 from napos.domain.reports import reconcile
@@ -403,3 +404,223 @@ def test_legacy_pooled_gift_return_leaves_cash_and_only_unspent_card_value() -> 
         choice = plan_refund(lines, tenders, [0, 1000], past).choices[0]
         expected = (GIFT_CARD, 200, 1) if first else ("cash", 400, 0)
         assert [(p.key, p.amount, p.payment) for p in choice.money_parts] == [expected]
+
+
+def _enter_gc_sell_code(ctrl: Controller, code: str) -> None:
+    ctrl.giftCardSellEnterCode()
+    ctrl.nameClear()
+    for ch in code:
+        ctrl.nameKey(ch)
+    ctrl.nameOk()
+
+
+def test_issue_mode_enforces_active_lockout_without_blocking_generated_codes(tmp_path: Path, qt_app: object) -> None:
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    try:
+        _issue(till.store, amount=12550)
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+        ctrl.giftCardSellMode("reload")
+        for n in range(5):
+            _enter_gc_sell_code(ctrl, f"GC-0000-000{n}")
+
+        # Switch back to issue mode while the lockout is active.
+        ctrl.giftCardSellMode("issue")
+        generated_before = cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"]
+        _enter_gc_sell_code(ctrl, CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] == generated_before
+        ctrl.nameCancel()
+
+        # Auto-generating a fresh code via New code still works during lockout.
+        ctrl.giftCardSellNewCode()
+        assert cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"] != CODE
+    finally:
+        till.close()
+
+
+def test_issue_mode_activates_lockout_and_uses_monotonic_clock(tmp_path: Path, qt_app: object) -> None:
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    try:
+        _issue(till.store, amount=12550)
+        wall = 1_700_000_000.0
+        mono = 100.0
+        ctrl.now = lambda: wall
+        ctrl.monotonic = lambda: mono
+
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+        for n in range(5):
+            _enter_gc_sell_code(ctrl, f"GC-0000-000{n}")
+
+        # 6th manual entry in issue mode is rejected by the lockout.
+        _enter_gc_sell_code(ctrl, CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] != CODE
+        ctrl.nameCancel()
+
+        # Advancing wall-clock time does not clear the monotonic lockout.
+        wall += 120.0
+        _enter_gc_sell_code(ctrl, CODE)
+        assert cast(dict[str, Any], ctrl.view)["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        ctrl.nameCancel()
+
+        # Just before 60s on the monotonic clock, lockout is still active.
+        mono += 59.0
+        _enter_gc_sell_code(ctrl, CODE)
+        assert cast(dict[str, Any], ctrl.view)["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        ctrl.nameCancel()
+
+        # Once 60s elapse on the monotonic clock, manual code entry succeeds again.
+        mono += 1.0
+        _enter_gc_sell_code(ctrl, CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert not view["naming"]
+        assert view["giftCardSell"]["code"] == CODE
+    finally:
+        till.close()
+
+
+def test_issue_mode_hides_existing_balance_while_reload_mode_shows_it(tmp_path: Path, qt_app: object) -> None:
+    till = _open_till(tmp_path)
+    ctrl = Controller(till)
+    _issue(till.store, amount=12550)
+    shop = ScreenHarness(ctrl)
+    try:
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+        _enter_gc_sell_code(ctrl, CODE)
+        ctrl.giftCardSellQuick(2500)
+
+        view = cast(dict[str, Any], ctrl.view)
+        card = view["giftCardSell"]
+        assert card["action"] == "issue"
+        assert card["existing"] is True
+        assert card["existingBalance"] == ""
+        assert card["newBalance"] == "$25.00"
+        assert card["ready"] is False
+        assert f"Card {CODE} already exists. Switch to Reload." == card["problem"]
+
+        issue_texts = [word.text for word in shop.words()]
+        assert "Tax-exempt at purchase" in issue_texts
+        assert all("$125.50" not in text and "Current:" not in text for text in issue_texts)
+
+        # Switching to reload reveals the current and projected balances.
+        ctrl.giftCardSellMode("reload")
+        reload_card = cast(dict[str, Any], ctrl.view)["giftCardSell"]
+        assert reload_card["action"] == "reload"
+        assert reload_card["existing"] is True
+        assert reload_card["existingBalance"] == "$125.50"
+        assert reload_card["newBalance"] == "$150.50"
+        assert reload_card["ready"] is True
+        assert reload_card["problem"] == ""
+
+        reload_texts = [word.text for word in shop.words()]
+        assert "Current: $125.50 \u2192 $150.50" in reload_texts
+        assert_no_text_overlap(shop.view)
+    finally:
+        shop.close()
+        till.close()
+
+
+def test_scanner_and_manual_entry_share_lockout_across_switching_while_retaining_generated_and_reload(
+    tmp_path: Path, qt_app: object
+) -> None:
+    till = _open_till(tmp_path)
+    scanner = BarcodeScannerSimulator()
+    ctrl = Controller(till, scanner=scanner)
+    try:
+        _issue(till.store, amount=12550)
+        mono = 200.0
+        ctrl.monotonic = lambda: mono
+
+        ctrl.start("Alex")
+        ctrl.openGiftCardSell()
+
+        # Mix scanner and manual unknown codes in issue mode to reach the 5-attempt limit.
+        for n in range(3):
+            scanner.scan(f"GC-1000-000{n}")
+        for n in range(3, 5):
+            _enter_gc_sell_code(ctrl, f"GC-1000-000{n}")
+
+        # During timeout, scanner input is rejected in both issue and reload modes.
+        locked_code = cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"]
+        scanner.scan(CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] == locked_code
+
+        # Generated codes via New code still work during the active lockout.
+        ctrl.giftCardSellNewCode()
+        generated_code = cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"]
+        assert generated_code != locked_code
+        assert generated_code != CODE
+
+        # Switching to reload mode during timeout still rejects both scanner and manual entry.
+        ctrl.giftCardSellMode("reload")
+        scanner.scan(CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] == ""
+
+        _enter_gc_sell_code(ctrl, CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] == ""
+        ctrl.nameCancel()
+
+        # Once the monotonic timeout expires, scanner input triggers a new lockout if 5 unknown scans happen.
+        mono += 60.0
+        for n in range(5):
+            scanner.scan(f"GC-2000-000{n}")
+
+        # Switching from scanner to manual entry during the scanner-triggered timeout is blocked.
+        _enter_gc_sell_code(ctrl, CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["naming"]["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] != CODE
+        ctrl.nameCancel()
+
+        # Switching back to issue mode and scanning is also blocked during the timeout.
+        ctrl.giftCardSellMode("issue")
+        issue_generated = cast(dict[str, Any], ctrl.view)["giftCardSell"]["code"]
+        scanner.scan(CODE)
+        view = cast(dict[str, Any], ctrl.view)
+        assert view["message"] == "Too many unknown card codes. Wait a minute."
+        assert view["giftCardSell"]["code"] == issue_generated
+
+        # After the timeout expires, scanning an existing card in issue mode hides balance,
+        # and authorized reload still works via scanner and adds the reload to the basket.
+        mono += 60.0
+        scanner.scan(CODE)
+        ctrl.giftCardSellQuick(2500)
+        issue_card = cast(dict[str, Any], ctrl.view)["giftCardSell"]
+        assert issue_card["action"] == "issue"
+        assert issue_card["code"] == CODE
+        assert issue_card["existing"] is True
+        assert issue_card["existingBalance"] == ""
+        assert issue_card["newBalance"] == "$25.00"
+        assert issue_card["ready"] is False
+
+        ctrl.giftCardSellMode("reload")
+        scanner.scan(CODE)
+        reload_card = cast(dict[str, Any], ctrl.view)["giftCardSell"]
+        assert reload_card["action"] == "reload"
+        assert reload_card["code"] == CODE
+        assert reload_card["existing"] is True
+        assert reload_card["existingBalance"] == "$125.50"
+        assert reload_card["newBalance"] == "$150.50"
+        assert reload_card["ready"] is True
+        assert reload_card["problem"] == ""
+
+        ctrl.acceptGiftCardSell()
+        assert len(ctrl.sale.lines) == 1
+        assert ctrl.sale.lines[0].gift_card_code == CODE
+        assert ctrl.sale.lines[0].gift_card_action == "reload"
+        assert ctrl.sale.lines[0].product.price == 2500
+    finally:
+        till.close()

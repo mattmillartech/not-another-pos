@@ -10,7 +10,7 @@ import pytest
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, Slot, qInstallMessageHandler
+from PySide6.QtCore import QPoint, QRectF, Qt, QUrl, qInstallMessageHandler
 from PySide6.QtGui import QColor, QGuiApplication
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
@@ -242,10 +242,9 @@ class _SpyController(Controller):
         super().__init__()
         self.opened_closes: list[int] = []
 
-    @Slot(int)
-    def reportOpenClose(self, close_id: int) -> None:
+    def _open_close_history(self, close_id: int) -> str:
         self.opened_closes.append(close_id)
-        super().reportOpenClose(close_id)
+        return super()._open_close_history(close_id)
 
 
 def test_report_closes_list_row_striping_press_and_single_invocation(app: QGuiApplication) -> None:
@@ -343,3 +342,195 @@ def test_target_admin_screens_have_no_raw_row_mouse_areas() -> None:
         source = (QML_DIR / name).read_text(encoding="utf-8")
         assert "ListRow" in source, f"{name} should use ListRow"
         assert "MouseArea" not in source, f"{name} should not contain raw MouseArea blocks"
+
+
+def _corner_exterior_offsets(width: int, height: int, radius: int) -> list[tuple[int, int]]:
+    """Pixel offsets inside a button's bounding box that lie strictly outside its rounded bottom corners."""
+    if radius < 4:
+        return []
+    offsets = [
+        (0, height - 1),
+        (width - 1, height - 1),
+    ]
+    if radius >= 8:
+        offsets.extend(
+            [
+                (1, height - 1),
+                (0, height - 2),
+                (width - 2, height - 1),
+                (width - 1, height - 2),
+            ]
+        )
+    return offsets
+
+
+def test_btn_bottom_accent_stays_within_rounded_corners_across_variants_and_states(
+    app: QGuiApplication, tmp_path: Path
+) -> None:
+    harness = tmp_path / "BtnBottomAccentHarness.qml"
+    harness.write_text(
+        f"""
+import QtQuick
+import "{QML_DIR.as_uri()}"
+
+Rectangle {{
+    width: 620
+    height: 320
+    color: Theme.canvasBg
+    Grid {{
+        x: 20
+        y: 20
+        columns: 4
+        spacing: 16
+        Btn {{ objectName: "normalBtn"; width: 128; height: 48; text: "Normal" }}
+        Btn {{ objectName: "primaryBtn"; width: 128; height: 48; primary: true; text: "Primary" }}
+        Btn {{ objectName: "selectedBtn"; width: 128; height: 48; selected: true; text: "Selected" }}
+        Btn {{ objectName: "dangerBtn"; width: 128; height: 48; danger: true; text: "Clear" }}
+        Btn {{ objectName: "armedBtn"; width: 128; height: 48; danger: true; selected: true; text: "Tap again" }}
+        Btn {{ objectName: "warningBtn"; width: 128; height: 48; warning: true; selected: true; text: "Warning" }}
+        Btn {{ objectName: "disabledBtn"; width: 128; height: 48; danger: true; enabled: false; text: "Disabled" }}
+        Btn {{ objectName: "radiusLgBtn"; width: 128; height: 48; radius: Theme.radiusLg; danger: true; text: "Large" }}
+        Btn {{ objectName: "radiusSmBtn"; width: 128; height: 48; radius: Theme.radiusSm; danger: true; text: "Small" }}
+        Btn {{ objectName: "radiusZeroBtn"; width: 128; height: 48; radius: 0; danger: true; text: "Square" }}
+    }}
+}}
+""".strip(),
+        encoding="utf-8",
+    )
+
+    MESSAGES.clear()
+    view = QQuickView()
+    view.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+    view.setSource(QUrl.fromLocalFile(str(harness)))
+    assert view.status() == QQuickView.Status.Ready, view.errors()
+    view.resize(620, 320)
+    view.show()
+    QTest.qWait(50)
+    try:
+        bg_hex = "#eef1f4"
+        cases = [
+            ("normalBtn", True, "#6b7580", 8),
+            ("primaryBtn", True, "#0b3d27", 8),
+            ("selectedBtn", True, "#12273b", 8),
+            ("dangerBtn", True, "#a3261b", 8),
+            ("armedBtn", True, "#6f1912", 8),
+            ("warningBtn", True, "#b35900", 8),
+            ("disabledBtn", False, "#8b949e", 8),
+            ("radiusLgBtn", True, "#a3261b", 12),
+            ("radiusSmBtn", True, "#a3261b", 4),
+            ("radiusZeroBtn", True, "#a3261b", 0),
+        ]
+
+        resting_img = view.grabWindow()
+        for obj_name, enabled, edge_hex, expected_radius in cases:
+            btn = view.rootObject().findChild(QQuickItem, obj_name)
+            assert btn is not None, obj_name
+            edge = btn.findChild(QQuickItem, "btnEdge")
+            edge_fill = btn.findChild(QQuickItem, "btnEdgeFill")
+            assert edge is not None and edge_fill is not None, obj_name
+            assert edge.clip() is True, obj_name
+            assert edge.isVisible() is enabled, obj_name
+            assert int(btn.property("radius")) == expected_radius, obj_name
+            assert edge.height() == 3, obj_name
+            assert edge.width() == btn.width(), obj_name
+            assert edge_fill.height() == btn.height(), obj_name
+            assert edge_fill.width() == btn.width(), obj_name
+            assert int(edge_fill.property("radius")) == expected_radius, obj_name
+
+            origin = btn.mapToScene(QPoint(0, 0)).toPoint()
+            bx, by, bw, bh = origin.x(), origin.y(), int(btn.width()), int(btn.height())
+
+            for ox, oy in _corner_exterior_offsets(bw, bh, expected_radius):
+                actual = resting_img.pixelColor(bx + ox, by + oy).name().lower()
+                assert actual == bg_hex, f"{obj_name} resting pixel ({ox}, {oy}) protruded: {actual} != {bg_hex}"
+
+            if enabled:
+                for dy in (1, 2, 3):
+                    actual = resting_img.pixelColor(bx + bw // 2, by + bh - dy).name().lower()
+                    assert actual == edge_hex, f"{obj_name} resting bottom accent dy={dy}: {actual} != {edge_hex}"
+
+        # Verify pressed state on representative variants (including danger/Clear, primary, normal, armed)
+        for obj_name, edge_hex, expected_radius in [
+            ("normalBtn", "#6b7580", 8),
+            ("primaryBtn", "#0b3d27", 8),
+            ("dangerBtn", "#a3261b", 8),
+            ("armedBtn", "#6f1912", 8),
+            ("warningBtn", "#b35900", 8),
+        ]:
+            btn = view.rootObject().findChild(QQuickItem, obj_name)
+            assert btn is not None
+            edge = btn.findChild(QQuickItem, "btnEdge")
+            assert edge is not None
+            pos = _center_in_scene(btn)
+            QTest.mousePress(view, Qt.MouseButton.LeftButton, pos=pos)
+            QTest.qWait(30)
+            try:
+                assert edge.height() == 1, obj_name
+                pressed_img = view.grabWindow()
+                origin = btn.mapToScene(QPoint(0, 0)).toPoint()
+                bx, by, bw, bh = origin.x(), origin.y(), int(btn.width()), int(btn.height())
+                for ox, oy in _corner_exterior_offsets(bw, bh, expected_radius):
+                    actual = pressed_img.pixelColor(bx + ox, by + oy).name().lower()
+                    assert actual == bg_hex, f"{obj_name} pressed pixel ({ox}, {oy}) protruded: {actual} != {bg_hex}"
+                actual_edge = pressed_img.pixelColor(bx + bw // 2, by + bh - 1).name().lower()
+                assert actual_edge == edge_hex, f"{obj_name} pressed bottom accent: {actual_edge} != {edge_hex}"
+            finally:
+                QTest.mouseRelease(view, Qt.MouseButton.LeftButton, pos=pos)
+                QTest.qWait(30)
+    finally:
+        view.close()
+    assert not [m for m in MESSAGES if ".qml" in m]
+
+
+def test_sell_screen_clear_button_bottom_accent_has_no_corner_protrusion(app: QGuiApplication) -> None:
+    controller = Controller()
+    controller.start("Alex")
+    controller.tap("bread")
+    controller.tap("coffee")
+
+    MESSAGES.clear()
+    view = make_view(controller)
+    view.show()
+    QTest.qWait(50)
+    try:
+        for expected_text, expected_edge_hex in [("Clear", "#a3261b"), ("Tap again to clear", "#6f1912")]:
+            clear_btn = next(
+                (
+                    item
+                    for item in _walk(view.rootObject())
+                    if item.isVisible()
+                    and item.metaObject().className().startswith("Btn_")
+                    and item.property("text") == expected_text
+                ),
+                None,
+            )
+            assert clear_btn is not None, expected_text
+            assert (int(clear_btn.width()), int(clear_btn.height())) == (128, 48)
+            assert int(clear_btn.property("radius")) == 8
+
+            img = view.grabWindow()
+            origin = clear_btn.mapToScene(QPoint(0, 0)).toPoint()
+            bx, by, bw, bh = origin.x(), origin.y(), int(clear_btn.width()), int(clear_btn.height())
+            surrounding_bg = img.pixelColor(bx - 2, by + bh - 1).name().lower()
+            assert surrounding_bg != expected_edge_hex
+
+            for ox, oy in _corner_exterior_offsets(bw, bh, 8):
+                actual = img.pixelColor(bx + ox, by + oy).name().lower()
+                assert actual == surrounding_bg, (
+                    f"{expected_text} pixel ({ox}, {oy}) protruded: {actual} != {surrounding_bg}"
+                )
+            for dy in (1, 2, 3):
+                actual = img.pixelColor(bx + bw // 2, by + bh - dy).name().lower()
+                assert actual == expected_edge_hex, (
+                    f"{expected_text} bottom accent dy={dy}: {actual} != {expected_edge_hex}"
+                )
+
+            if expected_text == "Clear":
+                controller.clear()
+                QTest.qWait(50)
+    finally:
+        view.setSource(QUrl())
+        view.close()
+        controller.close()
+        controller.till.close()
+    assert not [m for m in MESSAGES if ".qml" in m]

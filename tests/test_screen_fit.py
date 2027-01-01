@@ -1434,6 +1434,77 @@ def test_the_fullest_correction_screen_fits(shop: Shop) -> None:
     shop.clear()
 
 
+def test_single_pager_correction_screens_fit(shop: Shop) -> None:
+    app = shop.app
+    names = [f"Harbour market card no {number}" for number in range(8)]
+    app.till.put_method(replace(app.till.others["Voucher"], active=False))
+    for number, name in enumerate(names):
+        app.till.put_method(OtherMethod(f"m{number}", name))
+    app.sale.methods = app.till.methods
+    long_reason = "The terminal shows that it was paid some other way, see slip"
+
+    # Case 1: payment pager only (pages=2, historyPages=1) with 24-char methods and 3 history rows.
+    app.tap("pie")
+    app.go("pay")
+    for _ in range(5):
+        app.sale.pay_exact("Debit", 100)
+    app.sale.pay_exact("Credit", app.sale.due)
+    app._finish_or_stay(0)
+    sale_one = int(app.view["saved"]["receipt"])
+    app.newSale()
+    shop.admin("refund")
+    app.refundOpen(sale_one)
+    app.correctionOpen()
+    for target in ("m0", "m1", "m2"):
+        app.correctionPayment(0)
+        app.correctionMethod(target)
+        app.correctionReason(long_reason)
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        app.correctionOpen()
+    app.correctionPayment(0)
+    app.correctionMethod("m3")
+    app.correctionReason("Wrong button")
+    view = app.view["correction"]
+    assert view["pages"] == 2 and view["historyPages"] == 1 and len(view["history"]) == 3 and view["ready"]
+    shop.clear()
+    app.correctionTurn(1)
+    assert len(app.view["correction"]["payments"]) == 2
+    shop.clear()
+
+    # Case 2: history pager only (pages=1, historyPages=2) with 4 payments and 4 history rows.
+    app.go("sell")
+    app.tap("pie")
+    app.go("pay")
+    for _ in range(3):
+        app.sale.pay_exact("Debit", 100)
+    app.sale.pay_exact("Credit", app.sale.due)
+    app._finish_or_stay(0)
+    sale_two = int(app.view["saved"]["receipt"])
+    app.newSale()
+    shop.admin("refund")
+    app.refundOpen(sale_two)
+    app.correctionOpen()
+    for target in ("m0", "m1", "m2", "m3"):
+        app.correctionPayment(0)
+        app.correctionMethod(target)
+        app.correctionReason(long_reason)
+        app.correctionConfirm()
+        passcode(shop)
+        app.correctionBack()
+        app.correctionOpen()
+    app.correctionPayment(0)
+    app.correctionMethod("m0")
+    app.correctionReason("Wrong button")
+    view = app.view["correction"]
+    assert view["pages"] == 1 and view["historyPages"] == 2 and len(view["history"]) == 3 and view["ready"]
+    shop.clear()
+    app.correctionHistoryTurn(1)
+    assert len(app.view["correction"]["history"]) == 1
+    shop.clear()
+
+
 def test_a_close_with_corrections_and_invoice_cash_fits(shop: Shop) -> None:
     app = shop.app
     number = sold_on(shop)

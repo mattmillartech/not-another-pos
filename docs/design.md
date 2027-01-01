@@ -38,7 +38,7 @@ Status: early implementation, not ready for real selling yet. The screens can be
 - The drawer can be opened without a sale, cash taken out of it and float put in. Each one needs a reason and the admin passcode, unless the owner switches the passcode off in the settings, and is at most $10,000.00.
 - Reports of sales, vouchers to claim and payouts, for a period you choose. A sales report has one row per product, category, supplier, way of paying, day or clerk and the columns you pick. A layout can be saved under a name, looked at on screen and exported to CSV. Each report adds up to what Close day counted. There is no accounting integration: the figures are entered into the books by hand.
 - Control of the cash drawer.
-- For trial tills, see [local web administration](web-admin.md) for browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
+- For trial tills, see [local web administration](web-admin.md) for experimental browser edits and the [agent connector](agent-connector.md) for catalogue proposals.
 
 ## Toolkit
 

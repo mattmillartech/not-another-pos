@@ -15,7 +15,7 @@ import pytest
 import serial
 
 from napos import demo
-from napos.devices import DeviceError, escpos, serial_scale, transport
+from napos.devices import DeviceError, PrinterReadiness, escpos, serial_scale, transport
 from napos.devices.drawer import PrinterDrawer
 from napos.devices.hardware import Hardware
 from napos.devices.printer import EscposPrinter
@@ -40,6 +40,11 @@ class Sink:
         if self.fail:
             raise DeviceError("The printer did not take the job.", code="printer_failed")
         self.sent.append(data)
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        if self.fail:
+            return PrinterReadiness("offline", "The printer did not take the job.")
+        return PrinterReadiness("ready")
 
 
 def test_a_receipt_is_laid_out_for_the_paper() -> None:
@@ -797,10 +802,11 @@ def test_serial_scale_close_calls_cancel_read_and_exits_promptly() -> None:
             self.in_waiting = 0
             self.closed = False
             self.cancel_calls = 0
+            self.woken_by_cancel = False
 
         def read(self, size: int = 1) -> bytes:
             read_started.set()
-            cancelled.wait(timeout=5.0)
+            self.woken_by_cancel = cancelled.wait(timeout=5.0)
             return b""
 
         def cancel_read(self) -> None:
@@ -814,10 +820,8 @@ def test_serial_scale_close_calls_cancel_read_and_exits_promptly() -> None:
     scale = SerialScale("COM9", 9600, opener=lambda name, baud: port)
     try:
         assert read_started.wait(timeout=5.0)
-        before = time.monotonic()
         scale.close()
-        elapsed = time.monotonic() - before
-        assert elapsed < 0.5
+        assert port.woken_by_cancel is True
         assert port.cancel_calls == 1
         assert port.closed
         assert not scale._thread.is_alive()

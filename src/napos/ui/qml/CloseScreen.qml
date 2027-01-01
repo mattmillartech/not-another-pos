@@ -4,8 +4,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var c: v.close
+    property var st: screen.app.status
+    property var c: screen.app.closing.view
     // A day with cash put right has a row more, so all of them stand a little closer.
     readonly property int rowHeight: c.cashCorrections ? 21 : 24
     readonly property int rowSize: c.cashCorrections ? 17 : 18
@@ -33,7 +33,7 @@ Item {
             visible: !!screen.c.canPrint
             text: screen.c.printingXReport ? "Printing" : "Print X-report"
             enabled: !screen.c.printingXReport
-            onTapped: screen.app.printXReport()
+            onTapped: screen.app.closing.printXReport()
         }
         Btn {
             width: 200
@@ -77,7 +77,7 @@ Item {
             labelWidth: 192
             page: screen.c.methodPage || 0
             pages: screen.c.methodPages || 1
-            onTurned: function(delta) { screen.app.closeTurnMethods(delta) }
+            onTurned: function(delta) { screen.app.closing.closeTurnMethods(delta) }
         }
         Label { visible: !!screen.c.invoicesPaid; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: "Besides that, invoices paid: " + (screen.c.invoicesPaid || "") }
         Label { visible: !!screen.c.storedValue; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontBodySm; color: Theme.primary; text: screen.c.storedValue || "" }
@@ -140,12 +140,12 @@ Item {
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash drawer actions" }
         Row {
             spacing: 8
-            Btn { width: 181; height: 56; text: "No-Sale"; onTapped: screen.app.openDrawer("no_sale") }
-            Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: screen.app.openDrawer("cash_drop") }
-            Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.openDrawer("float_top_up") }
+            Btn { width: 181; height: 56; text: "No-Sale"; onTapped: screen.app.closing.openDrawer("no_sale") }
+            Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: screen.app.closing.openDrawer("cash_drop") }
+            Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.closing.openDrawer("float_top_up") }
         }
         // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.v.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.v.message.endsWith(staleWarning.text)); text: screen.v.message }
+        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
     }
 
     // Entry column (default when not confirming)
@@ -162,7 +162,7 @@ Item {
                 size: Theme.fontBodySm
                 selected: screen.c.mode !== "denominations"
                 text: "Lump sum"
-                onTapped: screen.app.setCloseMode("lump_sum")
+                onTapped: screen.app.closing.setCloseMode("lump_sum")
             }
             Btn {
                 width: 200
@@ -170,7 +170,7 @@ Item {
                 size: Theme.fontBodySm
                 selected: screen.c.mode === "denominations"
                 text: "Count bills & coins"
-                onTapped: screen.app.setCloseMode("denominations")
+                onTapped: screen.app.closing.setCloseMode("denominations")
             }
         }
 
@@ -180,9 +180,9 @@ Item {
             visible: screen.c.mode !== "denominations"
             // After a count is saved, show it rather than "$0" until another is typed.
             // A count the drawer or a later change has overtaken is not shown as the saved one.
-            readonly property bool showingSaved: !!screen.c.counted && !screen.v.entry && !screen.c.stale && !screen.c.unsaved
+            readonly property bool showingSaved: !!screen.c.counted && !screen.c.entry && !screen.c.stale && !screen.c.unsaved
             Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
-            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : "$" + (screen.v.entry || "0") }
+            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : "$" + (screen.c.entry || "0") }
             Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
         }
 
@@ -221,7 +221,7 @@ Item {
                 selected: !!screen.c.confirmClear
                 enabled: !screen.c.typing && !!screen.c.hasDenominations
                 text: screen.c.confirmClear ? "Confirm clear" : "Clear"
-                onTapped: screen.app.clearDenominations()
+                onTapped: screen.app.closing.clearDenominations()
             }
 
             // Two columns of six: tap a row to type its count, or step it.
@@ -245,7 +245,7 @@ Item {
                             size: Theme.fontBodySm
                             text: delegateItem3.modelData.label + " \u00d7 " + delegateItem3.modelData.count
                             note: delegateItem3.modelData.subtotal
-                            onTapped: screen.app.typeDenomination(delegateItem3.modelData.cents)
+                            onTapped: screen.app.closing.typeDenomination(delegateItem3.modelData.cents)
                         }
                         Btn {
                             x: 100
@@ -254,7 +254,7 @@ Item {
                             size: Theme.fontHeading
                             text: "-"
                             enabled: delegateItem3.modelData.count > 0
-                            onTapped: screen.app.stepDenomination(delegateItem3.modelData.cents, -1)
+                            onTapped: screen.app.closing.stepDenomination(delegateItem3.modelData.cents, -1)
                         }
                         Btn {
                             x: 152
@@ -262,7 +262,7 @@ Item {
                             height: 48
                             size: Theme.fontHeading
                             text: "+"
-                            onTapped: screen.app.stepDenomination(delegateItem3.modelData.cents, 1)
+                            onTapped: screen.app.closing.stepDenomination(delegateItem3.modelData.cents, 1)
                         }
                     }
                 }
@@ -289,7 +289,7 @@ Item {
                     height: 48
                     size: Theme.fontBodySm
                     text: "Cancel"
-                    onTapped: screen.app.cancelDenomination()
+                    onTapped: screen.app.closing.cancelDenomination()
                 }
                 Keypad {
                     app: screen.app
@@ -299,13 +299,13 @@ Item {
                     keyHeight: 64
                     allowDecimal: false
                     bottomLeftKey: "OK"
-                    keyHandler: function(k) { screen.app.denominationKey(k) }
+                    keyHandler: function(k) { screen.app.closing.denominationKey(k) }
                 }
             }
         }
 
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: !screen.c.canFinish; text: "Save count"; enabled: !!screen.c.canSave; reason: "Type counted cash"; onTapped: screen.app.saveCount() }
-        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!screen.c.canFinish; text: "Finish day"; enabled: !!screen.c.canFinish; reason: screen.c.stale ? "Count drawer again" : (screen.c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : screen.c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.finishDay() }
+        Btn { x: 608; y: 508; width: 200; height: 64; primary: !screen.c.canFinish; text: "Save count"; enabled: !!screen.c.canSave; reason: "Type counted cash"; onTapped: screen.app.closing.saveCount() }
+        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!screen.c.canFinish; text: "Finish day"; enabled: !!screen.c.canFinish; reason: screen.c.stale ? "Count drawer again" : (screen.c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : screen.c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.closing.finishDay() }
         Column {
             x: 620
             y: 580
@@ -385,7 +385,7 @@ Item {
                 }
             }
         }
-        Btn { x: 608; y: 424; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.cancelClose() }
-        Btn { x: 816; y: 424; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.confirmClose() }
+        Btn { x: 608; y: 424; width: 200; height: 64; text: "Keep editing"; onTapped: screen.app.closing.cancelClose() }
+        Btn { x: 816; y: 424; width: 200; height: 64; primary: true; text: "Confirm close"; onTapped: screen.app.closing.confirmClose() }
     }
 }
