@@ -7,6 +7,7 @@ without mutating the folder or leaking secrets.
 
 from __future__ import annotations
 
+import codecs
 import errno
 import os
 import platform
@@ -32,6 +33,10 @@ SQLITE_PLAINTEXT_HEADER = b"SQLite format 3\x00"
 MIN_SQLITE_PAGE_BYTES = 512
 EXPECTED_KEY_BYTES = 32
 LOW_DISK_BYTES = 50 * 1024 * 1024  # 50 MiB
+MAX_BUNDLE_FILE_BYTES = 5 * 1024 * 1024  # 5 MiB per log file
+MAX_BUNDLE_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MiB aggregate log bytes
+_STREAM_CHUNK_BYTES = 64 * 1024  # 64 KiB streaming read chunk
+_TRUNCATION_NOTICE = "\n[TRUNCATED: support bundle size limit reached]\n"
 RESTORING_PART = f"{RESTORING}.part"
 ALLOWED_LOG_NAME_RE = re.compile(r"^(?:(?:napos|supervisor)\.log(?:\.[1-9][0-9]*)?|crash\.log)$")
 
@@ -394,7 +399,7 @@ def _file_inventory_check(name: str, probe: _PathProbe) -> DoctorCheck:
     return DoctorCheck(name, "INFO", _describe_probe(probe))
 
 
-def run_doctor(trial_dir: Path) -> DoctorReport:
+def run_doctor(trial_dir: Path, *, allowlisted_logs_only: bool = False) -> DoctorReport:
     """Run read-only runtime and trial folder health checks without mutating trial_dir."""
     checks: list[DoctorCheck] = _runtime_checks()
 
@@ -449,9 +454,7 @@ def run_doctor(trial_dir: Path) -> DoctorReport:
     # Lock status (read-only)
     checks.append(_probe_lock_readonly(trial_dir))
 
-    # Database header and key/DB/WAL startup consistency (never reading till.key bytes)
-    checks.append(_inspect_db_header(db_path))
-
+    # Probe trial folder files before emitting repair advice so active restore markers take precedence.
     db_probe = _probe_path(db_path)
     wal_probe = _probe_path(wal_path)
     shm_probe = _probe_path(shm_path)
@@ -460,82 +463,16 @@ def run_doctor(trial_dir: Path) -> DoctorReport:
     restoring_part_probe = _probe_path(restoring_part_path)
     logs_probe = _probe_path(logs_dir)
 
-    db_present = db_probe.exists and not db_probe.is_link and db_probe.error is None
-    db_missing = not db_probe.exists and not db_probe.is_link and db_probe.error is None
-    db_size = db_probe.stat_result.st_size if db_probe.stat_result is not None else 0
-    wal_present = wal_probe.exists and not wal_probe.is_link and wal_probe.error is None
-    wal_size = wal_probe.stat_result.st_size if wal_probe.stat_result is not None else 0
-    key_present = key_probe.exists and not key_probe.is_link and key_probe.error is None
-
-    if key_probe.error is not None:
-        checks.append(DoctorCheck("files.till.key", "FAIL", f"inaccessible: {key_probe.error}"))
-    elif key_probe.is_link:
-        checks.append(DoctorCheck("files.till.key", "FAIL", "symlink/junction (refused)"))
-    elif key_present and key_probe.stat_result is not None:
-        key_size = key_probe.stat_result.st_size
-        if key_size != EXPECTED_KEY_BYTES:
-            checks.append(
-                DoctorCheck(
-                    "files.till.key",
-                    "FAIL",
-                    f"unexpected size ({key_size} bytes; expected {EXPECTED_KEY_BYTES} bytes)",
-                )
-            )
-        else:
-            checks.append(DoctorCheck("files.till.key", "OK", f"present ({_format_bytes(key_size)})"))
-    elif db_present:
-        checks.append(
-            DoctorCheck(
-                "files.till.key",
-                "FAIL",
-                f"missing beside {DATABASE} (restore {KEY} from recovery key)",
-            )
-        )
-    else:
-        checks.append(DoctorCheck("files.till.key", "INFO", "missing (uninitialized folder)"))
-
-    wal_aside = f"first move {DATABASE}-wal and {DATABASE}-shm to another folder, and keep them: they may hold sales"
-    if db_present and db_probe.is_file and db_size == 0 and wal_present:
-        checks.append(
-            DoctorCheck(
-                "database.consistency",
-                "FAIL",
-                f"{DATABASE} is empty (0 bytes) while {DATABASE}-wal is present; startup refuses to open to protect "
-                f"sales. Restore {DATABASE} from a backup, but {wal_aside}.",
-            )
-        )
-    if db_missing and wal_present and wal_size > 0:
-        checks.append(
-            DoctorCheck(
-                "database.consistency",
-                "FAIL",
-                f"{DATABASE} is missing while {DATABASE}-wal is non-empty ({_format_bytes(wal_size)}); startup "
-                f"refuses to open to protect sales. Restore {DATABASE} from a backup, but {wal_aside}.",
-            )
-        )
-    if db_missing and key_present:
-        checks.append(
-            DoctorCheck(
-                "database.consistency",
-                "FAIL",
-                f"{DATABASE} is missing beside {KEY}; startup refuses to start a new ledger beside an existing key. "
-                f"Restore {DATABASE} from a backup, or remove {KEY} only to start a new trial.",
-            )
-        )
-
-    checks.append(_file_inventory_check("files.till.db", db_probe))
-    checks.append(_file_inventory_check("files.till.db-wal", wal_probe))
-    checks.append(_file_inventory_check("files.till.db-shm", shm_probe))
-
+    restore_active = restoring_probe.exists or restoring_probe.is_link
     if restoring_probe.error is not None:
         checks.append(DoctorCheck("files.till.restoring", "FAIL", f"inaccessible: {restoring_probe.error}"))
-    elif restoring_probe.exists or restoring_probe.is_link:
+    elif restore_active:
         checks.append(
             DoctorCheck(
                 "files.till.restoring",
                 "FAIL",
-                f"present ({_describe_probe(restoring_probe)}); unfinished restore blocks startup "
-                "(run napos --resume DIR and keep all files in place)",
+                f"present ({_describe_probe(restoring_probe)}); unfinished restore blocks startup — "
+                "run napos --resume DIR and keep all files in place (do not move, remove, or replace files)",
             )
         )
     else:
@@ -552,6 +489,163 @@ def run_doctor(trial_dir: Path) -> DoctorReport:
             )
         )
 
+    db_present = db_probe.exists and not db_probe.is_link and db_probe.error is None
+    db_missing = not db_probe.exists and not db_probe.is_link and db_probe.error is None
+    db_size = db_probe.stat_result.st_size if db_probe.stat_result is not None else 0
+    wal_present = wal_probe.exists and not wal_probe.is_link and wal_probe.error is None
+    wal_size = wal_probe.stat_result.st_size if wal_probe.stat_result is not None else 0
+    key_present = key_probe.exists and not key_probe.is_link and key_probe.error is None
+    key_missing = not key_probe.exists and not key_probe.is_link and key_probe.error is None
+    key_size = key_probe.stat_result.st_size if key_probe.stat_result is not None else 0
+
+    # Matches services/till.py:_open_locked: empty till.db with no WAL and a missing or 0-byte key
+    # is an interrupted first start before anything was encrypted, which startup recovers automatically.
+    interrupted_first_start = (
+        not restore_active
+        and db_present
+        and db_probe.is_file
+        and db_size == 0
+        and not wal_present
+        and wal_probe.error is None
+        and not wal_probe.is_link
+        and (key_missing or (key_present and key_probe.is_file and key_size == 0))
+    )
+
+    # Database header and key/DB/WAL startup consistency (never reading till.key bytes)
+    if interrupted_first_start:
+        key_state = f"empty {KEY}" if key_present else f"no {KEY}"
+        checks.append(
+            DoctorCheck(
+                "database.header",
+                "WARN",
+                f"{DATABASE} is empty (0 bytes) with no {DATABASE}-wal and {key_state} "
+                "(recoverable interrupted first start; napos --trial DIR will initialize a fresh till)",
+            )
+        )
+    else:
+        checks.append(_inspect_db_header(db_path))
+
+    if key_probe.error is not None:
+        checks.append(DoctorCheck("files.till.key", "FAIL", f"inaccessible: {key_probe.error}"))
+    elif key_probe.is_link:
+        checks.append(DoctorCheck("files.till.key", "FAIL", "symlink/junction (refused)"))
+    elif interrupted_first_start:
+        if key_present:
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "WARN",
+                    f"empty (0 bytes) beside empty {DATABASE} with no WAL "
+                    "(recoverable interrupted first start; napos --trial DIR will replace it)",
+                )
+            )
+        else:
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "WARN",
+                    f"missing beside empty {DATABASE} with no WAL "
+                    "(recoverable interrupted first start; napos --trial DIR will create a new key)",
+                )
+            )
+    elif key_present and key_probe.stat_result is not None:
+        if key_size != EXPECTED_KEY_BYTES:
+            restore_note = (
+                "; unfinished restore in progress — run napos --resume DIR without moving files"
+                if restore_active
+                else ""
+            )
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "FAIL",
+                    f"unexpected size ({key_size} bytes; expected {EXPECTED_KEY_BYTES} bytes){restore_note}",
+                )
+            )
+        else:
+            checks.append(DoctorCheck("files.till.key", "OK", f"present ({_format_bytes(key_size)})"))
+    elif db_present:
+        if restore_active:
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "FAIL",
+                    f"missing beside {DATABASE} (unfinished restore in progress; "
+                    "run napos --resume DIR without moving files)",
+                )
+            )
+        else:
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "FAIL",
+                    f"missing beside {DATABASE} (restore {KEY} from recovery key)",
+                )
+            )
+    elif restore_active:
+        checks.append(
+            DoctorCheck(
+                "files.till.key",
+                "INFO",
+                "missing (unfinished restore in progress; run napos --resume DIR without moving files)",
+            )
+        )
+    else:
+        checks.append(DoctorCheck("files.till.key", "INFO", "missing (uninitialized folder)"))
+
+    if restore_active:
+        checks.append(
+            DoctorCheck(
+                "database.consistency",
+                "INFO",
+                f"deferred while {RESTORING} is present (run napos --resume DIR without moving or removing files)",
+            )
+        )
+    elif interrupted_first_start:
+        checks.append(
+            DoctorCheck(
+                "database.consistency",
+                "WARN",
+                f"recoverable interrupted first start (empty {DATABASE}, no {DATABASE}-wal, and no written {KEY}); "
+                "safe to start with napos --trial DIR",
+            )
+        )
+    else:
+        wal_aside = (
+            f"first move {DATABASE}-wal and {DATABASE}-shm to another folder, and keep them: they may hold sales"
+        )
+        if db_present and db_probe.is_file and db_size == 0 and wal_present:
+            checks.append(
+                DoctorCheck(
+                    "database.consistency",
+                    "FAIL",
+                    f"{DATABASE} is empty (0 bytes) while {DATABASE}-wal is present; startup refuses to open to protect "
+                    f"sales. Restore {DATABASE} from a backup, but {wal_aside}.",
+                )
+            )
+        if db_missing and wal_present and wal_size > 0:
+            checks.append(
+                DoctorCheck(
+                    "database.consistency",
+                    "FAIL",
+                    f"{DATABASE} is missing while {DATABASE}-wal is non-empty ({_format_bytes(wal_size)}); startup "
+                    f"refuses to open to protect sales. Restore {DATABASE} from a backup, but {wal_aside}.",
+                )
+            )
+        if db_missing and key_present:
+            checks.append(
+                DoctorCheck(
+                    "database.consistency",
+                    "FAIL",
+                    f"{DATABASE} is missing beside {KEY}; startup refuses to start a new ledger beside an existing key. "
+                    f"Restore {DATABASE} from a backup, or remove {KEY} only to start a new trial.",
+                )
+            )
+
+    checks.append(_file_inventory_check("files.till.db", db_probe))
+    checks.append(_file_inventory_check("files.till.db-wal", wal_probe))
+    checks.append(_file_inventory_check("files.till.db-shm", shm_probe))
+
     # Logs directory inventory (read-only)
     if logs_probe.error is not None:
         checks.append(DoctorCheck("files.logs", "FAIL", f"inaccessible: {logs_probe.error}"))
@@ -566,6 +660,24 @@ def run_doctor(trial_dir: Path) -> DoctorReport:
             entries = sorted(logs_dir.iterdir(), key=lambda p: p.name)
             if not entries:
                 checks.append(DoctorCheck("files.logs", "INFO", "empty directory"))
+            elif allowlisted_logs_only:
+                allowed_summaries = [
+                    f"{entry.name} ({_describe_file(entry)})"
+                    for entry in entries
+                    if ALLOWED_LOG_NAME_RE.match(entry.name)
+                ]
+                omitted_count = len(entries) - len(allowed_summaries)
+                if omitted_count:
+                    noun = "entry" if omitted_count == 1 else "entries"
+                    omitted_note = f"{omitted_count} non-allowlisted {noun} omitted"
+                    summary = (
+                        f"{', '.join(allowed_summaries)}; {omitted_note}"
+                        if allowed_summaries
+                        else f"no allowlisted log files ({omitted_note})"
+                    )
+                else:
+                    summary = ", ".join(allowed_summaries)
+                checks.append(DoctorCheck("files.logs", "OK", summary))
             else:
                 summary = ", ".join(f"{entry.name} ({_describe_file(entry)})" for entry in entries)
                 checks.append(DoctorCheck("files.logs", "OK", summary))
@@ -592,23 +704,73 @@ def _is_inside_directory(candidate: Path, directory: Path) -> bool:
     return resolved_candidate == resolved_dir or resolved_candidate.is_relative_to(resolved_dir)
 
 
-def _read_regular_file_utf8(path: Path) -> str:
-    """Read a regular file without following symlinks and decode as UTF-8."""
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags)
-    try:
-        chunks: list[bytes] = []
+def _open_staged_zip(output_path: Path) -> tuple[Path, int]:
+    """Exclusively create a private temporary file beside output_path for staged publication."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    for _ in range(32):
+        candidate = output_path.parent / f".{output_path.name}.{os.urandom(8).hex()}.tmp"
+        try:
+            fd = os.open(candidate, flags, 0o600)
+        except FileExistsError:
+            continue
+        return candidate, fd
+    raise OSError(f"Could not create temporary support bundle beside {output_path}")
+
+
+def _stream_sanitized_log_to_zip(
+    fd: int,
+    archive: zipfile.ZipFile,
+    arcname: str,
+    *,
+    max_bytes: int,
+) -> tuple[int, bool]:
+    """Stream an open log file descriptor through UTF-8 decoding and sanitize_text into archive."""
+    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    bytes_read = 0
+    truncated = False
+    pending = ""
+
+    with archive.open(arcname, mode="w") as member_stream:
         while True:
-            chunk = os.read(fd, 65_536)
-            if not chunk:
+            remaining = max_bytes - bytes_read
+            read_size = min(_STREAM_CHUNK_BYTES, remaining + 1)
+            raw_chunk = os.read(fd, read_size)
+            if not raw_chunk:
                 break
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    return b"".join(chunks).decode("utf-8", errors="replace")
+            if len(raw_chunk) > remaining:
+                raw_chunk = raw_chunk[:remaining]
+                truncated = True
+            bytes_read += len(raw_chunk)
+            if raw_chunk:
+                pending += decoder.decode(raw_chunk, final=False)
+                newline_pos = pending.rfind("\n")
+                if newline_pos != -1:
+                    complete = pending[: newline_pos + 1]
+                    pending = pending[newline_pos + 1 :]
+                    member_stream.write(sanitize_text(complete).encode("utf-8"))
+                elif len(pending) >= _STREAM_CHUNK_BYTES:
+                    member_stream.write(sanitize_text(pending).encode("utf-8"))
+                    pending = ""
+            if truncated:
+                break
+
+        pending += decoder.decode(b"", final=True)
+        if pending:
+            member_stream.write(sanitize_text(pending).encode("utf-8"))
+        if truncated:
+            member_stream.write(_TRUNCATION_NOTICE.encode("utf-8"))
+
+    return bytes_read, truncated
 
 
-def create_support_bundle(trial_dir: Path, output_path: Path) -> SupportBundleResult:
+def create_support_bundle(
+    trial_dir: Path,
+    output_path: Path,
+    *,
+    max_file_bytes: int = MAX_BUNDLE_FILE_BYTES,
+    max_total_bytes: int = MAX_BUNDLE_TOTAL_BYTES,
+) -> SupportBundleResult:
     """Create a redacted ZIP archive containing doctor.txt and allowlisted logs from trial_dir/logs."""
     if not trial_dir.exists() or not trial_dir.is_dir():
         raise ValueError(f"Trial directory does not exist or is not a directory: {trial_dir}")
@@ -620,12 +782,13 @@ def create_support_bundle(trial_dir: Path, output_path: Path) -> SupportBundleRe
     if _is_inside_directory(output_path, trial_dir):
         raise ValueError(f"Refusing to write support bundle inside the trial directory: {output_path}")
 
-    report = run_doctor(trial_dir)
+    report = run_doctor(trial_dir, allowlisted_logs_only=True)
     doctor_text = sanitize_text(format_doctor_report(report))
 
     logs_dir = trial_dir / LOG_DIR_NAME
-    log_payloads: list[tuple[str, str]] = []
+    included: list[str] = ["doctor.txt"]
     skipped: list[str] = []
+    log_entries: list[Path] = []
 
     logs_probe = _probe_path(logs_dir)
     if logs_probe.error is not None:
@@ -637,45 +800,73 @@ def create_support_bundle(trial_dir: Path, output_path: Path) -> SupportBundleRe
             log_entries = sorted(logs_dir.iterdir(), key=lambda p: p.name)
         except OSError as error:
             skipped.append(f"{LOG_DIR_NAME} (unreadable: {error})")
-            log_entries = []
-        for entry in log_entries:
-            entry_probe = _probe_path(entry)
-            if entry_probe.error is not None:
-                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (inaccessible: {entry_probe.error})")
-                continue
-            if entry_probe.is_link:
-                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (symlink/junction)")
-                continue
-            if not ALLOWED_LOG_NAME_RE.match(entry.name):
-                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not allowlisted)")
-                continue
-            if not entry_probe.is_file:
-                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
-                continue
-            try:
-                raw_text = _read_regular_file_utf8(entry)
-            except OSError as error:
-                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
-                continue
-            log_payloads.append((f"{LOG_DIR_NAME}/{entry.name}", sanitize_text(raw_text)))
 
-    output_path.parent.mkdir(parents=True, exist_ok=True)
-    if os.name != "nt":
-        fd = os.open(output_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    staged_path, staged_fd = _open_staged_zip(output_path)
+    total_log_bytes = 0
+    read_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
         with (
-            os.fdopen(fd, "wb") as raw_file,
+            os.fdopen(staged_fd, "wb") as raw_file,
             zipfile.ZipFile(raw_file, mode="w", compression=zipfile.ZIP_DEFLATED) as archive,
         ):
             archive.writestr("doctor.txt", doctor_text.encode("utf-8"))
-            for arcname, sanitized_content in log_payloads:
-                archive.writestr(arcname, sanitized_content.encode("utf-8"))
-    else:
-        with zipfile.ZipFile(output_path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
-            archive.writestr("doctor.txt", doctor_text.encode("utf-8"))
-            for arcname, sanitized_content in log_payloads:
-                archive.writestr(arcname, sanitized_content.encode("utf-8"))
+            for entry in log_entries:
+                entry_probe = _probe_path(entry)
+                if entry_probe.error is not None:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (inaccessible: {entry_probe.error})")
+                    continue
+                if entry_probe.is_link:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (symlink/junction)")
+                    continue
+                if not ALLOWED_LOG_NAME_RE.match(entry.name):
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not allowlisted)")
+                    continue
+                if not entry_probe.is_file:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
+                    continue
+                remaining_total = max_total_bytes - total_log_bytes
+                if remaining_total <= 0:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (aggregate size limit reached)")
+                    continue
+                try:
+                    entry_fd = os.open(entry, read_flags)
+                except OSError as error:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
+                    continue
+                try:
+                    entry_stat = os.fstat(entry_fd)
+                    if not stat.S_ISREG(entry_stat.st_mode):
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
+                        continue
+                    if entry_stat.st_nlink != 1:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (hard-linked file)")
+                        continue
+                    arcname = f"{LOG_DIR_NAME}/{entry.name}"
+                    bytes_read, _truncated = _stream_sanitized_log_to_zip(
+                        entry_fd,
+                        archive,
+                        arcname,
+                        max_bytes=min(max_file_bytes, remaining_total),
+                    )
+                except OSError as error:
+                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
+                    continue
+                finally:
+                    os.close(entry_fd)
+                total_log_bytes += bytes_read
+                included.append(arcname)
+
+        try_to_restrict(staged_path)
+        if is_link(output_path):
+            raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
+        if output_path.exists() and output_path.is_dir():
+            raise ValueError(f"Output path is a directory, not a file: {output_path}")
+        os.replace(staged_path, output_path)
+    except BaseException:
+        with suppress(OSError):
+            staged_path.unlink(missing_ok=True)
+        raise
 
     try_to_restrict(output_path)
 
-    included = ("doctor.txt", *(arcname for arcname, _ in log_payloads))
-    return SupportBundleResult(output_path=output_path, entries=included, skipped=tuple(skipped))
+    return SupportBundleResult(output_path=output_path, entries=tuple(included), skipped=tuple(skipped))

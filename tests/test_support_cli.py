@@ -548,3 +548,228 @@ def test_doctor_and_support_bundle_survive_missing_pyside6_and_sqlcipher(tmp_pat
         doctor_txt = archive.read("doctor.txt").decode("utf-8")
         assert "[FAIL] qt: PySide6/Qt unavailable" in doctor_txt
         assert "[FAIL] sqlcipher: SQLCipher unavailable" in doctor_txt
+
+
+def test_support_bundle_rejects_hardlinked_log_files(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "hardlink-logs-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO napos ok\n", encoding="utf-8")
+
+    try:
+        os.link(trial_dir / "till.key", logs_dir / "napos.log.4")
+        os.link(trial_dir / "till.db", logs_dir / "supervisor.log.4")
+    except OSError:
+        pytest.skip("hard links not supported in this environment")
+
+    output_zip = tmp_path / "hardlink-logs-bundle.zip"
+    before = _snapshot_tree(trial_dir)
+    result = support.create_support_bundle(trial_dir, output_zip)
+    assert _snapshot_tree(trial_dir) == before
+
+    assert result.entries == ("doctor.txt", "logs/napos.log")
+    assert any("logs/napos.log.4 (hard-linked file)" in item for item in result.skipped)
+    assert any("logs/supervisor.log.4 (hard-linked file)" in item for item in result.skipped)
+
+    actual_key = (trial_dir / "till.key").read_bytes()
+    with zipfile.ZipFile(output_zip, "r") as archive:
+        assert sorted(archive.namelist()) == ["doctor.txt", "logs/napos.log"]
+        for member in archive.namelist():
+            assert actual_key not in archive.read(member)
+
+
+def test_support_bundle_staged_publication_protects_hardlinked_output(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "hardlink-out-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    original_db = (trial_dir / "till.db").read_bytes()
+    original_key = (trial_dir / "till.key").read_bytes()
+
+    out_dir = tmp_path / "external-out"
+    out_dir.mkdir()
+    db_link = out_dir / "support-db-link.zip"
+    key_link = out_dir / "support-key-link.zip"
+    try:
+        os.link(trial_dir / "till.db", db_link)
+        os.link(trial_dir / "till.key", key_link)
+    except OSError:
+        pytest.skip("hard links not supported in this environment")
+
+    before = _snapshot_tree(trial_dir)
+    assert start.main(["--support-bundle", str(trial_dir), "--output", str(db_link)]) == 0
+    assert start.main(["--support-bundle", str(trial_dir), "--output", str(key_link)]) == 0
+    assert _snapshot_tree(trial_dir) == before
+
+    assert (trial_dir / "till.db").read_bytes() == original_db
+    assert (trial_dir / "till.key").read_bytes() == original_key
+    for archive_path in (db_link, key_link):
+        with zipfile.ZipFile(archive_path, "r") as archive:
+            assert "doctor.txt" in archive.namelist()
+    assert not list(out_dir.glob(".*.tmp"))
+
+
+def test_doctor_gives_unfinished_restore_precedence_over_repair_advice(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Unfinished restore with missing till.db, existing till.key, and non-empty till.db-wal
+    mid_restore = tmp_path / "mid-restore"
+    mid_restore.mkdir()
+    (mid_restore / "till.restoring").mkdir()
+    (mid_restore / "till.key").write_bytes(os.urandom(32))
+    (mid_restore / "till.db-wal").write_bytes(b"\x01\x02\x03\x04")
+
+    code = start.main(["--doctor", str(mid_restore)])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] files.till.restoring: present" in out
+    assert "napos --resume DIR" in out
+    assert out.index("files.till.restoring:") < out.index("database.header:")
+    assert out.index("files.till.restoring:") < out.index("files.till.key:")
+    assert out.index("files.till.restoring:") < out.index("database.consistency:")
+    assert "remove till.key" not in out
+    assert "first move till.db-wal" not in out
+    assert "Restore till.db from a backup" not in out
+
+    # Unfinished restore with till.db present and till.key missing
+    mid_restore_missing_key = tmp_path / "mid-restore-missing-key"
+    mid_restore_missing_key.mkdir()
+    (mid_restore_missing_key / "till.restoring").mkdir()
+    (mid_restore_missing_key / "till.db").write_bytes(os.urandom(4096))
+
+    code = start.main(["--doctor", str(mid_restore_missing_key)])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert out.index("files.till.restoring:") < out.index("files.till.key:")
+    assert "restore till.key from recovery key" not in out
+    assert "napos --resume DIR" in out
+
+
+def test_support_bundle_hides_non_allowlisted_log_filenames_in_doctor_txt(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    trial_dir = tmp_path / "private-names-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO napos ok\n", encoding="utf-8")
+    (logs_dir / "private-customer-notes.txt").write_text("private\n", encoding="utf-8")
+    (logs_dir / "secret-export.csv").write_text("private\n", encoding="utf-8")
+    (logs_dir / "napos.log.bak").write_text("private\n", encoding="utf-8")
+
+    output_zip = tmp_path / "private-names-bundle.zip"
+    assert start.main(["--support-bundle", str(trial_dir), "--output", str(output_zip)]) == 0
+    capsys.readouterr()
+
+    with zipfile.ZipFile(output_zip, "r") as archive:
+        doctor_txt = archive.read("doctor.txt").decode("utf-8")
+        assert "napos.log" in doctor_txt
+        assert "3 non-allowlisted entries omitted" in doctor_txt
+        assert "private-customer-notes.txt" not in doctor_txt
+        assert "secret-export.csv" not in doctor_txt
+        assert "napos.log.bak" not in doctor_txt
+
+    # Local --doctor still reports the full local logs directory inventory.
+    assert start.main(["--doctor", str(trial_dir)]) == 0
+    local_out = capsys.readouterr().out
+    assert "private-customer-notes.txt" in local_out
+
+
+def test_support_bundle_bounds_per_file_and_aggregate_log_sizes(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "bounded-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+
+    (logs_dir / "napos.log").write_text(
+        "2026-01-01T00:00:00.000Z INFO token=secret123 email=owner@shop.example.com\n" + ("A" * 500 + "\n"),
+        encoding="utf-8",
+    )
+    (logs_dir / "napos.log.1").write_text("B" * 500 + "\n", encoding="utf-8")
+    (logs_dir / "supervisor.log").write_text("C" * 500 + "\n", encoding="utf-8")
+
+    output_zip = tmp_path / "bounded-bundle.zip"
+    result = support.create_support_bundle(trial_dir, output_zip, max_file_bytes=256, max_total_bytes=400)
+
+    assert result.entries == ("doctor.txt", "logs/napos.log", "logs/napos.log.1")
+    assert any("logs/supervisor.log (aggregate size limit reached)" in item for item in result.skipped)
+
+    with zipfile.ZipFile(output_zip, "r") as archive:
+        assert sorted(archive.namelist()) == ["doctor.txt", "logs/napos.log", "logs/napos.log.1"]
+        log0 = archive.read("logs/napos.log").decode("utf-8")
+        assert "secret123" not in log0
+        assert "owner@shop.example.com" not in log0
+        assert "[REDACTED]" in log0
+        assert "[REDACTED_EMAIL]" in log0
+        assert "[TRUNCATED: support bundle size limit reached]" in log0
+
+        log1 = archive.read("logs/napos.log.1").decode("utf-8")
+        assert "[TRUNCATED: support bundle size limit reached]" in log1
+        assert len(log1.encode("utf-8")) < 256
+
+
+def test_doctor_distinguishes_recoverable_interrupted_first_start(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Empty till.db, no WAL, missing till.key -> recoverable interrupted first start
+    missing_key_dir = tmp_path / "interrupted-missing-key"
+    missing_key_dir.mkdir()
+    (missing_key_dir / "till.db").write_bytes(b"")
+
+    before = _snapshot_tree(missing_key_dir)
+    code = start.main(["--doctor", str(missing_key_dir)])
+    assert code == 0
+    assert _snapshot_tree(missing_key_dir) == before
+    out = capsys.readouterr().out
+    assert "[WARN] database.header: till.db is empty (0 bytes)" in out
+    assert "interrupted first start" in out
+    assert "[WARN] files.till.key: missing beside empty till.db with no WAL" in out
+    assert "restore till.key from recovery key" not in out
+    assert "Summary: HEALTHY" in out
+
+    # Empty till.db, no WAL, empty 0-byte till.key -> recoverable interrupted first start
+    empty_key_dir = tmp_path / "interrupted-empty-key"
+    empty_key_dir.mkdir()
+    (empty_key_dir / "till.db").write_bytes(b"")
+    (empty_key_dir / "till.key").write_bytes(b"")
+
+    before = _snapshot_tree(empty_key_dir)
+    code = start.main(["--doctor", str(empty_key_dir)])
+    assert code == 0
+    assert _snapshot_tree(empty_key_dir) == before
+    out = capsys.readouterr().out
+    assert "[WARN] database.header: till.db is empty (0 bytes)" in out
+    assert "[WARN] files.till.key: empty (0 bytes) beside empty till.db with no WAL" in out
+    assert "Summary: HEALTHY" in out
+
+    # Empty till.db, no WAL, existing 32-byte till.key -> still FAIL (not interrupted first start)
+    written_key_dir = tmp_path / "empty-db-written-key"
+    written_key_dir.mkdir()
+    (written_key_dir / "till.db").write_bytes(b"")
+    (written_key_dir / "till.key").write_bytes(os.urandom(32))
+
+    code = start.main(["--doctor", str(written_key_dir)])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] database.header: till.db is empty (0 bytes)" in out
+    assert "Summary: UNHEALTHY" in out
+
+    # Empty till.db WITH till.db-wal and missing key -> unsafe WAL case still FAIL
+    unsafe_wal_dir = tmp_path / "empty-db-with-wal-missing-key"
+    unsafe_wal_dir.mkdir()
+    (unsafe_wal_dir / "till.db").write_bytes(b"")
+    (unsafe_wal_dir / "till.db-wal").write_bytes(b"")
+
+    code = start.main(["--doctor", str(unsafe_wal_dir)])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] database.consistency: till.db is empty (0 bytes) while till.db-wal is present" in out
+    assert "first move till.db-wal and till.db-shm to another folder" in out
+    assert "Summary: UNHEALTHY" in out
