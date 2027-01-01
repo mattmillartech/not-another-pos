@@ -11,6 +11,7 @@ import subprocess
 import sys
 import textwrap
 import tomllib
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -969,19 +970,28 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
     return sorted(declared_extras - (covered - excluded_extras))
 
 
-def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
+def _uv_command_kind(command: str) -> str | None:
+    """Return `'sync'`, `'mypy'`, or `'pytest'` if `command` is one of those uv invocations."""
     tokens = shlex.split(command)
     if "uv" not in tokens:
-        return False
+        return None
     uv_index = tokens.index("uv")
     if uv_index + 1 >= len(tokens):
-        return False
+        return None
     subcommand = tokens[uv_index + 1]
     if subcommand == "sync":
-        return True
+        return "sync"
     if subcommand == "run":
-        return any(token in {"mypy", "pytest"} for token in tokens[uv_index + 2 :])
-    return False
+        for token in tokens[uv_index + 2 :]:
+            if token == "--":
+                continue
+            if token in {"mypy", "pytest"}:
+                return token
+    return None
+
+
+def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
+    return _uv_command_kind(command) is not None
 
 
 def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
@@ -1027,7 +1037,7 @@ def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
 
 def _extract_uv_commands_from_script(script: str) -> list[str]:
     """Extract `uv sync` and `uv run ... (mypy|pytest)` commands from a shell script."""
-    normalized = re.sub(r"\\\r?\n\s*", " ", script)
+    normalized = re.sub(r"[\\`]\r?\n\s*", " ", script)
     commands: list[str] = []
     separators = {"&&", "||", ";", "|", "&"}
 
@@ -1142,21 +1152,168 @@ def test_workflow_uv_scanner_catches_multiline_run_blocks() -> None:
     ]
 
 
-def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
-    declared_extras = _declared_optional_extras()
+def _step_if_condition(step: list[tuple[int, str]]) -> str | None:
+    """Return the step-level `if:` condition for a workflow step block, if present."""
+    if not step:
+        return None
+    first_line = step[0][1]
+    step_indent = len(first_line) - len(first_line.lstrip(" "))
+    for _, line in step:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent == step_indent:
+            match = re.match(r"^\s*-\s+if:\s*(?P<cond>.+?)\s*$", line)
+        elif indent == step_indent + 2:
+            match = re.match(r"^\s*if:\s*(?P<cond>.+?)\s*$", line)
+        else:
+            match = None
+        if match:
+            return _strip_yaml_comment(match.group("cond"))
+    return None
 
-    ci_commands = _extract_workflow_uv_commands(CI_WORKFLOW.read_text(encoding="utf-8"))
-    jobs_with_commands = {job_name for job_name, _ in ci_commands}
 
-    assert {"test", "arch", "fedora"} <= jobs_with_commands, (
-        f"Expected `uv sync`/`mypy`/`pytest` commands in test, arch, and fedora CI jobs, found: {jobs_with_commands}"
+def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set[str]) -> None:
+    """Assert required `uv` command types and full extras coverage across CI jobs."""
+    jobs = _parse_workflow_jobs(workflow_text)
+    ci_commands = _extract_workflow_uv_commands(workflow_text)
+
+    expected_command_counts: dict[str, dict[str, int]] = {
+        "test": {"sync": 1, "mypy": 1, "pytest": 2},
+        "arch": {"sync": 1, "pytest": 1},
+        "fedora": {"sync": 1, "pytest": 1},
+    }
+
+    for job_name, expected_counts in expected_command_counts.items():
+        assert job_name in jobs, f"Expected job {job_name!r} in CI workflow, found: {sorted(jobs)}"
+        actual_counts = Counter(_uv_command_kind(cmd) for cmd_job, cmd in ci_commands if cmd_job == job_name)
+        for kind, expected_min in expected_counts.items():
+            assert actual_counts[kind] >= expected_min, (
+                f"Expected at least {expected_min} `uv` {kind!r} command(s) in CI job {job_name!r}, "
+                f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
+            )
+
+    test_pytest_conditions: set[str | None] = set()
+    for step in _iter_step_blocks(jobs["test"]):
+        step_scripts = _iter_job_run_scripts([line for _, line in step])
+        step_commands = [cmd for script in step_scripts for cmd in _extract_uv_commands_from_script(script)]
+        if any(_uv_command_kind(cmd) == "pytest" for cmd in step_commands):
+            test_pytest_conditions.add(_step_if_condition(step))
+
+    expected_test_pytest_conditions = {"runner.os != 'Windows'", "runner.os == 'Windows'"}
+    assert expected_test_pytest_conditions <= test_pytest_conditions, (
+        "Expected both platform-specific pytest steps in CI job 'test' "
+        f"({sorted(expected_test_pytest_conditions)}), "
+        f"found: {sorted(c or '<unconditional>' for c in test_pytest_conditions)}"
     )
+
     for job_name, cmd in ci_commands:
         missing = _missing_extras_from_uv_command(cmd, declared_extras)
         assert not missing, (
             f"CI job {job_name!r} command {cmd!r} is missing declared optional extras: {missing} "
             "(pass `--all-extras` or every declared `--extra`)"
         )
+
+
+def test_workflow_uv_scanner_catches_powershell_backtick_continuations() -> None:
+    declared = {"agent", "web"}
+    workflow = textwrap.dedent(
+        """\
+        jobs:
+          test:
+            runs-on: windows-2025
+            steps:
+              - run: uv sync --locked --all-extras
+              - name: Run tests (Windows)
+                if: runner.os == 'Windows'
+                shell: pwsh
+                run: |
+                  $env:QT_QPA_PLATFORM = "offscreen"
+                  uv run --locked --extra agent `
+                    pytest -n 4 --dist loadscope
+        """
+    )
+
+    for variant in (workflow, workflow.replace("\n", "\r\n")):
+        commands = _extract_workflow_uv_commands(variant)
+        assert commands == [
+            ("test", "uv sync --locked --all-extras"),
+            ("test", "uv run --locked --extra agent pytest -n 4 --dist loadscope"),
+        ]
+        assert _missing_extras_from_uv_command(commands[1][1], declared) == ["web"]
+
+
+def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> None:
+    declared = {"agent", "web"}
+    base_workflow = textwrap.dedent(
+        """\
+        jobs:
+          test:
+            runs-on: ${{ matrix.os }}
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras mypy src/napos
+              - name: Run tests
+                if: runner.os != 'Windows'
+                run: uv run --locked --all-extras pytest -n auto
+              - name: Run tests (Windows)
+                if: runner.os == 'Windows'
+                run: uv run --locked --all-extras pytest -n 4 --dist loadscope
+          arch:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras pytest -n auto
+          fedora:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras pytest -n auto
+        """
+    )
+    _assert_ci_workflow_extras_coverage(base_workflow, declared)
+
+    arch_without_pytest = base_workflow.replace(
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n      - run: uv run --locked --all-extras pytest -n auto\n",
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n",
+    )
+    with pytest.raises(AssertionError, match="arch"):
+        _assert_ci_workflow_extras_coverage(arch_without_pytest, declared)
+
+    fedora_without_pytest = base_workflow.replace(
+        "  fedora:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n      - run: uv run --locked --all-extras pytest -n auto\n",
+        "  fedora:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n",
+    )
+    with pytest.raises(AssertionError, match="fedora"):
+        _assert_ci_workflow_extras_coverage(fedora_without_pytest, declared)
+
+    test_without_windows_pytest = base_workflow.replace(
+        "      - name: Run tests (Windows)\n        if: runner.os == 'Windows'\n        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_ci_workflow_extras_coverage(test_without_windows_pytest, declared)
+
+    test_duplicate_non_windows_pytest = base_workflow.replace(
+        "if: runner.os == 'Windows'",
+        "if: runner.os != 'Windows'",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_duplicate_non_windows_pytest, declared)
+
+    test_without_mypy = base_workflow.replace(
+        "      - run: uv run --locked --all-extras mypy src/napos\n",
+        "",
+    )
+    with pytest.raises(AssertionError, match="mypy"):
+        _assert_ci_workflow_extras_coverage(test_without_mypy, declared)
+
+
+def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
+    declared_extras = _declared_optional_extras()
+
+    _assert_ci_workflow_extras_coverage(CI_WORKFLOW.read_text(encoding="utf-8"), declared_extras)
 
     pre_commit_lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
     pre_commit_commands = [
