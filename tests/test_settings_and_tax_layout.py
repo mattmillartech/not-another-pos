@@ -6,10 +6,10 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QRectF
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtCore import QCoreApplication, QEvent, QRectF, Qt
+from PySide6.QtGui import QGuiApplication, QKeyEvent
 from PySide6.QtQml import QQmlExpression, qmlContext
-from PySide6.QtQuick import QQuickItem
+from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
 from ui_helpers import ScreenHarness
 
@@ -80,6 +80,50 @@ def _add_code(shop: ScreenHarness, code: str, percent: str = "10") -> None:
     shop.app.saveCode()
     shop.press(percent)
     shop.app.saveCode()
+
+
+_KEY_CLOCK = [1000]
+
+
+def _send_key(
+    view: QQuickView,
+    key: Qt.Key,
+    text: str = "",
+    *,
+    modifiers: Qt.KeyboardModifier = Qt.KeyboardModifier.NoModifier,
+) -> None:
+    _KEY_CLOCK[0] += 120
+    event = QKeyEvent(QEvent.Type.KeyPress, key, modifiers, text, False)
+    event.setTimestamp(_KEY_CLOCK[0])
+    QCoreApplication.sendEvent(view, event)
+    QTest.qWait(15)
+
+
+def _is_descendant(item: QQuickItem | None, ancestor: QQuickItem) -> bool:
+    cur = item
+    while cur is not None:
+        if cur is ancestor:
+            return True
+        cur = cur.parentItem()
+    return False
+
+
+def _labels(shop: ScreenHarness, text: str) -> list[QQuickItem]:
+    QTest.qWait(50)
+    found: list[QQuickItem] = []
+
+    def look(node: QQuickItem) -> None:
+        if not node.isVisible():
+            return
+        if node.property("text") == text and node.metaObject().className().startswith(("Label_", "QQuickLabel")):
+            found.append(node)
+        for child in node.childItems():
+            look(child)
+
+    root = shop.view.rootObject()
+    assert root is not None
+    look(root)
+    return found
 
 
 def test_settings_right_column_scrolls_with_eight_admins_and_discount_codes(shop: ScreenHarness) -> None:
@@ -289,3 +333,98 @@ def test_discount_code_remove_requires_two_taps_and_clears_armed_state(
     assert len(remove_calls) == 1
     assert remove_calls[0] not in [c["code"] for c in app.view["codes"]]
     assert _buttons(shop, "Confirm") == []
+
+
+def test_settings_labels_use_local_plain_text_themed_label(shop: ScreenHarness) -> None:
+    app = shop.app
+    markup_name = "<b>Admin</b> <i>Markup</i>"
+    app.till.keep([Person(markup_name, admin=True, passcode="")])
+    shop.admin("settings")
+
+    admin_labels = _labels(shop, markup_name)
+    assert len(admin_labels) == 1
+    admin_label = admin_labels[0]
+    assert admin_label.metaObject().className().startswith("Label_")
+    assert _qml_eval(admin_label, "textFormat === Text.PlainText") is True
+    assert _qml_eval(admin_label, "font.pixelSize === Theme.fontBody") is True
+    assert _qml_eval(admin_label, "color == Theme.textPrimary") is True
+
+    heading_labels = _labels(shop, "Admin passcodes")
+    assert len(heading_labels) == 1
+    assert heading_labels[0].metaObject().className().startswith("Label_")
+    assert _qml_eval(heading_labels[0], "textFormat === Text.PlainText") is True
+
+
+def test_settings_right_pane_keyboard_navigation_reveals_clipped_controls(shop: ScreenHarness) -> None:
+    app = shop.app
+    extra_admins = [Person(f"Admin {idx}", admin=True, passcode="") for idx in range(2, 9)]
+    app.till.keep(extra_admins)
+    shop.admin("settings")
+    _add_code(shop, "1010", "10")
+    _add_code(shop, "2025", "15")
+    _add_code(shop, "3030", "20")
+    assert sum(1 for person in app.view["people"] if person["admin"]) == 8
+    assert len(app.view["codes"]) == 4
+
+    flickable = _item(shop, "settingsRightFlickable")
+    viewport = _box(flickable)
+    assert float(flickable.property("contentHeight")) > flickable.height()
+    assert float(flickable.property("contentY")) == 0.0
+
+    # Tab forward through all controls into the overflowing right pane.
+    remove_buttons = sorted(_buttons(shop, "Remove"), key=lambda b: _box(b).top())
+    assert len(remove_buttons) == 4
+    last_remove = remove_buttons[-1]
+    assert _box(last_remove).bottom() > viewport.bottom()
+
+    focused_in_pane: list[QQuickItem] = []
+    for _ in range(40):
+        _send_key(shop.view, Qt.Key.Key_Tab, "\t")
+        cur = shop.view.activeFocusItem()
+        if _is_descendant(cur, flickable):
+            assert cur is not None
+            rect = _box(cur)
+            assert rect.top() >= viewport.top() - 0.5
+            assert rect.bottom() <= viewport.bottom() + 0.5
+            if cur not in focused_in_pane:
+                focused_in_pane.append(cur)
+            if cur is last_remove:
+                break
+
+    assert last_remove in focused_in_pane
+    assert float(flickable.property("contentY")) > 0.0
+    assert _box(last_remove).bottom() <= viewport.bottom() + 0.5
+
+    # Activating the last Remove button via keyboard keeps focus visible on Keep (safe default).
+    _send_key(shop.view, Qt.Key.Key_Space, " ")
+    QTest.qWait(30)
+    keep_btn = shop.button("Keep")
+    assert shop.view.activeFocusItem() is keep_btn
+    keep_rect = _box(keep_btn)
+    assert keep_rect.top() >= viewport.top() - 0.5
+    assert keep_rect.bottom() <= viewport.bottom() + 0.5
+
+    # Activating Keep via keyboard disarms safely and restores focus to Remove.
+    _send_key(shop.view, Qt.Key.Key_Return, "\r")
+    QTest.qWait(30)
+    assert _buttons(shop, "Confirm") == []
+    assert shop.view.activeFocusItem() is last_remove
+
+    # Shift+Tab backward scrolls the first admin button back into view.
+    first_pane_btn = focused_in_pane[0]
+    reached_first = False
+    for _ in range(20):
+        _send_key(shop.view, Qt.Key.Key_Backtab, "", modifiers=Qt.KeyboardModifier.ShiftModifier)
+        cur = shop.view.activeFocusItem()
+        if _is_descendant(cur, flickable):
+            assert cur is not None
+            rect = _box(cur)
+            assert rect.top() >= viewport.top() - 0.5
+            assert rect.bottom() <= viewport.bottom() + 0.5
+            if cur is first_pane_btn:
+                reached_first = True
+                break
+
+    assert reached_first is True
+    assert _box(first_pane_btn).top() >= viewport.top() - 0.5
+    assert _box(first_pane_btn).bottom() <= viewport.bottom() + 0.5

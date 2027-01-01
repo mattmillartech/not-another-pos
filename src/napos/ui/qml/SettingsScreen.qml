@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls as Controls
 
 // The links to each part of the settings, the switches that have no page of their own, and passcodes.
 Item {
@@ -97,9 +97,27 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: rightColumn.implicitHeight
-        ScrollBar.vertical: ScrollBar {
+        onContentHeightChanged: {
+            const maxY = Math.max(0, rightList.contentHeight - rightList.height)
+            if (rightList.contentY > maxY) {
+                rightList.contentY = maxY
+            }
+        }
+        function ensureVisible(item: Item) {
+            if (!item || !rightList.visible) return
+            const pos = item.mapToItem(rightList.contentItem, 0, 0)
+            const top = pos.y
+            const bottom = top + item.height
+            const maxY = Math.max(0, rightList.contentHeight - rightList.height)
+            if (top < rightList.contentY) {
+                rightList.contentY = Math.max(0, Math.min(maxY, top))
+            } else if (bottom > rightList.contentY + rightList.height) {
+                rightList.contentY = Math.max(0, Math.min(maxY, bottom - rightList.height))
+            }
+        }
+        Controls.ScrollBar.vertical: Controls.ScrollBar {
             objectName: "settingsRightScrollBar"
-            policy: rightList.contentHeight > rightList.height ? ScrollBar.AlwaysOn : ScrollBar.AsNeeded
+            policy: rightList.contentHeight > rightList.height ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AsNeeded
         }
         Column {
             id: rightColumn
@@ -113,7 +131,13 @@ Item {
                     required property var modelData
                     spacing: 8
                     Label { width: 344; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: delegateItem.modelData.name }
-                    Btn { width: 120; text: delegateItem.modelData.set ? "Change" : "Set"; onTapped: componentRoot.app.choosePasscode(delegateItem.modelData.name) }
+                    Btn {
+                        id: passcodeBtn
+                        width: 120
+                        text: delegateItem.modelData.set ? "Change" : "Set"
+                        onActiveFocusChanged: if (passcodeBtn.activeFocus) rightList.ensureVisible(passcodeBtn)
+                        onTapped: componentRoot.app.choosePasscode(delegateItem.modelData.name)
+                    }
                 }
             }
             Item { width: 1; height: 8 }
@@ -134,21 +158,26 @@ Item {
                         text: codeRow.modelData.code + "  takes off " + codeRow.modelData.off
                     }
                     Btn {
+                        id: removeBtn
                         x: 352
                         width: 120
                         danger: true
                         visible: !codeRow.confirming
                         text: "Remove"
+                        onActiveFocusChanged: if (removeBtn.activeFocus) rightList.ensureVisible(removeBtn)
+                        onKeyTapped: Qt.callLater(function() { if (keepBtn.visible) keepBtn.forceActiveFocus() })
                         onTapped: componentRoot.confirmingCode = codeRow.modelData.code
                     }
                     // Keep takes the exact place of Remove, so a double tap keeps the code.
                     Btn {
+                        id: confirmBtn
                         x: 224
                         width: 120
                         danger: true
                         selected: true
                         visible: codeRow.confirming
                         text: "Confirm"
+                        onActiveFocusChanged: if (confirmBtn.activeFocus) rightList.ensureVisible(confirmBtn)
                         onTapped: {
                             const code = codeRow.modelData.code
                             componentRoot.confirmingCode = ""
@@ -156,15 +185,25 @@ Item {
                         }
                     }
                     Btn {
+                        id: keepBtn
                         x: 352
                         width: 120
                         visible: codeRow.confirming
                         text: "Keep"
+                        onActiveFocusChanged: if (keepBtn.activeFocus) rightList.ensureVisible(keepBtn)
+                        onKeyTapped: Qt.callLater(function() { if (removeBtn.visible) removeBtn.forceActiveFocus() })
                         onTapped: componentRoot.confirmingCode = ""
                     }
                 }
             }
-            Btn { width: rightColumn.width; text: "Add a code"; visible: (componentRoot.v.codes || []).length < 4; onTapped: componentRoot.app.startCode() }
+            Btn {
+                id: addCodeBtn
+                width: rightColumn.width
+                text: "Add a code"
+                visible: (componentRoot.v.codes || []).length < 4
+                onActiveFocusChanged: if (addCodeBtn.activeFocus) rightList.ensureVisible(addCodeBtn)
+                onTapped: componentRoot.app.startCode()
+            }
         }
     }
     Item {
