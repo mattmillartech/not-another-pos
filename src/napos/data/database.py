@@ -1146,6 +1146,7 @@ MIGRATIONS = (
     );
     ALTER TABLE parked_cart ADD COLUMN auto_promo_label TEXT NOT NULL DEFAULT '';
     ALTER TABLE parked_cart ADD COLUMN auto_promo_cents INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_cart ADD COLUMN auto_promo_offs TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_checkout ADD COLUMN auto_promo_label TEXT NOT NULL DEFAULT '';
     ALTER TABLE pending_checkout ADD COLUMN auto_promo_cents INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE pending_checkout ADD COLUMN auto_promo_offs TEXT NOT NULL DEFAULT '';

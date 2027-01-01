@@ -844,3 +844,203 @@ def test_receipt_separates_auto_promo_discount_from_per_line_discount(tmp_path: 
         assert paid.promotions == ((f"{AUTO}Bakery 20%", 1, 100),)
     finally:
         till.close()
+
+
+def test_bxgy_reserves_trigger_capacity_for_overlapping_pools() -> None:
+    coffee = _product("coffee", "Coffee", 400, category="Drinks")
+    pastry = _product("pastry", "Pastry", 500, category="Bakery")
+    when = datetime(2026, 6, 10, 10, 0)
+
+    # Buy 1 coffee, get 1 any item free: with 2 coffees ($4) and 2 pastries ($5),
+    # both coffees must be reserved as triggers so both pastries qualify as rewards ($10 off).
+    promo = Promotion(
+        id=1,
+        name="Coffee + Any Free",
+        active=True,
+        rule_type="bxgy",
+        discount_points=10_000,
+        target_kind="product",
+        target_value="coffee",
+        buy_qty=1,
+        get_qty=1,
+        reward_kind="all",
+    )
+    sale = Sale(promotions=(promo,), promo_clock=lambda: when)
+    sale.add(coffee, 2 * ONE)
+    sale.add(pastry, 2 * ONE)
+    assert sale.discount_total == 1000
+    assert sale.applied_promotion is not None
+    assert sale.applied_promotion.line_offs == (0, 1000)
+    assert sale.total == 800
+
+    # With 3 coffees ($4) and 1 pastry ($5): 2 bundles still qualify, 2 coffees are reserved as triggers,
+    # and the lowest-priced eligible rewards are 1 remaining coffee ($4) + 1 pastry ($5) = $9 off.
+    sale2 = Sale(promotions=(promo,), promo_clock=lambda: when)
+    sale2.add(coffee, 3 * ONE)
+    sale2.add(pastry, 1 * ONE)
+    assert sale2.discount_total == 900
+    assert sale2.applied_promotion is not None
+    assert sale2.applied_promotion.line_offs == (400, 500)
+    assert sale2.total == 800
+
+    # With 2 coffees ($4) and 1 pastry ($5): only 1 bundle fits; 1 coffee is reserved as trigger,
+    # so the cheaper second coffee ($4) is chosen over the pastry ($5) as the single reward.
+    sale3 = Sale(promotions=(promo,), promo_clock=lambda: when)
+    sale3.add(coffee, 2 * ONE)
+    sale3.add(pastry, 1 * ONE)
+    assert sale3.discount_total == 400
+    assert sale3.applied_promotion is not None
+    assert sale3.applied_promotion.line_offs == (400, 0)
+    assert sale3.total == 900
+
+
+def test_bxgy_large_quantities_run_bounded_and_exact() -> None:
+    import time
+
+    coffee = _product("coffee", "Coffee", 400, category="Drinks")
+    pastry = _product("pastry", "Pastry", 500, category="Bakery")
+    when = datetime(2026, 6, 10, 10, 0)
+
+    promo = Promotion(
+        id=1,
+        name="Bulk Coffee + Any 50%",
+        active=True,
+        rule_type="bxgy",
+        discount_points=5000,
+        target_kind="product",
+        target_value="coffee",
+        buy_qty=2,
+        get_qty=1,
+        reward_kind="all",
+    )
+    # 200,000 coffees and 100,000 pastries -> 100,000 bundles, all 200,000 coffees reserved as triggers,
+    # all 100,000 pastries discounted 50% ($2.50 each -> $250,000.00 = 25,000,000 cents).
+    lines = [Line(coffee, 200_000 * ONE), Line(pastry, 100_000 * ONE)]
+
+    t0 = time.perf_counter()
+    applied = evaluate_promotions(lines, (promo,), when)
+    elapsed = time.perf_counter() - t0
+
+    assert applied is not None
+    assert applied.discount_cents == 25_000_000
+    assert applied.line_offs == (0, 25_000_000)
+    assert elapsed < 0.25
+
+    # Remainder-split line subtotal: 3 units totaling 1000 cents -> two units at 333c and one unit at 334c.
+    # Buy 1 Get 1 100% off -> 1 bundle, lowest-priced unit (333c) is discounted.
+    pack_item = Product(
+        key="pack",
+        name="Pack Item",
+        price=350,
+        category="Bakery",
+        pack_name="3-pack",
+        pack_size=3,
+        pack_price=1000,
+    )
+    bogo = Promotion(
+        id=2,
+        name="BOGO Bakery",
+        active=True,
+        rule_type="bxgy",
+        discount_points=10_000,
+        target_kind="category",
+        target_value="Bakery",
+        buy_qty=1,
+        get_qty=1,
+    )
+    applied_rem = evaluate_promotions([Line(pack_item, 3 * ONE)], (bogo,), when)
+    assert applied_rem is not None
+    assert applied_rem.discount_cents == 333
+    assert applied_rem.line_offs == (333,)
+
+
+def test_parked_cart_preserves_auto_promo_total_and_tax(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        till.set_tax(TaxSettings(enabled=True, rates=(TaxRate("GST", "GST", 1000),), included=False))
+        bread = _product("bread", "Sourdough", 600, category="Bakery", tax="GST")
+        till.put_product(bread)
+        promo = till.save_promotion(
+            Promotion(
+                id=0,
+                name="Afternoon Special",
+                active=True,
+                rule_type="amount",
+                discount_amount=200,
+                target_kind="all",
+            )
+        )
+        sale = Sale(
+            tax=till.tax,
+            promotions=(promo,),
+            promo_clock=lambda: datetime(2026, 6, 10, 15, 0),
+        )
+        sale.add(bread)  # $6.00 - $2.00 = $4.00 net + $0.40 tax = $4.40
+        assert sale.discount_total == 200
+        assert sale.tax_total == 40
+        assert sale.total == 440
+
+        held = till.park("Alex", sale, "chk-parked-promo")
+        assert held.auto_promo_label == f"{AUTO}Afternoon Special"
+        assert held.auto_promo_cents == 200
+        assert held.auto_promo_offs == (200,)
+        assert held.total == 440
+        assert held.sale.total == 440
+        assert held.sale.tax_total == 40
+        assert held.sale.discount_total == 200
+    finally:
+        till.close()
+
+    reopened, _ = open_past_setup(tmp_path)
+    try:
+        loaded = reopened.parked[0]
+        assert loaded.auto_promo_offs == (200,)
+        assert loaded.total == 440
+        assert loaded.sale.total == 440
+        assert loaded.sale.tax_total == 40
+    finally:
+        reopened.close()
+
+
+def test_fractional_percentage_formatting_has_single_percent_sign(tmp_path: Path) -> None:
+    from napos.services.promotions import PromotionDesk, _percent_display
+
+    for points, expected in (
+        (2000, "20%"),
+        (1250, "12.5%"),
+        (1225, "12.25%"),
+        (5, "0.05%"),
+    ):
+        promo = Promotion(
+            id=1,
+            name="Fractional Deal",
+            active=True,
+            rule_type="percent",
+            discount_points=points,
+            target_kind="all",
+        )
+        assert promo.discount_text() == f"{expected} off"
+        assert promo.preview_label() == f"Checkout label: {AUTO}Fractional Deal (-{expected})"
+        assert "%%" not in promo.discount_text()
+        assert "%%" not in promo.preview_label()
+        assert _percent_display(points) == expected
+        assert "%%" not in _percent_display(points)
+
+    till, _ = open_past_setup(tmp_path)
+    try:
+        till.save_promotion(
+            Promotion(
+                id=0,
+                name="Fractional Deal",
+                active=True,
+                rule_type="percent",
+                discount_points=1250,
+                target_kind="all",
+            )
+        )
+        desk = PromotionDesk(till)
+        view = desk.view()
+        assert view["discountDisplay"] == "12.5%"
+        assert "%%" not in view["previewLabel"]
+    finally:
+        till.close()

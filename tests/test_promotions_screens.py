@@ -265,3 +265,124 @@ def test_live_and_reprinted_receipts_separate_auto_promo_from_per_line_discount(
     assert f"{AUTO}Bakery 20%  -$1.00" in reprinted
     assert f"{AUTO}Bakery 20%  -$2.00" not in reprinted
     assert "Discounts, taken off above  $2.00" in reprinted
+
+
+def test_first_card_decline_persistence_failure_restores_frozen_promotion(
+    promo_screen,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from napos.services.till import SaveFailed
+
+    controller, _, _ = promo_screen
+    clock = [datetime(2026, 6, 10, 15, 0)]
+    controller.now = lambda: clock[0].timestamp()
+    controller.till.save_promotion(
+        Promotion(
+            id=0,
+            name="Bakery Happy Hour",
+            active=True,
+            rule_type="percent",
+            discount_points=2500,
+            target_kind="category",
+            target_value="Bakery",
+            start_time="14:00",
+            end_time="17:00",
+        )
+    )
+    controller.start("Alex")
+    controller.tap("sourdough")  # $6.00 - $1.50 = $4.50
+    assert controller.cart["total"] == "$4.50"
+
+    # Start first card payment -> freezes the automatic promotion and saves pending checkout.
+    controller.go("pay")
+    controller.payMode("card")
+    QTest.qWait(20)
+    assert controller.sale.pending is not None
+    assert controller.sale.frozen
+    assert controller.sale.frozen_promotion is not None
+    assert controller.sale.total == 450
+
+    # Advance past promotion end so losing the frozen snapshot would reprice the basket to $6.00.
+    clock[0] = datetime(2026, 6, 10, 18, 0)
+
+    # Simulate pending-checkout persistence failure during first-card decline.
+    real_save_pending = controller.till.save_pending
+
+    def fail_save_pending(*args, **kwargs):
+        raise SaveFailed("disk full")
+
+    monkeypatch.setattr(controller.till, "save_pending", fail_save_pending)
+    controller.cardResult("declined")
+    QTest.qWait(20)
+
+    # Both pending payment AND frozen promotion snapshot must be restored together.
+    assert controller.sale.pending is not None
+    assert controller.sale.frozen
+    assert controller.sale.frozen_promotion is not None
+    assert controller.sale.frozen_promotion.label == f"{AUTO}Bakery Happy Hour"
+    assert controller.sale.applied_promotion is not None
+    assert controller.sale.discount_total == 150
+    assert controller.sale.total == 450
+    assert "Not recorded, so the payment stays pending" in controller.view["message"]
+
+    # Once persistence recovers, declining again clears both pending payment and frozen promotion.
+    monkeypatch.setattr(controller.till, "save_pending", real_save_pending)
+    controller.cardResult("declined")
+    QTest.qWait(20)
+    assert controller.sale.pending is None
+    assert not controller.sale.frozen
+    assert controller.sale.frozen_promotion is None
+    assert controller.sale.applied_promotion is None
+    assert controller.sale.total == 600
+
+
+def test_held_basket_display_total_and_same_name_savings_change_notice(promo_screen) -> None:
+    from napos.domain.tax import TaxRate, TaxSettings
+
+    controller, _, _ = promo_screen
+    controller.till.set_tax(TaxSettings(enabled=True, rates=(TaxRate("GST", "GST", 1000),), included=False))
+    controller.sale.tax = controller.till.tax
+    controller.till.put_product(Product(key="sourdough", name="Sourdough", price=600, category="Bakery", tax="GST"))
+    promo = controller.till.save_promotion(
+        Promotion(
+            id=0,
+            name="Afternoon Special",
+            active=True,
+            rule_type="amount",
+            discount_amount=200,
+            target_kind="all",
+        )
+    )
+    controller.start("Alex")
+    controller.tap("sourdough")  # $6.00 - $2.00 = $4.00 + $0.40 tax = $4.40
+    assert controller.cart["total"] == "$4.40"
+
+    # Hold basket and verify held-basket display shows consistent discounted total ($4.40) and savings (-$2.00).
+    controller.holdCart()
+    QTest.qWait(20)
+    parked_rows = controller._parked_view()
+    assert len(parked_rows) == 1
+    assert parked_rows[0]["total"] == "$4.40"
+    assert f"{AUTO}Afternoon Special (-$2.00)" in parked_rows[0]["discounts"]
+
+    # Change the promotion's savings while keeping the exact same name.
+    controller.till.save_promotion(
+        Promotion(
+            id=promo.id,
+            name="Afternoon Special",
+            active=True,
+            rule_type="amount",
+            discount_amount=100,
+            target_kind="all",
+        )
+    )
+
+    # Resume the held basket -> reprices to $5.50 ($6.00 - $1.00 = $5.00 + $0.50 tax) and shows notice.
+    controller.resumeParked(parked_rows[0]["id"])
+    QTest.qWait(20)
+    assert controller.cart["total"] == "$5.50"
+    notice = controller.view["notice"]
+    assert any(
+        f"Promotion savings changed for {AUTO}Afternoon Special: was -$2.00, now -$1.00." in line
+        for line in notice["lines"]
+    )

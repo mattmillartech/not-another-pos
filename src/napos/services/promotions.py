@@ -15,7 +15,7 @@ PICKER_PER_PAGE = 6
 
 def _percent_display(points: int) -> str:
     whole, part = divmod(points, 100)
-    return f"{whole}.{part:02d}%".rstrip("0").rstrip(".") + "%" if part else f"{whole}%"
+    return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%" if part else f"{whole}%"
 
 
 def _scope_display(kind: str, value: str, till: Till) -> str:

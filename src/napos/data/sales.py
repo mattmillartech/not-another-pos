@@ -1425,7 +1425,7 @@ class SaleStore:
         row = self.db.execute(
             "SELECT at, clerk, note, checkout, resumed, discount_label, discount_points, discount_amount, sale_note,"
             " customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
-            " auto_promo_label, auto_promo_cents"
+            " auto_promo_label, auto_promo_cents, auto_promo_offs"
             " FROM parked_cart WHERE id = ?",
             (parked_id,),
         ).fetchone()
@@ -1434,9 +1434,11 @@ class SaleStore:
         (
             at, clerk, note, checkout, resumed, label, points, amount, sale_note, customer_id, customer_name,
             tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by, auto_promo_label, auto_promo_cents,
+            auto_promo_offs,
         ) = row  # fmt: skip
         lines = tuple(self._lines("parked_line", "parked_id", parked_id))
         discount = Discount(label, points, amount) if points or amount else None
+        parsed_offs = tuple(int(v) for v in json.loads(str(auto_promo_offs))) if auto_promo_offs else ()
         return ParkedCart(
             parked_id,
             at,
@@ -1455,6 +1457,7 @@ class SaleStore:
             tax_exempt_by,
             str(auto_promo_label),
             int(auto_promo_cents),
+            parsed_offs,
         )
 
     def park_cart(self, clerk: str, sale: Sale, checkout: str, parked_id: int | None = None) -> ParkedCart:
@@ -1463,25 +1466,26 @@ class SaleStore:
             raise ValueError("cannot park an empty basket")
         if not sale.can_park:
             raise ValueError("cannot park a basket once a payment is taken or pending")
-        with transaction(self.db):
+        with sale.pin_pricing_instant(), transaction(self.db):
             self._check_gift_codes(sale, parked_id, checkout)
             off = sale.discount
             applied_promo = sale.applied_promotion if off is None else None
             promo_label = applied_promo.label if applied_promo else ""
             promo_cents = applied_promo.discount_cents if applied_promo else 0
+            promo_offs = json.dumps(list(applied_promo.line_offs)) if applied_promo else ""
             values = (
                 self.clock(), clerk, off.label if off else "", off.points if off else 0,
                 off.amount if off else 0, sale.customer_id, sale.customer_name,
                 sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by,
-                promo_label, promo_cents,
+                promo_label, promo_cents, promo_offs,
             )  # fmt: skip
             if parked_id is None:
                 parked_id = int(
                     self.db.execute(
                         "INSERT INTO parked_cart (at, clerk, discount_label, discount_points, discount_amount,"
                         " customer_id, customer_name, tax_exempt, tax_exempt_reason, tax_exempt_ref, tax_exempt_by,"
-                        " auto_promo_label, auto_promo_cents, checkout, sale_note)"
-                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        " auto_promo_label, auto_promo_cents, auto_promo_offs, checkout, sale_note)"
+                        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (*values, checkout, sale.note),
                     ).lastrowid
                 )
@@ -1490,7 +1494,7 @@ class SaleStore:
                     "UPDATE parked_cart SET at = ?, clerk = ?, discount_label = ?, discount_points = ?,"
                     " discount_amount = ?, customer_id = ?, customer_name = ?, tax_exempt = ?, tax_exempt_reason = ?,"
                     " tax_exempt_ref = ?, tax_exempt_by = ?, auto_promo_label = ?, auto_promo_cents = ?,"
-                    " sale_note = ?, resumed = 0 WHERE id = ?",
+                    " auto_promo_offs = ?, sale_note = ?, resumed = 0 WHERE id = ?",
                     (*values, sale.note, parked_id),
                 ).rowcount
                 if not changed:

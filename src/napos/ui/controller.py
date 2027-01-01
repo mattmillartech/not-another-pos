@@ -5512,6 +5512,10 @@ class Controller(QObject):
                 notes.append(f"Promotion ended and was removed: {old_promo}.")
             elif current_promo.label != old_promo:
                 notes.append(f"Promotion changed from {old_promo} to {current_promo.label}.")
+            elif current_promo.discount_cents != resumed.cart.auto_promo_cents:
+                notes.append(
+                    f"Promotion savings changed for {old_promo}: was -{money(resumed.cart.auto_promo_cents)}, now -{money(current_promo.discount_cents)}."
+                )
         notes += self._take_marks()
         short: set[str] = set()
 
@@ -5674,10 +5678,12 @@ class Controller(QObject):
         """
         sale = self.sale
         before = (list(sale.payments), sale.pending, sale.rounding, sale.expected)
+        before_promo = sale.frozen_promotion
         change()
         problem = "" if sale.complete else self._keep()
         if problem:
             sale.payments, sale.pending, sale.rounding, sale.expected = before
+            sale.restore_frozen_promotion(before_promo)
         return problem
 
     @Slot(str)

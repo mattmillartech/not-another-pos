@@ -9,7 +9,7 @@ from copy import copy
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 
-from .discount import PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
+from .discount import AUTO, PERCENT_POINTS, STAFF, Discount, admin_discount_label, code_in, shares
 from .methods import FREE_CHANGE, MAX_CHANGE
 from .money import ONE, line_total, money, quantity_step, round_cash, shelf_total
 from .payouts import NAME_LENGTH
@@ -418,6 +418,8 @@ class Sale:
                 captured.hour,
                 captured.minute,
             )
+        elif self._frozen_promo is not None:
+            promo_key = ("snapshot", self._frozen_promo)
         else:
             promo_key = None
         return (
@@ -465,6 +467,10 @@ class Sale:
         applied = self.applied_promotion
         return applied.label if applied is not None else ""
 
+    @property
+    def frozen_promotion(self) -> AppliedPromotion | None:
+        return self._frozen_promo
+
     def _freeze_promotion(self) -> None:
         """Freeze the currently applied automatic promotion when the first payment starts."""
         if not self.frozen:
@@ -491,6 +497,8 @@ class Sale:
             elif self.promotions:
                 assert when is not None
                 applied_promo = evaluate_promotions(self.lines, self.promotions, when)
+            elif self._frozen_promo is not None:
+                applied_promo = self._frozen_promo
             if applied_promo is not None and len(applied_promo.line_offs) == len(self.lines):
                 offs: list[int] | None = list(applied_promo.line_offs)
                 discount_total = applied_promo.discount_cents
@@ -1196,6 +1204,7 @@ class ParkedCart:
     tax_exempt_by: str = ""
     auto_promo_label: str = ""
     auto_promo_cents: int = 0
+    auto_promo_offs: tuple[int, ...] = ()
 
     @property
     def item_count(self) -> int:
@@ -1204,7 +1213,7 @@ class ParkedCart:
     @property
     def sale(self) -> Sale:
         """The basket as it was priced, for its totals."""
-        return Sale(
+        sale = Sale(
             lines=[replace(line) for line in self.lines],
             discount=self.discount,
             note=self.sale_note,
@@ -1215,6 +1224,17 @@ class ParkedCart:
             tax_exempt_ref=self.tax_exempt_ref,
             tax_exempt_by=self.tax_exempt_by,
         )
+        if self.discount is None and self.auto_promo_label and len(self.auto_promo_offs) == len(self.lines):
+            sale.restore_frozen_promotion(
+                AppliedPromotion(
+                    0,
+                    self.auto_promo_label.removeprefix(AUTO),
+                    self.auto_promo_label,
+                    self.auto_promo_cents,
+                    self.auto_promo_offs,
+                )
+            )
+        return sale
 
     @property
     def total(self) -> int:

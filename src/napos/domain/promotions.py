@@ -48,7 +48,7 @@ def _valid_time(text: str) -> bool:
 
 def _percent_text(points: int) -> str:
     whole, part = divmod(points, 100)
-    return f"{whole}.{part:02d}%".rstrip("0").rstrip(".") + "%" if part else f"{whole}%"
+    return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%" if part else f"{whole}%"
 
 
 @dataclass(frozen=True)
@@ -294,68 +294,91 @@ def _evaluate_standard(lines: Sequence[Line], promo: Promotion) -> list[int]:
     return shares(off, matching_totals)
 
 
-def _line_unit_prices(line: Line) -> list[int]:
-    """Split a line's integer subtotal across its whole units for Buy X Get Y matching.
+def _line_unit_buckets(line: Line) -> tuple[tuple[int, int], ...]:
+    """Represent a line's whole-unit prices as at most two (unit_price, count) buckets.
 
-    Sums exactly to `line.subtotal` using integer division and remainder distribution.
-    Weighed or fractional lines below 1 unit count as 1 unit at `line.subtotal`.
+    Sums exactly to `line.subtotal` using integer division and remainder distribution without
+    materializing individual units. Weighed or fractional lines below 1 unit count as 1 unit.
     """
     units = max(1, line.quantity // ONE) if line.product.weighed or line.quantity % ONE != 0 else line.quantity // ONE
     if units <= 0:
-        return []
+        return ()
     base, rem = divmod(line.subtotal, units)
-    return [base + (1 if i < rem else 0) for i in range(units)]
+    if rem == 0:
+        return ((base, units),)
+    return ((base, units - rem), (base + 1, rem))
 
 
 def _evaluate_bxgy(lines: Sequence[Line], promo: Promotion) -> list[int]:
-    """Evaluate a Buy X Get Y promotion across distinct lines, discounting the lowest-priced reward units."""
+    """Evaluate a Buy X Get Y promotion across aggregated line buckets.
+
+    Maximizes the number of qualifying bundles while reserving overlapping trigger capacity,
+    then discounts the lowest-priced eligible reward units in O(L log L) time.
+    """
     reward_kind = promo.effective_reward_kind
     reward_value = promo.effective_reward_value
 
-    # Each entry: (unit_price, line_index, is_trigger, is_reward)
-    pool: list[tuple[int, int, bool, bool]] = []
+    trigger_only_units = 0
+    reward_only_units = 0
+    both_units = 0
+    # Each reward bucket: (unit_price, line_index, count, is_both)
+    reward_buckets: list[tuple[int, int, int, bool]] = []
+
     for idx, line in enumerate(lines):
         is_trigger = _line_matches(line, promo.target_kind, promo.target_value)
         is_reward = _line_matches(line, reward_kind, reward_value)
         if not (is_trigger or is_reward):
             continue
-        for unit_price in _line_unit_prices(line):
-            pool.append((unit_price, idx, is_trigger, is_reward))
+        buckets = _line_unit_buckets(line)
+        line_units = sum(count for _, count in buckets)
+        if line_units <= 0:
+            continue
+        if is_trigger and is_reward:
+            both_units += line_units
+            for unit_price, count in buckets:
+                reward_buckets.append((unit_price, idx, count, True))
+        elif is_trigger:
+            trigger_only_units += line_units
+        else:
+            reward_only_units += line_units
+            for unit_price, count in buckets:
+                reward_buckets.append((unit_price, idx, count, False))
 
-    if not pool:
+    buy_qty = promo.buy_qty
+    get_qty = promo.get_qty
+    bundles = min(
+        (trigger_only_units + both_units) // buy_qty,
+        (reward_only_units + both_units) // get_qty,
+        (trigger_only_units + reward_only_units + both_units) // (buy_qty + get_qty),
+    )
+    if bundles <= 0:
         return [0] * len(lines)
 
-    available = list(range(len(pool)))
+    rewards_needed = bundles * get_qty
+    # Reserve enough overlapping units to satisfy all bundle triggers not covered by trigger-only units.
+    reserved_triggers_from_both = max(0, bundles * buy_qty - trigger_only_units)
+    both_reward_cap = both_units - reserved_triggers_from_both
+
+    # Discount the lowest-priced eligible reward units first, breaking ties by line order.
+    reward_buckets.sort(key=lambda bucket: (bucket[0], bucket[1]))
     offs = [0] * len(lines)
 
-    while True:
-        triggers = [i for i in available if pool[i][2]]
-        if len(triggers) < promo.buy_qty:
+    for unit_price, line_idx, count, is_both in reward_buckets:
+        if rewards_needed <= 0:
             break
-        # Consume trigger-only units first (highest price first), then overlapping units (highest price first),
-        # leaving the lowest-priced reward units available for the reward discount.
-        triggers.sort(key=lambda i: (pool[i][3], -pool[i][0], pool[i][1], i))
-        chosen_triggers = set(triggers[: promo.buy_qty])
-
-        rewards = [i for i in available if i not in chosen_triggers and pool[i][3]]
-        if not rewards:
-            break
-        # Discount the lowest-priced eligible reward units first (up to get_qty per bundle).
-        rewards.sort(key=lambda i: (pool[i][0], pool[i][1], i))
-        chosen_rewards = rewards[: promo.get_qty]
-        if len(chosen_rewards) < promo.get_qty:
-            break
-
-        for r_idx in chosen_rewards:
-            unit_price, line_idx, _, _ = pool[r_idx]
-            if promo.discount_points > 0:
-                unit_off = (unit_price * promo.discount_points + PERCENT_POINTS // 2) // PERCENT_POINTS
-            else:
-                unit_off = min(promo.discount_amount, unit_price)
-            offs[line_idx] += unit_off
-
-        used = chosen_triggers | set(chosen_rewards)
-        available = [i for i in available if i not in used]
+        if is_both:
+            take = min(count, rewards_needed, both_reward_cap)
+            both_reward_cap -= take
+        else:
+            take = min(count, rewards_needed)
+        if take <= 0:
+            continue
+        if promo.discount_points > 0:
+            unit_off = (unit_price * promo.discount_points + PERCENT_POINTS // 2) // PERCENT_POINTS
+        else:
+            unit_off = min(promo.discount_amount, unit_price)
+        offs[line_idx] += take * unit_off
+        rewards_needed -= take
 
     # Clamp each line's discount to its subtotal (defensive integer guarantee).
     return [min(off, line.subtotal) for off, line in zip(offs, lines, strict=True)]
