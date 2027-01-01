@@ -503,7 +503,7 @@ class Store:
         return False
 
     def open_day_currency_switch_block(self) -> str:
-        """Return a reason string when an open day or non-zero opening float blocks changing currency, else ''."""
+        """Return a reason string when open-day activity, float, stored-value balances, or unpaid invoices block changing currency, else ''."""
         if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
             return "Settle the unfinished checkout before changing currency."
         closed = self.db.execute(
@@ -525,6 +525,10 @@ class Store:
         ).fetchone()
         if row and row[0]:
             return "Close the day with a zero drawer balance before changing currency."
+        if self.stored_value.has_outstanding_balance():
+            return "Clear all gift-card and store-credit balances before changing currency."
+        if self.invoices.has_unpaid():
+            return "Settle all unpaid invoices before changing currency."
         return ""
 
     # ----- branding & themes -----

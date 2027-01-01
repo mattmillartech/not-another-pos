@@ -1394,3 +1394,146 @@ def test_historical_sale_amount_search_matches_supported_currency_symbols_after_
         assert [row[0] for row in till.recent_sales(10, 0, query="£12.50")] == [gbp_sale_id]
     finally:
         till.close()
+
+
+def test_currency_switch_blocked_while_stored_value_balances_remain(tmp_path: Path) -> None:
+    """Currency switches are blocked while any gift-card or store-credit balance remains, even after a zero-balance close."""
+    from napos.domain.stored_value import KIND_STORE_CREDIT
+
+    till = open_trial(tmp_path / "sv_switch_guard", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Bridge Shop", currency_code="USD", cash_step=1))
+
+        # Issue a $25.00 USD gift card and close the day at zero drawer balance.
+        till.store.stored_value.issue(request="sv-issue-1", code="GC-100001", amount=2500, clerk="Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+
+        assert "gift-card and store-credit balances" in till.currency_switch_blocked_reason
+        with pytest.raises(ValueError, match="gift-card and store-credit balances"):
+            till.set_shop_profile(ShopProfile(name="Bridge Shop", currency_code="EUR", cash_step=1))
+
+        # Non-currency shop profile edits remain allowed while balances exist.
+        till.set_shop_profile(ShopProfile(name="Bridge Shop Updated", currency_code="USD", cash_step=1))
+        assert till.shop_profile.name == "Bridge Shop Updated"
+
+        # ShopScreen & CurrencyPicker disable other currencies and display the guard reason.
+        controller.go("shop")
+        _type_lock(controller, "4821")
+        controller.openCurrencyPicker()
+        picker = controller.view["shopSettings"]["currencyPicker"]
+        eur_opt = next(opt for opt in picker["choices"] if opt["code"] == "EUR")
+        assert eur_opt["enabled"] is False
+        assert "gift-card and store-credit balances" in picker["lockNote"]
+        controller.chooseCurrency("EUR")
+        assert till.shop_profile.currency_code == "USD"
+        assert "gift-card and store-credit balances" in controller.view["message"]
+
+        # Partial redemption ($10.00 redeemed -> $15.00 remaining) still blocks after closing at zero.
+        till.store.stored_value.redeem(
+            request="sv-redeem-1", code="GC-100001", amount=1000, clerk="Alex", checkout="chk-sv-1"
+        )
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.currency_switch_blocked_reason != ""
+        with pytest.raises(ValueError, match="gift-card and store-credit balances"):
+            till.set_shop_profile(ShopProfile(name="Bridge Shop Updated", currency_code="EUR", cash_step=1))
+
+        # Store credit also blocks after the gift card is fully redeemed.
+        till.store.stored_value.issue(
+            request="sv-sc-1", code="SC-200001", amount=1000, clerk="Alex", kind=KIND_STORE_CREDIT
+        )
+        till.store.stored_value.redeem(
+            request="sv-redeem-2", code="GC-100001", amount=1500, clerk="Alex", checkout="chk-sv-2"
+        )
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.store.stored_value.balance("GC-100001") == 0
+        assert till.store.stored_value.balance("SC-200001") == 1000
+        assert "gift-card and store-credit balances" in till.currency_switch_blocked_reason
+
+        # Clearing the remaining store credit to zero and closing at zero unblocks the switch.
+        till.store.stored_value.adjust(
+            request="sv-adj-1",
+            code="SC-200001",
+            delta=-1000,
+            clerk="Alex",
+            authorised_by="Admin",
+            reason="settled before currency change",
+        )
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.currency_switch_blocked_reason == ""
+        till.set_shop_profile(ShopProfile(name="Bridge Shop Updated", currency_code="EUR", cash_step=1))
+        assert till.shop_profile.currency_code == "EUR"
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_currency_switch_blocked_while_unpaid_invoices_remain(tmp_path: Path) -> None:
+    """Currency switches are blocked while any unpaid invoice remains, even after a zero-balance close."""
+    from napos.domain.sale import ONE, Sale
+
+    till = open_trial(tmp_path / "invoice_switch_guard", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Invoice Shop", currency_code="USD", cash_step=1))
+        crate = Product("crate", "Apple Crate", 2000, "Produce")
+        till.put_product(crate)
+
+        # Record a $20.00 USD invoice sale and close the day at zero drawer balance.
+        sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale.add(crate, ONE)
+        sale.pay_invoice(2000, "North Market")
+        invoice_id = till.complete("chk-inv-1", "Alex", sale)
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+
+        assert "unpaid invoices" in till.currency_switch_blocked_reason
+        with pytest.raises(ValueError, match="unpaid invoices"):
+            till.set_shop_profile(ShopProfile(name="Invoice Shop", currency_code="EUR", cash_step=1))
+
+        # Non-currency shop profile edits remain allowed while invoices are unpaid.
+        till.set_shop_profile(ShopProfile(name="Invoice Shop Renamed", currency_code="USD", cash_step=1))
+        assert till.shop_profile.name == "Invoice Shop Renamed"
+
+        # ShopScreen & CurrencyPicker disable other currencies and display the guard reason.
+        controller.go("shop")
+        _type_lock(controller, "4821")
+        controller.openCurrencyPicker()
+        picker = controller.view["shopSettings"]["currencyPicker"]
+        eur_opt = next(opt for opt in picker["choices"] if opt["code"] == "EUR")
+        assert eur_opt["enabled"] is False
+        assert "unpaid invoices" in picker["lockNote"]
+        controller.chooseCurrency("EUR")
+        assert till.shop_profile.currency_code == "USD"
+        assert "unpaid invoices" in controller.view["message"]
+
+        # Partial payment ($5.00 cash) + cash drop + zero close still blocks ($15.00 owed).
+        till.store.invoices.mark_paid("inv-pay-1", invoice_id, "Cash", 2000, 500, "part 1", "Alex", "Admin", amount=500)
+        till.store.save_drawer_event("drop-inv-1", "cash_drop", 500, "Alex", "drop cash", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert "unpaid invoices" in till.currency_switch_blocked_reason
+
+        # Paying the remaining $15.00 + cash drop + zero close unblocks switching.
+        till.store.invoices.mark_paid(
+            "inv-pay-2", invoice_id, "Cash", 1500, 1500, "final", "Alex", "Admin", amount=1500
+        )
+        till.store.save_drawer_event("drop-inv-2", "cash_drop", 1500, "Alex", "drop cash", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.currency_switch_blocked_reason == ""
+
+        # Reversing a standing payment puts the invoice back into unpaid status and blocks again.
+        till.store.invoices.undo_paid("inv-undo-1", invoice_id, "bounced", "Alex", "Admin")
+        till.store.save_drawer_event("topup-inv-1", "float_top_up", 1500, "Alex", "offset reversal", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert "unpaid invoices" in till.currency_switch_blocked_reason
+
+        # Re-settling by non-cash method and closing at zero unblocks the currency switch.
+        till.store.invoices.mark_paid(
+            "inv-pay-3", invoice_id, "Credit", 1500, 1500, "card", "Alex", "Admin", amount=1500
+        )
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.currency_switch_blocked_reason == ""
+        till.set_shop_profile(ShopProfile(name="Invoice Shop Renamed", currency_code="EUR", cash_step=1))
+        assert till.shop_profile.currency_code == "EUR"
+    finally:
+        controller.close()
+        till.close()

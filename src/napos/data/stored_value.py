@@ -266,6 +266,10 @@ class StoredValueStore:
         row = self.db.execute("SELECT total_liability FROM stored_value_totals WHERE id = 1").fetchone()
         return int(row[0]) if row else 0
 
+    def has_outstanding_balance(self) -> bool:
+        """Whether any stored-value card (gift card or store credit) has a non-zero balance."""
+        return self.db.execute("SELECT 1 FROM stored_value_balance WHERE balance <> 0 LIMIT 1").fetchone() is not None
+
     def _outstanding_as_of(self, as_of: tuple[str, tuple[int, ...]]) -> int:
         predicate, params = as_of
         if predicate == "1" and not params:

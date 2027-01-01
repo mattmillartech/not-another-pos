@@ -229,6 +229,16 @@ class InvoiceStore:
         count, owed, others = self.db.execute(_counts_sql(source), params).fetchone()
         return int(count), int(owed), int(others)
 
+    def has_unpaid(self) -> bool:
+        """Whether any invoice still has an unpaid balance owed."""
+        row = self.db.execute(
+            f"SELECT EXISTS("
+            f" SELECT 1 FROM invoice v"
+            f" WHERE v.amount > {_returned('v.sale_id')} + {_settled('v.sale_id')}"
+            f" LIMIT 1)"
+        ).fetchone()
+        return bool(row and row[0])
+
     def summary(
         self, today: date, *, query: str = "", bounds: tuple[int, int] | None = None
     ) -> tuple[int, int, int, int, int]:

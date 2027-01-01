@@ -777,7 +777,7 @@ class Till:
 
     @property
     def currency_switch_blocked_reason(self) -> str:
-        """Reason why changing currency is currently blocked (open-day activity or non-zero opening float), or ''."""
+        """Reason why changing currency is currently blocked (open-day activity, float, stored-value balances, or unpaid invoices), or ''."""
         if self.needs_setup:
             return ""
         return self.store.open_day_currency_switch_block()
