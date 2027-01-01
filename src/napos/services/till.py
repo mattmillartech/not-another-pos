@@ -1076,6 +1076,9 @@ class Till:
             )
 
         self.parked = [relabelled(cart) for cart in self.parked]
+        if self.pending is not None:
+            # Another clerk's unfinished checkout may carry this clerk's discount.
+            self.pending.sale.relabel_staff_discount(old_name, cleaned)
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)
