@@ -6,8 +6,8 @@ from collections.abc import Iterator
 from dataclasses import replace
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QRectF, Qt
-from PySide6.QtGui import QGuiApplication, QKeyEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
+from PySide6.QtGui import QGuiApplication, QKeyEvent, QWheelEvent
 from PySide6.QtQml import QQmlExpression, qmlContext
 from PySide6.QtQuick import QQuickItem, QQuickView
 from PySide6.QtTest import QTest
@@ -428,3 +428,131 @@ def test_settings_right_pane_keyboard_navigation_reveals_clipped_controls(shop: 
     assert reached_first is True
     assert _box(first_pane_btn).top() >= viewport.top() - 0.5
     assert _box(first_pane_btn).bottom() <= viewport.bottom() + 0.5
+
+
+def _send_wheel(view: QQuickView, pos: QPointF, angle_y: int) -> None:
+    global_pos = view.mapToGlobal(pos.toPoint())
+    event = QWheelEvent(
+        pos,
+        QPointF(global_pos),
+        QPoint(0, 0),
+        QPoint(0, angle_y),
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+        Qt.ScrollPhase.NoScrollPhase,
+        False,
+    )
+    QCoreApplication.sendEvent(view, event)
+    QTest.qWait(30)
+
+
+def test_settings_confirm_focus_cleared_when_wheel_scrolled_offscreen(
+    shop: ScreenHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    app = shop.app
+    extra_admins = [Person(f"Admin {idx}", admin=True, passcode="") for idx in range(2, 9)]
+    app.till.keep(extra_admins)
+    shop.admin("settings")
+    _add_code(shop, "1010", "10")
+    _add_code(shop, "2025", "15")
+    _add_code(shop, "3030", "20")
+    assert len(app.view["codes"]) == 4
+
+    remove_calls: list[str] = []
+    original_put_code = app.till.put_code
+
+    def spy_put_code(code: str, discount: Discount | None) -> None:
+        if discount is None:
+            remove_calls.append(code)
+        original_put_code(code, discount)
+
+    monkeypatch.setattr(app.till, "put_code", spy_put_code)
+
+    flickable = _item(shop, "settingsRightFlickable")
+    viewport = _box(flickable)
+    max_y = float(flickable.property("contentHeight")) - flickable.height()
+    assert max_y > 0.0
+    flickable.setProperty("contentY", max_y)
+    QTest.qWait(50)
+
+    # Focus the last Remove button, arm inline confirmation via keyboard, then Shift+Tab to Confirm.
+    last_remove = max(_buttons(shop, "Remove"), key=lambda b: _box(b).top())
+    last_remove.forceActiveFocus()
+    QTest.qWait(30)
+    _send_key(shop.view, Qt.Key.Key_Space, " ")
+    QTest.qWait(30)
+
+    keep_btn = shop.button("Keep")
+    confirm_btn = shop.button("Confirm")
+    assert shop.view.activeFocusItem() is keep_btn
+
+    _send_key(shop.view, Qt.Key.Key_Backtab, "", modifiers=Qt.KeyboardModifier.ShiftModifier)
+    QTest.qWait(30)
+    assert shop.view.activeFocusItem() is confirm_btn
+    confirm_rect = _box(confirm_btn)
+    assert confirm_rect.top() >= viewport.top() - 0.5
+    assert confirm_rect.bottom() <= viewport.bottom() + 0.5
+
+    # Wheel-scroll upward until the armed Confirm button is offscreen.
+    wheel_pos = viewport.center()
+    for _ in range(25):
+        _send_wheel(shop.view, wheel_pos, 120)
+        if _box(confirm_btn).bottom() > viewport.bottom() + 1.0:
+            break
+    QTest.qWait(50)
+
+    assert _box(confirm_btn).bottom() > viewport.bottom() + 1.0
+    assert shop.view.activeFocusItem() is not confirm_btn
+
+    # Pressing Return/Enter/Space after scrolling Confirm offscreen must NOT delete the code.
+    _send_key(shop.view, Qt.Key.Key_Return, "\r")
+    _send_key(shop.view, Qt.Key.Key_Enter, "\r")
+    _send_key(shop.view, Qt.Key.Key_Space, " ")
+    QTest.qWait(30)
+    assert remove_calls == []
+    assert len(app.view["codes"]) == 4
+
+    # Defensive guard: even a direct tapped() signal while offscreen must not delete; it reveals instead.
+    confirm_btn.tapped.emit()  # type: ignore[attr-defined]
+    QTest.qWait(30)
+    assert remove_calls == []
+    assert len(app.view["codes"]) == 4
+    revealed_rect = _box(confirm_btn)
+    assert revealed_rect.top() >= viewport.top() - 0.5
+    assert revealed_rect.bottom() <= viewport.bottom() + 0.5
+
+
+def test_settings_confirming_long_discount_label_wraps_without_truncation(shop: ScreenHarness) -> None:
+    app = shop.app
+    app.till.put_code("12345678", Discount("code 12345678", amount=123456))
+    app.changed.emit()
+    shop.admin("settings")
+    QTest.qWait(50)
+
+    expected_text = "12345678  takes off $1,234.56"
+    labels = _labels(shop, expected_text)
+    assert len(labels) == 1
+    code_label = labels[0]
+    assert bool(code_label.property("truncated")) is False
+
+    # Arm inline confirmation for the long discount code row.
+    code_row_y = _box(code_label).top()
+    target_remove = min(_buttons(shop, "Remove"), key=lambda b: abs(_box(b).top() - code_row_y))
+    remove_rect = _box(target_remove)
+    center = remove_rect.center().toPoint()
+    shop.tap_at(center.x(), center.y())
+    QTest.qWait(50)
+
+    confirm_btn = shop.button("Confirm")
+    keep_btn = shop.button("Keep")
+    assert _box(keep_btn) == remove_rect
+
+    # Full code and discount value remain readable via wrapping with zero truncation or overlap.
+    assert bool(code_label.property("truncated")) is False
+    assert _qml_eval(code_label, "wrapMode === Text.Wrap") is True
+    assert _qml_eval(code_label, "elide === Text.ElideNone") is True
+    assert int(code_label.property("lineCount")) >= 2
+    assert float(code_label.property("contentHeight")) <= code_label.height() + 0.5
+    assert _box(code_label).right() < _box(confirm_btn).left()
+    assert _box(confirm_btn).right() < _box(keep_btn).left()
+    shop.clear()

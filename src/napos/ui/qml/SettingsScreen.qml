@@ -97,10 +97,32 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         contentWidth: width
         contentHeight: rightColumn.implicitHeight
+        property Item focusedItem: null
         onContentHeightChanged: {
             const maxY = Math.max(0, rightList.contentHeight - rightList.height)
             if (rightList.contentY > maxY) {
                 rightList.contentY = maxY
+            }
+        }
+        onContentYChanged: {
+            if (rightList.focusedItem && !rightList.isItemVisible(rightList.focusedItem)) {
+                rightList.focusedItem.focus = false
+                rightList.focusedItem = null
+            }
+        }
+        function isItemVisible(item: Item): bool {
+            if (!item || !item.visible || !rightList.visible) return false
+            const pos = item.mapToItem(rightList.contentItem, 0, 0)
+            const top = pos.y
+            const bottom = top + item.height
+            return top >= rightList.contentY - 0.5 && bottom <= rightList.contentY + rightList.height + 0.5
+        }
+        function trackFocus(item: Item) {
+            if (item.activeFocus) {
+                rightList.focusedItem = item
+                rightList.ensureVisible(item)
+            } else if (rightList.focusedItem === item) {
+                rightList.focusedItem = null
             }
         }
         function ensureVisible(item: Item) {
@@ -135,7 +157,7 @@ Item {
                         id: passcodeBtn
                         width: 120
                         text: delegateItem.modelData.set ? "Change" : "Set"
-                        onActiveFocusChanged: if (passcodeBtn.activeFocus) rightList.ensureVisible(passcodeBtn)
+                        onActiveFocusChanged: rightList.trackFocus(passcodeBtn)
                         onTapped: componentRoot.app.choosePasscode(delegateItem.modelData.name)
                     }
                 }
@@ -149,12 +171,16 @@ Item {
                     required property var modelData
                     readonly property bool confirming: componentRoot.confirmingCode === codeRow.modelData.code
                     width: rightColumn.width
-                    height: 56
+                    height: Math.max(56, Math.ceil(codeLabel.implicitHeight))
                     Label {
+                        id: codeLabel
+                        objectName: "settingsDiscountCodeLabel"
                         x: 0
                         width: codeRow.confirming ? 216 : 344
-                        height: 56
+                        height: codeRow.height
                         verticalAlignment: Text.AlignVCenter
+                        wrapMode: Text.Wrap
+                        elide: Text.ElideNone
                         text: codeRow.modelData.code + "  takes off " + codeRow.modelData.off
                     }
                     Btn {
@@ -164,7 +190,7 @@ Item {
                         danger: true
                         visible: !codeRow.confirming
                         text: "Remove"
-                        onActiveFocusChanged: if (removeBtn.activeFocus) rightList.ensureVisible(removeBtn)
+                        onActiveFocusChanged: rightList.trackFocus(removeBtn)
                         onKeyTapped: Qt.callLater(function() { if (keepBtn.visible) keepBtn.forceActiveFocus() })
                         onTapped: componentRoot.confirmingCode = codeRow.modelData.code
                     }
@@ -177,8 +203,12 @@ Item {
                         selected: true
                         visible: codeRow.confirming
                         text: "Confirm"
-                        onActiveFocusChanged: if (confirmBtn.activeFocus) rightList.ensureVisible(confirmBtn)
+                        onActiveFocusChanged: rightList.trackFocus(confirmBtn)
                         onTapped: {
+                            if (!rightList.isItemVisible(confirmBtn)) {
+                                rightList.ensureVisible(confirmBtn)
+                                return
+                            }
                             const code = codeRow.modelData.code
                             componentRoot.confirmingCode = ""
                             componentRoot.app.removeCode(code)
@@ -190,7 +220,7 @@ Item {
                         width: 120
                         visible: codeRow.confirming
                         text: "Keep"
-                        onActiveFocusChanged: if (keepBtn.activeFocus) rightList.ensureVisible(keepBtn)
+                        onActiveFocusChanged: rightList.trackFocus(keepBtn)
                         onKeyTapped: Qt.callLater(function() { if (removeBtn.visible) removeBtn.forceActiveFocus() })
                         onTapped: componentRoot.confirmingCode = ""
                     }
@@ -201,7 +231,7 @@ Item {
                 width: rightColumn.width
                 text: "Add a code"
                 visible: (componentRoot.v.codes || []).length < 4
-                onActiveFocusChanged: if (addCodeBtn.activeFocus) rightList.ensureVisible(addCodeBtn)
+                onActiveFocusChanged: rightList.trackFocus(addCodeBtn)
                 onTapped: componentRoot.app.startCode()
             }
         }
