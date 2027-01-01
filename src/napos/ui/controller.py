@@ -5861,6 +5861,8 @@ class Controller(QObject):
             pool.shutdown(wait=True, timeout=remaining)
         self._backups.release()
         self._config.release()
+        if self.scanner is not None:
+            self.scanner.unsubscribe(self._on_scan)
         self._close_devices()
 
     def _close_devices(self) -> None:
