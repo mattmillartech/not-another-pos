@@ -165,6 +165,7 @@ class ShadowLedger:
     stock: dict[str, int] = field(default_factory=dict)
     card_balances: dict[str, int] = field(default_factory=dict)
     card_kinds: dict[str, str] = field(default_factory=dict)
+    completed_redemptions: dict[tuple[int, str, str], int] = field(default_factory=dict)
     unfinished_holds: dict[tuple[str, str], int] = field(default_factory=dict)
     sales: dict[int, ShadowSale] = field(default_factory=dict)
     refunds: dict[int, ShadowRefund] = field(default_factory=dict)
@@ -218,13 +219,26 @@ class ShadowLedger:
         self.card_balances[normalized] += amount
         self.sv_reloaded += amount
 
-    def record_card_redeem(self, code: str, amount: int, *, unfinished_checkout: str = "") -> None:
+    def record_card_redeem(
+        self,
+        code: str,
+        amount: int,
+        *,
+        sale_id: int | None = None,
+        checkout: str = "",
+        unfinished_checkout: str = "",
+    ) -> None:
         normalized = validate_code(code)
         self.card_balances[normalized] -= amount
         self.sv_redeemed += amount
-        if unfinished_checkout:
-            key = (unfinished_checkout, normalized)
-            self.unfinished_holds[key] = self.unfinished_holds.get(key, 0) + amount
+        if sale_id is not None:
+            assert checkout and not unfinished_checkout
+            completed_key = (sale_id, checkout, normalized)
+            self.completed_redemptions[completed_key] = self.completed_redemptions.get(completed_key, 0) + amount
+        elif unfinished_checkout:
+            assert not checkout
+            hold_key = (unfinished_checkout, normalized)
+            self.unfinished_holds[hold_key] = self.unfinished_holds.get(hold_key, 0) + amount
 
     def record_card_reverse(self, code: str, amount: int, *, unfinished_checkout: str) -> None:
         normalized = validate_code(code)
@@ -375,8 +389,10 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             )
             collected += payment.applied
             if payment.method == GIFT_CARD:
-                # Completed-sale redemptions are NOT unfinished checkout holds.
-                self.shadow.record_card_redeem(payment.gift_card_code, payment.applied)
+                # Completed-sale redemptions are associated with the saved sale (not unfinished holds).
+                self.shadow.record_card_redeem(
+                    payment.gift_card_code, payment.applied, sale_id=sale_id, checkout=checkout
+                )
 
         self.shadow.sales[sale_id] = ShadowSale(
             sale_id=sale_id,
@@ -1070,8 +1086,49 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         }
         assert persisted_kinds == self.shadow.card_kinds
 
-        # Unfinished holds must match held() and must never belong to a completed sale.
+        # Persisted completed-sale redemptions must match (sale_id, checkout, code) -> amount and link to the saved sale.
+        persisted_completed_redemptions = {
+            (int(sale_id), str(checkout), str(code)): int(redeemed)
+            for sale_id, checkout, code, redeemed in db.execute(
+                "SELECT sale_id, checkout, code, coalesce(-sum(amount), 0)"
+                " FROM stored_value_entry"
+                " WHERE kind = 'redeem' AND sale_id IS NOT NULL"
+                " GROUP BY sale_id, checkout, code"
+            ).fetchall()
+        }
+        assert persisted_completed_redemptions == self.shadow.completed_redemptions
+        assert (
+            int(
+                db.execute(
+                    "SELECT count(*) FROM stored_value_entry WHERE kind = 'reversal' AND sale_id IS NOT NULL"
+                ).fetchone()[0]
+            )
+            == 0
+        )
+        for (sale_id, checkout, code), redeemed in self.shadow.completed_redemptions.items():
+            assert checkout
+            assert redeemed > 0
+            assert self.shadow.sales[sale_id].checkout == checkout
+            assert self.store.stored_value.held(checkout, code) == redeemed
+            assert (
+                db.execute("SELECT 1 FROM sale WHERE id = ? AND checkout = ?", (sale_id, checkout)).fetchone()
+                is not None
+            )
+
+        # Persisted unfinished holds (sale_id IS NULL) must match shadow.unfinished_holds, held(), and never belong to a sale.
+        persisted_unfinished_holds = {
+            (str(checkout), str(code)): int(held)
+            for checkout, code, held in db.execute(
+                "SELECT checkout, code, coalesce(-sum(amount), 0)"
+                " FROM stored_value_entry"
+                " WHERE kind IN ('redeem', 'reversal') AND sale_id IS NULL"
+                " GROUP BY checkout, code"
+                " HAVING coalesce(-sum(amount), 0) <> 0"
+            ).fetchall()
+        }
+        assert persisted_unfinished_holds == self.shadow.unfinished_holds
         for (checkout, code), held in self.shadow.unfinished_holds.items():
+            assert checkout
             assert held > 0
             assert self.store.stored_value.held(checkout, code) == held
             assert db.execute("SELECT 1 FROM sale WHERE checkout = ?", (checkout,)).fetchone() is None
@@ -1363,6 +1420,66 @@ def test_negative_control_corrupted_card_kind_trips_invariant() -> None:
         machine.teardown()
 
 
+@pytest.mark.parametrize(
+    "corruption",
+    [
+        "completed_drop_sale_id",
+        "completed_drop_checkout",
+        "completed_drop_both",
+        "unfinished_attach_sale_id",
+    ],
+)
+def test_negative_control_corrupted_redemption_association_trips_invariant(corruption: str) -> None:
+    """Deterministic negative control: corrupting completed vs unfinished redemption associations trips parity."""
+    machine = CoreLedgerStateMachine()
+    try:
+        machine.seed_initial_card(5000)
+        code = next(iter(machine.shadow.card_balances))
+
+        if corruption.startswith("completed_"):
+            sale_id = machine._save_gift_card_funded_sale(code, [("mug", 1)], 100, "cash", 0)
+            machine.check_stored_value_trigger_parity()
+
+            # Drop the append-only guard to simulate dropping the completed sale/checkout association
+            # while leaving card balances and totals identical.
+            machine.store.db.execute("DROP TRIGGER stored_value_entry_no_update")
+            if corruption == "completed_drop_sale_id":
+                machine.store.db.execute(
+                    "UPDATE stored_value_entry SET sale_id = NULL WHERE kind = 'redeem' AND sale_id = ?",
+                    (sale_id,),
+                )
+            elif corruption == "completed_drop_checkout":
+                machine.store.db.execute(
+                    "UPDATE stored_value_entry SET checkout = '' WHERE kind = 'redeem' AND sale_id = ?",
+                    (sale_id,),
+                )
+            else:
+                machine.store.db.execute(
+                    "UPDATE stored_value_entry SET sale_id = NULL, checkout = '' WHERE kind = 'redeem' AND sale_id = ?",
+                    (sale_id,),
+                )
+            machine.store.db.commit()
+        else:
+            product_sale_id = machine.save_product_sale([("mug", 1)], "cash", 50, 0)
+            assert isinstance(product_sale_id, int)
+            unfinished_chk = machine._sv_redeem_unfinished(code, 50)
+            assert unfinished_chk
+            machine.check_stored_value_trigger_parity()
+
+            # Simulate an unfinished hold falsely associated with a completed sale while balances stay identical.
+            machine.store.db.execute("DROP TRIGGER stored_value_entry_no_update")
+            machine.store.db.execute(
+                "UPDATE stored_value_entry SET sale_id = ? WHERE kind = 'redeem' AND checkout = ?",
+                (product_sale_id, unfinished_chk),
+            )
+            machine.store.db.commit()
+
+        with pytest.raises(AssertionError):
+            machine.check_stored_value_trigger_parity()
+    finally:
+        machine.teardown()
+
+
 def test_sale_issued_gift_card_and_refund_credit_lifecycle() -> None:
     """Verify sale-issued gift cards and refund-created store credits are exercised through redemption and refunds."""
     machine = CoreLedgerStateMachine()
@@ -1415,21 +1532,43 @@ def test_unfinished_checkout_reversal_and_completed_sale_rejection() -> None:
         machine.seed_initial_card(5000)
         code = next(iter(machine.shadow.card_balances))
 
-        # 1. Completed gift-card sale does NOT create an unfinished hold and cannot be reversed.
+        # 1. Completed gift-card sale persists its redemption linked to (sale_id, checkout),
+        # does NOT create an unfinished hold, and cannot be reversed.
+        bal_before_sale = machine.shadow.card_balances[code]
         completed_sale_id = machine._save_gift_card_funded_sale(code, [("mug", 1)], 100, "cash", 0)
+        completed_sale = machine.shadow.sales[completed_sale_id]
+        redeemed_on_sale = bal_before_sale - machine.shadow.card_balances[code]
+        assert redeemed_on_sale > 0
+        persisted_completed_rows = machine.store.db.execute(
+            "SELECT sale_id, checkout, code, amount FROM stored_value_entry WHERE kind = 'redeem' AND sale_id = ?",
+            (completed_sale_id,),
+        ).fetchall()
+        assert persisted_completed_rows == [(completed_sale_id, completed_sale.checkout, code, -redeemed_on_sale)]
+        assert machine.store.stored_value.held(completed_sale.checkout, code) == redeemed_on_sale
         assert not machine.shadow.unfinished_holds
+        machine.check_stored_value_trigger_parity()
         machine.reject_reversal_of_completed_sale(completed_sale_id)
 
-        # 2. Unfinished checkout hold via sv_redeem enters unfinished_holds and reverses cleanly.
+        # 2. Unfinished checkout hold via sv_redeem persists with sale_id IS NULL and reverses cleanly.
         bal_before_hold = machine.shadow.card_balances[code]
         unfinished_chk = machine._sv_redeem_unfinished(code, 50)
         assert unfinished_chk
         assert (unfinished_chk, code) in machine.shadow.unfinished_holds
+        persisted_unfinished_rows = machine.store.db.execute(
+            "SELECT sale_id, checkout, code, amount FROM stored_value_entry WHERE kind = 'redeem' AND checkout = ?",
+            (unfinished_chk,),
+        ).fetchall()
+        assert persisted_unfinished_rows == [
+            (None, unfinished_chk, code, -machine.shadow.unfinished_holds[(unfinished_chk, code)])
+        ]
+        machine.check_stored_value_trigger_parity()
         machine._sv_reverse_unfinished(unfinished_chk, code, 100)
         assert not machine.shadow.unfinished_holds
         assert machine.shadow.card_balances[code] == bal_before_hold
+        machine.check_stored_value_trigger_parity()
 
-        # 3. Full public pending-checkout -> save_reversal path restores gift-card balance idempotently.
+        # 3. Full public pending-checkout -> save_reversal path persists an unfinished hold (sale_id IS NULL)
+        # and restores gift-card balance idempotently on reversal.
         pending_chk = machine._next_id("pend-chk")
         pending_sale = machine._new_sale()
         pending_sale.add(PRODUCT_BY_KEY["jar"], ONE)
@@ -1437,16 +1576,17 @@ def test_unfinished_checkout_reversal_and_completed_sale_rejection() -> None:
         pending_sale.pay_gift_card(code, hold_amount, machine.shadow.card_balances[code])
         assert pending_sale.reversible
         machine.store.save_pending(pending_chk, CLERK, pending_sale)
+        machine.shadow.record_card_redeem(code, hold_amount, unfinished_checkout=pending_chk)
         assert machine.store.stored_value.held(pending_chk, code) == hold_amount
         assert machine.store.stored_value.balance(code) == bal_before_hold - hold_amount
+        machine.check_stored_value_trigger_parity()
 
         rev_req = machine._next_id("pend-rev")
         machine.store.save_reversal(rev_req, pending_chk, CLERK, ADMIN, pending_sale)
         machine.store.save_reversal(rev_req, pending_chk, CLERK, ADMIN, pending_sale)
+        machine.shadow.record_card_reverse(code, hold_amount, unfinished_checkout=pending_chk)
         assert machine.store.stored_value.held(pending_chk, code) == 0
         assert machine.store.stored_value.balance(code) == bal_before_hold
-        machine.shadow.sv_redeemed += hold_amount
-        machine.shadow.sv_reversed += hold_amount
 
         machine.check_stored_value_trigger_parity()
         machine.check_stock_conservation()
