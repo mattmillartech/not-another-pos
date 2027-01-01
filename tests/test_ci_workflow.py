@@ -918,11 +918,172 @@ def _declared_optional_extras() -> set[str]:
     return set(optional_deps.keys())
 
 
+_ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
+_SHELL_CONTROL_PREFIXES = {"!", "if", "then", "elif", "else", "do"}
+_ENV_FLAGS_WITH_ARG = {"-u", "--unset", "-C", "--chdir", "-S", "--split-string"}
+_ENV_FLAGS_NO_ARG = {"-i", "--ignore-environment", "-0", "--null", "-v", "--debug", "-"}
+_XVFB_FLAGS_WITH_ARG = {
+    "-e",
+    "--error-file",
+    "-f",
+    "--auth-file",
+    "-n",
+    "--server-num",
+    "-p",
+    "--xauth-protocol",
+    "-s",
+    "--server-args",
+    "-w",
+    "--wait",
+}
+_XVFB_FLAGS_NO_ARG = {"-a", "--auto-servernum", "-d", "--auto-display", "-l", "--listen-tcp"}
+_SUDO_FLAGS_WITH_ARG = {"-u", "--user", "-g", "--group", "-C", "-D", "-p", "-r", "-t"}
+_SUDO_FLAGS_NO_ARG = {"-E", "--preserve-env", "-H", "--set-home", "-n", "--non-interactive", "-s", "-i"}
+
+
+def _is_uv_executable(token: str) -> bool:
+    return re.split(r"[/\\]", token)[-1].lower() in {"uv", "uv.exe"}
+
+
+def _find_uv_executable_index(tokens: list[str]) -> int | None:
+    """Return the index of the `uv` executable after supported shell prefixes and env assignments."""
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        token = tokens[idx]
+        if token in _SHELL_CONTROL_PREFIXES or _ENV_ASSIGNMENT_RE.match(token):
+            idx += 1
+            continue
+
+        if token == "env":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in _ENV_FLAGS_WITH_ARG:
+                    idx += 2
+                    continue
+                if arg in _ENV_FLAGS_NO_ARG or arg.startswith(("--unset=", "--chdir=", "--split-string=")):
+                    idx += 1
+                    continue
+                if _ENV_ASSIGNMENT_RE.match(arg):
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "command":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in {"-v", "-V"}:
+                    return None
+                if arg == "-p":
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "exec":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg == "-a":
+                    idx += 2
+                    continue
+                if arg in {"-c", "-l"}:
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "time":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg == "-p":
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "nohup":
+            idx += 1
+            if idx < n and tokens[idx] == "--":
+                idx += 1
+            continue
+
+        if token == "nice":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in {"-n", "--adjustment"}:
+                    idx += 2
+                    continue
+                if arg.startswith("--adjustment=") or re.fullmatch(r"-[0-9]+", arg):
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "xvfb-run":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in _XVFB_FLAGS_WITH_ARG:
+                    idx += 2
+                    continue
+                if arg in _XVFB_FLAGS_NO_ARG or arg.startswith(
+                    ("--error-file=", "--auth-file=", "--server-num=", "--xauth-protocol=", "--server-args=", "--wait=")
+                ):
+                    idx += 1
+                    continue
+                break
+            continue
+
+        if token == "sudo":
+            idx += 1
+            while idx < n:
+                arg = tokens[idx]
+                if arg == "--":
+                    idx += 1
+                    break
+                if arg in _SUDO_FLAGS_WITH_ARG:
+                    idx += 2
+                    continue
+                if arg in _SUDO_FLAGS_NO_ARG or arg.startswith(("--user=", "--group=", "--preserve-env=")):
+                    idx += 1
+                    continue
+                break
+            continue
+
+        return idx if _is_uv_executable(token) else None
+
+    return None
+
+
 def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> list[str]:
     """Return declared extras not covered by a `uv sync` or `uv run` command."""
     tokens = shlex.split(command)
-    assert "uv" in tokens, f"Expected a `uv` command, got: {command!r}"
-    uv_index = tokens.index("uv")
+    uv_index = _find_uv_executable_index(tokens)
+    assert uv_index is not None, f"Expected a `uv` command, got: {command!r}"
     assert uv_index + 1 < len(tokens), f"Expected a `uv` subcommand in: {command!r}"
     subcommand = tokens[uv_index + 1]
     assert subcommand in {"sync", "run"}, f"Unsupported `uv` subcommand {subcommand!r} in: {command!r}"
@@ -973,10 +1134,8 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
 def _uv_command_kind(command: str) -> str | None:
     """Return `'sync'`, `'mypy'`, or `'pytest'` if `command` is one of those uv invocations."""
     tokens = shlex.split(command)
-    if "uv" not in tokens:
-        return None
-    uv_index = tokens.index("uv")
-    if uv_index + 1 >= len(tokens):
+    uv_index = _find_uv_executable_index(tokens)
+    if uv_index is None or uv_index + 1 >= len(tokens):
         return None
     subcommand = tokens[uv_index + 1]
     if subcommand == "sync":
@@ -992,6 +1151,33 @@ def _uv_command_kind(command: str) -> str | None:
 
 def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
     return _uv_command_kind(command) is not None
+
+
+def _fold_yaml_block(dedented_text: str) -> str:
+    """Fold a dedented YAML folded block scalar (`>`), preserving blank-line and more-indented boundaries."""
+    out: list[str] = []
+    blank_count = 0
+    prev_more_indented: bool | None = None
+
+    for line in dedented_text.splitlines():
+        if not line.strip():
+            if prev_more_indented is not None:
+                blank_count += 1
+            continue
+
+        more_indented = line[0] in {" ", "\t"}
+        if prev_more_indented is not None:
+            if prev_more_indented or more_indented:
+                out.append("\n" * (blank_count + 1))
+            elif blank_count > 0:
+                out.append("\n" * blank_count)
+            else:
+                out.append(" ")
+        out.append(line if more_indented else line.strip())
+        blank_count = 0
+        prev_more_indented = more_indented
+
+    return "".join(out)
 
 
 def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
@@ -1022,9 +1208,10 @@ def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
                     break
                 block_lines.append(candidate)
                 idx += 1
-            script = textwrap.dedent("\n".join(block_lines)).strip()
+            script = textwrap.dedent("\n".join(block_lines)).strip("\r\n")
             if raw_value.startswith(">"):
-                script = " ".join(part.strip() for part in script.splitlines() if part.strip())
+                script = _fold_yaml_block(script)
+            script = script.strip()
             if script:
                 scripts.append(script)
         elif raw_value:
@@ -1308,6 +1495,88 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
     )
     with pytest.raises(AssertionError, match="mypy"):
         _assert_ci_workflow_extras_coverage(test_without_mypy, declared)
+
+    test_echoed_windows_pytest = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: echo uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_ci_workflow_extras_coverage(test_echoed_windows_pytest, declared)
+
+
+def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
+    non_uv_commands = [
+        "echo uv run --locked --all-extras pytest -n auto",
+        "printf '%s\\n' uv run --locked --all-extras pytest -n auto",
+        "command -v uv run --locked --all-extras pytest -n auto",
+        "env echo uv run --locked --all-extras pytest -n auto",
+        "grep 'uv sync --locked --all-extras' .github/workflows/ci.yml",
+    ]
+    for cmd in non_uv_commands:
+        assert _uv_command_kind(cmd) is None, f"Expected non-uv command to be ignored: {cmd!r}"
+        assert _extract_uv_commands_from_script(cmd) == [], f"Expected no uv commands extracted from: {cmd!r}"
+
+    wrapped_uv_commands = [
+        ("QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto", "pytest"),
+        ("env -u DISPLAY QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto", "pytest"),
+        ("exec uv run --locked --all-extras pytest -n auto", "pytest"),
+        ("xvfb-run -a uv run --locked --all-extras pytest -n auto", "pytest"),
+        ("time -p uv run --locked --all-extras mypy src/napos", "mypy"),
+        ("command -- uv sync --locked --all-extras", "sync"),
+    ]
+    for cmd, expected_kind in wrapped_uv_commands:
+        assert _uv_command_kind(cmd) == expected_kind, f"Expected {expected_kind!r} for: {cmd!r}"
+        assert _extract_uv_commands_from_script(cmd) == [cmd]
+        assert _missing_extras_from_uv_command(cmd, {"agent", "web"}) == []
+
+
+def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> None:
+    declared = {"agent", "web"}
+    workflow = textwrap.dedent(
+        """\
+        jobs:
+          test:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras mypy src/napos
+              - name: Folded scalar with paragraph break
+                if: runner.os != 'Windows'
+                run: >
+                  uv run --locked --all-extras pytest -n auto
+
+                  uv run --locked
+                  pytest -n auto
+              - name: Run tests (Windows)
+                if: runner.os == 'Windows'
+                run: >-
+                  uv run --locked --all-extras
+                  pytest -n 4 --dist loadscope
+          arch:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras pytest -n auto
+          fedora:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras pytest -n auto
+        """
+    )
+
+    commands = _extract_workflow_uv_commands(workflow)
+    test_commands = [cmd for job_name, cmd in commands if job_name == "test"]
+    assert test_commands == [
+        "uv sync --locked --all-extras",
+        "uv run --locked --all-extras mypy src/napos",
+        "uv run --locked --all-extras pytest -n auto",
+        "uv run --locked pytest -n auto",
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+    ]
+    assert _missing_extras_from_uv_command("uv run --locked pytest -n auto", declared) == ["agent", "web"]
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['agent', 'web'\]"):
+        _assert_ci_workflow_extras_coverage(workflow, declared)
 
 
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
