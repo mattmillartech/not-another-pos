@@ -1079,6 +1079,107 @@ def _find_uv_executable_index(tokens: list[str]) -> int | None:
     return None
 
 
+_UV_RUN_OPTIONS_WITH_ARG = {
+    "--extra",
+    "--no-extra",
+    "--group",
+    "--no-group",
+    "--only-group",
+    "--no-editable-package",
+    "--env-file",
+    "-w",
+    "--with",
+    "--with-editable",
+    "--with-requirements",
+    "--package",
+    "--python-platform",
+    "--index",
+    "--default-index",
+    "-i",
+    "--index-url",
+    "--extra-index-url",
+    "-f",
+    "--find-links",
+    "--index-strategy",
+    "--keyring-provider",
+    "-P",
+    "--upgrade-package",
+    "--upgrade-group",
+    "--resolution",
+    "--prerelease",
+    "--prerelease-package",
+    "--fork-strategy",
+    "--exclude-newer",
+    "--exclude-newer-package",
+    "--no-sources-package",
+    "--reinstall-package",
+    "--link-mode",
+    "-C",
+    "--config-setting",
+    "--config-settings-package",
+    "--no-build-isolation-package",
+    "--no-build-package",
+    "--no-binary-package",
+    "--cache-dir",
+    "--refresh-package",
+    "-p",
+    "--python",
+    "--color",
+    "--allow-insecure-host",
+    "--directory",
+    "--project",
+    "--config-file",
+}
+
+
+def _split_uv_run_options_and_command(rest: list[str]) -> tuple[list[str], list[str]]:
+    """Split tokens after `uv run` into `(uv_options, command_tokens)`."""
+    uv_options: list[str] = []
+    idx = 0
+    n = len(rest)
+    while idx < n:
+        token = rest[idx]
+        if token == "--":
+            return uv_options, rest[idx + 1 :]
+        if not token.startswith("-") or token == "-":
+            return uv_options, rest[idx:]
+        uv_options.append(token)
+        if "=" not in token and token in _UV_RUN_OPTIONS_WITH_ARG and idx + 1 < n:
+            uv_options.append(rest[idx + 1])
+            idx += 2
+            continue
+        idx += 1
+    return uv_options, []
+
+
+def _command_kind_from_run_tokens(command_tokens: list[str]) -> str | None:
+    """Return `'mypy'` or `'pytest'` if `command_tokens` directly invokes mypy or pytest."""
+    if not command_tokens:
+        return None
+    exe = re.split(r"[/\\]", command_tokens[0])[-1].lower()
+    if exe in {"mypy", "mypy.exe"}:
+        return "mypy"
+    if exe in {"pytest", "pytest.exe"}:
+        return "pytest"
+    if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", exe):
+        idx = 1
+        while idx < len(command_tokens):
+            token = command_tokens[idx]
+            if token == "-m" and idx + 1 < len(command_tokens):
+                mod = command_tokens[idx + 1]
+                return mod if mod in {"mypy", "pytest"} else None
+            if token.startswith("-m") and len(token) > 2:
+                mod = token[2:]
+                return mod if mod in {"mypy", "pytest"} else None
+            if token in {"-W", "-X"}:
+                idx += 2
+                continue
+            if token in {"-c", "--"} or not token.startswith("-"):
+                return None
+            idx += 1
+    return None
+
+
 def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> list[str]:
     """Return declared extras not covered by a `uv sync` or `uv run` command."""
     tokens = shlex.split(command)
@@ -1090,16 +1191,7 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
 
     rest = tokens[uv_index + 2 :]
     if subcommand == "run":
-        uv_options: list[str] = []
-        idx = 0
-        while idx < len(rest):
-            token = rest[idx]
-            if token == "--":
-                break
-            if token in {"mypy", "pytest"}:
-                break
-            uv_options.append(token)
-            idx += 1
+        uv_options, _ = _split_uv_run_options_and_command(rest)
     else:
         uv_options = rest
 
@@ -1141,11 +1233,8 @@ def _uv_command_kind(command: str) -> str | None:
     if subcommand == "sync":
         return "sync"
     if subcommand == "run":
-        for token in tokens[uv_index + 2 :]:
-            if token == "--":
-                continue
-            if token in {"mypy", "pytest"}:
-                return token
+        _, command_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
+        return _command_kind_from_run_tokens(command_tokens)
     return None
 
 
@@ -1503,6 +1592,13 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
     with pytest.raises(AssertionError, match="pytest"):
         _assert_ci_workflow_extras_coverage(test_echoed_windows_pytest, declared)
 
+    test_uv_run_echo_pytest = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras echo pytest -n 4 --dist loadscope\n",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_ci_workflow_extras_coverage(test_uv_run_echo_pytest, declared)
+
 
 def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
     non_uv_commands = [
@@ -1511,9 +1607,15 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
         "command -v uv run --locked --all-extras pytest -n auto",
         "env echo uv run --locked --all-extras pytest -n auto",
         "grep 'uv sync --locked --all-extras' .github/workflows/ci.yml",
+        "uv run --locked --all-extras echo pytest",
+        "uv run --locked --all-extras -- echo pytest -n auto",
+        "uv run --locked --all-extras echo mypy src/napos",
+        "uv run --locked --extra pytest echo hello",
+        "uv run --locked --all-extras python scripts/lint_qml.py pytest",
+        "uv run --locked --all-extras python -c 'print(\"pytest\")'",
     ]
     for cmd in non_uv_commands:
-        assert _uv_command_kind(cmd) is None, f"Expected non-uv command to be ignored: {cmd!r}"
+        assert _uv_command_kind(cmd) is None, f"Expected non-target command to be ignored: {cmd!r}"
         assert _extract_uv_commands_from_script(cmd) == [], f"Expected no uv commands extracted from: {cmd!r}"
 
     wrapped_uv_commands = [
@@ -1523,6 +1625,10 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
         ("xvfb-run -a uv run --locked --all-extras pytest -n auto", "pytest"),
         ("time -p uv run --locked --all-extras mypy src/napos", "mypy"),
         ("command -- uv sync --locked --all-extras", "sync"),
+        ("uv run --locked --all-extras -- pytest -n auto", "pytest"),
+        ("uv run --locked --all-extras -m pytest -n auto", "pytest"),
+        ("uv run --locked --all-extras python -m pytest -n auto", "pytest"),
+        ("uv run --locked --all-extras python -m mypy src/napos", "mypy"),
     ]
     for cmd, expected_kind in wrapped_uv_commands:
         assert _uv_command_kind(cmd) == expected_kind, f"Expected {expected_kind!r} for: {cmd!r}"
@@ -1579,6 +1685,129 @@ def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> Non
         _assert_ci_workflow_extras_coverage(workflow, declared)
 
 
+def _pytest_flag_value(tokens: list[str], short_flag: str, long_flag: str) -> str | None:
+    """Return the value passed to a pytest option such as `-n`/`--numprocesses` or `--dist`."""
+    for idx, token in enumerate(tokens):
+        if ((short_flag and token == short_flag) or token == long_flag) and idx + 1 < len(tokens):
+            return tokens[idx + 1]
+        if token.startswith(f"{long_flag}="):
+            return token.split("=", 1)[1]
+        if short_flag and token.startswith(short_flag) and len(token) > len(short_flag):
+            return token[len(short_flag) :]
+    return None
+
+
+def _assert_agents_md_extras_coverage(agents_text: str, declared_extras: set[str]) -> None:
+    """Assert required `uv` command kinds, both platform pytest variants, and full extras coverage in AGENTS.md."""
+    agents_commands = [
+        match.group(0).strip()
+        for match in re.finditer(r"\buv (?:sync|run)\b[^`\n)]*", agents_text)
+        if _is_uv_sync_mypy_or_pytest_command(match.group(0).strip())
+    ]
+
+    expected_counts: dict[str, int] = {"sync": 1, "mypy": 1, "pytest": 2}
+    actual_counts = Counter(_uv_command_kind(cmd) for cmd in agents_commands)
+    for kind, expected_min in expected_counts.items():
+        assert actual_counts[kind] >= expected_min, (
+            f"Expected at least {expected_min} `uv` {kind!r} command(s) in AGENTS.md, "
+            f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
+        )
+
+    pytest_variants: set[str] = set()
+    for cmd in agents_commands:
+        if _uv_command_kind(cmd) != "pytest":
+            continue
+        tokens = shlex.split(cmd)
+        uv_index = _find_uv_executable_index(tokens)
+        assert uv_index is not None
+        _, cmd_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
+        pytest_args = cmd_tokens[1:]
+        workers = _pytest_flag_value(pytest_args, "-n", "--numprocesses")
+        dist = _pytest_flag_value(pytest_args, "", "--dist")
+        if dist == "loadscope":
+            pytest_variants.add("windows")
+        elif workers == "auto":
+            pytest_variants.add("non-windows")
+
+    expected_variants = {"non-windows", "windows"}
+    assert expected_variants <= pytest_variants, (
+        "Expected both platform-specific pytest invocations in AGENTS.md "
+        f"({sorted(expected_variants)}: `-n auto` and `--dist loadscope`), "
+        f"found: {sorted(pytest_variants)}"
+    )
+
+    for cmd in agents_commands:
+        missing = _missing_extras_from_uv_command(cmd, declared_extras)
+        assert not missing, (
+            f"AGENTS.md command {cmd!r} is missing declared optional extras: {missing} "
+            "(pass `--all-extras` or every declared `--extra`)"
+        )
+
+
+def test_agents_md_extras_guard_requires_expected_kinds_and_platform_variants() -> None:
+    declared = {"agent", "web"}
+    base_agents = textwrap.dedent(
+        """\
+        ```bash
+        uv sync --locked --all-extras
+        uv run --locked --all-extras mypy src/napos scripts
+        QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto
+        ```
+
+        ```powershell
+        $env:QT_QPA_PLATFORM = "offscreen"
+        uv run --locked --all-extras pytest -n 4 --dist loadscope
+        ```
+
+        The local `mypy` hook runs `uv run --locked --all-extras mypy src/napos scripts` and requires `uv sync --locked --all-extras`.
+        """
+    )
+    _assert_agents_md_extras_coverage(base_agents, declared)
+
+    without_non_windows_pytest = base_agents.replace(
+        "QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto\n",
+        "",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(without_non_windows_pytest, declared)
+
+    without_windows_pytest = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(without_windows_pytest, declared)
+
+    duplicate_non_windows_pytest = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest -n auto",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(duplicate_non_windows_pytest, declared)
+
+    duplicate_windows_pytest = base_agents.replace(
+        "QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto",
+        "QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n 4 --dist loadscope",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(duplicate_windows_pytest, declared)
+
+    without_sync = base_agents.replace("uv sync --locked --all-extras", "echo synced")
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_agents_md_extras_coverage(without_sync, declared)
+
+    without_mypy = base_agents.replace("uv run --locked --all-extras mypy src/napos scripts", "echo mypy")
+    with pytest.raises(AssertionError, match="mypy"):
+        _assert_agents_md_extras_coverage(without_mypy, declared)
+
+    echoed_pytest = base_agents.replace(
+        "uv run --locked --all-extras pytest -n auto",
+        "uv run --locked --all-extras echo pytest -n auto",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(echoed_pytest, declared)
+
+
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
     declared_extras = _declared_optional_extras()
 
@@ -1599,21 +1828,7 @@ def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
             "(pass `--all-extras` or every declared `--extra`)"
         )
 
-    agents_text = AGENTS_MD.read_text(encoding="utf-8")
-    agents_commands = [
-        match.group(0).strip()
-        for match in re.finditer(r"uv (?:sync|run)\b[^`\n)]*", agents_text)
-        if _is_uv_sync_mypy_or_pytest_command(match.group(0).strip())
-    ]
-    assert len(agents_commands) >= 5, (
-        f"Expected `uv sync`, `mypy`, and `pytest` commands in AGENTS.md, found: {agents_commands}"
-    )
-    for cmd in agents_commands:
-        missing = _missing_extras_from_uv_command(cmd, declared_extras)
-        assert not missing, (
-            f"AGENTS.md command {cmd!r} is missing declared optional extras: {missing} "
-            "(pass `--all-extras` or every declared `--extra`)"
-        )
+    _assert_agents_md_extras_coverage(AGENTS_MD.read_text(encoding="utf-8"), declared_extras)
 
 
 def test_install_windows_excludes_paths_from_windows_defender() -> None:
