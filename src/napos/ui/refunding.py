@@ -117,6 +117,7 @@ class RefundController(QObject):
     def build_view(self) -> dict[str, Any]:
         view = self.desk.view()
         mode = view.get("mode")
+        view["clerkRefunds"] = not self._host.elevated()
         if mode == "done":
             refund_id = self.desk.done_refund_id
             same = (
@@ -154,7 +155,6 @@ class RefundController(QObject):
         view["canCorrect"] = can_correct
         view["correctReason"] = correct_reason
         view["fromCustomers"] = self.refund_return == "customers"
-        view["clerkRefunds"] = not self._host.elevated()
         if number is not None and self._corrections().book.history(number):
             view["paid"] += " (corrected)"
         return view
