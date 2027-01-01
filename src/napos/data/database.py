@@ -1508,6 +1508,7 @@ def _sales_in(connection: Connection) -> int:
 
 class _BackupCheckStatus(Enum):
     VALID = "valid"
+    MISSING = "missing"
     CORRUPT = "corrupt"
     INCONCLUSIVE = "inconclusive"
 
@@ -1516,20 +1517,88 @@ class _BackupCheckStatus(Enum):
 class _BackupCheckResult:
     status: _BackupCheckStatus
     file_id: FileIdentity | None = None
+    mtime_ns: int | None = None
+    sales: int | None = None
     error: Exception | None = None
 
 
 def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> _BackupCheckResult:
-    """Verify `entry_name` via `pinned`, distinguishing valid, definitively corrupt, and inconclusive results."""
+    """Verify `entry_name` via `pinned`, distinguishing valid, missing, definitively corrupt, and inconclusive."""
+    try:
+        pinned.verify()
+    except OSError as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+    try:
+        pinned.lstat(entry_name)
+    except FileNotFoundError as error:
+        return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
+    except OSError as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
     try:
         with pinned.verified_readback(entry_name) as (readback_path, file_id):
-            check_copy(readback_path, key)
+            _, sales = check_copy(readback_path, key)
             pinned.verify_file(entry_name, file_id)
-            return _BackupCheckResult(_BackupCheckStatus.VALID, file_id=file_id)
+            mtime_ns = pinned.lstat(entry_name).st_mtime_ns
+            return _BackupCheckResult(_BackupCheckStatus.VALID, file_id=file_id, mtime_ns=mtime_ns, sales=sales)
+    except FileNotFoundError as error:
+        try:
+            pinned.verify()
+            pinned.lstat(entry_name)
+        except FileNotFoundError:
+            return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
+        except OSError as verify_error:
+            return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=verify_error)
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
     except RuntimeError as error:
         return _BackupCheckResult(_BackupCheckStatus.CORRUPT, error=error)
     except (OSError, WrongKey, sqlcipher.Error) as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+
+
+def _cleanup_obsolete_rollbacks(
+    pinned: PinnedDirectory,
+    folder: Path,
+    key: bytes,
+    candidates: list[tuple[int, str]],
+    target_mtime_ns: int,
+    target_sales: int | None,
+    log: logging.Logger,
+) -> None:
+    """Remove obsolete or definitively corrupt rollback copies while preserving unresolved or newer candidates."""
+    changed = False
+    for candidate_mtime_ns, candidate in candidates:
+        candidate_check = _verify_pinned_backup(pinned, candidate, key)
+        if candidate_check.status is _BackupCheckStatus.MISSING:
+            continue
+        if candidate_check.status is _BackupCheckStatus.INCONCLUSIVE:
+            log.warning(
+                "rollback copy %s could not be verified (%s); preserving it",
+                folder / candidate,
+                candidate_check.error,
+            )
+            continue
+        if candidate_check.status is _BackupCheckStatus.VALID:
+            candidate_mtime = candidate_check.mtime_ns if candidate_check.mtime_ns is not None else candidate_mtime_ns
+            newer_by_mtime = candidate_mtime > target_mtime_ns
+            newer_by_sales = (
+                candidate_check.sales is not None and target_sales is not None and candidate_check.sales > target_sales
+            )
+            if newer_by_mtime or newer_by_sales:
+                log.warning(
+                    "rollback copy %s is newer than verified destination; preserving it",
+                    folder / candidate,
+                )
+                continue
+        # Either definitively CORRUPT, or VALID and older than / same age as the verified destination.
+        try:
+            info = pinned.lstat(candidate)
+            if stat.S_ISREG(info.st_mode):
+                pinned.unlink(candidate, missing_ok=True)
+                changed = True
+        except OSError as error:
+            log.warning("an obsolete rollback copy could not be removed: %s", error)
+    if changed:
+        pinned.sync()
 
 
 def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
@@ -1565,20 +1634,26 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     continue
                 timed.append((info.st_mtime_ns, candidate))
             timed.sort(reverse=True)
-            ordered = [candidate for _, candidate in timed]
-            if not ordered:
+            if not timed:
                 continue
-            if _verify_pinned_backup(pinned, target, key).status is _BackupCheckStatus.VALID:
-                for candidate in ordered:
-                    try:
-                        pinned.unlink(candidate, missing_ok=True)
-                    except OSError as error:
-                        log.warning("an obsolete rollback copy could not be removed: %s", error)
-                pinned.sync()
+            target_check = _verify_pinned_backup(pinned, target, key)
+            if target_check.status is _BackupCheckStatus.VALID:
+                assert target_check.mtime_ns is not None
+                _cleanup_obsolete_rollbacks(pinned, folder, key, timed, target_check.mtime_ns, target_check.sales, log)
                 continue
+            if target_check.status is _BackupCheckStatus.INCONCLUSIVE:
+                log.warning(
+                    "destination %s could not be verified (%s); preserving destination and rollback copies",
+                    folder / target,
+                    target_check.error,
+                )
+                continue
+            # target_check.status is MISSING or CORRUPT: safe to restore a verified rollback copy.
             restored = False
-            for index, candidate in enumerate(ordered):
+            for index, (candidate_mtime_ns, candidate) in enumerate(timed):
                 candidate_check = _verify_pinned_backup(pinned, candidate, key)
+                if candidate_check.status is _BackupCheckStatus.MISSING:
+                    continue
                 if candidate_check.status is _BackupCheckStatus.INCONCLUSIVE:
                     log.warning(
                         "rollback copy %s could not be verified (%s); preserving it",
@@ -1605,12 +1680,12 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 except OSError as error:
                     log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
                     break
-                for remaining in ordered[index + 1 :]:
-                    try:
-                        pinned.unlink(remaining, missing_ok=True)
-                    except OSError as error:
-                        log.warning("an obsolete rollback copy could not be removed: %s", error)
-                pinned.sync()
+                restored_mtime_ns = (
+                    candidate_check.mtime_ns if candidate_check.mtime_ns is not None else candidate_mtime_ns
+                )
+                _cleanup_obsolete_rollbacks(
+                    pinned, folder, key, timed[index + 1 :], restored_mtime_ns, candidate_check.sales, log
+                )
                 break
             if restored:
                 log.info("recovered previous verified backup for %s from rollback copy", folder / target)

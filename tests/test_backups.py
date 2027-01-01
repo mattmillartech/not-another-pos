@@ -560,6 +560,10 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
 
         monkeypatch.setattr(os, "link", no_hardlinks)
 
+    corrupted_bytes = bytearray(previous_bytes)
+    corrupted_bytes[-1] ^= 0xFF
+    corrupted_payload = bytes(corrupted_bytes)
+
     real_replace = permissions.PinnedDirectory.replace
     replace_calls = 0
 
@@ -569,7 +573,7 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
         if replace_calls == 1:
             real_replace(self, src_name, dst_name)
             replacement = self.folder / f"{dst_name}.other"
-            replacement.write_bytes(b"unverified-synthetic-copy")
+            replacement.write_bytes(corrupted_payload)
             replacement.replace(self.folder / dst_name)
             return
         raise OSError(errno.EIO, "transient rollback failure")
@@ -579,7 +583,7 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
         backups.snapshot(till.backups.database, key, folder, START)
 
     assert replace_calls == 2
-    assert destination.read_bytes() == b"unverified-synthetic-copy"
+    assert destination.read_bytes() == corrupted_payload
     assert list(folder.glob("*.partial-*")) == []
     rollbacks = list(folder.glob("*.rollback-*"))
     assert len(rollbacks) == 1
@@ -697,6 +701,147 @@ def test_recover_rollbacks_removes_definitively_corrupt_candidate(
     database.recover_rollbacks(folder, re.escape(destination.name), key)
     assert not destination.exists()
     assert not rollback.exists()
+
+
+@pytest.mark.parametrize("fault", ["transient_oserror", "transient_sqlcipher_error", "wrong_key"])
+def test_recover_rollbacks_preserves_newer_destination_on_inconclusive_destination_check(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    older_rollback = folder / f"{destination.name}.rollback-11111111"
+    older_rollback.write_bytes(older_bytes)
+
+    # Ensure deterministic mtime ordering: older_rollback < destination.
+    os.utime(older_rollback, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(destination, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    real_check_copy = database.check_copy
+
+    def faulty_destination_check(path: Path, check_key: bytes) -> tuple[int, int]:
+        if path.samefile(destination):
+            if fault == "transient_oserror":
+                raise OSError(errno.EIO, "transient destination read error")
+            if fault == "transient_sqlcipher_error":
+                raise sqlcipher.OperationalError("disk I/O error")
+            raise database.WrongKey("destination could not be decrypted")
+        return real_check_copy(path, check_key)
+
+    monkeypatch.setattr(database, "check_copy", faulty_destination_check)
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    # Inconclusive destination check must preserve BOTH the newer destination and the older rollback.
+    monkeypatch.setattr(database, "check_copy", real_check_copy)
+    assert destination.exists()
+    assert destination.read_bytes() == newer_bytes
+    assert check_copy(destination, key)[1] == 2
+    assert older_rollback.exists()
+    assert older_rollback.read_bytes() == older_bytes
+
+    # Once the transient fault clears, destination stays intact and obsolete older rollback is cleaned up.
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+    assert destination.exists()
+    assert destination.read_bytes() == newer_bytes
+    assert check_copy(destination, key)[1] == 2
+    assert not older_rollback.exists()
+
+
+@pytest.mark.parametrize("second_pass_state", ["still_inconclusive", "becomes_valid", "becomes_corrupt"])
+def test_recover_rollbacks_preserves_unresolved_newer_candidate_across_two_passes(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, second_pass_state: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    # Destination is missing; two rollback candidates exist: rb_newer (2 sales) and rb_older (1 sale).
+    destination.unlink()
+    rb_older = folder / f"{destination.name}.rollback-00000001"
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_older.write_bytes(older_bytes)
+    rb_newer.write_bytes(newer_bytes)
+    os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    real_check_copy = database.check_copy
+
+    # Pass 1: rb_newer is inconclusive; recovery skips it and restores rb_older.
+    def pass1_check(path: Path, check_key: bytes) -> tuple[int, int]:
+        if path.samefile(rb_newer):
+            raise sqlcipher.OperationalError("transient read error on newer rollback")
+        return real_check_copy(path, check_key)
+
+    monkeypatch.setattr(database, "check_copy", pass1_check)
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    monkeypatch.setattr(database, "check_copy", real_check_copy)
+    assert destination.exists()
+    assert destination.read_bytes() == older_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert not rb_older.exists()
+    assert rb_newer.exists()
+    assert rb_newer.read_bytes() == newer_bytes
+
+    # Pass 2: destination is now VALID; check how the valid-destination branch treats rb_newer.
+    if second_pass_state == "still_inconclusive":
+
+        def pass2_inconclusive(path: Path, check_key: bytes) -> tuple[int, int]:
+            if path.samefile(rb_newer):
+                raise OSError(errno.EIO, "still unreadable")
+            return real_check_copy(path, check_key)
+
+        monkeypatch.setattr(database, "check_copy", pass2_inconclusive)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        monkeypatch.setattr(database, "check_copy", real_check_copy)
+        assert destination.read_bytes() == older_bytes
+        assert rb_newer.exists()
+        assert rb_newer.read_bytes() == newer_bytes
+    elif second_pass_state == "becomes_valid":
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        assert destination.read_bytes() == older_bytes
+        assert rb_newer.exists()
+        assert rb_newer.read_bytes() == newer_bytes
+        assert check_copy(rb_newer, key)[1] == 2
+    else:
+
+        def pass2_corrupt(path: Path, check_key: bytes) -> tuple[int, int]:
+            if path.samefile(rb_newer):
+                raise RuntimeError("the backup does not read back")
+            return real_check_copy(path, check_key)
+
+        monkeypatch.setattr(database, "check_copy", pass2_corrupt)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        monkeypatch.setattr(database, "check_copy", real_check_copy)
+        assert destination.read_bytes() == older_bytes
+        assert not rb_newer.exists()
 
 
 def test_backup_no_replace_rejects_overwrite_when_recovery_recreates_destination(till: Till, tmp_path: Path) -> None:

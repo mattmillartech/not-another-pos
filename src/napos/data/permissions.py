@@ -19,7 +19,7 @@ import stat
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from ctypes import wintypes
 from dataclasses import dataclass
 from functools import lru_cache
@@ -852,6 +852,7 @@ class PinnedDirectory:
             except BaseException:
                 os.close(rb_fd)
                 raise
+            src_times_ns: tuple[int, int] | None = None
             with rb_file:
                 if self._fd is not None:
                     flags = (
@@ -865,6 +866,7 @@ class PinnedDirectory:
                         src_info = os.fstat(src_fd)
                         if not stat.S_ISREG(src_info.st_mode) or (src_info.st_dev, src_info.st_ino) != dst_id.posix:
                             raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                        src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
                         src_file = os.fdopen(src_fd, "rb")
                     except BaseException:
                         os.close(src_fd)
@@ -873,12 +875,24 @@ class PinnedDirectory:
                         shutil.copyfileobj(src_file, rb_file)
                 else:
                     self.verify_file(dst_name, dst_id)
+                    try:
+                        src_info = self.lstat(dst_name)
+                        src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
+                    except OSError:
+                        src_times_ns = None
                     with (self.folder / dst_name).open("rb") as src_file:
                         shutil.copyfileobj(src_file, rb_file)
                     self.verify_file(dst_name, dst_id)
                 rb_file.flush()
+                if self._fd is not None and src_times_ns is not None:
+                    with suppress(OSError, NotImplementedError):
+                        os.utime(rb_file.fileno(), ns=src_times_ns)
                 os.fsync(rb_file.fileno())
             self.verify_file(rollback_name, rb_id)
+            if self._fd is None and src_times_ns is not None:
+                with suppress(OSError, NotImplementedError):
+                    os.utime(self.folder / rollback_name, ns=src_times_ns)
+                self.verify_file(rollback_name, rb_id)
             return rollback_name, rb_id
         except BaseException:
             self.unlink(rollback_name, missing_ok=True, verify=False)
