@@ -456,6 +456,7 @@ def rotate_key(folder: Path, confirm: Callable[[str], str]) -> Path | None:
         _refuse_unfinished_backup(source)
         if source.is_symlink() or source.with_name(source.name + "-journal").exists():
             raise RestoreError("Close the till cleanly first.")
+        old_protection = inspect_key_protection(folder / KEY)
         old = read_key(folder / KEY, repair_permissions=False)
         part = folder / PREPARING
         if part.is_symlink() or part.is_junction():
@@ -489,7 +490,7 @@ def rotate_key(folder: Path, confirm: Callable[[str], str]) -> Path | None:
             if not has_till_schema(staged, old, version):
                 raise RestoreError("Incomplete or inconsistent till schema.")
             expected = _figures(staged, old)
-            new = create_key(part / KEY)
+            new = create_key(part / KEY, require_sealed=old_protection in ("dpapi", "systemd-creds"))
             before_confirm = _source_info(staged)
             if not secrets.compare_digest(_from_recovery(confirm(recovery_text(new))), new):
                 raise RestoreError("The new recovery key was not confirmed.")

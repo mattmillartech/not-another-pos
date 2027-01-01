@@ -11,7 +11,7 @@ from typing import NamedTuple
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import MIGRATIONS, WrongKey, check_copy, open_encrypted
-from ..data.keys import KeyProtection, inspect_key_protection, read_key
+from ..data.keys import KeyProtection, KeyUnsealError, inspect_key_protection, read_key
 from ..data.lock import LOCK, FolderLock, TillInUse
 from ..data.permissions import is_link
 from ..diagnostics import APP_LOG_NAME, LOG_DIR_NAME, MAX_LOG_BYTES
@@ -90,5 +90,7 @@ def check_health(folder: Path) -> HealthReport:
             lock.release()
     except TillInUse:
         return HealthReport("till in use", None, None)
+    except KeyUnsealError:
+        return HealthReport("sealed key cannot unseal; recreate till.key from recovery key", None, protection)
     except (RestoreError, WrongKey, ValueError, OSError, RuntimeError, sqlcipher.DatabaseError):
         return HealthReport("database or key check failed", None, protection)

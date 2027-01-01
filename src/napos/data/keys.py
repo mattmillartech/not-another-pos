@@ -36,8 +36,28 @@ KeyProtection = Literal["dpapi", "systemd-creds", "raw", "legacy-raw"]
 _VALID_BACKENDS: tuple[KeyBackend, ...] = ("dpapi", "systemd-creds", "raw")
 _SYSTEMD_CREDS_PATHS = ("/usr/bin/systemd-creds", "/bin/systemd-creds")
 _SYSTEMD_CREDENTIAL_NAME = "napos-till-key"
+_SYSTEMD_CREDS_UNAVAILABLE_PATTERNS = (
+    b"permission denied",
+    b"temporary file system",
+    b"no encryption key available",
+    b"operation not supported",
+    b"not supported",
+    b"no such file or directory",
+    b"failed to create tpm2 context",
+    b"tpm2 not available",
+    b"unrecognized option",
+    b"read-only file system",
+)
 _CRYPTPROTECT_UI_FORBIDDEN = 0x1
 _RECOVERY_HINT = "recreate till.key from the written 64-hex recovery key"
+
+
+class KeySealingUnavailableError(OSError):
+    """Raised when no native OS key sealer is available on this host or account."""
+
+
+class KeyUnsealError(OSError):
+    """Raised when a sealed `till.key` cannot be unsealed on this host or account."""
 
 
 class _DataBlob(ctypes.Structure):
@@ -200,9 +220,11 @@ def _dpapi_unprotect(crypt32: ctypes.CDLL, kernel32: ctypes.CDLL, data: bytes) -
             ctypes.byref(out_blob),
         ):
             error_code = _win32_last_error()
-            raise OSError(f"could not unseal database key with Windows DPAPI (error {error_code}); {_RECOVERY_HINT}")
+            raise KeyUnsealError(
+                f"could not unseal database key with Windows DPAPI (error {error_code}); {_RECOVERY_HINT}"
+            )
         if not out_blob.pbData or out_blob.cbData == 0:
-            raise OSError(f"Windows DPAPI returned an empty database key; {_RECOVERY_HINT}")
+            raise KeyUnsealError(f"Windows DPAPI returned an empty database key; {_RECOVERY_HINT}")
         return ctypes.string_at(out_blob.pbData, out_blob.cbData)
     finally:
         if out_blob.pbData:
@@ -214,7 +236,7 @@ def _dpapi_unprotect(crypt32: ctypes.CDLL, kernel32: ctypes.CDLL, data: bytes) -
 def _windows_dpapi_dlls() -> tuple[ctypes.CDLL, ctypes.CDLL]:
     win_dll = getattr(ctypes, "WinDLL", None)
     if sys.platform != "win32" or not callable(win_dll):
-        raise OSError(f"Windows DPAPI is unavailable on this platform; {_RECOVERY_HINT}")
+        raise KeySealingUnavailableError(f"Windows DPAPI is unavailable on this platform; {_RECOVERY_HINT}")
     return (
         win_dll("crypt32", use_last_error=True),
         win_dll("kernel32", use_last_error=True),
@@ -227,6 +249,26 @@ def _find_systemd_creds() -> str | None:
         if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
             return candidate
     return None
+
+
+def _is_unprivileged_posix() -> bool:
+    """Return True when running as a non-root POSIX account."""
+    geteuid = getattr(os, "geteuid", None)
+    return callable(geteuid) and int(geteuid()) != 0
+
+
+def _systemd_creds_supports_user(executable: str) -> bool:
+    """Return True when `systemd-creds` supports the `--user` scope (systemd 256+)."""
+    try:
+        done = subprocess.run(
+            [executable, "--help"],
+            check=False,
+            capture_output=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0 and b"--user" in done.stdout
 
 
 def _systemd_creds_has_tpm2(executable: str) -> bool:
@@ -243,14 +285,42 @@ def _systemd_creds_has_tpm2(executable: str) -> bool:
     return done.returncode == 0
 
 
+def _is_systemd_creds_unavailable_stderr(stderr: bytes) -> bool:
+    """Return True when `systemd-creds` stderr indicates host/backend unavailability rather than an operational error."""
+    lower = stderr.lower()
+    return any(pattern in lower for pattern in _SYSTEMD_CREDS_UNAVAILABLE_PATTERNS)
+
+
 def _systemd_creds_encrypt(executable: str, data: bytes) -> bytes:
     """Seal key bytes with `systemd-creds` strictly over stdin/stdout pipes."""
-    key_modes = ("host+tpm2", "host") if _systemd_creds_has_tpm2(executable) else ("host",)
+    unprivileged = _is_unprivileged_posix()
+    use_user = unprivileged and _systemd_creds_supports_user(executable)
+    has_tpm2 = _systemd_creds_has_tpm2(executable)
+    if unprivileged and not use_user:
+        if not has_tpm2:
+            raise KeySealingUnavailableError(
+                "systemd-creds requires --user (systemd 256+) or TPM 2.0 access for unprivileged accounts"
+            )
+        key_modes: tuple[str, ...] = ("tpm2",)
+    elif has_tpm2:
+        key_modes = ("host+tpm2", "tpm2", "host")
+    else:
+        key_modes = ("host",)
+
+    scope_args = ["--user"] if use_user else []
     last_code: int | None = None
     for mode in key_modes:
         try:
             done = subprocess.run(
-                [executable, "encrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", f"--with-key={mode}", "-", "-"],
+                [
+                    executable,
+                    *scope_args,
+                    "encrypt",
+                    f"--name={_SYSTEMD_CREDENTIAL_NAME}",
+                    f"--with-key={mode}",
+                    "-",
+                    "-",
+                ],
                 input=data,
                 check=False,
                 capture_output=True,
@@ -260,29 +330,45 @@ def _systemd_creds_encrypt(executable: str, data: bytes) -> bytes:
             raise OSError("systemd-creds timed out while sealing the database key") from error
         except OSError as error:
             raise OSError("could not execute systemd-creds to seal the database key") from error
-        if done.returncode == 0 and done.stdout:
+        if done.returncode == 0:
+            if not done.stdout:
+                raise OSError("systemd-creds returned an empty sealed payload")
             return done.stdout
         last_code = done.returncode
-    raise OSError(f"systemd-creds could not seal the database key (exit {last_code})")
+        if not _is_systemd_creds_unavailable_stderr(done.stderr):
+            raise OSError(f"systemd-creds failed to seal the database key (exit {done.returncode})")
+    raise KeySealingUnavailableError(f"systemd-creds sealing is unavailable on this host (exit {last_code})")
 
 
 def _systemd_creds_decrypt(executable: str, payload: bytes) -> bytes:
     """Unseal key bytes with `systemd-creds` strictly over stdin/stdout pipes."""
-    try:
-        done = subprocess.run(
-            [executable, "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"],
-            input=payload,
-            check=False,
-            capture_output=True,
-            timeout=15,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise OSError(f"systemd-creds timed out while unsealing the database key; {_RECOVERY_HINT}") from error
-    except OSError as error:
-        raise OSError(f"could not execute systemd-creds to unseal the database key; {_RECOVERY_HINT}") from error
-    if done.returncode != 0 or not done.stdout:
-        raise OSError(f"could not unseal database key with systemd-creds (exit {done.returncode}); {_RECOVERY_HINT}")
-    return done.stdout
+    commands: list[list[str]] = []
+    if _is_unprivileged_posix() and _systemd_creds_supports_user(executable):
+        commands.append([executable, "--user", "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"])
+    commands.append([executable, "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"])
+
+    last_code: int | None = None
+    for command in commands:
+        try:
+            done = subprocess.run(
+                command,
+                input=payload,
+                check=False,
+                capture_output=True,
+                timeout=15,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise KeyUnsealError(
+                f"systemd-creds timed out while unsealing the database key; {_RECOVERY_HINT}"
+            ) from error
+        except OSError as error:
+            raise KeyUnsealError(
+                f"could not execute systemd-creds to unseal the database key; {_RECOVERY_HINT}"
+            ) from error
+        if done.returncode == 0 and done.stdout:
+            return done.stdout
+        last_code = done.returncode
+    raise KeyUnsealError(f"could not unseal database key with systemd-creds (exit {last_code}); {_RECOVERY_HINT}")
 
 
 def _is_linux() -> bool:
@@ -298,18 +384,18 @@ def _seal_native(key: bytes) -> tuple[KeyBackend, bytes]:
     if _is_linux():
         executable = _find_systemd_creds()
         if executable is None:
-            raise OSError("systemd-creds is not installed on this host")
+            raise KeySealingUnavailableError("systemd-creds is not installed on this host")
         return "systemd-creds", pack_envelope("systemd-creds", _systemd_creds_encrypt(executable, key))
-    raise OSError(f"no native OS key sealer is available on platform {sys.platform}")
+    raise KeySealingUnavailableError(f"no native OS key sealer is available on platform {sys.platform}")
 
 
-def _seal_for_storage(key: bytes) -> tuple[KeyBackend, bytes]:
-    """Seal `key` with a native OS backend, or fall back to a versioned `raw` envelope with a warning."""
-    if sys.platform == "win32" and callable(getattr(ctypes, "WinDLL", None)):
+def _seal_for_storage(key: bytes, *, allow_raw_fallback: bool = True) -> tuple[KeyBackend, bytes]:
+    """Seal `key` with a native OS backend, falling back to `raw` only when no sealer is available."""
+    if not allow_raw_fallback or (sys.platform == "win32" and callable(getattr(ctypes, "WinDLL", None))):
         return _seal_native(key)
     try:
         return _seal_native(key)
-    except OSError as error:
+    except KeySealingUnavailableError as error:
         logging.getLogger(__name__).warning(
             "OS key sealing unavailable (%s); storing till.key in an unsealed raw envelope",
             error,
@@ -317,10 +403,10 @@ def _seal_for_storage(key: bytes) -> tuple[KeyBackend, bytes]:
         return "raw", pack_envelope("raw", key)
 
 
-def write_key(path: Path, key: bytes) -> bytes:
+def write_key(path: Path, key: bytes, *, require_sealed: bool = False) -> bytes:
     """Write a new private key envelope, whole and on the disk, or none at all."""
     validate_key(key)
-    _, envelope = _seal_for_storage(key)
+    _, envelope = _seal_for_storage(key, allow_raw_fallback=not require_sealed)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
@@ -359,9 +445,9 @@ def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
     return backend
 
 
-def create_key(path: Path) -> bytes:
+def create_key(path: Path, *, require_sealed: bool = False) -> bytes:
     """Make a new key file. Fails if one is already there."""
-    return write_key(path, secrets.token_bytes(LENGTH))
+    return write_key(path, secrets.token_bytes(LENGTH), require_sealed=require_sealed)
 
 
 def restore_key(path: Path, text: str) -> bytes:
@@ -437,14 +523,19 @@ def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
         if backend == "raw":
             return payload
         if backend == "dpapi":
-            crypt32, kernel32 = _windows_dpapi_dlls()
+            try:
+                crypt32, kernel32 = _windows_dpapi_dlls()
+            except OSError as error:
+                raise KeyUnsealError(str(error)) from error
             key = _dpapi_unprotect(crypt32, kernel32, payload)
         else:
             if not _is_linux():
-                raise OSError(f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}")
+                raise KeyUnsealError(
+                    f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}"
+                )
             executable = _find_systemd_creds()
             if executable is None:
-                raise OSError(f"systemd-creds is not installed to unseal {path}; {_RECOVERY_HINT}")
+                raise KeyUnsealError(f"systemd-creds is not installed to unseal {path}; {_RECOVERY_HINT}")
             key = _systemd_creds_decrypt(executable, payload)
         if len(key) != LENGTH:
             raise ValueError(f"{path} is not a database key")

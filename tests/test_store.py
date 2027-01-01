@@ -165,14 +165,15 @@ def test_read_key_rejects_symlinks_on_posix_and_simulated_windows(
         read_key(link)
 
 
-def test_read_key_accepts_regular_file_on_simulated_windows(
-    tmp_path: Path, key: bytes, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    path = tmp_path / "till.key"
-    if os.name != "nt":
-        os.chmod(path, 0o644)
-    monkeypatch.setattr(keys.os, "name", "nt")
-    assert read_key(path) == key
+def test_read_key_accepts_regular_file_on_simulated_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    raw_key = bytes(range(keys.LENGTH))
+    for name, content in (("legacy.key", raw_key), ("raw.key", keys.pack_envelope("raw", raw_key))):
+        path = tmp_path / name
+        path.write_bytes(content)
+        if os.name != "nt":
+            os.chmod(path, 0o644)
+        monkeypatch.setattr(keys.os, "name", "nt")
+        assert read_key(path) == raw_key
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX directory open and mkfifo semantics")

@@ -25,6 +25,8 @@ from napos.data.keys import (
     ENVELOPE_VERSION,
     LENGTH,
     MAX_KEY_FILE_BYTES,
+    KeySealingUnavailableError,
+    KeyUnsealError,
     create_key,
     inspect_key_protection,
     key_from_recovery,
@@ -145,12 +147,19 @@ def _patch_systemd_creds_roundtrip(
     monkeypatch: pytest.MonkeyPatch,
     *,
     has_tpm2: bool = True,
+    supports_user: bool = True,
+    unprivileged: bool = True,
     decrypt_fail_code: int = 0,
+    decrypt_fail_user_only: bool = False,
+    encrypt_fail_code: int = 0,
+    encrypt_fail_stderr: bytes = b"",
+    encrypt_timeout: bool = False,
     recorded_commands: list[list[str]] | None = None,
 ) -> None:
     """Mock Linux systemd-creds encrypt/decrypt over stdin/stdout pipes."""
     monkeypatch.setattr(keys.sys, "platform", "linux")
     monkeypatch.setattr(keys, "_is_linux", lambda: True)
+    monkeypatch.setattr(keys, "_is_unprivileged_posix", lambda: unprivileged)
     monkeypatch.setattr(keys, "_find_systemd_creds", lambda: "/usr/bin/systemd-creds")
     real_run = subprocess.run
 
@@ -165,15 +174,25 @@ def _patch_systemd_creds_roundtrip(
         input_bytes: bytes | None = kwargs.get("input")
         if recorded_commands is not None:
             recorded_commands.append(list(command))
-        verb = command[1]
+        if command[1] == "--help":
+            help_text = b"  --user  Use user credential scope\n" if supports_user else b"  --system  System scope\n"
+            return subprocess.CompletedProcess(command, 0, help_text, b"")
+        use_user = command[1] == "--user"
+        verb = command[2] if use_user else command[1]
         if verb == "has-tpm2":
             return subprocess.CompletedProcess(command, 0 if has_tpm2 else 1, b"", b"")
         if verb == "encrypt":
             assert command[-2:] == ["-", "-"]
+            if encrypt_timeout:
+                raise subprocess.TimeoutExpired(command, 15)
+            if encrypt_fail_code:
+                return subprocess.CompletedProcess(command, encrypt_fail_code, b"", encrypt_fail_stderr)
             assert input_bytes is not None
             return subprocess.CompletedProcess(command, 0, b"SDCREDS:" + bytes(b ^ 0xA5 for b in input_bytes), b"")
         if verb == "decrypt":
             assert command[-2:] == ["-", "-"]
+            if decrypt_fail_user_only and use_user:
+                return subprocess.CompletedProcess(command, 1, b"", b"no user host key")
             if decrypt_fail_code:
                 return subprocess.CompletedProcess(command, decrypt_fail_code, b"", b"decryption failed")
             assert input_bytes is not None and input_bytes.startswith(b"SDCREDS:")
@@ -319,7 +338,9 @@ def test_systemd_creds_roundtrip_uses_pipes_and_tpm2_binding(
     expected_mode: str,
 ) -> None:
     commands: list[list[str]] = []
-    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=has_tpm2, recorded_commands=commands)
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=has_tpm2, supports_user=True, unprivileged=True, recorded_commands=commands
+    )
 
     key_path = tmp_path / "till.key"
     key = create_key(key_path)
@@ -328,14 +349,206 @@ def test_systemd_creds_roundtrip_uses_pipes_and_tpm2_binding(
     assert key not in key_path.read_bytes()
     assert read_key(key_path) == key
 
-    encrypt_cmd = next(cmd for cmd in commands if cmd[1] == "encrypt")
-    decrypt_cmd = next(cmd for cmd in commands if cmd[1] == "decrypt")
+    encrypt_cmd = next(cmd for cmd in commands if "encrypt" in cmd)
+    decrypt_cmd = next(cmd for cmd in commands if "decrypt" in cmd)
+    assert "--user" in encrypt_cmd
+    assert "--user" in decrypt_cmd
     assert expected_mode in encrypt_cmd
     assert encrypt_cmd[-2:] == ["-", "-"]
     assert decrypt_cmd[-2:] == ["-", "-"]
     # Key material must never appear in command-line arguments.
     key_hex = key.hex()
     assert all(key_hex not in arg for cmd in commands for arg in cmd)
+
+
+def test_systemd_creds_unprivileged_without_user_flag_uses_tpm2_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=True, supports_user=False, unprivileged=True, recorded_commands=commands
+    )
+
+    key_path = tmp_path / "till.key"
+    key = create_key(key_path)
+
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == key
+
+    encrypt_cmd = next(cmd for cmd in commands if "encrypt" in cmd)
+    decrypt_cmd = next(cmd for cmd in commands if "decrypt" in cmd)
+    assert "--user" not in encrypt_cmd
+    assert "--with-key=tpm2" in encrypt_cmd
+    assert "--with-key=host" not in encrypt_cmd
+    assert "--with-key=host+tpm2" not in encrypt_cmd
+    assert "--user" not in decrypt_cmd
+
+
+def test_systemd_creds_unprivileged_without_user_flag_and_no_tpm2_falls_back_to_raw(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=False, supports_user=False, unprivileged=True, recorded_commands=commands
+    )
+
+    key_path = tmp_path / "till.key"
+    with caplog.at_level(logging.WARNING, logger="napos.data.keys"):
+        key = create_key(key_path)
+
+    assert inspect_key_protection(key_path) == "raw"
+    assert read_key(key_path) == key
+    assert not any("encrypt" in cmd for cmd in commands)
+    assert any("unsealed raw envelope" in record.message for record in caplog.records)
+
+
+@pytest.mark.parametrize(("has_tpm2", "expected_mode"), [(True, "--with-key=host+tpm2"), (False, "--with-key=host")])
+def test_systemd_creds_root_uses_system_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_tpm2: bool, expected_mode: str
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=has_tpm2, supports_user=True, unprivileged=False, recorded_commands=commands
+    )
+
+    key_path = tmp_path / "till.key"
+    key = create_key(key_path)
+
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == key
+    encrypt_cmd = next(cmd for cmd in commands if "encrypt" in cmd)
+    decrypt_cmd = next(cmd for cmd in commands if "decrypt" in cmd)
+    assert "--user" not in encrypt_cmd
+    assert "--user" not in decrypt_cmd
+    assert expected_mode in encrypt_cmd
+
+
+def test_systemd_creds_unprivileged_decrypt_falls_back_from_user_to_system_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=True, supports_user=False, unprivileged=True, recorded_commands=commands
+    )
+    key_path = tmp_path / "till.key"
+    key = create_key(key_path)
+
+    commands.clear()
+    _patch_systemd_creds_roundtrip(
+        monkeypatch,
+        has_tpm2=True,
+        supports_user=True,
+        unprivileged=True,
+        decrypt_fail_user_only=True,
+        recorded_commands=commands,
+    )
+    assert read_key(key_path) == key
+    decrypt_cmds = [cmd for cmd in commands if "decrypt" in cmd]
+    assert len(decrypt_cmds) == 2
+    assert "--user" in decrypt_cmds[0]
+    assert "--user" not in decrypt_cmds[1]
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux")
+    or not hasattr(os, "geteuid")
+    or os.geteuid() == 0
+    or keys._find_systemd_creds() is None,
+    reason="Requires an unprivileged Linux host with systemd-creds installed",
+)
+def test_systemd_creds_real_unprivileged_host_path(tmp_path: Path) -> None:
+    """Exercise the real host systemd-creds binary as the actual unprivileged account."""
+    raw_key = secrets.token_bytes(LENGTH)
+    key_path = tmp_path / "till.key"
+    try:
+        backend, envelope = keys._seal_native(raw_key)
+    except KeySealingUnavailableError:
+        # On hosts without --user (e.g. systemd 255 without TPM2) or on tmpfs, create_key falls back to raw.
+        created = create_key(key_path)
+        assert inspect_key_protection(key_path) == "raw"
+        assert read_key(key_path) == created
+        return
+    assert backend == "systemd-creds"
+    key_path.write_bytes(envelope)
+    os.chmod(key_path, 0o600)
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert raw_key not in envelope
+    assert read_key(key_path) == raw_key
+
+
+def test_create_key_does_not_fallback_to_raw_on_timeout_or_operational_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False, encrypt_timeout=True)
+    timeout_path = tmp_path / "timeout.key"
+    with pytest.raises(OSError, match="timed out") as timeout_exc:
+        create_key(timeout_path)
+    assert not isinstance(timeout_exc.value, KeySealingUnavailableError)
+    assert not timeout_path.exists()
+
+    _patch_systemd_creds_roundtrip(
+        monkeypatch, has_tpm2=False, encrypt_fail_code=1, encrypt_fail_stderr=b"internal crypto error"
+    )
+    op_path = tmp_path / "operational.key"
+    with pytest.raises(OSError, match="failed to seal") as op_exc:
+        create_key(op_path)
+    assert not isinstance(op_exc.value, KeySealingUnavailableError)
+    assert not op_path.exists()
+
+
+def test_create_key_falls_back_to_raw_on_genuine_systemd_creds_unavailability(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _patch_systemd_creds_roundtrip(
+        monkeypatch,
+        has_tpm2=False,
+        encrypt_fail_code=1,
+        encrypt_fail_stderr=b"Host key located on temporary file system, no encryption key available.",
+    )
+    key_path = tmp_path / "till.key"
+    with caplog.at_level(logging.WARNING, logger="napos.data.keys"):
+        key = create_key(key_path)
+    assert inspect_key_protection(key_path) == "raw"
+    assert read_key(key_path) == key
+    assert any("unsealed raw envelope" in record.message for record in caplog.records)
+
+
+@pytest.mark.parametrize("failure_kind", ["timeout", "operational", "unavailable"])
+def test_rotate_key_preserves_sealed_protection_on_sealer_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure_kind: str
+) -> None:
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+    folder = tmp_path / "till"
+    till = make_trial(folder)
+    till.close()
+
+    key_path = folder / "till.key"
+    before_bytes = key_path.read_bytes()
+    before_key = read_key(key_path)
+    assert inspect_key_protection(key_path) == "systemd-creds"
+
+    if failure_kind == "timeout":
+        _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False, encrypt_timeout=True)
+    elif failure_kind == "operational":
+        _patch_systemd_creds_roundtrip(
+            monkeypatch, has_tpm2=False, encrypt_fail_code=1, encrypt_fail_stderr=b"device busy"
+        )
+    else:
+        _patch_systemd_creds_roundtrip(
+            monkeypatch,
+            has_tpm2=False,
+            encrypt_fail_code=1,
+            encrypt_fail_stderr=b"Host key located on temporary file system",
+        )
+
+    with pytest.raises(OSError):
+        rotate_key(folder, lambda phrase: phrase)
+
+    # Original sealed key and protection must remain completely intact (never downgraded to raw).
+    assert key_path.read_bytes() == before_bytes
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+    assert read_key(key_path) == before_key
 
 
 def test_systemd_creds_decrypt_failure_gives_actionable_recovery_error(
@@ -346,7 +559,7 @@ def test_systemd_creds_decrypt_failure_gives_actionable_recovery_error(
     key = create_key(key_path)
 
     _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False, decrypt_fail_code=1)
-    with pytest.raises(OSError, match="64-hex recovery key") as exc_info:
+    with pytest.raises(KeyUnsealError, match="64-hex recovery key") as exc_info:
         read_key(key_path)
     assert key.hex() not in str(exc_info.value)
 
@@ -501,17 +714,48 @@ def test_health_reports_failure_when_sealed_key_cannot_unseal(
 
     _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False, decrypt_fail_code=1)
     report = check_health(folder)
-    assert report.status == "database or key check failed"
+    expected_status = "sealed key cannot unseal; recreate till.key from recovery key"
+    assert report.status == expected_status
     assert report.log_counts is None
     assert report.key_protection == "systemd-creds"
 
     assert main(["--health", str(folder)]) == 1
-    payload = json.loads(capsys.readouterr().out.strip())
+    out = capsys.readouterr().out.strip()
+    assert "decryption failed" not in out
+    payload = json.loads(out)
     assert payload == {
-        "status": "database or key check failed",
+        "status": expected_status,
         "log_counts": None,
         "key_protection": "systemd-creds",
     }
+
+
+def test_health_reports_distinct_unseal_status_for_dpapi_and_generic_status_for_db_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    crypt32 = _FakeCrypt32()
+    kernel32 = _FakeKernel32(crypt32)
+    monkeypatch.setattr(keys.sys, "platform", "win32")
+    monkeypatch.setattr(keys, "_windows_dpapi_dlls", lambda: (crypt32, kernel32))
+
+    folder = tmp_path / "till"
+    till = make_trial(folder)
+    till.close()
+
+    # DPAPI unseal failure -> distinct sanitized recovery status.
+    crypt32.fail_unprotect = 0x8009000B
+    unseal_report = check_health(folder)
+    assert unseal_report == (
+        "sealed key cannot unseal; recreate till.key from recovery key",
+        None,
+        "dpapi",
+    )
+
+    # Restore DPAPI unsealing, corrupt till.db -> generic database or key check failed.
+    crypt32.fail_unprotect = 0
+    (folder / "till.db").write_bytes(b"not a database")
+    db_report = check_health(folder)
+    assert db_report == ("database or key check failed", None, "dpapi")
 
 
 def test_rotate_restore_and_check_installed_with_sealed_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
