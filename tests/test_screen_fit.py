@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
@@ -104,6 +105,46 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
         shop.tap(f"\u2039 {up}")
     shop.tap("\u2039 Admin")
     assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
+
+
+@pytest.mark.parametrize("refunds", [False, True])
+@pytest.mark.parametrize("payouts", [False, True])
+def test_sale_toolbar_keeps_trial_and_backup_warnings_clear(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path, refunds: bool, payouts: bool
+) -> None:
+    """Optional actions pack towards Parked; neither warnings nor touch targets overlap."""
+    assert qt_app
+    till, _ = open_past_setup(tmp_path / "till")
+    shop = Shop(till=till, messages=qt_messages)
+    try:
+        shop.app.start("Alex")
+        till.set_clerk_can_refund("Alex", refunds)
+        till.set_clerk_payout_limit(5000 if payouts else 0)
+        shop.app.changed.emit()
+        assert shop.app.sell["offerRefunds"] == refunds
+        assert shop.app.sell["offerPayouts"] == payouts
+
+        names = (["Refunds"] if refunds else []) + (["Payouts"] if payouts else [])
+        names += ["Parked", "Drawer", "Switch clerk", "Admin"]
+        buttons = [shop.button(name) for name in names]
+        rects = [item.mapRectToScene(QRectF(0, 0, item.width(), item.height())) for item in buttons]
+        assert rects[-1].right() == 1016
+        for left, right in pairwise(rects):
+            assert right.left() - left.right() == 8, (names, rects)
+        for saves in (True, False):
+            till.saves = saves
+            shop.app.changed.emit()
+            header = [words for words in shop.words() if words.at.top() < 56]
+            banner = shop.read("TRIAL: saved on this computer" if saves else "DEMO: nothing is saved")
+            warning = shop.read("NO BACKUP SET UP")
+            for words in (banner, warning):
+                assert words.at.right() <= rects[0].left() - 8, (words, rects)
+                assert words.size >= 14, words
+            for number, one in enumerate(header):
+                assert not one.cut, one
+                assert not any(one.at.intersects(other.at) for other in header[number + 1 :]), one
+    finally:
+        shop.close()
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
