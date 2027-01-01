@@ -1065,6 +1065,11 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
         assert trigger_balances == ledger_balances == self.shadow.card_balances
         assert all(bal >= 0 for bal in trigger_balances.values())
 
+        persisted_kinds = {
+            str(code): str(kind) for code, kind in db.execute("SELECT code, kind FROM stored_value_card").fetchall()
+        }
+        assert persisted_kinds == self.shadow.card_kinds
+
         # Unfinished holds must match held() and must never belong to a completed sale.
         for (checkout, code), held in self.shadow.unfinished_holds.items():
             assert held > 0
@@ -1284,6 +1289,31 @@ def test_negative_control_corrupted_sale_cash_step_trips_invariant() -> None:
 
         with pytest.raises(AssertionError):
             machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+def test_negative_control_corrupted_card_kind_trips_invariant() -> None:
+    """Deterministic negative control: persisting a store credit as a gift card trips check_stored_value_trigger_parity."""
+    machine = CoreLedgerStateMachine()
+    try:
+        sale_id = machine.save_product_sale([("mug", 2)], "cash", 50, 0)
+        assert isinstance(sale_id, int)
+        refund_result = machine.refund_sale(sale_id, 100, True, 0, "store_credit_new")
+        assert len(refund_result.values) == 1
+        assert len(machine.shadow.card_kinds) == 1
+        sc_code = next(iter(machine.shadow.card_kinds))
+        assert machine.shadow.card_kinds[sc_code] == KIND_STORE_CREDIT
+        machine.check_stored_value_trigger_parity()
+
+        # Drop the append-only guard on the test DB to simulate a store-credit-as-gift-card regression
+        # while keeping balances identical.
+        machine.store.db.execute("DROP TRIGGER stored_value_card_no_update")
+        machine.store.db.execute("UPDATE stored_value_card SET kind = ? WHERE code = ?", (KIND_GIFT_CARD, sc_code))
+        machine.store.db.commit()
+
+        with pytest.raises(AssertionError):
+            machine.check_stored_value_trigger_parity()
     finally:
         machine.teardown()
 
