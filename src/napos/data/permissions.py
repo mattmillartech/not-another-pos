@@ -1139,6 +1139,8 @@ class PinnedDirectory:
                 os.close(rb_fd)
                 raise
             src_times_ns: tuple[int, int] | None = None
+            staged_metadata: FileMetadata | None = None
+            promoted_metadata: FileMetadata | None = None
             with rb_file:
                 if self._fd is not None:
                     flags = (
@@ -1174,22 +1176,46 @@ class PinnedDirectory:
                     with suppress(OSError, NotImplementedError):
                         os.utime(rb_file.fileno(), ns=src_times_ns)
                 os.fsync(rb_file.fileno())
-                self.verify_file(staging_name, rb_id)
                 if self.keeps_open_across_replace:
+                    fd_info = os.fstat(rb_file.fileno())
+                    staged_metadata = FileMetadata(
+                        size=fd_info.st_size,
+                        mtime_ns=fd_info.st_mtime_ns,
+                        ctime_ns=fd_info.st_ctime_ns,
+                    )
+                    self._verify_file_metadata(staging_name, rb_id, staged_metadata, check_ctime=True)
                     rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                     promoted = True
-                    self.verify_file(rollback_name, rb_id)
+                    post_promote_info = self._verify_file_metadata(
+                        rollback_name, rb_id, staged_metadata, check_ctime=False
+                    )
+                    promoted_metadata = FileMetadata(
+                        size=post_promote_info.st_size,
+                        mtime_ns=post_promote_info.st_mtime_ns,
+                        ctime_ns=post_promote_info.st_ctime_ns,
+                    )
             if not self.keeps_open_across_replace:
                 if src_times_ns is not None:
                     with suppress(OSError, NotImplementedError):
                         os.utime(self.folder / staging_name, ns=src_times_ns)
-                    self.verify_file(staging_name, rb_id)
+                pre_promote_info = self._verify_file_metadata(staging_name, rb_id, None, check_ctime=False)
+                staged_metadata = FileMetadata(
+                    size=pre_promote_info.st_size,
+                    mtime_ns=pre_promote_info.st_mtime_ns,
+                    ctime_ns=pre_promote_info.st_ctime_ns,
+                )
                 rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                 promoted = True
-                self.verify_file(rollback_name, rb_id)
+                post_promote_info = self._verify_file_metadata(rollback_name, rb_id, staged_metadata, check_ctime=False)
+                promoted_metadata = FileMetadata(
+                    size=post_promote_info.st_size,
+                    mtime_ns=post_promote_info.st_mtime_ns,
+                    ctime_ns=post_promote_info.st_ctime_ns,
+                )
             assert rollback_name is not None
+            assert promoted_metadata is not None
             self.sync()
-            rb_info = self._verify_file_metadata(rollback_name, rb_id, None, check_ctime=False)
+            rb_info = self._verify_file_metadata(rollback_name, rb_id, promoted_metadata, check_ctime=True)
             self._last_staged_rollback_metadata = FileMetadata(
                 size=rb_info.st_size,
                 mtime_ns=rb_info.st_mtime_ns,
@@ -1491,14 +1517,9 @@ class PinnedDirectory:
             self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
             if prev_id is not None:
                 self._verify_file_metadata(dst_name, prev_id, prev_metadata, check_ctime=True)
+                self.replace(src_name, dst_name)
             else:
-                try:
-                    self.lstat(dst_name)
-                except FileNotFoundError:
-                    pass
-                else:
-                    raise OSError(f"{self.folder / dst_name} appeared before replacement")
-            self.replace(src_name, dst_name)
+                self._promote_exclusive(src_name, dst_name)
             replaced = True
             try:
                 published_info = self._verify_file_metadata(dst_name, expected, expected_metadata, check_ctime=False)

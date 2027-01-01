@@ -2399,10 +2399,11 @@ def backup(
     try:
         try:
             with checked:  # a closed till stays held until the reader is closed
-                recover_rollbacks(destination.parent, re.escape(destination.name), key)
-                if destination.exists() and not replace:
-                    raise FileExistsError(destination)
-                clear_partials(destination.parent, re.escape(destination.name))
+                if beside:
+                    recover_rollbacks(destination.parent, re.escape(destination.name), key)
+                    if destination.exists() and not replace:
+                        raise FileExistsError(destination)
+                    clear_partials(destination.parent, re.escape(destination.name))
                 version, sales = _export(source, local, key)
             made = check_copy(local, key)
         except (OSError, sqlcipher.OperationalError) as error:
@@ -2418,6 +2419,10 @@ def backup(
             local.replace(destination)
             sync_folder(destination.parent)
             return
+        recover_rollbacks(destination.parent, re.escape(destination.name), key)
+        if destination.exists() and not replace:
+            raise FileExistsError(destination)
+        clear_partials(destination.parent, re.escape(destination.name))
         export_size = local.stat().st_size
         while True:
             try:
