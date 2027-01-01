@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 from ..domain.payouts import CASH, Order, Payee, PayeeKind, PayeeTotal, Payout, Rate
@@ -274,26 +275,52 @@ class PayoutStore:
         ).fetchall()
         return [Receipt(*row) for row in rows]
 
-    def unpaid_receipts(self, limit: int = 100) -> list[Receipt]:
-        """The latest stock received that no standing payout has paid for, newest first."""
+    def unpaid_receipts(self, limit: int = 100, *, include: Collection[int] = ()) -> list[Receipt]:
+        """The latest stock received that no standing payout has paid for, newest first.
+
+        When ``include`` is given, any unpaid receipts with those movement IDs that fall outside
+        the latest ``limit`` rows are fetched and merged in descending ID order so preselected
+        receipts remain visible for review and deselection.
+        """
         # Never cache an uncommitted snapshot. A rollback need not advance total_changes.
         db = self.store.db
         stamp = None
+        rows: list[Receipt] | None = None
         if not db.in_transaction and limit == 100:
             stamp = (db.total_changes, int(db.execute("PRAGMA data_version").fetchone()[0]), limit)
             if self._unpaid is not None and self._unpaid[0] == stamp:
-                return list(self._unpaid[1])
-        rows = self.db.execute(
-            "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
-            " FROM unpaid_stock_receipt u"
-            " JOIN stock_movement m ON m.id = u.movement_id"
-            " JOIN product ON product.key = m.product_key"
-            " ORDER BY u.movement_id DESC LIMIT ?",
-            (limit,),
-        ).fetchall()
-        rows = [Receipt(*row) for row in rows]
-        if stamp is not None:
-            self._unpaid = stamp, tuple(rows)
+                rows = list(self._unpaid[1])
+        if rows is None:
+            fetched = self.db.execute(
+                "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
+                " FROM unpaid_stock_receipt u"
+                " JOIN stock_movement m ON m.id = u.movement_id"
+                " JOIN product ON product.key = m.product_key"
+                " ORDER BY u.movement_id DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+            rows = [Receipt(*row) for row in fetched]
+            if stamp is not None:
+                self._unpaid = stamp, tuple(rows)
+        if include:
+            present = {r.id for r in rows}
+            missing = sorted(set(include) - present)
+            if missing:
+                extra: list[Receipt] = []
+                for start in range(0, len(missing), 500):
+                    chunk = missing[start : start + 500]
+                    marks = ", ".join("?" for _ in chunk)
+                    fetched_extra = self.db.execute(
+                        "SELECT m.id, m.at, product.name, m.quantity, m.note, product.unit"
+                        " FROM unpaid_stock_receipt u"
+                        " JOIN stock_movement m ON m.id = u.movement_id"
+                        " JOIN product ON product.key = m.product_key"
+                        f" WHERE u.movement_id IN ({marks})",
+                        tuple(chunk),
+                    ).fetchall()
+                    extra.extend(Receipt(*row) for row in fetched_extra)
+                if extra:
+                    rows = sorted([*rows, *extra], key=lambda r: r.id, reverse=True)
         return rows
 
     def receipts_for(self, number: int) -> list[Receipt]:

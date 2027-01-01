@@ -22,7 +22,7 @@ DELIVERY_BATCH_ROWS = 3  # batch lines on one page of Receive delivery
 class _DeliveryDraft:
     key: str
     quantity: int  # thousandths
-    cost: int | None  # cents, or None if unknown
+    edited_cost: int | None = None  # cents explicitly edited by the user, or None if untouched
 
 
 QML_IMPORT_NAME = "Napos"
@@ -47,7 +47,7 @@ class DeliveryController(QObject):
         is_export_open: Callable[[], bool],
         set_admin_panel: Callable[[AdminPanel], None],
         save: Callable[[Callable[[], Any]], bool],
-        open_payout: Callable[[str, list[int], int], None],
+        open_payout: Callable[[str, list[int], int | None], None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -87,8 +87,20 @@ class DeliveryController(QObject):
     def edit_field(self) -> str:
         return self._edit_field
 
-    def set_supplier(self, value: str) -> None:
+    def _valid_lines(self, products: dict[str, Product] | None = None) -> list[_DeliveryDraft]:
+        catalogue = self._products() if products is None else products
+        return [d for d in self._lines if d.key in catalogue and catalogue[d.key].stock is not None]
+
+    @property
+    def can_change_supplier(self) -> bool:
+        return not self._valid_lines()
+
+    def set_supplier(self, value: str) -> bool:
+        if not self.can_change_supplier and value.casefold() != self._supplier.casefold():
+            return False
         self._supplier = value
+        self._product_page = 0
+        return True
 
     def reset_product_page(self) -> None:
         self._product_page = 0
@@ -143,16 +155,32 @@ class DeliveryController(QObject):
         product_page = min(self._product_page, product_pages - 1)
         shown_products = every[product_page * DELIVERY_PRODUCT_ROWS : (product_page + 1) * DELIVERY_PRODUCT_ROWS]
 
-        valid_lines = [d for d in self._lines if d.key in products and products[d.key].stock is not None]
+        valid_lines = self._valid_lines(products)
         in_batch = {d.key for d in valid_lines}
+        supplier_locked = bool(valid_lines)
         batch_pages = max((len(valid_lines) - 1) // DELIVERY_BATCH_ROWS + 1, 1)
         batch_page = min(self._batch_page, batch_pages - 1)
         shown_lines = valid_lines[batch_page * DELIVERY_BATCH_ROWS : (batch_page + 1) * DELIVERY_BATCH_ROWS]
 
-        total_cents = sum(line_total(d.cost, d.quantity) for d in valid_lines if d.cost is not None)
-        cost_updates = sum(1 for d in valid_lines if d.cost is not None and d.cost != products[d.key].cost)
+        total_cents = 0
+        unknown_cost_count = 0
+        cost_updates = 0
+        for d in valid_lines:
+            product = products[d.key]
+            effective_cost = d.edited_cost if d.edited_cost is not None else product.cost
+            if effective_cost is None:
+                unknown_cost_count += 1
+            else:
+                total_cents += line_total(effective_cost, d.quantity)
+            if d.edited_cost is not None and d.edited_cost != product.cost:
+                cost_updates += 1
+        valuation_complete = bool(valid_lines) and unknown_cost_count == 0
         if not valid_lines:
             summary_note = "Tap products on the left to build a delivery batch"
+        elif unknown_cost_count == 1:
+            summary_note = "1 item has no unit cost \u2014 enter payout amount manually"
+        elif unknown_cost_count > 1:
+            summary_note = f"{unknown_cost_count} items have no unit cost \u2014 enter payout amount manually"
         elif cost_updates == 0:
             summary_note = "Updates stock in one save"
         elif cost_updates == 1:
@@ -198,10 +226,13 @@ class DeliveryController(QObject):
         return {
             "open": True,
             "supplier": self._supplier,
+            "supplierLocked": supplier_locked,
             "search": self._query,
             "lowStock": self._low_stock,
             "lowStockCount": self._low_stock_count(),
-            "filtered": bool(self._supplier or self._query or self._low_stock),
+            "filtered": bool(self._query or self._low_stock)
+            if supplier_locked
+            else bool(self._supplier or self._query or self._low_stock),
             "products": [
                 {
                     "key": p.key,
@@ -216,29 +247,38 @@ class DeliveryController(QObject):
             ],
             "productPage": product_page,
             "productPages": product_pages,
-            "lines": [
-                {
-                    "key": d.key,
-                    "name": products[d.key].display_name,
-                    "qtyText": quantity_text(d.quantity) + (f" {products[d.key].unit}" if products[d.key].unit else ""),
-                    "costText": money(d.cost) if elevated and d.cost is not None else "none",
-                    "costUpdated": d.cost is not None and d.cost != products[d.key].cost,
-                    "lineTotalText": (
-                        money(line_total(d.cost, d.quantity)) if elevated and d.cost is not None else "\u2014"
-                    ),
-                }
-                for d in shown_lines
-            ],
+            "lines": [self._line_view(d, products[d.key], elevated) for d in shown_lines],
             "batchPage": batch_page,
             "batchPages": batch_pages,
             "lineCount": len(valid_lines),
             "costUpdates": cost_updates,
+            "unknownCostCount": unknown_cost_count,
+            "valuationComplete": valuation_complete,
             "summaryNote": summary_note,
-            "total": money(total_cents) if elevated else "",
-            "totalCents": total_cents,
+            "total": (
+                (money(total_cents) if (not valid_lines or valuation_complete) else "Incomplete") if elevated else ""
+            ),
+            "totalCents": total_cents if valuation_complete else None,
             "canReceive": len(valid_lines) > 0,
             "editing": editing,
             "done": self._done,
+        }
+
+    @staticmethod
+    def _line_view(draft: _DeliveryDraft, product: Product, elevated: bool) -> dict[str, Any]:
+        effective_cost = draft.edited_cost if draft.edited_cost is not None else product.cost
+        cost_updated = draft.edited_cost is not None and draft.edited_cost != product.cost
+        return {
+            "key": draft.key,
+            "name": product.display_name,
+            "qtyText": quantity_text(draft.quantity) + (f" {product.unit}" if product.unit else ""),
+            "costText": money(effective_cost) if elevated and effective_cost is not None else "none",
+            "costUpdated": cost_updated,
+            "lineTotalText": (
+                money(line_total(effective_cost, draft.quantity))
+                if elevated and effective_cost is not None
+                else "\u2014"
+            ),
         }
 
     @Slot()
@@ -278,7 +318,8 @@ class DeliveryController(QObject):
     @Slot()
     def clearDeliveryFilters(self) -> None:
         if self._active():
-            self._supplier = ""
+            if self.can_change_supplier:
+                self._supplier = ""
             self._query = ""
             self._low_stock = False
             self._product_page = 0
@@ -346,7 +387,7 @@ class DeliveryController(QObject):
                 return
             for draft in self._lines:
                 if draft.key == product.key:
-                    draft.cost = typed
+                    draft.edited_cost = typed
                     break
             self._edit_key = ""
             self._edit_field = ""
@@ -369,7 +410,7 @@ class DeliveryController(QObject):
             self._lines[existing_idx].quantity = quantity
             self._batch_page = existing_idx // DELIVERY_BATCH_ROWS
         else:
-            self._lines.append(_DeliveryDraft(product.key, quantity, product.cost))
+            self._lines.append(_DeliveryDraft(product.key, quantity))
             self._batch_page = (len(self._lines) - 1) // DELIVERY_BATCH_ROWS
         self._edit_key = ""
         self._edit_field = ""
@@ -405,7 +446,7 @@ class DeliveryController(QObject):
         if not (self._active() and self._lines):
             return
         products = self._products()
-        valid = [d for d in self._lines if d.key in products and products[d.key].stock is not None]
+        valid = self._valid_lines(products)
         if not valid:
             self._host.emit("Add at least one item.")
             return
@@ -414,23 +455,31 @@ class DeliveryController(QObject):
         summary_lines: list[dict[str, Any]] = []
         cost_updates = 0
         total_cents = 0
+        unknown_cost_count = 0
         for d in valid:
             product = products[d.key]
-            changed = d.cost is not None and d.cost != product.cost
+            effective_cost = d.edited_cost if d.edited_cost is not None else product.cost
+            changed = d.edited_cost is not None and d.edited_cost != product.cost
             if changed:
                 cost_updates += 1
-            if d.cost is not None:
-                total_cents += line_total(d.cost, d.quantity)
-            batch_lines.append(DeliveryLine(d.key, d.quantity, d.cost if changed else None))
+            if effective_cost is None:
+                unknown_cost_count += 1
+            else:
+                total_cents += line_total(effective_cost, d.quantity)
+            batch_lines.append(DeliveryLine(d.key, d.quantity, d.edited_cost if changed else None))
             summary_lines.append(
                 {
                     "name": product.display_name,
                     "qtyText": quantity_text(d.quantity) + (f" {product.unit}" if product.unit else ""),
-                    "costText": money(d.cost) if d.cost is not None else "none",
+                    "costText": money(effective_cost) if effective_cost is not None else "none",
                     "costUpdated": changed,
-                    "lineTotalText": money(line_total(d.cost, d.quantity)) if d.cost is not None else "\u2014",
+                    "lineTotalText": money(line_total(effective_cost, d.quantity))
+                    if effective_cost is not None
+                    else "\u2014",
                 }
             )
+        valuation_complete = unknown_cost_count == 0
+        payout_total_cents: int | None = total_cents if valuation_complete else None
         movement_ids: list[int] = []
 
         actor = self._host.admin_actor()
@@ -441,7 +490,7 @@ class DeliveryController(QObject):
         if not self._save(commit):
             return
         if and_payout:
-            self._open_payout(supplier, movement_ids, total_cents)
+            self._open_payout(supplier, movement_ids, payout_total_cents)
             return
         self._lines = []
         self._edit_key = ""
@@ -451,8 +500,10 @@ class DeliveryController(QObject):
             "supplier": supplier,
             "lineCount": len(batch_lines),
             "costUpdates": cost_updates,
-            "total": money(total_cents),
-            "totalCents": total_cents,
+            "unknownCostCount": unknown_cost_count,
+            "valuationComplete": valuation_complete,
+            "total": money(total_cents) if valuation_complete else "Incomplete",
+            "totalCents": payout_total_cents,
             "movementIds": movement_ids,
             "lines": summary_lines[:6],
             "moreLines": max(0, len(summary_lines) - 6),
@@ -464,8 +515,10 @@ class DeliveryController(QObject):
         if not (self._host.elevated() and self._host.screen() == "admin" and self._open and self._done is not None):
             return
         done = self._done
+        raw_total = done.get("totalCents")
+        payout_total = int(raw_total) if (done.get("valuationComplete", True) and raw_total is not None) else None
         self._open_payout(
             str(done.get("supplier", "")),
             [int(mid) for mid in done.get("movementIds", [])],
-            int(done.get("totalCents", 0)),
+            payout_total,
         )

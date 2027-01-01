@@ -31,6 +31,8 @@ Item {
                     height: 54
                     size: 14
                     selected: (deliveryRoot.d.supplier || "") !== ""
+                    enabled: !deliveryRoot.d.supplierLocked
+                    reason: "Clear batch to change"
                     text: deliveryRoot.d.supplier ? "Supplier: " + deliveryRoot.d.supplier : "All suppliers"
                     onTapped: deliveryRoot.app.picker.openPicker("delivery_supplier")
                 }
@@ -546,6 +548,16 @@ Item {
                 font.pixelSize: Theme.fontLg
                 font.bold: true
                 text: "Total delivery value"
+            }
+            Label {
+                x: 24
+                y: 146
+                width: 370
+                visible: !!(deliveryRoot.done && !deliveryRoot.done.valuationComplete)
+                font.pixelSize: Theme.fontXs
+                color: Theme.warningText
+                elide: Text.ElideRight
+                text: "Missing unit cost \u2014 enter payout amount manually"
             }
             Label {
                 objectName: "deliveryDoneTotal"

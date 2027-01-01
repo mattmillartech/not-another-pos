@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from dataclasses import replace
+from datetime import date
 
 import pytest
 from PySide6.QtGui import QGuiApplication
@@ -15,7 +16,7 @@ from napos.data.payouts import PayoutStore
 from napos.domain.money import ONE, money
 from napos.domain.payouts import Payee, PayeeKind
 from napos.domain.sale import DeliveryLine, Product, Sale
-from napos.services.payouts import PayoutService
+from napos.services.payouts import STOCK_ROWS, PayoutDesk, PayoutService
 from napos.services.till import SaveFailed, Till
 from napos.ui.controller import demo_till
 
@@ -454,3 +455,236 @@ def test_receive_delivery_batch_ignores_product_that_became_uncounted(shop: Scre
     assert done["lineCount"] == 1
     assert app.products["apples"].stock == 8 * ONE
     assert app.products["loaf"].stock is None
+
+
+def test_mixed_known_and_unknown_cost_batch_marks_incomplete_and_does_not_prefill_payout(shop: ScreenHarness) -> None:
+    app = shop.app
+    app.till.put_product(replace(app.products["loaf"], cost=None))
+    service = PayoutService(app.till, app.till.cash_step)
+    supplier_kind_id = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    supplier_payee_id = service.put_payee(Payee(0, supplier_kind_id, "Orchard Valley Farms"))
+    app._payouts_ctrl.start(app.till.cash_step)
+
+    shop.admin("admin")
+    shop.tap("Receive delivery")
+    shop.tap("All suppliers")
+    shop.tap("Orchard Valley Farms")
+
+    # Add one item with known cost ($2.80) and one item with unknown cost (None)
+    app.editDeliveryQty("apples")
+    shop.press("5")
+    shop.tap("Add to batch")
+    app.editDeliveryQty("loaf")
+    shop.press("4")
+    shop.tap("Add to batch")
+
+    d = app.admin["delivery"]
+    assert d["valuationComplete"] is False
+    assert d["unknownCostCount"] == 1
+    assert d["total"] == "Incomplete"
+    assert d["totalCents"] is None
+    assert "no unit cost" in d["summaryNote"]
+
+    # Confirm Receive batch -> confirmation screen distinguishes incomplete valuation
+    shop.tap("Receive batch (2 items)")
+    done = app.admin["delivery"]["done"]
+    assert done is not None
+    assert done["valuationComplete"] is False
+    assert done["unknownCostCount"] == 1
+    assert done["total"] == "Incomplete"
+    assert done["totalCents"] is None
+    expected_ids = set(done["movementIds"])
+    assert len(expected_ids) == 2
+    shop.clear()
+
+    # Record payout links all receipts and preselects supplier, but does NOT prefill a partial amount
+    shop.tap("Record payout")
+    assert app.view["screen"] == "payouts"
+    payouts_view = app.view["payouts"]
+    assert payouts_view["mode"] == "stock"
+    assert app._payouts.payee == supplier_payee_id
+    assert app._payouts.receipts == expected_ids
+    assert app._payouts.amount_text == ""
+    assert payouts_view["paid"] == "$0.00"
+    assert payouts_view["ready"] is False
+
+    # Same safeguard applies to the direct "Receive & record payout" shortcut
+    shop.admin("admin")
+    shop.tap("Receive delivery")
+    shop.tap("All suppliers")
+    shop.tap("Orchard Valley Farms")
+    app.editDeliveryQty("apples")
+    shop.press("2")
+    shop.tap("Add to batch")
+    app.editDeliveryQty("loaf")
+    shop.press("3")
+    shop.tap("Add to batch")
+    shop.tap("Receive & record payout")
+    assert app.view["screen"] == "payouts"
+    assert len(app._payouts.receipts) == 2
+    assert app._payouts.amount_text == ""
+    assert app.view["payouts"]["ready"] is False
+
+
+def test_supplier_is_bound_while_delivery_batch_is_nonempty(shop: ScreenHarness) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.tap("Receive delivery")
+    shop.tap("All suppliers")
+    shop.tap("Orchard Valley Farms")
+    assert app.admin["delivery"]["supplierLocked"] is False
+
+    # Adding a line binds the batch supplier
+    app.editDeliveryQty("apples")
+    shop.press("4")
+    shop.tap("Add to batch")
+    assert app.admin["delivery"]["supplierLocked"] is True
+
+    # Programmatic picker open and direct supplier change are blocked while batch is non-empty
+    app.picker.openPicker("delivery_supplier")
+    assert app.admin["activePanel"] != "picker"
+    assert "Clear the batch" in app.status["message"]
+    assert app._delivery_ctrl.set_supplier("Hilltop Roasters") is False
+    assert app.admin["delivery"]["supplier"] == "Orchard Valley Farms"
+
+    # Clearing filters resets search/low-stock without relabeling the locked batch supplier
+    shop.tap("Low stock (4)")
+    assert app.admin["delivery"]["lowStock"] is True
+    assert app.admin["delivery"]["filtered"] is True
+    shop.tap("Clear")
+    assert app.admin["delivery"]["lowStock"] is False
+    assert app.admin["delivery"]["supplier"] == "Orchard Valley Farms"
+    assert app.admin["delivery"]["filtered"] is False
+
+    # Clearing the batch unlocks the supplier picker again
+    shop.tap("Clear batch")
+    assert app.admin["delivery"]["supplierLocked"] is False
+    shop.tap("Supplier: Orchard Valley Farms")
+    assert app.admin["activePanel"] == "picker"
+    shop.tap("Hilltop Roasters")
+    assert app.admin["delivery"]["supplier"] == "Hilltop Roasters"
+
+
+def test_untouched_draft_does_not_overwrite_newer_catalog_cost_change(shop: ScreenHarness) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.tap("Receive delivery")
+
+    # Add apples (untouched cost, initially 280) and butter (explicitly edited to 430)
+    app.editDeliveryQty("apples")
+    shop.press("5")
+    shop.tap("Add to batch")
+    app.editDeliveryQty("butter")
+    shop.press("6")
+    shop.tap("Add to batch")
+    app.editDeliveryCost("butter")
+    shop.press("4.30")
+    shop.tap("Save cost")
+
+    # Simulate a newer catalog cost update to apples (280 -> 305) while draft is open
+    app.till.put_product(replace(app.products["apples"], cost=305))
+
+    lines_by_key = {line["key"]: line for line in app.admin["delivery"]["lines"]}
+    assert lines_by_key["apples"]["costText"] == "$3.05"
+    assert lines_by_key["apples"]["costUpdated"] is False
+    assert lines_by_key["butter"]["costText"] == "$4.30"
+    assert lines_by_key["butter"]["costUpdated"] is True
+    assert app.admin["delivery"]["costUpdates"] == 1
+
+    # Submitting must keep apples at 305 (no audit row) and update butter to 430 (audited)
+    app.receiveDeliveryBatch(False)
+    assert app.products["apples"].cost == 305
+    assert app.products["butter"].cost == 430
+    audit_rows = app.till.store.db.execute(
+        "SELECT product_key, before, after FROM catalog_audit ORDER BY id"
+    ).fetchall()
+    assert len(audit_rows) == 1
+    assert audit_rows[0][0] == "butter"
+    assert json.loads(audit_rows[0][1])["cost_cents"] == 415
+    assert json.loads(audit_rows[0][2])["cost_cents"] == 430
+
+
+def test_delivery_payout_handoff_requires_unique_eligible_stock_payee() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    movement_ids = till.receive_batch([DeliveryLine("apples", 5 * ONE)], supplier="Orchard Valley Farms")
+
+    service = PayoutService(till, till.cash_step)
+    suppliers_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    farms_kind = service.put_kind(PayeeKind(0, "Local Farms", brings_stock=True))
+    workers_kind = service.put_kind(PayeeKind(0, "Workers", brings_stock=False))
+
+    # Ambiguous: two active stock-bringing payees share the name "Orchard Valley Farms"
+    payee_a = service.put_payee(Payee(0, suppliers_kind, "Orchard Valley Farms"))
+    service.put_payee(Payee(0, farms_kind, "Orchard Valley Farms"))
+
+    # Unique eligible: one active stock-bringing payee + one non-stock payee share "Hilltop Roasters"
+    hilltop_stock = service.put_payee(Payee(0, suppliers_kind, "Hilltop Roasters"))
+    service.put_payee(Payee(0, workers_kind, "Hilltop Roasters"))
+
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 1400)
+    assert desk.payee == 0
+    assert desk.stage == "payee"
+    assert desk._pending_receipts == set(movement_ids)
+    assert desk._pending_amount_cents == 1400
+
+    # Picking one of the matching stock payees manually attaches the staged receipts and amount
+    desk.choose_payee(payee_a)
+    assert desk.payee == payee_a
+    assert desk.stage == "stock"
+    assert desk.receipts == set(movement_ids)
+    assert desk.amount_text == "14.00"
+
+    # Unique eligible match auto-selects even when a non-stock payee shares the name
+    desk.prepare_delivery_payout("Hilltop Roasters", movement_ids, 1400)
+    assert desk.payee == hilltop_stock
+    assert desk.stage == "stock"
+    assert desk.receipts == set(movement_ids)
+    assert desk.amount_text == "14.00"
+
+
+def test_preselected_batch_exceeding_100_receipts_remains_visible_in_review_and_deselection() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    # Receive 105 lines in one batch (> default 100-receipt query limit)
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", ONE) for _ in range(105)],
+        supplier="Orchard Valley Farms",
+    )
+    assert len(movement_ids) == 105
+
+    service = PayoutService(till, till.cash_step)
+    supplier_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
+
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 10500)
+    assert desk.receipts == set(movement_ids)
+
+    # Default unpaid_receipts() still caps at 100, while include= returns all 105
+    assert len(service.book.unpaid_receipts()) == 100
+    assert len(service.book.unpaid_receipts(include=desk.receipts)) == 105
+
+    # Every selected receipt (including the oldest 5 past the 100-row limit) is visible across pages
+    stock_view = desk.view()["stock"]
+    expected_pages = (105 - 1) // STOCK_ROWS + 1
+    assert stock_view["pages"] == expected_pages
+    seen_ids: set[int] = set()
+    for page_idx in range(expected_pages):
+        desk.pages["stock"] = page_idx
+        for row in desk.view()["stock"]["rows"]:
+            seen_ids.add(int(row["id"]))
+            assert row["on"] is True
+    assert seen_ids == set(movement_ids)
+
+    # Deselecting the oldest receipt (beyond top 100) removes it from both selection and review
+    oldest_id = min(movement_ids)
+    desk.toggle_receipt(oldest_id)
+    assert oldest_id not in desk.receipts
+    assert len(desk.receipts) == 104
+
+    assert desk.review() == ""
+    review_view = desk.view()
+    assert review_view["mode"] == "review"
+    assert len(review_view["lines"]) == 104

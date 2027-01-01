@@ -118,8 +118,8 @@ class PickerController(QObject):
         set_bulk_supplier: Callable[[str | None], None] = lambda _: None,
         clear_bulk_confirming: Callable[[], None] = lambda: None,
         get_delivery_supplier: Callable[[], str] = lambda: "",
-        set_delivery_supplier: Callable[[str], None] = lambda _: None,
-        reset_delivery_product_page: Callable[[], None] = lambda: None,
+        set_delivery_supplier: Callable[[str], bool] = lambda _: True,
+        can_change_delivery_supplier: Callable[[], bool] = lambda: True,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -149,7 +149,7 @@ class PickerController(QObject):
         self._clear_bulk_confirming = clear_bulk_confirming
         self._get_delivery_supplier = get_delivery_supplier
         self._set_delivery_supplier = set_delivery_supplier
-        self._reset_delivery_product_page = reset_delivery_product_page
+        self._can_change_delivery_supplier = can_change_delivery_supplier
         self._choosing: Picking | None = None
 
     def _in_products(self) -> bool:
@@ -216,6 +216,9 @@ class PickerController(QObject):
     def openPicker(self, purpose: str) -> None:
         if not self._in_products() or purpose not in TITLES:
             return
+        if purpose == "delivery_supplier" and not self._can_change_delivery_supplier():
+            self._host.emit("Clear the batch before changing supplier.")
+            return
         key = "" if purpose in NO_KEY else self._get_admin()
         if purpose not in NO_KEY and key not in self._products():
             return
@@ -270,8 +273,9 @@ class PickerController(QObject):
             self._set_admin_group(value)
             self._reset_admin_page()
         elif picking.purpose == "delivery_supplier":
-            self._set_delivery_supplier(value)
-            self._reset_delivery_product_page()
+            if not self._set_delivery_supplier(value):
+                self._host.emit("Clear the batch before changing supplier.")
+                return
         elif picking.purpose == "bulk_category":
             if not value:
                 self._set_bulk_category(None)

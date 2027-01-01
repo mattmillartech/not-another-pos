@@ -571,7 +571,7 @@ class Controller(QObject):
             clear_bulk_confirming=self._clear_bulk_confirming,
             get_delivery_supplier=lambda: self._delivery_ctrl.supplier,
             set_delivery_supplier=lambda value: self._delivery_ctrl.set_supplier(value),
-            reset_delivery_product_page=lambda: self._delivery_ctrl.reset_product_page(),
+            can_change_delivery_supplier=lambda: self._delivery_ctrl.can_change_supplier,
             parent=self,
         )
         self._delivery_ctrl = DeliveryController(
@@ -8128,7 +8128,7 @@ class Controller(QObject):
             self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
 
-    def _open_delivery_payout(self, supplier: str, movement_ids: list[int], total_cents: int) -> None:
+    def _open_delivery_payout(self, supplier: str, movement_ids: list[int], total_cents: int | None) -> None:
         self._delivery_ctrl.reset()
         self._payouts_ctrl.reset()
         self._payouts.prepare_delivery_payout(supplier, movement_ids, total_cents)
