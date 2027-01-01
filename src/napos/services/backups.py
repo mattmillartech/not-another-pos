@@ -18,7 +18,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-from ..data.database import backup, clear_partials, is_full, open_encrypted
+from ..data.database import backup, clear_partials, is_full, open_encrypted, recover_rollbacks
 from ..data.permissions import active_pinned_directory, is_link, pin_directory, try_to_restrict
 from ..data.store import Store
 
@@ -171,6 +171,7 @@ def snapshot(database: Path, key: bytes, folder: Path, when: float) -> None:
     except (FileNotFoundError, NotADirectoryError) as error:
         raise NotConnected(errno.ENOENT, f"The backup drive is not connected: {folder} is not there.") from error
     try:
+        recover_rollbacks(folder, _NAME.pattern, key)
         clear_partials(folder, _NAME.pattern)  # one that a power cut stopped had another name
         made = folder / name_for(when)
         backup(database, made, key, replace=True, make_room=functools.partial(_make_room, made))

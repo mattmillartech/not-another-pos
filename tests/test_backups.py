@@ -532,6 +532,193 @@ def test_deliver_post_replace_mismatch_restores_existing_verified_destination(
     assert check_copy(destination, key)[1] == 1
     assert copies(folder) == [destination]
     assert list(folder.glob("*.partial-*")) == []
+    assert list(folder.glob("*.rollback-*")) == []
+
+
+@pytest.mark.parametrize("allow_hardlinks", [True, False])
+def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, allow_hardlinks: bool
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    if not allow_hardlinks:
+
+        def no_hardlinks(*_args: Any, **_kwargs: Any) -> None:
+            raise OSError(errno.ENOTSUP, "hard links unsupported on synthetic filesystem")
+
+        monkeypatch.setattr(os, "link", no_hardlinks)
+
+    real_replace = permissions.PinnedDirectory.replace
+    replace_calls = 0
+
+    def failing_publish_and_rollback(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        if replace_calls == 1:
+            real_replace(self, src_name, dst_name)
+            replacement = self.folder / f"{dst_name}.other"
+            replacement.write_bytes(b"unverified-synthetic-copy")
+            replacement.replace(self.folder / dst_name)
+            return
+        raise OSError(errno.EIO, "transient rollback failure")
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", failing_publish_and_rollback)
+    with pytest.raises(OSError, match="changed while writing"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert replace_calls == 2
+    assert destination.read_bytes() == b"unverified-synthetic-copy"
+    assert list(folder.glob("*.partial-*")) == []
+    rollbacks = list(folder.glob("*.rollback-*"))
+    assert len(rollbacks) == 1
+    assert rollbacks[0].read_bytes() == previous_bytes
+    assert check_copy(rollbacks[0], key)[1] == 1
+
+    # Disposable cleanup must never delete an unrecovered rollback copy.
+    database.clear_partials(folder, backups._NAME.pattern)
+    assert rollbacks[0].exists()
+
+    # Restore normal replace; even if the next snapshot fails later during delivery,
+    # recovery runs before cleanup and restores the last good copy.
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", real_replace)
+    real_deliver = database._deliver
+    fail_once = True
+
+    def fail_next_deliver(local: Path, dst: Path, k: bytes, expected: tuple[int, int]) -> None:
+        nonlocal fail_once
+        if fail_once:
+            fail_once = False
+            raise OSError(errno.ENOSPC, "No space left on device")
+        real_deliver(local, dst, k, expected)
+
+    monkeypatch.setattr(database, "_deliver", fail_next_deliver)
+    later_time = START + backups.SNAPSHOT_EVERY
+    with pytest.raises(OSError, match="No space"):
+        backups.snapshot(till.backups.database, key, folder, later_time)
+
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert list(folder.glob("*.rollback-*")) == []
+    assert list(folder.glob("*.partial-*")) == []
+
+    # Subsequent snapshot succeeds normally alongside the recovered backup.
+    backups.snapshot(till.backups.database, key, folder, later_time)
+    later = folder / backups.name_for(later_time)
+    assert check_copy(destination, key)[1] == 1
+    assert check_copy(later, key)[1] == 2
+    assert list(folder.glob("*.rollback-*")) == []
+    assert list(folder.glob("*.partial-*")) == []
+
+
+@pytest.mark.parametrize("enough_room", [False, True])
+def test_no_hardlink_low_space_replacement_accounts_for_rollback_without_sacrificing_history(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enough_room: bool
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    trial = tmp_path / "trial"
+    usb.mkdir()
+    trial.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    prev_size = destination.stat().st_size
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    backups.snapshot(till.backups.database, key, trial, START)
+    export_size = (trial / backups.name_for(START)).stat().st_size
+
+    def no_hardlinks(*_args: Any, **_kwargs: Any) -> None:
+        raise OSError(errno.ENOTSUP, "hard links unsupported on synthetic filesystem")
+
+    monkeypatch.setattr(os, "link", no_hardlinks)
+
+    free_initial = export_size + prev_size // 4
+    shortfall = export_size + prev_size - free_initial
+    chunk = (shortfall // 2 + 1024) if enough_room else (shortfall // 4)
+    old_names = older(folder, 3000, 2000, 1000)
+    for name in old_names:
+        (folder / name).write_bytes(bytes(chunk))
+
+    def used_bytes() -> int:
+        with os.scandir(folder) as entries:
+            return sum(entry.stat().st_size for entry in entries if entry.is_file())
+
+    capacity = used_bytes() + free_initial
+    real_disk_usage = shutil.disk_usage
+    real_copyfileobj = shutil.copyfileobj
+    real_deliver = database._deliver
+    real_make_room = backups._make_room
+    deliver_calls = 0
+    make_room_sizes: list[int] = []
+    in_deliver = False
+
+    def limited_disk_usage(path: Any) -> Any:
+        if Path(path) == folder:
+            used = used_bytes()
+            return _DiskUsage(capacity, used, max(0, capacity - used))
+        return real_disk_usage(path)
+
+    def limited_copyfileobj(fsrc: Any, fdst: Any, *args: Any, **kwargs: Any) -> None:
+        if in_deliver:
+            incoming_size = os.fstat(fsrc.fileno()).st_size
+            if max(0, capacity - used_bytes()) < incoming_size:
+                raise OSError(errno.ENOSPC, "No space left on device")
+        real_copyfileobj(fsrc, fdst, *args, **kwargs)
+
+    def tracked_deliver(local: Path, dst: Path, k: bytes, expected: tuple[int, int]) -> None:
+        nonlocal deliver_calls, in_deliver
+        deliver_calls += 1
+        in_deliver = True
+        try:
+            real_deliver(local, dst, k, expected)
+        finally:
+            in_deliver = False
+
+    def tracked_make_room(made: Path, size: int) -> bool:
+        make_room_sizes.append(size)
+        return real_make_room(made, size)
+
+    monkeypatch.setattr(shutil, "disk_usage", limited_disk_usage)
+    monkeypatch.setattr(shutil, "copyfileobj", limited_copyfileobj)
+    monkeypatch.setattr(database, "_deliver", tracked_deliver)
+    monkeypatch.setattr(backups, "_make_room", tracked_make_room)
+
+    if not enough_room:
+        with pytest.raises(OSError, match="No space"):
+            backups.snapshot(till.backups.database, key, folder, START)
+        assert make_room_sizes == [export_size + prev_size]
+        assert deliver_calls == 1
+        # All older snapshots and the previous verified destination remain untouched.
+        assert [path.name for path in copies(folder)] == [*old_names, destination.name]
+        assert destination.read_bytes() == previous_bytes
+        assert check_copy(destination, key)[1] == 1
+    else:
+        backups.snapshot(till.backups.database, key, folder, START)
+        assert make_room_sizes == [export_size + prev_size]
+        assert deliver_calls == 2
+        # Only the two oldest snapshots were evicted in one pass; the third older snapshot stays.
+        assert [path.name for path in copies(folder)] == [old_names[2], destination.name]
+        assert check_copy(destination, key)[1] == 2
+
+    assert list(folder.glob("*.partial-*")) == []
+    assert list(folder.glob("*.rollback-*")) == []
 
 
 def test_deliver_fails_closed_before_publication_on_unsupported_platform(

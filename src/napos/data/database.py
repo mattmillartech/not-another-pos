@@ -10,6 +10,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import stat
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -22,7 +23,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from .permissions import active_pinned_directory, pin_directory, try_to_restrict
+from .permissions import FileIdentity, PinnedDirectory, active_pinned_directory, pin_directory, try_to_restrict
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -1503,6 +1504,94 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
+def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> FileIdentity | None:
+    """Return `FileIdentity` if `entry_name` is a readable, integrity-checked regular backup, else `None`."""
+    try:
+        with pinned.verified_readback(entry_name) as (readback_path, file_id):
+            check_copy(readback_path, key)
+            pinned.verify_file(entry_name, file_id)
+            return file_id
+    except (OSError, RuntimeError, WrongKey, sqlcipher.Error):
+        return None
+
+
+def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
+    """Recover verified `.rollback-*` copies left by a failed rollback before disposable cleanup."""
+    pattern = re.compile(rf"(?P<target>{name})\.rollback-[0-9a-f]{{8}}")
+    log = logging.getLogger(__name__)
+    try:
+        cm = pin_directory(folder)
+        pinned = cm.__enter__()
+    except OSError as error:
+        log.warning("rollback copies could not be looked for: %s", error)
+        return
+    try:
+        try:
+            entries = pinned.listdir()
+        except OSError as error:
+            log.warning("rollback copies could not be looked for: %s", error)
+            return
+        grouped: dict[str, list[str]] = {}
+        for entry in entries:
+            matched = pattern.fullmatch(entry)
+            if matched is not None:
+                grouped.setdefault(matched.group("target"), []).append(entry)
+        if not grouped:
+            return
+        for target, candidates in grouped.items():
+            # Prefer the newest rollback entry if more than one exists for the same destination.
+            timed: list[tuple[int, str]] = []
+            for candidate in candidates:
+                try:
+                    info = pinned.lstat(candidate)
+                except OSError:
+                    continue
+                timed.append((info.st_mtime_ns, candidate))
+            timed.sort(reverse=True)
+            ordered = [candidate for _, candidate in timed]
+            if not ordered:
+                continue
+            if _verify_pinned_backup(pinned, target, key) is not None:
+                for candidate in ordered:
+                    try:
+                        pinned.unlink(candidate, missing_ok=True)
+                    except OSError as error:
+                        log.warning("an obsolete rollback copy could not be removed: %s", error)
+                pinned.sync()
+                continue
+            restored = False
+            for index, candidate in enumerate(ordered):
+                rb_id = _verify_pinned_backup(pinned, candidate, key)
+                if rb_id is None:
+                    # Incomplete or damaged rollback copy (e.g. power cut mid-stage); do not overwrite target.
+                    try:
+                        info = pinned.lstat(candidate)
+                        if stat.S_ISREG(info.st_mode):
+                            pinned.unlink(candidate, missing_ok=True)
+                    except OSError as error:
+                        log.warning("a damaged rollback copy could not be removed: %s", error)
+                    continue
+                try:
+                    pinned.replace(candidate, target)
+                    pinned.verify_file(target, rb_id)
+                    pinned.sync()
+                    restored = True
+                except OSError as error:
+                    log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+                    break
+                for remaining in ordered[index + 1 :]:
+                    try:
+                        pinned.unlink(remaining, missing_ok=True)
+                    except OSError as error:
+                        log.warning("an obsolete rollback copy could not be removed: %s", error)
+                pinned.sync()
+                break
+            if restored:
+                log.info("recovered previous verified backup for %s from rollback copy", folder / target)
+    finally:
+        cm.__exit__(None, None, None)
+
+
 def clear_partials(folder: Path, name: str) -> None:
     """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
     left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
@@ -1651,6 +1740,15 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 pinned.unlink(partial_name, missing_ok=True, verify=False)
 
 
+def _rollback_space_needed(destination: Path) -> int:
+    """Extra bytes needed to stage a rollback copy of `destination` when hard links are unavailable."""
+    try:
+        with pin_directory(destination.parent) as pinned:
+            return pinned.rollback_extra_bytes(destination.name)
+    except OSError:
+        return 0
+
+
 def backup(
     connection: Connection | Path,
     destination: Path,
@@ -1682,6 +1780,7 @@ def backup(
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
+    recover_rollbacks(destination.parent, re.escape(destination.name), key)
     clear_partials(destination.parent, re.escape(destination.name))
     # Beside the database, as before an upgrade, the export is the copy: a second one would only need the room.
     beside = destination.parent.resolve() == Path(source).parent.resolve()
@@ -1705,13 +1804,16 @@ def backup(
             local.replace(destination)
             sync_folder(destination.parent)
             return
-        needed = local.stat().st_size
+        export_size = local.stat().st_size
         while True:
             try:
                 _deliver(local, destination, key, made)
                 return
             except (OSError, sqlcipher.OperationalError) as error:
-                if not is_full(error) or make_room is None or not make_room(needed):
+                if not is_full(error) or make_room is None:
+                    raise
+                needed = export_size + _rollback_space_needed(destination)
+                if not make_room(needed):
                     raise
     finally:
         local.unlink(missing_ok=True)

@@ -502,6 +502,17 @@ _HAS_DIR_FD = (
     and os.unlink in os.supports_dir_fd
     and os.rename in os.supports_dir_fd
 )
+_HARDLINK_UNSUPPORTED_ERRNOS = (
+    errno.EPERM,
+    errno.ENOTSUP,
+    getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+    errno.EXDEV,
+    errno.EMLINK,
+    errno.ENOSYS,
+    errno.EINVAL,
+    errno.EACCES,
+)
+_HARDLINK_UNSUPPORTED_WINERRORS = (1, 50, 1142)
 
 
 def _supports_posix_dir_fd() -> bool:
@@ -524,6 +535,7 @@ class PinnedDirectory:
         self._posix_id: tuple[int, int] | None = None
         self._win_id: tuple[int, int, int] | None = None
         self._win_final: str | None = None
+        self._hardlinks_unsupported = False
 
         if is_link(folder):
             raise ValueError(f"The backup folder cannot be a link: {folder}")
@@ -751,32 +763,79 @@ class PinnedDirectory:
             return FileIdentity(posix=(entry.st_dev, entry.st_ino))
         raise OSError(f"cannot verify {self.folder / name} without a pinned directory handle")
 
-    def _stage_rollback_copy(self, dst_name: str, dst_id: FileIdentity) -> tuple[str, FileIdentity]:
-        """Preserve existing regular file `dst_name` into a sibling rollback entry before replacement."""
-        rollback_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
-        linked = False
+    def _try_hardlink(self, src_name: str, dst_name: str) -> bool:
+        """Create a hard link `dst_name` -> `src_name` in the pinned directory, returning False if unsupported."""
+        if self._hardlinks_unsupported:
+            return False
         try:
             if self._fd is not None and os.link in os.supports_dir_fd:
-                os.link(dst_name, rollback_name, src_dir_fd=self._fd, dst_dir_fd=self._fd, follow_symlinks=False)
-                linked = True
-            elif self._win_handle is not None and self._kernel32 is not None:
+                os.link(src_name, dst_name, src_dir_fd=self._fd, dst_dir_fd=self._fd, follow_symlinks=False)
+                return True
+            if self._win_handle is not None and self._kernel32 is not None:
                 self.verify()
-                os.link(self.folder / dst_name, self.folder / rollback_name)
-                linked = True
+                os.link(self.folder / src_name, self.folder / dst_name)
+                return True
+            return False
         except OSError as error:
-            unsupported_errnos = (
-                errno.EPERM,
-                errno.ENOTSUP,
-                getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
-                errno.EXDEV,
-                errno.EMLINK,
-                errno.ENOSYS,
-                errno.EINVAL,
-                errno.EACCES,
-            )
-            if error.errno not in unsupported_errnos and getattr(error, "winerror", None) not in (1, 50, 1142):
-                raise
-        if linked:
+            if (
+                error.errno in _HARDLINK_UNSUPPORTED_ERRNOS
+                or getattr(error, "winerror", None) in _HARDLINK_UNSUPPORTED_WINERRORS
+            ):
+                self._hardlinks_unsupported = True
+                return False
+            raise
+
+    @contextmanager
+    def verified_readback(self, name: str) -> Iterator[tuple[Path, FileIdentity]]:
+        """Open/probe existing regular file `name` without following links and yield `(readback_path, identity)`."""
+        _validate_entry_name(name)
+        self.verify()
+        if self._fd is not None:
+            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+            fd = os.open(name, flags, dir_fd=self._fd)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError(f"{self.folder / name} is not a regular file")
+                if info.st_ino == 0:
+                    raise OSError(f"{self.folder / name} has no verifiable file identity")
+                file_id = FileIdentity(posix=(info.st_dev, info.st_ino))
+                yield self.readback_path(fd, name, file_id), file_id
+            finally:
+                os.close(fd)
+            return
+        probed_id = self._probe_existing_regular_file(name)
+        if probed_id is None:
+            raise FileNotFoundError(errno.ENOENT, f"{self.folder / name} does not exist")
+        yield self.folder / name, probed_id
+
+    def rollback_extra_bytes(self, dst_name: str) -> int:
+        """Return extra bytes needed to stage a rollback copy of `dst_name` when hard links are unavailable."""
+        _validate_entry_name(dst_name)
+        self.verify()
+        try:
+            entry = self.lstat(dst_name)
+        except FileNotFoundError:
+            return 0
+        if not stat.S_ISREG(entry.st_mode) or entry.st_size <= 0:
+            return 0
+        if self._hardlinks_unsupported:
+            return entry.st_size
+        probe_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
+        linked = False
+        try:
+            linked = self._try_hardlink(dst_name, probe_name)
+        except OSError:
+            return 0
+        finally:
+            if linked:
+                self.unlink(probe_name, missing_ok=True, verify=False)
+        return 0 if linked else entry.st_size
+
+    def _stage_rollback_copy(self, dst_name: str, dst_id: FileIdentity) -> tuple[str, FileIdentity]:
+        """Preserve existing regular file `dst_name` into a sibling rollback entry before replacement."""
+        rollback_name = f"{dst_name}.rollback-{secrets.token_hex(4)}"
+        if self._try_hardlink(dst_name, rollback_name):
             try:
                 self.verify_file(rollback_name, dst_id)
                 return rollback_name, dst_id
