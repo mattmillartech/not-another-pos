@@ -405,7 +405,7 @@ class DeliveryController(QObject):
         if not (self._active() and self._lines):
             return
         products = self._products()
-        valid = [d for d in self._lines if d.key in products]
+        valid = [d for d in self._lines if d.key in products and products[d.key].stock is not None]
         if not valid:
             self._host.emit("Add at least one item.")
             return
@@ -433,8 +433,10 @@ class DeliveryController(QObject):
             )
         movement_ids: list[int] = []
 
+        actor = self._host.admin_actor()
+
         def commit() -> None:
-            movement_ids.extend(self._host.till.receive_batch(batch_lines, supplier))
+            movement_ids.extend(self._host.till.receive_batch(batch_lines, supplier, actor=actor))
 
         if not self._save(commit):
             return

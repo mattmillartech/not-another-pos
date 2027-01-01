@@ -405,12 +405,13 @@ class CatalogStore:
             self._check_quantity(key, quantity)
             return self._movement(key, "received", quantity, None, note)
 
-    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "") -> list[int]:
+    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "", *, actor: str = "") -> list[int]:
         """Receive multiple counted products and apply any unit-cost updates atomically.
 
         Inserts one `received` row in `stock_movement` per line with `note` (typically the supplier name)
-        and updates `product.cost` for any line whose cost changed. Returns the inserted movement IDs.
-        If any line fails validation or database write, zero movements and zero cost changes commit.
+        and updates `product.cost` for any line whose cost changed. When `actor` is provided, each unit-cost
+        change is also recorded in `catalog_audit` in the same transaction. Returns the inserted movement IDs.
+        If any line fails validation or database write, zero movements, cost changes, and audit rows commit.
         """
         batch = list(lines)
         if not batch:
@@ -433,7 +434,64 @@ class CatalogStore:
                     raise ValueError("unit cost cannot be negative")
                 movement_ids.append(self._movement(line.key, "received", line.quantity, None, cleaned_note))
                 if line.cost is not None and line.cost != row[3]:
+                    before = None
+                    if actor:
+                        before = self.db.execute(
+                            "SELECT name, price, category, weighed, unit, hidden, length(picture) > 0, cost, pack_name,"
+                            " pack_size, pack_price, decimals, tax, supplier FROM product WHERE key = ?",
+                            (line.key,),
+                        ).fetchone()
                     self.db.execute("UPDATE product SET cost = ? WHERE key = ?", (line.cost, line.key))
+                    if actor and before is not None:
+                        (
+                            name,
+                            price,
+                            category,
+                            weighed,
+                            unit,
+                            hidden,
+                            has_picture,
+                            old_cost,
+                            pack_name,
+                            pack_size,
+                            pack_price,
+                            decimals,
+                            tax,
+                            supplier,
+                        ) = before
+                        was = _audit_product(
+                            name,
+                            price,
+                            category,
+                            weighed,
+                            unit,
+                            hidden,
+                            has_picture,
+                            old_cost,
+                            pack_name,
+                            pack_size,
+                            pack_price,
+                            decimals,
+                            tax,
+                            supplier,
+                        )
+                        after = _audit_product(
+                            name,
+                            price,
+                            category,
+                            weighed,
+                            unit,
+                            hidden,
+                            has_picture,
+                            line.cost,
+                            pack_name,
+                            pack_size,
+                            pack_price,
+                            decimals,
+                            tax,
+                            supplier,
+                        )
+                        self._catalog_audit(actor, line.key, None, "approved", was, after)
         return movement_ids
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:

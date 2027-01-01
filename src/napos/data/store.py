@@ -314,8 +314,8 @@ class Store:
     def receive(self, key: str, quantity: int, note: str) -> int:
         return self.catalog.receive(key, quantity, note)
 
-    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "") -> list[int]:
-        return self.catalog.receive_batch(lines, note)
+    def receive_batch(self, lines: Sequence[DeliveryLine], note: str = "", *, actor: str = "") -> list[int]:
+        return self.catalog.receive_batch(lines, note, actor=actor)
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
         return self.catalog._movement(key, kind, quantity, sale_id, note)

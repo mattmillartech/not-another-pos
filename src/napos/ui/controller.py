@@ -6243,6 +6243,7 @@ class Controller(QObject):
             self._screen == "admin"
             and self._elevated
             and not self._bulk_mode
+            and not self._delivery_ctrl.is_open
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None

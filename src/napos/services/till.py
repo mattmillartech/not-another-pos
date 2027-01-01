@@ -659,7 +659,7 @@ class Till:
                 self.store.move_stock(key, "received", quantity, note)
             self._reload((key,))
 
-    def receive_batch(self, lines: Sequence[DeliveryLine], supplier: str = "") -> list[int]:
+    def receive_batch(self, lines: Sequence[DeliveryLine], supplier: str = "", *, actor: str = "") -> list[int]:
         """Receive multiple counted products and apply unit-cost changes in one atomic transaction."""
         batch = list(lines)
         if not batch:
@@ -672,7 +672,7 @@ class Till:
             and product.cost != line.cost
         }
         with writing():
-            movement_ids = self.store.receive_batch(batch, supplier)
+            movement_ids = self.store.receive_batch(batch, supplier, actor=actor)
         for key in cost_changed:
             self.catalog_revisions[key] = uuid4().hex
         self._reload(tuple(dict.fromkeys(line.key for line in batch)))

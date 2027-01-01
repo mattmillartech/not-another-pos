@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from dataclasses import replace
 
@@ -182,6 +183,7 @@ def test_receive_batch_rolls_back_all_writes_on_any_invalid_line(bad_line: Deliv
     before_stock = till.products["apples"].stock
     before_cost = till.products["apples"].cost
     before_count = till.store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0]
+    before_audit = till.store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()[0]
 
     with pytest.raises(SaveFailed):
         till.receive_batch(
@@ -190,14 +192,53 @@ def test_receive_batch_rolls_back_all_writes_on_any_invalid_line(bad_line: Deliv
                 bad_line,  # invalid second line
             ],
             supplier="Orchard Valley Farms",
+            actor="Alex",
         )
 
-    # Zero movements and zero cost changes committed
+    # Zero movements, zero cost changes, and zero audit rows committed
     after_count = till.store.db.execute("SELECT count(*) FROM stock_movement").fetchone()[0]
+    after_audit = till.store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()[0]
     assert after_count == before_count
+    assert after_audit == before_audit
     reloaded = {p.key: p for p in till.store.products()}
     assert reloaded["apples"].stock == before_stock
     assert reloaded["apples"].cost == before_cost
+
+
+def test_receive_batch_records_catalog_audit_only_when_cost_changes() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+
+    # Receive batch with an actor: two cost changes (including to $0.00), one None, one unchanged cost
+    till.receive_batch(
+        [
+            DeliveryLine("apples", 5 * ONE, cost=295),  # 280 -> 295 (audited)
+            DeliveryLine("loaf", 4 * ONE, cost=None),  # unchanged (not audited)
+            DeliveryLine("butter", 3 * ONE, cost=415),  # same as existing 415 (not audited)
+            DeliveryLine("ribbon", 2 * ONE, cost=0),  # 120 -> 0 (audited)
+        ],
+        supplier="Orchard Valley Farms",
+        actor="Alex",
+    )
+
+    rows = till.store.db.execute(
+        "SELECT actor, product_key, kind, decision, before, after FROM catalog_audit ORDER BY id"
+    ).fetchall()
+    assert len(rows) == 2
+
+    actor_0, key_0, kind_0, decision_0, before_0, after_0 = rows[0]
+    assert (actor_0, key_0, kind_0, decision_0) == ("Alex", "apples", "manual price", "approved")
+    assert json.loads(before_0)["cost_cents"] == 280
+    assert json.loads(after_0)["cost_cents"] == 295
+
+    actor_1, key_1, kind_1, decision_1, before_1, after_1 = rows[1]
+    assert (actor_1, key_1, kind_1, decision_1) == ("Alex", "ribbon", "manual price", "approved")
+    assert json.loads(before_1)["cost_cents"] == 120
+    assert json.loads(after_1)["cost_cents"] == 0
+
+    # Without an actor, no audit row is written even when cost changes
+    till.receive_batch([DeliveryLine("loaf", 2 * ONE, cost=360)], supplier="Orchard Valley Farms")
+    assert till.store.db.execute("SELECT count(*) FROM catalog_audit").fetchone()[0] == 2
 
 
 def test_receive_batch_rejects_empty_batch() -> None:
@@ -315,6 +356,17 @@ def test_receive_delivery_multi_item_batch_and_payout_handoff(shop: ScreenHarnes
     assert app.products["ribbon"].stock == 6500
     assert app.products["ribbon"].cost == 120
 
+    # Verify catalog_audit recorded the admin actor and before/after cost_cents for changed items only
+    audit_rows = app.till.store.db.execute(
+        "SELECT actor, product_key, before, after FROM catalog_audit ORDER BY id"
+    ).fetchall()
+    assert [(r[0], r[1]) for r in audit_rows] == [(app._admin_actor, "apples"), (app._admin_actor, "butter")]
+    assert app._admin_actor != ""
+    assert json.loads(audit_rows[0][2])["cost_cents"] == 280
+    assert json.loads(audit_rows[0][3])["cost_cents"] == 295
+    assert json.loads(audit_rows[1][2])["cost_cents"] == 415
+    assert json.loads(audit_rows[1][3])["cost_cents"] == 425
+
     # Jump to PayoutEntry.qml via Record payout
     expected_ids = set(done["movementIds"])
     shop.tap("Record payout")
@@ -345,3 +397,60 @@ def test_receive_and_record_payout_shortcut_commits_and_opens_payouts(shop: Scre
     assert app.products["coffee_beans"].stock == 15 * ONE
     # Pending receipt movement ID is staged for when the admin picks a supplier payee
     assert len(app._payouts._pending_receipts) == 1
+
+
+def test_admin_scanner_is_disabled_while_delivery_receive_view_is_open(shop: ScreenHarness) -> None:
+    app = shop.app
+    app.till.put_product(replace(app.products["butter"], barcode="4006381333931"))
+
+    shop.admin("admin")
+    app.pick("apples")
+    assert app._admin_scan_active() is True
+    assert app._admin == "apples"
+    assert app._admin_notice == ""
+
+    shop.tap("Receive delivery")
+    assert app.admin["delivery"]["open"] is True
+    assert app._admin_scan_active() is False
+
+    # Known barcode, unknown barcode, and unreadable scan must not mutate background Admin Products state
+    app._on_scan("4006381333931")
+    assert app._admin == "apples"
+    assert app._admin_notice == ""
+
+    app._on_scan("9999999999999")
+    assert app._admin == "apples"
+    assert app._admin_notice == ""
+
+    app.scan_not_read()
+    assert app._admin == "apples"
+    assert app._admin_notice == ""
+
+    # Closing Receive delivery re-enables Admin Products scanning
+    app.closeDelivery()
+    assert app.admin["delivery"]["open"] is False
+    assert app._admin_scan_active() is True
+
+
+def test_receive_delivery_batch_ignores_product_that_became_uncounted(shop: ScreenHarness) -> None:
+    app = shop.app
+    shop.admin("admin")
+    shop.tap("Receive delivery")
+
+    app.editDeliveryQty("apples")
+    shop.press("5")
+    shop.tap("Add to batch")
+    app.editDeliveryQty("loaf")
+    shop.press("3")
+    shop.tap("Add to batch")
+
+    # Simulate loaf becoming uncounted before the batch is submitted
+    app.till.put_product(replace(app.products["loaf"], stock=None))
+    assert app.admin["delivery"]["lineCount"] == 1
+
+    app.receiveDeliveryBatch(False)
+    done = app.admin["delivery"]["done"]
+    assert done is not None
+    assert done["lineCount"] == 1
+    assert app.products["apples"].stock == 8 * ONE
+    assert app.products["loaf"].stock is None
