@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextvars
 import ctypes
 import errno
+import hashlib
 import logging
 import ntpath
 import os
@@ -223,6 +224,9 @@ def try_to_restrict(path: Path) -> None:
 # Windows CreateFileW / GetFileInformationByHandle constants for non-following handle checks.
 _GENERIC_READ = 0x80000000
 _GENERIC_WRITE = 0x40000000
+_FILE_LIST_DIRECTORY = 0x00000001
+_FILE_READ_ATTRIBUTES = 0x00000080
+_DELETE = 0x00010000
 _FILE_SHARE_READ = 0x00000001
 _FILE_SHARE_WRITE = 0x00000002
 _CREATE_NEW = 1
@@ -234,6 +238,8 @@ _FILE_ATTRIBUTE_REPARSE_POINT = 0x00000400
 _FILE_FLAG_BACKUP_SEMANTICS = 0x02000000
 _FILE_FLAG_OPEN_REPARSE_POINT = 0x00200000
 _FILE_TYPE_DISK = 1
+_FILE_DISPOSITION_INFO = 4
+_WINDOWS_EPOCH_DIFF_100NS = 116_444_736_000_000_000
 _VOLUME_NAME_DOS = 0x0
 _ERROR_FILE_NOT_FOUND = 2
 _ERROR_PATH_NOT_FOUND = 3
@@ -294,19 +300,40 @@ def _windows_final_path(kernel32: Any, handle: int) -> str:
         size = written + 1
 
 
-def _windows_handle_info(kernel32: Any, handle: int) -> tuple[int, tuple[int, int, int]]:
-    """Return `(dwFileAttributes, (volume_serial, index_high, index_low))` for an open Windows handle."""
+class _FILE_DISPOSITION_INFO_STRUCT(ctypes.Structure):
+    _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+
+
+def _windows_handle_details(
+    kernel32: Any,
+    handle: int,
+) -> tuple[int, tuple[int, int, int], int, int | None]:
+    """Return `(dwFileAttributes, (vol_serial, idx_hi, idx_lo), size, mtime_ns)` for an open Windows handle."""
     get_info = kernel32.GetFileInformationByHandle
     get_info.argtypes = (wintypes.HANDLE, ctypes.POINTER(_BY_HANDLE_FILE_INFORMATION))
     get_info.restype = wintypes.BOOL
     info = _BY_HANDLE_FILE_INFORMATION()
     if not get_info(handle, ctypes.byref(info)):
         raise _win_error(_last_win_error(), "could not inspect open handle")
-    return int(info.dwFileAttributes), (
-        int(info.dwVolumeSerialNumber),
-        int(info.nFileIndexHigh),
-        int(info.nFileIndexLow),
+    size = (int(info.nFileSizeHigh) << 32) | int(info.nFileSizeLow)
+    ft_write = (int(info.ftLastWriteTime.dwHighDateTime) << 32) | int(info.ftLastWriteTime.dwLowDateTime)
+    mtime_ns = (ft_write - _WINDOWS_EPOCH_DIFF_100NS) * 100 if ft_write >= _WINDOWS_EPOCH_DIFF_100NS else None
+    return (
+        int(info.dwFileAttributes),
+        (
+            int(info.dwVolumeSerialNumber),
+            int(info.nFileIndexHigh),
+            int(info.nFileIndexLow),
+        ),
+        size,
+        mtime_ns,
     )
+
+
+def _windows_handle_info(kernel32: Any, handle: int) -> tuple[int, tuple[int, int, int]]:
+    """Return `(dwFileAttributes, (volume_serial, index_high, index_low))` for an open Windows handle."""
+    attrs, identity, _, _ = _windows_handle_details(kernel32, handle)
+    return attrs, identity
 
 
 def _windows_close_handle(kernel32: Any, handle: int) -> None:
@@ -342,11 +369,16 @@ def _windows_create_file(
 
 
 def _windows_open_dir_handle(kernel32: Any, folder: Path) -> tuple[int, tuple[int, int, int], str]:
-    """Open `folder` on Windows without following symlinks or NTFS junctions."""
+    """Open `folder` on Windows without following symlinks or NTFS junctions.
+
+    Requests `FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES` (rather than metadata-only access 0)
+    so the handle participates in Windows share-mode enforcement and omitting `FILE_SHARE_DELETE`
+    blocks concurrent directory moves, renames, and deletions while pinned.
+    """
     handle = _windows_create_file(
         kernel32,
         folder,
-        0,
+        _FILE_LIST_DIRECTORY | _FILE_READ_ATTRIBUTES,
         _FILE_SHARE_READ | _FILE_SHARE_WRITE,
         _OPEN_EXISTING,
         _FILE_FLAG_BACKUP_SEMANTICS | _FILE_FLAG_OPEN_REPARSE_POINT,
@@ -571,6 +603,7 @@ _HARDLINK_UNSUPPORTED_ERRNOS = (
 )
 _HARDLINK_UNSUPPORTED_WINERRORS = (1, 50, 1142)
 _RENAME_NOREPLACE = 1
+_RENAME_EXCHANGE = 2
 _MAX_ROLLBACK_NAME_ATTEMPTS = 16
 
 
@@ -590,6 +623,21 @@ def _linux_renameat2() -> Any | None:
 
 def _supports_posix_dir_fd() -> bool:
     return _HAS_DIR_FD and bool(getattr(os, "O_NOFOLLOW", 0))
+
+
+class _HashingWriter:
+    """Thin write wrapper that hashes and counts bytes copied into a staged rollback file."""
+
+    def __init__(self, target: Any) -> None:
+        self._target = target
+        self.digest = hashlib.sha256()
+        self.bytes_written = 0
+
+    def write(self, data: bytes | bytearray | memoryview) -> int:
+        self.digest.update(data)
+        written = int(self._target.write(data))
+        self.bytes_written += written
+        return written
 
 
 def _validate_entry_name(name: str) -> None:
@@ -1058,6 +1106,142 @@ class PinnedDirectory:
             f"atomic no-replace promotion is not supported in {self.folder}",
         )
 
+    def _replace_verified_corrupt_target(
+        self,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: FileIdentity,
+        expected_dst_metadata: FileMetadata,
+        expected_src_id: FileIdentity,
+    ) -> None:
+        """Replace `dst_name` with `src_name` only if `dst_name` still matches the expected corrupt target.
+
+        On Linux, uses atomic `renameat2(..., RENAME_EXCHANGE)` so a competing publication arriving
+        before the swap is never unlinked and is swapped back to `dst_name`.
+        On Windows, opens `dst_name` without write/delete sharing, verifies its identity and metadata
+        on the open handle, marks that exact handle for deletion via `FileDispositionInfo`, and
+        promotes `src_name` with atomic no-replace (`_promote_exclusive`).
+        Fails closed with `ENOTSUP` when no atomic verified replacement primitive is available.
+        """
+        _validate_entry_name(src_name)
+        _validate_entry_name(dst_name)
+        self.verify()
+        if self._fd is not None:
+            renameat2 = _linux_renameat2()
+            if renameat2 is None:
+                raise OSError(
+                    errno.ENOTSUP,
+                    f"atomic verified replacement is not supported in {self.folder}",
+                )
+            rc = int(renameat2(self._fd, os.fsencode(src_name), self._fd, os.fsencode(dst_name), _RENAME_EXCHANGE))
+            if rc != 0:
+                err = ctypes.get_errno()
+                if err in (
+                    errno.ENOSYS,
+                    errno.EINVAL,
+                    errno.ENOTSUP,
+                    getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                ):
+                    raise OSError(
+                        errno.ENOTSUP,
+                        f"atomic verified replacement is not supported in {self.folder}",
+                    )
+                raise OSError(err, os.strerror(err), str(self.folder / dst_name))
+            # `dst_name` now holds `src_name` (the rollback) and `src_name` holds whatever was at `dst_name`.
+            try:
+                self._verify_file_metadata(src_name, expected_dst_id, expected_dst_metadata, check_ctime=False)
+            except (OSError, ValueError) as mismatch_error:
+                # A competing publication replaced `dst_name` right before the exchange; swap it back if
+                # `dst_name` still holds our rollback so the competing publication is never lost.
+                try:
+                    self.verify_file(dst_name, expected_src_id)
+                except (OSError, ValueError):
+                    logging.getLogger(__name__).warning(
+                        "competing destination displaced into %s could not be swapped back because %s changed again; preserving both",
+                        self.folder / src_name,
+                        self.folder / dst_name,
+                    )
+                else:
+                    revert_rc = int(
+                        renameat2(self._fd, os.fsencode(src_name), self._fd, os.fsencode(dst_name), _RENAME_EXCHANGE)
+                    )
+                    if revert_rc == 0:
+                        with suppress(OSError):
+                            self.sync()
+                    else:
+                        logging.getLogger(__name__).warning(
+                            "could not swap competing destination back from %s to %s (errno %s); preserving both",
+                            self.folder / src_name,
+                            self.folder / dst_name,
+                            ctypes.get_errno(),
+                        )
+                raise FileExistsError(
+                    errno.EEXIST,
+                    f"{self.folder / dst_name} changed concurrently before rollback restore",
+                ) from mismatch_error
+            try:
+                self.unlink_verified(
+                    src_name,
+                    expected_dst_id,
+                    expected_metadata=expected_dst_metadata,
+                    check_ctime=False,
+                    missing_ok=True,
+                )
+            except (OSError, ValueError) as cleanup_error:
+                logging.getLogger(__name__).warning(
+                    "could not remove displaced corrupt target %s after rollback exchange: %s",
+                    self.folder / src_name,
+                    cleanup_error,
+                )
+            return
+
+        if self._win_handle is not None and self._kernel32 is not None:
+            if expected_dst_id.windows is None or (expected_dst_id.windows[1] == 0 and expected_dst_id.windows[2] == 0):
+                raise OSError(f"{self.folder / dst_name} has no verifiable file identity")
+            dst_path = self.folder / dst_name
+            handle = _windows_create_file(
+                self._kernel32,
+                dst_path,
+                _DELETE | _FILE_READ_ATTRIBUTES,
+                _FILE_SHARE_READ,
+                _OPEN_EXISTING,
+                _FILE_FLAG_OPEN_REPARSE_POINT,
+            )
+            try:
+                get_type = self._kernel32.GetFileType
+                get_type.argtypes = (wintypes.HANDLE,)
+                get_type.restype = wintypes.DWORD
+                if int(get_type(handle)) != _FILE_TYPE_DISK:
+                    raise FileExistsError(errno.EEXIST, f"{dst_path} changed concurrently before rollback restore")
+                attrs, identity, size, mtime_ns = _windows_handle_details(self._kernel32, handle)
+                if (
+                    (attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
+                    or (attrs & _FILE_ATTRIBUTE_DIRECTORY)
+                    or identity != expected_dst_id.windows
+                    or size != expected_dst_metadata.size
+                    or (mtime_ns is not None and (mtime_ns // 100) != (expected_dst_metadata.mtime_ns // 100))
+                ):
+                    raise FileExistsError(errno.EEXIST, f"{dst_path} changed concurrently before rollback restore")
+                if self._win_final is not None:
+                    file_final = _windows_final_path(self._kernel32, handle)
+                    if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(self._win_final):
+                        raise FileExistsError(errno.EEXIST, f"{dst_path} changed concurrently before rollback restore")
+                set_info = self._kernel32.SetFileInformationByHandle
+                set_info.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+                set_info.restype = wintypes.BOOL
+                disp = _FILE_DISPOSITION_INFO_STRUCT(DeleteFile=1)
+                if not set_info(handle, _FILE_DISPOSITION_INFO, ctypes.byref(disp), ctypes.sizeof(disp)):
+                    raise _win_error(_last_win_error(), f"could not mark corrupt target {dst_path} for deletion")
+            finally:
+                _windows_close_handle(self._kernel32, handle)
+            self._promote_exclusive(src_name, dst_name)
+            return
+
+        raise OSError(
+            errno.ENOTSUP,
+            f"atomic verified replacement is not supported in {self.folder}",
+        )
+
     def _promote_staging_to_rollback(self, staging_name: str, dst_name: str) -> str:
         """Promote `staging_name` to a fresh unused `.rollback-*` name without overwriting existing rollbacks."""
         for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
@@ -1139,6 +1323,7 @@ class PinnedDirectory:
                 os.close(rb_fd)
                 raise
             src_times_ns: tuple[int, int] | None = None
+            hashing_writer = _HashingWriter(rb_file)
             staged_metadata: FileMetadata | None = None
             promoted_metadata: FileMetadata | None = None
             with rb_file:
@@ -1160,22 +1345,46 @@ class PinnedDirectory:
                         os.close(src_fd)
                         raise
                     with src_file:
-                        shutil.copyfileobj(src_file, rb_file)
+                        shutil.copyfileobj(src_file, hashing_writer)
+                        src_post_info = os.fstat(src_file.fileno())
+                        if (
+                            not stat.S_ISREG(src_post_info.st_mode)
+                            or (src_post_info.st_dev, src_post_info.st_ino) != dst_id.posix
+                            or (src_post_info.st_size, src_post_info.st_mtime_ns, src_post_info.st_ctime_ns)
+                            != (src_info.st_size, src_info.st_mtime_ns, src_info.st_ctime_ns)
+                            or hashing_writer.bytes_written != src_post_info.st_size
+                        ):
+                            raise OSError(f"{self.folder / dst_name} changed while staging rollback")
                 else:
                     self.verify_file(dst_name, dst_id)
-                    try:
-                        src_info = self.lstat(dst_name)
-                        src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
-                    except OSError:
-                        src_times_ns = None
+                    src_info = self.lstat(dst_name)
+                    src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
                     with (self.folder / dst_name).open("rb") as src_file:
-                        shutil.copyfileobj(src_file, rb_file)
+                        shutil.copyfileobj(src_file, hashing_writer)
                     self.verify_file(dst_name, dst_id)
+                    src_post_info = self.lstat(dst_name)
+                    if (
+                        not stat.S_ISREG(src_post_info.st_mode)
+                        or src_post_info.st_size != src_info.st_size
+                        or src_post_info.st_mtime_ns != src_info.st_mtime_ns
+                        or hashing_writer.bytes_written != src_post_info.st_size
+                    ):
+                        raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                src_bytes = hashing_writer.bytes_written
+                src_digest = hashing_writer.digest.digest()
                 rb_file.flush()
                 if self._fd is not None and src_times_ns is not None:
                     with suppress(OSError, NotImplementedError):
                         os.utime(rb_file.fileno(), ns=src_times_ns)
                 os.fsync(rb_file.fileno())
+                rb_file.seek(0)
+                rb_hash = hashlib.sha256()
+                rb_bytes = 0
+                while chunk := rb_file.read(1024 * 1024):
+                    rb_hash.update(chunk)
+                    rb_bytes += len(chunk)
+                if rb_bytes != src_bytes or rb_hash.digest() != src_digest:
+                    raise OSError(f"rollback copy {self.folder / staging_name} did not match {self.folder / dst_name}")
                 if self.keeps_open_across_replace:
                     fd_info = os.fstat(rb_file.fileno())
                     staged_metadata = FileMetadata(
@@ -1206,7 +1415,20 @@ class PinnedDirectory:
                 )
                 rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                 promoted = True
-                post_promote_info = self._verify_file_metadata(rollback_name, rb_id, staged_metadata, check_ctime=False)
+                try:
+                    post_promote_info = self._verify_file_metadata(
+                        rollback_name, rb_id, staged_metadata, check_ctime=False
+                    )
+                except FileIdentityMismatchError:
+                    if self._win_handle is None or self._kernel32 is None or rb_id.windows is None:
+                        raise
+                    rb_id, post_promote_info = self._verify_windows_fat_promoted_rollback(
+                        rollback_name,
+                        rb_id,
+                        staged_metadata,
+                        src_digest,
+                        src_bytes,
+                    )
                 promoted_metadata = FileMetadata(
                     size=post_promote_info.st_size,
                     mtime_ns=post_promote_info.st_mtime_ns,
@@ -1240,6 +1462,45 @@ class PinnedDirectory:
                         self.folder / rollback_name,
                     )
             raise
+
+    def _verify_windows_fat_promoted_rollback(
+        self,
+        rollback_name: str,
+        previous_id: FileIdentity,
+        expected_metadata: FileMetadata,
+        expected_digest: bytes,
+        expected_size: int,
+    ) -> tuple[FileIdentity, os.stat_result]:
+        """Rebind a Windows FAT rollback whose synthesized file index changed on rename, verifying content."""
+        assert self._kernel32 is not None and previous_id.windows is not None
+        try:
+            file_handle, new_win_id = _windows_open_readonly_regular_file(
+                self._kernel32, self.folder, rollback_name, self._win_final
+            )
+        except OSError as error:
+            raise FileIdentityMismatchError(f"{self.folder / rollback_name} changed while writing") from error
+        try:
+            if new_win_id[0] != previous_id.windows[0]:
+                raise FileIdentityMismatchError(f"{self.folder / rollback_name} changed volume during promotion")
+            info = self.lstat(rollback_name)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_size != expected_metadata.size
+                or info.st_size != expected_size
+                or info.st_mtime_ns != expected_metadata.mtime_ns
+            ):
+                raise FileIdentityMismatchError(f"{self.folder / rollback_name} changed during promotion")
+            rb_hash = hashlib.sha256()
+            rb_bytes = 0
+            with (self.folder / rollback_name).open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    rb_hash.update(chunk)
+                    rb_bytes += len(chunk)
+            if rb_bytes != expected_size or rb_hash.digest() != expected_digest:
+                raise FileIdentityMismatchError(f"{self.folder / rollback_name} did not match original after promotion")
+            return FileIdentity(windows=new_win_id), info
+        finally:
+            _windows_close_handle(self._kernel32, file_handle)
 
     def _unlink_owned_destination(
         self,

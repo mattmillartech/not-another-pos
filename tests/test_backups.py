@@ -4702,7 +4702,7 @@ def test_recover_rollbacks_preserves_independently_replaced_destination_on_misma
     os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
 
     real_promote = permissions.PinnedDirectory._promote_exclusive
-    real_replace = permissions.PinnedDirectory.replace
+    real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
     real_sync = permissions.PinnedDirectory.sync
     injected = False
     promoted = False
@@ -4728,9 +4728,16 @@ def test_recover_rollbacks_preserves_independently_replaced_destination_on_misma
                     handle.write(b"corrupt-in-place")
                     handle.flush()
 
-    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+    def spy_replace_corrupt(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: permissions.FileIdentity,
+        expected_dst_metadata: permissions.FileMetadata,
+        expected_src_id: permissions.FileIdentity,
+    ) -> None:
         nonlocal injected, promoted
-        real_replace(self, src_name, dst_name)
+        real_replace_corrupt(self, src_name, dst_name, expected_dst_id, expected_dst_metadata, expected_src_id)
         if dst_name == destination.name:
             promoted = True
             if mode == "post_replace_corrupt_dest_independent_valid_backup" and not injected:
@@ -4745,7 +4752,7 @@ def test_recover_rollbacks_preserves_independently_replaced_destination_on_misma
             publish_independent_backup()
 
     monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", spy_replace_corrupt)
     monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
 
     database.recover_rollbacks(folder, re.escape(destination.name), key)
@@ -5556,3 +5563,435 @@ def test_closed_till_backup_releases_source_lock_before_stalled_destination_reco
     assert beside_dest.exists()
     assert check_copy(beside_dest, key)[1] == 1
     assert not beside_stale_partial.exists()
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "linux_rename_exchange_swaps_back",
+        "enotsup_fails_closed",
+        "windows_changed_before_disposition_open",
+        "windows_appeared_after_disposition_delete",
+    ],
+)
+def test_recover_rollbacks_corrupt_target_preserves_competing_publication_racing_before_replace(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A competing publication arriving between recovery's corrupt-destination check and replacement
+    must never be overwritten by the older rollback."""
+    import ctypes
+
+    if mode in ("linux_rename_exchange_swaps_back", "enotsup_fails_closed") and sys.platform == "win32":
+        pytest.skip("Linux renameat2(RENAME_EXCHANGE) path is POSIX-only")
+
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    competing_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    # Corrupt destination (preserving page 1 so SQLCipher reports CORRUPT, not WrongKey) and stage older rollback.
+    corrupt = bytearray(older_bytes)
+    corrupt[-16:] = bytes(b ^ 0xFF for b in corrupt[-16:])
+    destination.write_bytes(bytes(corrupt))
+    rb = folder / f"{destination.name}.rollback-12345678"
+    rb.write_bytes(older_bytes)
+
+    if mode == "linux_rename_exchange_swaps_back":
+        real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
+        raced = False
+
+        def publish_before_exchange(
+            self: permissions.PinnedDirectory,
+            src_name: str,
+            dst_name: str,
+            expected_dst_id: permissions.FileIdentity,
+            expected_dst_metadata: permissions.FileMetadata,
+            expected_src_id: permissions.FileIdentity,
+        ) -> None:
+            nonlocal raced
+            if dst_name == destination.name and not raced:
+                raced = True
+                # Competing publisher atomically replaces the corrupt destination AFTER _destination_state_unchanged.
+                competing = folder / "competing.tmp"
+                competing.write_bytes(competing_bytes)
+                competing.replace(destination)
+            real_replace_corrupt(self, src_name, dst_name, expected_dst_id, expected_dst_metadata, expected_src_id)
+
+        monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", publish_before_exchange)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+        assert raced
+        # Competing valid publication must be swapped back and preserved intact alongside the older rollback.
+        assert destination.exists()
+        assert destination.read_bytes() == competing_bytes
+        assert check_copy(destination, key)[1] == 2
+        assert rb.exists()
+        assert rb.read_bytes() == older_bytes
+        assert check_copy(rb, key)[1] == 1
+        return
+
+    if mode == "enotsup_fails_closed":
+        replace_called = False
+        real_replace = permissions.PinnedDirectory.replace
+
+        def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+            nonlocal replace_called
+            if dst_name == destination.name:
+                replace_called = True
+            real_replace(self, src_name, dst_name)
+
+        monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+        monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+        assert not replace_called
+        assert destination.exists()
+        assert destination.read_bytes() == bytes(corrupt)
+        assert rb.exists()
+        assert rb.read_bytes() == older_bytes
+        return
+
+    # Mocked Windows FileDispositionInfo + _promote_exclusive paths.
+    dir_final = r"\\?\C:\shop\usb"
+    dst_info = os.lstat(destination)
+    expected_dst_id = permissions.FileIdentity(windows=(7, 0, 200))
+    expected_src_id = permissions.FileIdentity(windows=(7, 0, 201))
+    expected_dst_meta = permissions.FileMetadata(
+        size=dst_info.st_size,
+        mtime_ns=dst_info.st_mtime_ns,
+        ctime_ns=dst_info.st_ctime_ns,
+    )
+    ft_ticks = (dst_info.st_mtime_ns // 100) + permissions._WINDOWS_EPOCH_DIFF_100NS
+    disposition_calls: list[int] = []
+    closed_handles: list[int] = []
+    handle_paths: dict[int, Path] = {}
+    marked_delete: set[int] = set()
+    next_handle = 100
+
+    class _FakeWinKernel32:
+        def __init__(self) -> None:
+            def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                nonlocal next_handle
+                next_handle += 1
+                handle_paths[next_handle] = Path(path)
+                return next_handle
+
+            def get_file_type(handle: int) -> int:
+                return permissions._FILE_TYPE_DISK
+
+            def get_file_info(handle: int, info_ptr: Any) -> int:
+                info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                target_path = handle_paths[handle]
+                info.dwVolumeSerialNumber = 7
+                info.nFileIndexHigh = 0
+                if target_path == folder:
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                    info.nFileIndexLow = 101
+                else:
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                    if mode == "windows_changed_before_disposition_open":
+                        # Competing publication replaced destination before CreateFileW opened it.
+                        info.nFileIndexLow = 999
+                        info.nFileSizeLow = len(competing_bytes)
+                    else:
+                        info.nFileIndexLow = 200
+                        info.nFileSizeLow = dst_info.st_size
+                    info.ftLastWriteTime.dwLowDateTime = ft_ticks & 0xFFFFFFFF
+                    info.ftLastWriteTime.dwHighDateTime = (ft_ticks >> 32) & 0xFFFFFFFF
+                return 1
+
+            def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                target_path = handle_paths[handle]
+                text = dir_final if target_path == folder else f"{dir_final}\\{target_path.name}"
+                buf.value = text
+                return len(text)
+
+            def set_file_info(handle: int, info_class: int, info_ptr: Any, size: int) -> int:
+                disposition_calls.append(info_class)
+                assert info_class == permissions._FILE_DISPOSITION_INFO
+                marked_delete.add(handle)
+                return 1
+
+            def close_handle(handle: int) -> int:
+                closed_handles.append(handle)
+                if handle in marked_delete:
+                    handle_paths[handle].unlink(missing_ok=True)
+                return 1
+
+            self.CreateFileW = create_file
+            self.GetFileType = get_file_type
+            self.GetFileInformationByHandle = get_file_info
+            self.GetFinalPathNameByHandleW = get_final_path
+            self.SetFileInformationByHandle = set_file_info
+            self.CloseHandle = close_handle
+
+    pinned = object.__new__(permissions.PinnedDirectory)
+    pinned.folder = folder
+    pinned._fd = None
+    pinned._win_handle = 101
+    pinned._kernel32 = _FakeWinKernel32()
+    pinned._posix_id = None
+    pinned._win_id = (7, 0, 101)
+    pinned._win_final = dir_final
+    pinned._hardlinks_unsupported = True
+    pinned._last_staged_hardlink_ctime_ns = None
+    pinned._last_staged_rollback_metadata = None
+    pinned._last_staged_rollback_is_hardlink = False
+    pinned._last_readback_metadata = None
+
+    promote_called = False
+
+    def spy_win_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal promote_called
+        promote_called = True
+        if mode == "windows_appeared_after_disposition_delete":
+            # Competing publication appeared right after corrupt target was deleted on handle close.
+            destination.write_bytes(competing_bytes)
+            raise FileExistsError(errno.EEXIST, str(destination))
+        raise AssertionError("_promote_exclusive should not be called when target already changed")
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_win_promote)
+
+    if mode == "windows_changed_before_disposition_open":
+        destination.write_bytes(competing_bytes)
+        with pytest.raises(FileExistsError):
+            pinned._replace_verified_corrupt_target(
+                rb.name, destination.name, expected_dst_id, expected_dst_meta, expected_src_id
+            )
+        assert disposition_calls == []
+        assert not promote_called
+    else:
+        with pytest.raises(FileExistsError):
+            pinned._replace_verified_corrupt_target(
+                rb.name, destination.name, expected_dst_id, expected_dst_meta, expected_src_id
+            )
+        assert disposition_calls == [permissions._FILE_DISPOSITION_INFO]
+        assert promote_called
+
+    assert destination.read_bytes() == competing_bytes
+    assert rb.read_bytes() == older_bytes
+    assert len(closed_handles) >= 2
+
+
+def test_stage_rollback_copy_fallback_rejects_silent_write_corruption_before_promotion(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """In the copy-fallback rollback path, silent destination write corruption after fsync must be
+    caught by reading back against the original before promotion or destination replacement."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    original_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+
+    def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+        self._hardlinks_unsupported = True
+        return False
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+
+    real_fsync = os.fsync
+    real_promote_staging = permissions.PinnedDirectory._promote_staging_to_rollback
+    real_replace = permissions.PinnedDirectory.replace
+    corrupted_staging = False
+    promoted_rollback = False
+    replaced_destination = False
+
+    def corrupt_after_staging_fsync(fd: int) -> None:
+        nonlocal corrupted_staging
+        real_fsync(fd)
+        if not corrupted_staging:
+            partials = [
+                p for p in folder.glob(f"{destination.name}.partial-*") if p.stat().st_size == len(original_bytes)
+            ]
+            # The second partial in the folder (matching original_bytes) is the rollback staging file.
+            if len(partials) >= 1:
+                for candidate in partials:
+                    if candidate.read_bytes() == original_bytes:
+                        # Inject silent single-byte corruption into the staged rollback copy on disk.
+                        with candidate.open("r+b") as handle:
+                            handle.seek(0)
+                            first = handle.read(1)
+                            handle.seek(0)
+                            handle.write(bytes([first[0] ^ 0xFF]))
+                            handle.flush()
+                        corrupted_staging = True
+                        break
+
+    def spy_promote_staging(self: permissions.PinnedDirectory, staging_name: str, dst_name: str) -> str:
+        nonlocal promoted_rollback
+        promoted_rollback = True
+        return real_promote_staging(self, staging_name, dst_name)
+
+    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal replaced_destination
+        if dst_name == destination.name:
+            replaced_destination = True
+        real_replace(self, src_name, dst_name)
+
+    monkeypatch.setattr(os, "fsync", corrupt_after_staging_fsync)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_staging_to_rollback", spy_promote_staging)
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+
+    with pytest.raises(OSError, match="did not match"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert corrupted_staging
+    assert not promoted_rollback
+    assert not replaced_destination
+    assert destination.read_bytes() == original_bytes
+    assert check_copy(destination, key)[1] == 1
+    assert list(folder.glob("*.partial-*")) == []
+    assert list(folder.glob("*.rollback-*")) == []
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "valid_fat_id_change",
+        "tampered_content_with_id_change",
+        "volume_mismatch_with_id_change",
+    ],
+)
+def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """On Windows FAT, renaming `.partial-*` to the longer `.rollback-*` name may change the
+    synthesized file index; valid promotions must verify content/metadata/volume and adopt the new
+    FileIdentity, while tampered promotions or volume mismatches must fail closed."""
+    import ctypes
+
+    folder = tmp_path / "fat_usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    dst_path = folder / dst_name
+    original_bytes = b"valid-encrypted-backup-payload-" * 128
+    dst_path.write_bytes(original_bytes)
+
+    dir_final = r"\\?\E:\napos-backups"
+    next_handle = 100
+    handle_paths: dict[int, Path] = {}
+    file_ids: dict[str, tuple[int, int, int]] = {
+        dst_name: (42, 0, 500),
+    }
+    closed_handles: list[int] = []
+
+    class _FakeFatKernel32:
+        def __init__(self) -> None:
+            def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                nonlocal next_handle
+                next_handle += 1
+                p = Path(path)
+                handle_paths[next_handle] = p
+                if p != folder and p.name not in file_ids:
+                    file_ids[p.name] = (42, 0, 600 + len(file_ids))
+                return next_handle
+
+            def get_file_type(handle: int) -> int:
+                return permissions._FILE_TYPE_DISK
+
+            def get_file_info(handle: int, info_ptr: Any) -> int:
+                info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                p = handle_paths[handle]
+                if p == folder:
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                    info.dwVolumeSerialNumber = 42
+                    info.nFileIndexHigh = 0
+                    info.nFileIndexLow = 101
+                else:
+                    vol, hi, lo = file_ids[p.name]
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                    info.dwVolumeSerialNumber = vol
+                    info.nFileIndexHigh = hi
+                    info.nFileIndexLow = lo
+                return 1
+
+            def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                p = handle_paths[handle]
+                text = dir_final if p == folder else f"{dir_final}\\{p.name}"
+                buf.value = text
+                return len(text)
+
+            def close_handle(handle: int) -> int:
+                closed_handles.append(handle)
+                return 1
+
+            self.CreateFileW = create_file
+            self.GetFileType = get_file_type
+            self.GetFileInformationByHandle = get_file_info
+            self.GetFinalPathNameByHandleW = get_final_path
+            self.CloseHandle = close_handle
+
+    fake_k32 = _FakeFatKernel32()
+    pinned = object.__new__(permissions.PinnedDirectory)
+    pinned.folder = folder
+    pinned._fd = None
+    pinned._win_handle = 101
+    pinned._kernel32 = fake_k32
+    pinned._posix_id = None
+    pinned._win_id = (42, 0, 101)
+    pinned._win_final = dir_final
+    pinned._hardlinks_unsupported = True
+    pinned._last_staged_hardlink_ctime_ns = None
+    pinned._last_staged_rollback_metadata = None
+    pinned._last_staged_rollback_is_hardlink = False
+    pinned._last_readback_metadata = None
+
+    def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
+        path = self.folder / name
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        win_id = (42, 0, 700)
+        file_ids[name] = win_id
+        return fd, permissions.FileIdentity(windows=win_id)
+
+    def fake_promote_exclusive(self: permissions.PinnedDirectory, src_name: str, dst_entry: str) -> None:
+        (self.folder / src_name).rename(self.folder / dst_entry)
+        # Simulate Windows FAT changing the synthesized file index on rename to the longer `.rollback-*` name.
+        if mode == "volume_mismatch_with_id_change":
+            file_ids[dst_entry] = (99, 0, 888)
+        else:
+            file_ids[dst_entry] = (42, 0, 888)
+        if mode == "tampered_content_with_id_change":
+            rb_path = self.folder / dst_entry
+            before = os.lstat(rb_path)
+            tampered = bytearray(rb_path.read_bytes())
+            tampered[0] ^= 0xFF
+            rb_path.write_bytes(bytes(tampered))
+            # Preserve size and mtime_ns so only the SHA-256 content verification catches the tampering.
+            os.utime(rb_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", fake_open_new_file)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", fake_promote_exclusive)
+
+    dst_id = permissions.FileIdentity(windows=(42, 0, 500))
+    if mode == "valid_fat_id_change":
+        rb_name, rb_id = pinned._stage_rollback_copy(dst_name, dst_id)
+        assert rb_id == permissions.FileIdentity(windows=(42, 0, 888))
+        assert (folder / rb_name).read_bytes() == original_bytes
+        # Cleanup with the adopted post-promotion FileIdentity removes the rollback cleanly (no orphan).
+        assert pinned._cleanup_staged_rollback(rb_name, rb_id, expected_metadata=pinned._last_staged_rollback_metadata)
+        assert not (folder / rb_name).exists()
+    else:
+        with pytest.raises(permissions.FileIdentityMismatchError):
+            pinned._stage_rollback_copy(dst_name, dst_id)
+    assert dst_path.read_bytes() == original_bytes

@@ -1784,7 +1784,24 @@ def _publish_restored_rollback(
         if target_check.status is _BackupCheckStatus.MISSING:
             pinned._promote_exclusive(candidate, target)
         else:
-            pinned.replace(candidate, target)
+            if target_check.file_id is None or target_check.size is None or target_check.mtime_ns is None:
+                log.warning(
+                    "corrupt destination %s has incomplete verification metadata; stopping recovery",
+                    folder / target,
+                )
+                return None
+            target_metadata = FileMetadata(
+                size=target_check.size,
+                mtime_ns=target_check.mtime_ns,
+                ctime_ns=target_check.ctime_ns,
+            )
+            pinned._replace_verified_corrupt_target(
+                candidate,
+                target,
+                target_check.file_id,
+                target_metadata,
+                expected_id,
+            )
         replaced = True
         restored_info = pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
         verified = True

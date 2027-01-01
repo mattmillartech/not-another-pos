@@ -329,12 +329,14 @@ class _FakeKernel32:
         file_final: str = r"\\?\C:\shop\till\till.lock",
     ) -> None:
         self.closed: list[int] = []
+        self.accesses: list[int] = []
         self.shares: list[int] = []
         next_handle = 100
 
         def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
             nonlocal next_handle
             assert flags & permissions._FILE_FLAG_OPEN_REPARSE_POINT
+            self.accesses.append(access)
             self.shares.append(share)
             next_handle += 1
             return next_handle
@@ -402,6 +404,10 @@ def test_open_regular_file_windows_rejects_reparse_points_non_disk_and_folder_sw
     fd = permissions.open_regular_file_windows(folder, LOCK, kernel32=k_ok, open_osfhandle=lambda h, f: h + 1000)
     assert fd == 1102
     assert k_ok.closed == [101]
+    # Directory handle must request FILE_LIST_DIRECTORY (non-zero access) so omitting FILE_SHARE_DELETE
+    # participates in Windows share-mode enforcement and blocks directory moves/renames.
+    assert k_ok.accesses[0] == (permissions._FILE_LIST_DIRECTORY | permissions._FILE_READ_ATTRIBUTES)
+    assert k_ok.shares[0] == (permissions._FILE_SHARE_READ | permissions._FILE_SHARE_WRITE)
     # Lock files allow shared read/write (without delete) so competing processes can arbitrate.
     assert k_ok.shares[1] == (permissions._FILE_SHARE_READ | permissions._FILE_SHARE_WRITE)
 
@@ -438,6 +444,8 @@ def test_windows_probe_and_verify_file_identity_invariants(tmp_path: Path) -> No
     # Matching file index succeeds and closes both dir verify probe (101) and file probe (102).
     k_match = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
     _make_win_pinned(k_match).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 102)))
+    assert k_match.accesses[0] == (permissions._FILE_LIST_DIRECTORY | permissions._FILE_READ_ATTRIBUTES)
+    assert k_match.shares[0] == (permissions._FILE_SHARE_READ | permissions._FILE_SHARE_WRITE)
     assert set(k_match.closed) == {101, 102}
 
     # Mismatched file index fails closed and closes handles.
