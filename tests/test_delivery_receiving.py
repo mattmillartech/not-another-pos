@@ -10,6 +10,7 @@ from datetime import date
 import pytest
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtTest import QTest
+from sqlcipher3 import dbapi2 as sqlcipher
 from ui_helpers import ScreenHarness
 
 from napos.data.payouts import PayoutStore
@@ -855,3 +856,114 @@ def test_changing_to_another_stock_kind_retains_delivery_receipts_beyond_100() -
     assert rechecked_ids == set(movement_ids)
     desk.toggle_receipt(oldest_id)
     assert desk.receipts == {oldest_id}
+
+
+def test_tapping_already_selected_manual_amount_preserves_prefill_invalidation() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", 5 * ONE), DeliveryLine("loaf", 4 * ONE)],
+        supplier="Orchard Valley Farms",
+    )
+    service = PayoutService(till, till.cash_step)
+    supplier_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
+
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 2760)
+    assert desk.amount_text == "27.60"
+    assert desk.by_hand is True
+    assert desk.rate is None
+
+    # Visiting the amount stage and tapping the already-selected manual amount option (0)
+    # is a no-op and must not clear the automatic-prefill marker.
+    desk.close_stock()
+    desk.choose_rate(0)
+    assert desk.typed == "27.60"
+
+    # Deselecting a receipt afterward must still invalidate the full-batch prefilled amount.
+    desk.open_stock()
+    desk.toggle_receipt(movement_ids[0])
+    assert desk.receipts == {movement_ids[1]}
+    assert desk.amount_text == ""
+    assert desk.view()["paid"] == "$0.00"
+    assert desk.view()["ready"] is False
+    assert desk.review() == "Type an amount above zero."
+
+
+def test_adding_receive_now_stock_invalidates_delivery_prefill_but_preserves_manual_amount() -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", 5 * ONE), DeliveryLine("loaf", 4 * ONE)],
+        supplier="Orchard Valley Farms",
+    )
+    service = PayoutService(till, till.cash_step)
+    supplier_kind = service.put_kind(PayeeKind(0, "Suppliers", brings_stock=True))
+    service.put_payee(Payee(0, supplier_kind, "Orchard Valley Farms"))
+
+    desk = PayoutDesk(service, lambda: date(2027, 1, 1))
+    desk.prepare_delivery_payout("Orchard Valley Farms", movement_ids, 2760)
+    assert desk.amount_text == "27.60"
+    assert desk.view()["ready"] is True
+
+    # Switching to Receive now and adding additional stock must invalidate the automatic prefill.
+    desk.stock_by("now")
+    desk.count_product("loaf")
+    desk.typed = "2"
+    assert desk.set_received() == ""
+    assert desk.received == {"loaf": 2 * ONE}
+    assert desk.amount_text == ""
+    assert desk.view()["paid"] == "$0.00"
+    assert desk.view()["ready"] is False
+    assert desk.review() == "Type an amount above zero."
+
+    # Once the operator explicitly enters an amount, adding more Receive now stock preserves it.
+    desk.close_stock()
+    desk.typed = "35.00"
+    desk.open_stock()
+    desk.stock_by("now")
+    desk.count_product("apples")
+    desk.typed = "1"
+    assert desk.set_received() == ""
+    assert desk.received == {"loaf": 2 * ONE, "apples": ONE}
+    assert desk.amount_text == "35.00"
+    assert desk.view()["ready"] is True
+    assert desk.review() == ""
+    assert desk.view()["paid"] == "$35.00"
+
+
+def test_receive_batch_updates_cached_cost_and_stock_even_if_reload_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    till = demo_till()
+    _setup_catalog(till)
+    before_rev = till.catalog_revisions.get("apples")
+    assert till.products["apples"].cost == 280
+    assert till.products["apples"].stock == 3 * ONE
+
+    def _failing_products(*_args: object, **_kwargs: object) -> list[Product]:
+        raise sqlcipher.OperationalError("simulated reload failure")
+
+    monkeypatch.setattr(till.store, "products", _failing_products)
+
+    movement_ids = till.receive_batch(
+        [DeliveryLine("apples", 5 * ONE, cost=345)],
+        supplier="Orchard Valley Farms",
+    )
+    assert len(movement_ids) == 1
+    assert till.catalog_revisions["apples"] != before_rev
+    assert till.products["apples"].cost == 345
+    assert till.products["apples"].stock == 8 * ONE
+
+    # A subsequent sale recorded before any later reload must use the committed unit cost (345),
+    # never the superseded cached cost (280).
+    sale = Sale(tax=till.tax)
+    sale.add(till.products["apples"], ONE)
+    sale.pay_cash(sale.total)
+    saved_number = till.store.save_sale("post-reload-fail-1", "Alex", sale)
+    recorded_cost = till.store.db.execute(
+        "SELECT cost FROM sale_line WHERE sale_id = ? AND product_key = ?",
+        (saved_number, "apples"),
+    ).fetchone()[0]
+    assert recorded_cost == 345

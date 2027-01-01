@@ -664,18 +664,27 @@ class Till:
         batch = list(lines)
         if not batch:
             raise ValueError("delivery batch has no items")
-        cost_changed = {
-            line.key
-            for line in batch
-            if line.cost is not None
-            and (product := self.products.get(line.key)) is not None
-            and product.cost != line.cost
-        }
+        added_stock: dict[str, int] = {}
+        final_costs: dict[str, int] = {}
+        for line in batch:
+            added_stock[line.key] = added_stock.get(line.key, 0) + line.quantity
+            if line.cost is not None:
+                final_costs[line.key] = line.cost
         with writing():
             movement_ids = self.store.receive_batch(batch, supplier, actor=actor)
-        for key in cost_changed:
-            self.catalog_revisions[key] = uuid4().hex
-        self._reload(tuple(dict.fromkeys(line.key for line in batch)))
+        for key, added in added_stock.items():
+            product = self.products.get(key)
+            if product is None:
+                continue
+            new_cost = final_costs.get(key, product.cost)
+            if new_cost != product.cost:
+                self.catalog_revisions[key] = uuid4().hex
+            new_stock = product.stock + added if product.stock is not None else None
+            if new_cost != product.cost or new_stock != product.stock:
+                self.products[key] = replace(
+                    product, cost=new_cost, stock=new_stock
+                )  # still right if the read below fails
+        self._reload(tuple(added_stock))
         return movement_ids
 
     def correct_stock(self, key: str, counted: int, reason: str) -> None:

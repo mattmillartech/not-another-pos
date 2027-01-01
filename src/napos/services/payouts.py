@@ -431,9 +431,13 @@ class PayoutDesk:
         """Pay by a saved rate, or 0 to type the amount."""
         if not self._open() or self.stage != "amount" or (number and number not in self.service.rates):
             return
+        new_rate = number or None
+        new_by_hand = not number
+        if new_rate == self.rate and new_by_hand == self.by_hand:
+            return
         if bool(number) != (self.rate is not None):  # hours are not dollars
             self.typed = ""
-        self.rate, self.by_hand = number or None, not number
+        self.rate, self.by_hand = new_rate, new_by_hand
         self._amount_prefilled = False
 
     def pay_from(self, source: str) -> None:
@@ -473,10 +477,14 @@ class PayoutDesk:
         product = self.service.till.products[self.counting]
         if part_of_a_piece(quantity, product.weighed, product.decimals):
             return "Use at most two decimal places." if product.decimals else "Receive whole items."
+        before = self.received.get(product.key)
         if quantity:
             self.received[product.key] = quantity
         else:  # nothing came after all
             self.received.pop(product.key, None)
+        if self.received.get(product.key) != before and self._amount_prefilled:
+            self.amount_text = ""
+            self._amount_prefilled = False
         self.counting, self.typed = "", ""
         return ""
 
