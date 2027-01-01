@@ -124,7 +124,7 @@ def test_payout_lists_delete_danger_states_and_inactive_toggle_primary(
         ui.close(clear_source=True)
 
 
-def test_report_setup_delete_layout_danger_states_and_tight_spacing(
+def test_report_setup_delete_layout_danger_states_and_repeat_tap_safety(
     app: QGuiApplication, qt_messages: list[str]
 ) -> None:
     ui = ScreenHarness(till=demo_till(), messages=qt_messages)
@@ -134,22 +134,24 @@ def test_report_setup_delete_layout_danger_states_and_tight_spacing(
         ui.write("Weekly sales")
         QTest.qWait(30)
 
-        # Resting Delete this layout uses resting danger styling at y=696.
+        # Resting Delete this layout uses resting danger styling at y=696; Save as sits at y=624.
+        save_as_btn = ui.button("Save as a new layout")
+        assert int(save_as_btn.y()) == 624
         delete_btn = ui.button("Delete this layout")
         _assert_resting_danger(delete_btn)
         assert int(delete_btn.y()) == 696
         assert int(delete_btn.height()) == 64
 
-        # First tap shows solid armed Delete <layout> at y=624 (8 px gap above Keep it at y=696).
+        # First tap shows solid armed Delete <layout> at y=552 (over Save changes, not Save as at y=624)
+        # while Keep it occupies the Delete this layout slot at y=696.
         ui.tap("Delete this layout")
         confirm_btn = ui.button("Delete Weekly sales")
         keep_btn = ui.button("Keep it")
         _assert_armed_danger(confirm_btn)
-        assert int(confirm_btn.y()) == 624
+        assert int(confirm_btn.y()) == 552
         assert int(confirm_btn.height()) == 64
         assert int(keep_btn.y()) == 696
         assert int(keep_btn.height()) == 64
-        assert int(keep_btn.y()) - int(confirm_btn.y() + confirm_btn.height()) == 8
         assert keep_btn.property("danger") is False
         assert keep_btn.property("selected") is False
 
@@ -159,10 +161,19 @@ def test_report_setup_delete_layout_danger_states_and_tight_spacing(
         assert len(ui.app._reports.layouts) == 1
         _assert_resting_danger(ui.button("Delete this layout"))
 
-        # Confirming deletion removes the layout.
+        # Confirming deletion removes the layout, and a repeated tap at the exact same
+        # confirmation coordinates lands on disabled Save changes rather than opening Save as.
         ui.tap("Delete this layout")
-        ui.tap("Delete Weekly sales")
+        confirm_center = ui.read("Delete Weekly sales").at.center().toPoint()
+        ui.tap_at(confirm_center.x(), confirm_center.y())
         assert len(ui.app._reports.layouts) == 0
+        assert ui.app.view["reports"]["removing"] is False
+        assert not ui.app.view["naming"]
+
+        ui.tap_at(confirm_center.x(), confirm_center.y())
+        assert not ui.app.view["naming"]
+        assert ui.button("Save changes").isEnabled() is False
+        assert int(ui.button("Save as a new layout").y()) == 624
     finally:
         ui.close(clear_source=True)
 
