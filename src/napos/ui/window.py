@@ -19,7 +19,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QScreen,
 )
-from PySide6.QtQuick import QQuickView
+from PySide6.QtQuick import QQuickItem, QQuickView
 
 from ..devices import KeyboardScanner
 from .controller import Controller
@@ -113,6 +113,26 @@ class TillView(QQuickView):
         self._teardown()
         return super().close()
 
+    def _focused_modal_control(self, mode: InputMode) -> QQuickItem | None:
+        item = self.activeFocusItem()
+        if item is None or not item.isVisible() or not item.isEnabled():
+            return None
+        if not bool(item.property("activeFocusOnTab")):
+            return None
+        root = self.rootObject()
+        if root is None:
+            return None
+        scope_name = "screenFocusScope" if mode == InputMode.SETUP else "modalFocusScope"
+        scope = root.findChild(QQuickItem, scope_name)
+        if not isinstance(scope, QQuickItem) or not scope.isVisible():
+            return None
+        cur: QQuickItem | None = item
+        while cur is not None:
+            if cur is scope:
+                return item
+            cur = cur.parentItem()
+        return None
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         controller = self.controller
         scanner = controller.scanner
@@ -125,12 +145,13 @@ class TillView(QQuickView):
         repeated = event.isAutoRepeat()
         is_enter = key in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
         is_clear = key == Qt.Key.Key_Delete or (ctrl and key in (Qt.Key.Key_Backspace, Qt.Key.Key_U, Qt.Key.Key_K))
+        focused_modal_control = self._focused_modal_control(mode) if mode in _MODAL_ENTRY_MODES else None
 
         if kb_scanner is not None:
             # The time of the press, not of its arrival: a busy till hands over many at once.
             at = event.timestamp() or int(monotonic() * 1000)
             editing = key in (Qt.Key.Key_Escape, Qt.Key.Key_Backspace) or is_clear
-            if is_enter or text in ("\t", "\n", "\r"):
+            if is_enter or key == Qt.Key.Key_Tab or text in ("\t", "\n", "\r"):
                 # A scanner types wherever the keyboard does. Its code is taken back out of the field
                 # before the scan is delivered, and its Enter confirms nothing: a field
                 # that wants scans is given the code instead. Nor does the second of
@@ -150,7 +171,11 @@ class TillView(QQuickView):
                     self._scan_ended = at
                     event.accept()
                     return
-            elif editing and mode not in (InputMode.SCAN, InputMode.NONE):
+            elif (editing and mode not in (InputMode.SCAN, InputMode.NONE)) or (
+                key == Qt.Key.Key_Space
+                and (mode not in _MODAL_ENTRY_MODES or focused_modal_control is not None)
+                and kb_scanner.starts_burst(at)
+            ):
                 kb_scanner.reset()
             elif text:
                 if kb_scanner.starts_burst(at):
@@ -158,10 +183,20 @@ class TillView(QQuickView):
                     self._before_burst = controller.field_snapshot()
                 kb_scanner.key(text, at, repeated)
 
+        if mode not in _MODAL_ENTRY_MODES and not ctrl and key in _QML_FOCUS_KEYS:
+            super().keyPressEvent(event)
+            return
+
+        if focused_modal_control is not None and not ctrl and key in _MODAL_ACTIVATION_KEYS:
+            super().keyPressEvent(event)
+            return
+
         handler = _KEY_HANDLERS.get(mode)
         if handler is not None and handler(
             controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear
         ):
+            if focused_modal_control is not None and controller.input_mode == mode:
+                focused_modal_control.setFocus(False)
             event.accept()
             return
         super().keyPressEvent(event)
@@ -190,7 +225,6 @@ def _handle_text_input(
     repeated: bool,
     is_enter: bool,
     is_clear: bool,
-    absorb_tab: bool = False,
 ) -> bool:
     if key == Qt.Key.Key_Escape:
         if not repeated:
@@ -212,42 +246,10 @@ def _handle_text_input(
         if not repeated:
             controller.nameOk()
         return True
-    if absorb_tab and text == "\t":
-        return True
     if not ctrl and len(text) == 1 and text.isprintable():
         controller.nameKey(text)
         return True
     return False
-
-
-def _handle_barcode_input(
-    controller: Controller,
-    key: int,
-    text: str,
-    *,
-    ctrl: bool,
-    repeated: bool,
-    is_enter: bool,
-    is_clear: bool,
-) -> bool:
-    return _handle_text_input(
-        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=True
-    )
-
-
-def _handle_name_input(
-    controller: Controller,
-    key: int,
-    text: str,
-    *,
-    ctrl: bool,
-    repeated: bool,
-    is_enter: bool,
-    is_clear: bool,
-) -> bool:
-    return _handle_text_input(
-        controller, key, text, ctrl=ctrl, repeated=repeated, is_enter=is_enter, is_clear=is_clear, absorb_tab=False
-    )
 
 
 def _handle_lock_input(
@@ -289,13 +291,13 @@ def _handle_setup_input(
 ) -> bool:
     if is_enter:
         if not repeated:
-            controller.setupOk()
+            controller._setup_ctrl.setupOk()
         return True
     if key == Qt.Key.Key_Backspace:
-        controller.setupBack()
+        controller._setup_ctrl.setupBack()
         return True
     if not ctrl and len(text) == 1 and text in "0123456789":
-        controller.setupKey(text)
+        controller._setup_ctrl.setupKey(text)
         return True
     return False
 
@@ -319,13 +321,81 @@ def _handle_keypad_input(
     return False
 
 
+_MODAL_ENTRY_MODES: frozenset[InputMode] = frozenset(
+    {
+        InputMode.BARCODE,
+        InputMode.NAME,
+        InputMode.LOCK,
+        InputMode.SETUP,
+    }
+)
+
+_QML_FOCUS_KEYS: frozenset[int] = frozenset(
+    {
+        Qt.Key.Key_Tab,
+        Qt.Key.Key_Backtab,
+        Qt.Key.Key_Left,
+        Qt.Key.Key_Right,
+        Qt.Key.Key_Up,
+        Qt.Key.Key_Down,
+        Qt.Key.Key_Return,
+        Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+    }
+)
+
+_MODAL_ACTIVATION_KEYS: frozenset[int] = frozenset(
+    {
+        Qt.Key.Key_Return,
+        Qt.Key.Key_Enter,
+        Qt.Key.Key_Space,
+    }
+)
+
 _KEY_HANDLERS: dict[InputMode, _KeyHandler] = {
-    InputMode.BARCODE: _handle_barcode_input,
-    InputMode.NAME: _handle_name_input,
+    InputMode.BARCODE: _handle_text_input,
+    InputMode.NAME: _handle_text_input,
     InputMode.LOCK: _handle_lock_input,
     InputMode.SETUP: _handle_setup_input,
     InputMode.KEYPAD: _handle_keypad_input,
 }
+
+
+def clerk_fullscreen_flags(platform: str, flags: Qt.WindowType, *, fullscreen: bool) -> Qt.WindowType:
+    """Stay above an X11 panel only while the clerk window is fullscreen.
+
+    Wayland does not get this hint: a stays-on-top clerk window there can cover
+    the customer display. The desktop panel process and its settings are never changed.
+    """
+    stays = Qt.WindowType.WindowStaysOnTopHint
+    if fullscreen and platform == "xcb":
+        return flags | stays
+    return flags & ~stays
+
+
+def present_clerk_window(view: QQuickView, *, fullscreen: bool) -> None:
+    """Show the clerk window over its whole output, or maximized when not fullscreen.
+
+    Fullscreen uses ``screen.geometry()``, the full output, not the area left
+    after a desktop panel. ``showFullScreen()`` alone leaves an XFCE panel that
+    stacks above fullscreen windows still visible.
+    """
+    # platformName() is "xcb" until a QGuiApplication exists, which would raise
+    # the clerk window on Wayland. Trust the platform only after the app starts.
+    # instance() is typed as QCoreApplication, which has no platformName.
+    # Call the static method only after an application exists. Before that it
+    # reports "xcb" even on Wayland.
+    platform = QGuiApplication.platformName() if QGuiApplication.instance() is not None else ""
+    flags = clerk_fullscreen_flags(platform, view.flags(), fullscreen=fullscreen)
+    if flags != view.flags():
+        view.setFlags(flags)
+    if fullscreen:
+        screen = view.screen()
+        if screen is not None:
+            view.setGeometry(screen.geometry())
+        view.showFullScreen()
+    else:
+        view.showMaximized()
 
 
 def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView:
@@ -381,6 +451,7 @@ class CustomerView(QQuickView):
             | Qt.WindowType.WindowTransparentForInput
         )
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        self.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
         self.setInitialProperties({"app": controller})
         self.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
         if self.status() != QQuickView.Status.Ready:

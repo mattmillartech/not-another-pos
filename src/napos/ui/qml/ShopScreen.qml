@@ -6,8 +6,8 @@ import QtQuick.Controls.Basic as Controls
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var s: v.shopSettings || ({})
+    property var st: screen.app.status
+    property var s: screen.app.shop.view
     property bool ready: false
     readonly property string receiptFooter: screen.s.footer || ""
 
@@ -39,81 +39,32 @@ Item {
 
         Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & receipt text" }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: shopNameArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Shop name" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                font.bold: !!screen.s.name
-                color: screen.s.name ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.name || "Not set"
-            }
-            MouseArea { id: shopNameArea; anchors.fill: parent; onClicked: screen.app.editShopName() }
+        SettingRow {
+            label: "Shop name"
+            value: screen.s.name || ""
+            boldWhenSet: true
+            onClicked: screen.app.shop.editShopName()
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: header1Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine1 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine1 || "Not set"
-            }
-            MouseArea { id: header1Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(0) }
+        SettingRow {
+            label: "Receipt header"
+            value: screen.s.headerLine1 || ""
+            onClicked: screen.app.shop.editReceiptHeader(0)
         }
 
-        Rectangle {
-            width: 556
+        SettingRow {
             height: 56
-            radius: Theme.radiusLg
-            color: header2Area.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 210; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt header (line 2)" }
-            Label {
-                x: 236
-                width: 302
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.headerLine2 ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.headerLine2 || "Optional"
-            }
-            MouseArea { id: header2Area; anchors.fill: parent; onClicked: screen.app.editReceiptHeader(1) }
+            labelWidth: 210
+            label: "Receipt header (line 2)"
+            value: screen.s.headerLine2 || ""
+            placeholder: "Optional"
+            onClicked: screen.app.shop.editReceiptHeader(1)
         }
 
-        Rectangle {
-            width: 556
-            height: 60
-            radius: Theme.radiusLg
-            color: footerArea.pressed ? Theme.surfacePressed : Theme.surface
-            border.color: Theme.border
-            Label { x: 18; width: 170; anchors.verticalCenter: parent.verticalCenter; color: Theme.textMuted; text: "Receipt footer" }
-            Label {
-                x: 196
-                width: 342
-                anchors.verticalCenter: parent.verticalCenter
-                horizontalAlignment: Text.AlignRight
-                elide: Text.ElideRight
-                color: screen.s.footer ? Theme.textPrimary : Theme.textDisabled
-                text: screen.s.footer || "Not set"
-            }
-            MouseArea { id: footerArea; anchors.fill: parent; onClicked: screen.app.editReceiptFooter() }
+        SettingRow {
+            label: "Receipt footer"
+            value: screen.s.footer || ""
+            onClicked: screen.app.shop.editReceiptFooter()
         }
 
         Item { width: 1; height: 14 }
@@ -122,9 +73,9 @@ Item {
 
         Row {
             spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.setCashStep(10) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.shop.setCashStep(1) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.shop.setCashStep(5) }
+            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.shop.setCashStep(10) }
         }
 
         Label {
@@ -141,7 +92,7 @@ Item {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.setDefaultInvoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
@@ -202,6 +153,17 @@ Item {
                     width: previewFlick.width - 16
                     spacing: 12
 
+                    Image {
+                        objectName: "shopReceiptLogo"
+                        visible: !!(screen.s.receiptLogoSource)
+                        width: Math.min(parent.width, 280)
+                        height: visible ? 84 : 0
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: screen.s.receiptLogoSource || ""
+                    }
+
                     Text {
                         id: previewText
                         objectName: "shopReceiptPaper"
@@ -253,7 +215,7 @@ Item {
             size: 18
             enabled: !!screen.s.hasPrinter && !screen.s.printing
             text: screen.s.printing ? "Printing..." : "Print test receipt"
-            onTapped: screen.app.printTestReceipt()
+            onTapped: screen.app.shop.printTestReceipt()
         }
 
         Label {
@@ -271,8 +233,8 @@ Item {
         y: 720
         width: 984
         wrapMode: Text.WordWrap
-        color: screen.v.messageGood ? Theme.primary : Theme.danger
+        color: screen.st.messageGood ? Theme.primary : Theme.danger
         font.bold: true
-        text: screen.v.message
+        text: screen.st.message
     }
 }

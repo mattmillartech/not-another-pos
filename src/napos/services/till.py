@@ -9,7 +9,7 @@ import os
 import re
 import secrets
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
@@ -22,7 +22,7 @@ from .. import demo
 from ..data.database import clear_partials, close_database, connect
 from ..data.keys import create_key, read_key, recovery_text, sync_folder
 from ..data.lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from ..data.permissions import try_to_restrict
+from ..data.permissions import is_link, try_to_restrict
 from ..data.store import (
     CashDrawerEvent,
     CatalogDecision,
@@ -40,9 +40,10 @@ from ..data.store import (
 from ..devices.base import DeviceError, Patience
 from ..devices.drawer import CashDrawer, PrinterDrawer
 from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wait_after
+from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
-from ..domain.discount import Discount
+from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS, Method
@@ -141,6 +142,8 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        self.branding = store.branding()
+        self._sync_local_logo(self.branding.logo_png)
         self.people = {person.name: person for person in store.people()}
         self.products = {product.key: product for product in store.products()}
         self.catalog_revisions = {key: uuid4().hex for key in self.products}
@@ -340,7 +343,7 @@ class Till:
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
         sale = cart.sale
-        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit_for_sale(sale))
         if staff_discounts_cleared:
             cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
         return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
@@ -697,6 +700,42 @@ class Till:
         with writing():
             self.store.put_setting("payouts.clerk_own", json.dumps(own))
 
+    def own_staff_discount_limit(self, name: str) -> int | None:
+        """This clerk's own staff discount limit in percent points, or None for everyone's."""
+        own = json.loads(self.store.setting("staff_discount.own") or "{}").get(name)
+        return int(own) if own is not None else None
+
+    def staff_discount_limit_for(self, name: str) -> int:
+        """The staff discount limit that applies to this clerk."""
+        own = self.own_staff_discount_limit(name)
+        return own if own is not None else self.staff_discount_limit
+
+    def set_own_staff_discount_limit(self, name: str, limit: int | None) -> None:
+        """Give one clerk their own staff discount limit, or with None everyone's."""
+        if limit is not None and not 0 <= limit <= 10000:
+            raise ValueError("the staff discount limit must be from 0 to 100 percent")
+        own = json.loads(self.store.setting("staff_discount.own") or "{}")
+        if limit is None:
+            own.pop(name, None)
+        else:
+            own[name] = limit
+        with writing():
+            self.store.put_setting("staff_discount.own", json.dumps(own))
+
+    def staff_discount_limit_for_sale(self, sale: Sale) -> int:
+        """The widest staff limit covering the clerks named in a sale's discount labels."""
+        return self.store.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
+
+    def clerk_can_refund(self, name: str) -> bool:
+        """Whether this clerk may open Sales & refunds and refund without an admin."""
+        return name in json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+
+    def set_clerk_can_refund(self, name: str, allowed: bool) -> None:
+        names = json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+        names = [one for one in names if one != name] + ([name] if allowed else [])
+        with writing():
+            self.store.put_setting("refunds.clerk_allow", json.dumps(names))
+
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
             self.store.put_custom_amount_passcode(required)
@@ -730,6 +769,63 @@ class Till:
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean
+
+    @property
+    def branding_logo_path(self) -> Path | None:
+        """Local path under the till's data directory where the merchant logo PNG is stored."""
+        if self.backups is None:
+            return None
+        return self.backups.till_folder / "branding" / "logo.png"
+
+    def _sync_local_logo(self, logo_png: bytes) -> bool:
+        """Keep `<till_folder>/branding/logo.png` aligned with the persisted branding configuration.
+
+        Returns True when the local sidecar matches `logo_png` (or no disk folder exists),
+        and False when filesystem sync fails and remains pending.
+        """
+        target = self.branding_logo_path
+        if target is None:
+            return True
+        temp: Path | None = None
+        try:
+            folder = target.parent
+            if not logo_png:
+                if target.exists() or is_link(target):
+                    target.unlink(missing_ok=True)
+                    if folder.is_dir() and not is_link(folder):
+                        sync_folder(folder)
+                return not target.exists() and not is_link(target)
+            if is_link(folder):
+                return False
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if is_link(folder):
+                return False
+            try_to_restrict(folder)
+            if target.is_file() and not is_link(target) and target.read_bytes() == logo_png:
+                return True
+            temp = target.with_name(f".logo-{uuid4().hex}.tmp")
+            temp.write_bytes(logo_png)
+            with temp.open("rb+") as handle:
+                os.fsync(handle.fileno())
+            try_to_restrict(temp)
+            temp.replace(target)
+            temp = None
+            sync_folder(folder)
+            return target.is_file() and not is_link(target) and target.read_bytes() == logo_png
+        except OSError:
+            if temp is not None:
+                with suppress(OSError):
+                    temp.unlink(missing_ok=True)
+            logging.getLogger(__name__).warning("could not mirror branding logo to %s", target)
+            return False
+
+    def set_branding(self, settings: BrandingSettings) -> None:
+        settings.check()
+        clean = settings.normalized()
+        with writing():
+            self.store.put_branding(clean)
+        self.branding = clean
+        self._sync_local_logo(clean.logo_png)
 
     # ----- cash drawer -----
 
@@ -964,7 +1060,25 @@ class Till:
                 raise ValueError(f"There is already someone named {existing}.")
         with writing():
             self.store.rename_person(old_name, cleaned)
-        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
+
+        def relabelled(cart: ParkedCart) -> ParkedCart:
+            lines = tuple(
+                replace(line, discount_label=STAFF + cleaned) if line.discount_label == STAFF + old_name else line
+                for line in cart.lines
+            )
+            discount = (
+                replace(cart.discount, label=STAFF + cleaned)
+                if cart.discount and cart.discount.label == STAFF + old_name
+                else cart.discount
+            )
+            return replace(
+                cart, clerk=cleaned if cart.clerk == old_name else cart.clerk, lines=lines, discount=discount
+            )
+
+        self.parked = [relabelled(cart) for cart in self.parked]
+        if self.pending is not None:
+            # Another clerk's unfinished checkout may carry this clerk's discount.
+            self.pending.sale.relabel_staff_discount(old_name, cleaned)
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)

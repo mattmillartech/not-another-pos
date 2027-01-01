@@ -7,6 +7,8 @@ ModalOverlay {
     id: modal
     required property Controller app
     property var p: modal.app.view.receiptPreview || ({})
+    readonly property string mode: modal.p.mode || "standard"
+    onModeChanged: receiptFlick.contentY = 0
     dialogWidth: 520
     dialogHeight: 660
 
@@ -21,11 +23,33 @@ ModalOverlay {
         text: modal.p.title || "Receipt"
     }
 
+    Row {
+        objectName: "receiptPreviewModeRow"
+        x: 20
+        y: 52
+        spacing: 12
+
+        Btn {
+            width: 234
+            height: 56
+            selected: modal.mode !== "gift"
+            text: "Receipt"
+            onTapped: modal.app.setReceiptPreviewMode("standard")
+        }
+        Btn {
+            width: 234
+            height: 56
+            selected: modal.mode === "gift"
+            text: "Gift receipt"
+            onTapped: modal.app.setReceiptPreviewMode("gift")
+        }
+    }
+
     Rectangle {
         x: 20
-        y: 54
+        y: 120
         width: 480
-        height: 478
+        height: 412
         radius: Theme.radiusLg
         color: Theme.surface
         border.color: Theme.border
@@ -48,6 +72,17 @@ ModalOverlay {
                 id: receiptCol
                 width: receiptFlick.width - 16
                 spacing: 14
+
+                Image {
+                    objectName: "modalReceiptLogo"
+                    visible: !!(modal.p.receiptLogoSource)
+                    width: Math.min(parent.width, 320)
+                    height: visible ? 96 : 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    fillMode: Image.PreserveAspectFit
+                    smooth: true
+                    source: modal.p.receiptLogoSource || ""
+                }
 
                 Text {
                     id: receiptText
@@ -98,6 +133,7 @@ ModalOverlay {
         y: 540
         width: 480
         height: 32
+        horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
         font.pixelSize: Theme.fontBodySm
@@ -123,7 +159,7 @@ ModalOverlay {
             height: 64
             primary: true
             enabled: !modal.p.printing
-            text: modal.p.printing ? "Printing" : "Reprint receipt"
+            text: modal.p.printing ? "Printing" : (modal.mode === "gift" ? "Print gift receipt" : "Reprint receipt")
             onTapped: modal.app.reprintReceiptPreview()
         }
     }

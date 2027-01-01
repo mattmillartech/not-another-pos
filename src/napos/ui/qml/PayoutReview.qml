@@ -5,8 +5,8 @@ import QtQuick
 Item {
     required property Controller app
     id: screen
-    property var v: screen.app.view
-    property var p: v.payouts
+    property var st: screen.app.status
+    property var p: screen.app.payouts.view
     property var lines: p.lines || []
     property int pageSize: 5
     property int linePage: 0
@@ -38,8 +38,8 @@ Item {
             screen.linePage = Math.max(0, Math.min(screen.linePage + delta, screen.linePages - 1))
         }
     }
-    Label { x: 24; y: 600; width: 976; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.v.message || screen.p.warning || "" }
+    Label { x: 24; y: 600; width: 976; wrapMode: Text.WordWrap; color: Theme.danger; font.bold: true; text: screen.st.message || screen.p.warning || "" }
     // Not where Review was, so a double tap cannot pay unread.
-    Btn { x: 8; y: 688; width: 440; height: 72; primary: true; size: 24; text: "Pay out " + (screen.p.paid || ""); enabled: !!screen.p.ready; onTapped: screen.app.payoutConfirm() }
-    Btn { x: 456; y: 688; width: 160; height: 72; text: "Change"; onTapped: screen.app.payoutChange() }
+    Btn { x: 8; y: 688; width: 440; height: 72; primary: true; size: 24; text: "Pay out " + (screen.p.paid || ""); enabled: !!screen.p.ready; onTapped: screen.app.payouts.payoutConfirm() }
+    Btn { x: 456; y: 688; width: 160; height: 72; text: "Change"; onTapped: screen.app.payouts.payoutChange() }
 }

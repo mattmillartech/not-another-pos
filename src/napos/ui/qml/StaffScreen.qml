@@ -56,6 +56,8 @@ Item {
                 required property var modelData
                 width: 488; height: 68
                 selected: !!modelData.on
+                accessibleName: (delegateItem.modelData.name || "")
+                    + (delegateItem.modelData.detail ? ", " + delegateItem.modelData.detail : "")
                 onTapped: {
                     screen.armedAction = ""
                     screen.app.staff.pick(modelData.name)
@@ -179,6 +181,41 @@ Item {
                 text: "Deactivating hides this cashier from the Start screen while keeping all past sales and reports."
             }
         }
+
+        Column {
+            spacing: 8
+            visible: !!screen.c.name
+            Label { font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: "Allowances for this cashier" }
+            Row {
+                spacing: 12
+                Btn {
+                    width: 234; height: 56
+                    text: "Discount limit: " + (screen.c.discountLimit || "")
+                    onTapped: {
+                        screen.armedAction = ""
+                        screen.app.editOwnStaffDiscountLimit()
+                    }
+                }
+                Btn {
+                    width: 234; height: 56
+                    enabled: !!screen.c.discountOwn
+                    text: "Use everyone's"
+                    onTapped: {
+                        screen.armedAction = ""
+                        screen.app.staff.shareOwnStaffDiscountLimit()
+                    }
+                }
+            }
+            Btn {
+                width: 480; height: 56
+                selected: !!screen.c.refundAllowed
+                text: screen.c.refundAllowed ? "Can do refunds: yes" : "Can do refunds: no"
+                onTapped: {
+                    screen.armedAction = ""
+                    screen.app.staff.toggleClerkRefund()
+                }
+            }
+        }
     }
 
     Label {
@@ -204,12 +241,17 @@ Item {
     Item {
         x: 528; y: 72
         visible: !!screen.v.editingStaffLimit
-        Label { width: 480; text: "Staff discount limit (0 means admin only)" }
+        Label {
+            width: 480
+            text: screen.v.editingOwnDiscount
+                ? "Staff discount limit for " + (screen.c.name || "") + " (0 means admin only)"
+                : "Staff discount limit (0 means admin only)"
+        }
         Label {
             y: 26; width: 480
             font.pixelSize: Theme.fontMd
             color: Theme.textMuted
-            text: "Current limit: " + (screen.v.staffLimit || "")
+            text: "Current limit: " + (screen.v.editingOwnDiscount ? (screen.c.discountLimit || "") : (screen.v.staffLimit || ""))
         }
         Label { y: 52; font.pixelSize: Theme.fontDisplayLg; text: (screen.v.entry || "0") + "%" }
         Keypad { app: screen.app; y: 120 }

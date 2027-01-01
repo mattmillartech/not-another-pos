@@ -63,7 +63,7 @@ def clean_name(name: str) -> str:
 
 
 class PayoutService:
-    """What the till allows. Every payout and every reversal needs the admin passcode, checked here."""
+    """What the till allows. Payouts need an admin passcode, or the clerk's own within limits; reversals are admin-only."""
 
     def __init__(self, till: Till, cash_step: int) -> None:
         self.till = till
@@ -153,7 +153,8 @@ class PayoutService:
     ) -> tuple[Payout | None, Attempt, str]:
         """Record one payout, with the stock received for it, then open the drawer if it is paid in cash.
 
-        Without the right admin passcode there is no payout and nothing is written or opened. The
+        Requires an admin passcode, or the clerk's own passcode when self-approving within configured
+        per-payout and daily limits; without an accepted passcode nothing is written or opened. The
         passcode covers this one payout. Repeating a request neither pays nor opens the drawer again.
         """
         order = replace(order, note=tidy(order.note))
@@ -196,7 +197,7 @@ class PayoutService:
         *,
         verified: tuple[Attempt, str] | None = None,
     ) -> tuple[Payout | None, Attempt, str]:
-        """Undo a payout with a linked entry, on the same terms as `pay`. The stock it brought stays."""
+        """Undo a payout with a linked entry; only an admin passcode can reverse a payout. The stock it brought stays."""
         reason = tidy(reason)
         if not reason or len(reason) > NOTE_LENGTH:
             raise ValueError("a reversal needs a reason")
@@ -643,9 +644,16 @@ class PayoutDesk:
         if self.done is None:
             self.reversing, self.reason = False, ""
 
-    def set_reason(self, reason: str) -> None:
-        if self.reversing and self.done is None:
-            self.reason = tidy(reason)[:NOTE_LENGTH]
+    def set_reason(self, reason: str) -> str:
+        if not self.reversing or self.done is not None:
+            return ""
+        cleaned = tidy(reason)
+        if not cleaned:
+            return "Type a reason."
+        if len(cleaned) > NOTE_LENGTH:
+            return f"Use {NOTE_LENGTH} letters or fewer."
+        self.reason = cleaned
+        return ""
 
     # ----- payees, kinds and rates -----
 

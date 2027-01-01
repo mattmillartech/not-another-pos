@@ -477,6 +477,8 @@ def test_the_product_editor_sets_a_pack_and_decimals(app: QGuiApplication, till:
         ui.app.setDecimals(True)
         assert not till.products["pin"].decimals
         ui.tap("Remove pack")
+        assert till.products["pin"].pack_size == 4
+        ui.tap("Tap again to remove")
         ui.tap("Up to 2 decimals")
         assert till.products["pin"].decimals and not till.products["pin"].pack_size
         ui.tap("Done")
@@ -610,10 +612,15 @@ def test_pack_save_state_confirmation_and_two_tap_discard(
         assert admin_view["packPrice"] == "1.00"
         assert_no_text_overlap(ui.view)
 
-        # Remove pack shows confirmation notice and resets packDirty so Done exits on one tap.
+        # Remove pack requires two taps, shows confirmation notice, and resets packDirty so Done exits on one tap.
         ui.tap("Remove pack")
         admin_view = view_of(ui.app)["admin"]
+        assert admin_view["hasPack"]
+        assert admin_view["confirmRemovePack"]
+        ui.tap("Tap again to remove")
+        admin_view = view_of(ui.app)["admin"]
         assert not admin_view["hasPack"]
+        assert not admin_view["confirmRemovePack"]
         assert not admin_view["packDirty"]
         assert admin_view["packNotice"] == "Saved: Pack removed"
         ui.tap("Done")

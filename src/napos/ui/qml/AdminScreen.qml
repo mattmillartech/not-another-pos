@@ -30,10 +30,10 @@ Item {
             : componentRoot.exporting || componentRoot.picturing || componentRoot.a.activePanel === "picker" || componentRoot.a.activePanel === "history" || !!componentRoot.a.bulkMode ? "Products" : "Admin"
         navEnabled: !componentRoot.exportBusy
         onBack: {
-            if (componentRoot.exporting) componentRoot.app.adminExportCancel()
+            if (componentRoot.exporting) componentRoot.app.importing.adminExportCancel()
             else if (componentRoot.picturing) componentRoot.app.closePictures()
-            else if (componentRoot.grp.open) componentRoot.app.closeGroup()
-            else if (componentRoot.a.activePanel === "picker") componentRoot.app.closePicker()
+            else if (componentRoot.grp.open) componentRoot.app.picker.closeGroup()
+            else if (componentRoot.a.activePanel === "picker") componentRoot.app.picker.closePicker()
             else if (componentRoot.a.activePanel === "history") componentRoot.app.closeStockHistory()
             else if (componentRoot.a.bulkMode) componentRoot.app.toggleBulkMode()
             else componentRoot.app.go("admin_home")
@@ -60,7 +60,7 @@ Item {
                 size: 14
                 selected: componentRoot.a.categoryFilter !== ""
                 text: componentRoot.a.categoryFilter || "All categories"
-                onTapped: componentRoot.app.openPicker("filter_category")
+                onTapped: componentRoot.app.picker.openPicker("filter_category")
             }
             Btn {
                 width: 94
@@ -68,7 +68,7 @@ Item {
                 size: 14
                 selected: componentRoot.a.groupFilter !== ""
                 text: componentRoot.a.groupFilter || "All groups"
-                onTapped: componentRoot.app.openPicker("filter_group")
+                onTapped: componentRoot.app.picker.openPicker("filter_group")
             }
             Btn {
                 objectName: "lowStockFilterBtn"
@@ -161,9 +161,9 @@ Item {
             Btn { width: 92; height: 64; primary: true; size: 15; text: "New product"; onTapped: componentRoot.app.newProduct() }
             Btn { objectName: "bulkSelectBtn"; width: 72; height: 64; size: 15; text: "Select"; onTapped: componentRoot.app.toggleBulkMode() }
             Btn { width: 76; height: 64; size: 15; text: "Import CSV"; onTapped: componentRoot.app.go("import") }
-            Btn { width: 82; height: 64; size: 14; text: "Export template"; onTapped: componentRoot.app.exportTemplate() }
-            Btn { width: 76; height: 64; size: 15; text: "Export CSV"; onTapped: componentRoot.app.exportCatalog() }
-            Btn { width: 72; height: 64; size: 15; text: "Groups"; onTapped: componentRoot.app.openPicker("groups") }
+            Btn { width: 82; height: 64; size: 14; text: "Export template"; onTapped: componentRoot.app.importing.exportTemplate() }
+            Btn { width: 76; height: 64; size: 15; text: "Export CSV"; onTapped: componentRoot.app.importing.exportCatalog() }
+            Btn { width: 72; height: 64; size: 15; text: "Groups"; onTapped: componentRoot.app.picker.openPicker("groups") }
         }
         Row {
             objectName: "adminBulkActions"
@@ -245,9 +245,9 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + componentRoot.a.category; onTapped: componentRoot.app.openPicker("category") }
-                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: componentRoot.a.weighed ? 18 : 16; selected: componentRoot.a.weighed; text: componentRoot.a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
-                            Btn { objectName: "sellingBtn"; visible: !componentRoot.a.weighed; width: 148; height: 48; size: 16; selected: componentRoot.a.hasPack || componentRoot.a.decimals; text: componentRoot.a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
+                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: 16; text: "Category: " + (componentRoot.a.category || ""); onTapped: componentRoot.app.picker.openPicker("category") }
+                            Btn { width: componentRoot.a.weighed ? 226 : 148; height: 48; size: componentRoot.a.weighed ? 18 : 16; selected: !!componentRoot.a.weighed; text: componentRoot.a.weighed ? "Sold by weight: yes" : "Sold by weight: no"; onTapped: componentRoot.app.toggleWeighed() }
+                            Btn { objectName: "sellingBtn"; visible: !componentRoot.a.weighed; width: 148; height: 48; size: 16; selected: !!(componentRoot.a.hasPack || componentRoot.a.decimals); text: componentRoot.a.sellingText || ""; onTapped: componentRoot.app.editSelling() }
                         }
                         Row {
                             spacing: 8
@@ -283,14 +283,14 @@ Item {
                         }
                         Row {
                             spacing: 8
-                            Btn { width: componentRoot.a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (componentRoot.a.groupName || "none"); onTapped: componentRoot.app.openPicker("group") }
+                            Btn { width: componentRoot.a.weighed ? 148 : 226; height: 48; size: 16; text: "Group: " + (componentRoot.a.groupName || "none"); onTapped: componentRoot.app.picker.openPicker("group") }
                             Btn { width: componentRoot.a.weighed ? 148 : 226; height: 48; size: 16; text: "Option: " + (componentRoot.a.sizeLabel || "none"); onTapped: componentRoot.app.editSize() }
                             Btn { width: 148; height: 48; size: 16; visible: !!componentRoot.a.weighed; text: "Default tare: " + (componentRoot.a.tareText || "none"); onTapped: componentRoot.app.editTare() }
                         }
                         Row {
                             spacing: 8
-                            Btn { width: componentRoot.a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (componentRoot.a.supplier || "none"); onTapped: componentRoot.app.openPicker("supplier") }
-                            Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: componentRoot.a.counted; text: "In stock: " + componentRoot.a.stock; onTapped: componentRoot.app.openStockHistory() }
+                            Btn { width: componentRoot.a.counted ? 340 : 460; height: 48; size: 16; text: "Supplier: " + (componentRoot.a.supplier || "none"); onTapped: componentRoot.app.picker.openPicker("supplier") }
+                            Btn { objectName: "stockHistoryBtn"; width: 112; height: 48; size: 15; visible: !!componentRoot.a.counted; text: "In stock: " + componentRoot.a.stock; onTapped: componentRoot.app.openStockHistory() }
                         }
                         // "Keep picture" stands where "Remove picture" was, so a double tap keeps it.
                         Item {
@@ -301,7 +301,7 @@ Item {
                             visible: componentRoot.a.counted || !!componentRoot.a.picture
                             Btn { width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
                             Btn { x: 158; width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
-                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
+                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.picture && !lastRow.asking; danger: true; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
                             Btn {
                                 width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
                                 visible: lastRow.asking
@@ -375,7 +375,7 @@ Item {
                             width: 148; height: 52; size: 15
                             selected: !!componentRoot.a.bulkCategoryStaged
                             text: "Category: " + (componentRoot.a.bulkCategoryLabel || "No change")
-                            onTapped: componentRoot.app.openPicker("bulk_category")
+                            onTapped: componentRoot.app.picker.openPicker("bulk_category")
                         }
                         Btn {
                             objectName: "bulkTaxBtn"
@@ -391,7 +391,7 @@ Item {
                             width: 148; height: 52; size: 15
                             selected: !!componentRoot.a.bulkSupplierStaged
                             text: "Supplier: " + (componentRoot.a.bulkSupplierLabel || "No change")
-                            onTapped: componentRoot.app.openPicker("bulk_supplier")
+                            onTapped: componentRoot.app.picker.openPicker("bulk_supplier")
                         }
                     }
                     Label {
@@ -564,16 +564,25 @@ Item {
                 Item {
                     objectName: "bulkConfirmPanel"
                     x: 0; y: 84; width: 480; height: 612
-                    Flickable {
+                    readonly property string bulkDetailsText: componentRoot.a.bulkDetails || ""
+                    onBulkDetailsTextChanged: confirmationScroll.resetScroll()
+                    TouchScrollArea {
                         id: confirmationScroll
+                        flickableObjectName: "bulkConfirmationFlickable"
+                        thumbObjectName: "bulkConfirmationScrollThumb"
                         x: 12; y: 96; width: 456; height: 348
-                        clip: true
+                        showLocalControls: true
+                        controlHeight: 48
+                        controlTopMargin: 8
+                        thumbWidth: 6
+                        thumbRightMargin: 0
+                        thumbTrackPadding: 4
+                        viewportRightPadding: overflowing ? 10 : 0
                         contentHeight: detailsText.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        onVisibleChanged: contentY = 0
+                        onVisibleChanged: resetScroll()
                         Label {
                             id: detailsText
-                            width: 456
+                            width: confirmationScroll.viewport.width
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.fontHeading
                             text: componentRoot.a.bulkDetails || ""
@@ -740,7 +749,16 @@ Item {
                     y: 188
                     spacing: 8
                     Btn { width: 136; height: 64; primary: true; text: "Save pack"; enabled: !componentRoot.a.decimals && !!componentRoot.a.packDirty; reason: componentRoot.a.decimals ? "Whole numbers only" : ""; onTapped: componentRoot.app.savePack() }
-                    Btn { width: 136; height: 64; text: "Remove pack"; enabled: !!componentRoot.a.hasPack; onTapped: componentRoot.app.removePack() }
+                    Btn {
+                        width: 136
+                        height: 64
+                        danger: true
+                        selected: !!componentRoot.a.confirmRemovePack
+                        size: componentRoot.a.confirmRemovePack ? 15 : 18
+                        text: componentRoot.a.confirmRemovePack ? "Tap again to remove" : "Remove pack"
+                        enabled: !!componentRoot.a.hasPack
+                        onTapped: componentRoot.app.removePack()
+                    }
                     Btn {
                         width: 136
                         height: 64
@@ -930,10 +948,10 @@ Item {
             empty: componentRoot.a.exportKind === "template"
                 ? "No folders in here. The template can still be saved here."
                 : "No folders in here. The catalogue can still be saved here."
-            onUp: componentRoot.app.adminExportUp()
-            onPicked: function(path) { componentRoot.app.adminExportBrowse(path) }
-            onRoot: function(path) { componentRoot.app.adminExportBrowse(path) }
-            onTurned: function(delta) { componentRoot.app.adminExportFolderTurn(delta) }
+            onUp: componentRoot.app.importing.adminExportUp()
+            onPicked: function(path) { componentRoot.app.importing.adminExportBrowse(path) }
+            onRoot: function(path) { componentRoot.app.importing.adminExportBrowse(path) }
+            onTurned: function(delta) { componentRoot.app.importing.adminExportFolderTurn(delta) }
         }
         Column {
             x: 624
@@ -950,8 +968,8 @@ Item {
             Label { width: 392; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "The file is not encrypted: anyone who has it can read it." }
             Label { width: 392; wrapMode: Text.WordWrap; font.bold: true; color: Theme.danger; text: componentRoot.a.exportFiles ? componentRoot.a.exportFiles.error : "" }
         }
-        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportCancel() }
-        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.adminExportSaveHere() }
+        Btn { x: 624; y: 392; width: 392; height: 64; text: "Cancel"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.importing.adminExportCancel() }
+        Btn { x: 624; y: 480; width: 392; height: 64; primary: true; text: "Save here"; enabled: !componentRoot.exportBusy; onTapped: componentRoot.app.importing.adminExportSaveHere() }
     }
 
     // Busy overlay while off-UI-thread work runs
