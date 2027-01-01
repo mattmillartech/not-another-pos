@@ -909,13 +909,18 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
     assert "uv run --locked actionlint" in agents_text, "Expected `uv run --locked actionlint` in AGENTS.md"
 
 
+def _normalize_extra_name(name: str) -> str:
+    """Normalize a Python extra name per PEP 503 / PEP 685."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
 def _declared_optional_extras() -> set[str]:
     pyproject = tomllib.loads(PYPROJECT.read_text(encoding="utf-8"))
     optional_deps = pyproject.get("project", {}).get("optional-dependencies", {})
     assert isinstance(optional_deps, dict) and optional_deps, (
         "Expected non-empty [project.optional-dependencies] in pyproject.toml"
     )
-    return set(optional_deps.keys())
+    return {_normalize_extra_name(extra) for extra in optional_deps}
 
 
 _ENV_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=.*$")
@@ -1195,6 +1200,7 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
     else:
         uv_options = rest
 
+    normalized_declared = {_normalize_extra_name(extra) for extra in declared_extras}
     all_extras = False
     explicit_extras: set[str] = set()
     excluded_extras: set[str] = set()
@@ -1206,21 +1212,21 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
         elif token == "--no-all-extras":
             all_extras = False
         elif token == "--extra" and idx + 1 < len(uv_options):
-            explicit_extras.add(uv_options[idx + 1])
+            explicit_extras.add(_normalize_extra_name(uv_options[idx + 1]))
             idx += 2
             continue
         elif token.startswith("--extra="):
-            explicit_extras.add(token.split("=", 1)[1])
+            explicit_extras.add(_normalize_extra_name(token.split("=", 1)[1]))
         elif token == "--no-extra" and idx + 1 < len(uv_options):
-            excluded_extras.add(uv_options[idx + 1])
+            excluded_extras.add(_normalize_extra_name(uv_options[idx + 1]))
             idx += 2
             continue
         elif token.startswith("--no-extra="):
-            excluded_extras.add(token.split("=", 1)[1])
+            excluded_extras.add(_normalize_extra_name(token.split("=", 1)[1]))
         idx += 1
 
-    covered = set(declared_extras) if all_extras else explicit_extras
-    return sorted(declared_extras - (covered - excluded_extras))
+    covered = set(normalized_declared) if all_extras else explicit_extras
+    return sorted(normalized_declared - (covered - excluded_extras))
 
 
 def _uv_command_kind(command: str) -> str | None:
@@ -1383,6 +1389,19 @@ def test_missing_extras_detector_catches_partial_extras() -> None:
         "agent",
         "web",
     ]
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras --no-extra WEB", declared) == ["web"]
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras --no-extra=Web", declared) == ["web"]
+    assert _missing_extras_from_uv_command("uv run --locked --extra AGENT --extra=Web pytest", declared) == []
+    assert _missing_extras_from_uv_command(
+        "uv sync --locked --all-extras --no-extra web_admin", {"agent", "web-admin"}
+    ) == ["web-admin"]
+    assert (
+        _missing_extras_from_uv_command(
+            "uv run --locked --extra agent.tools --extra=WEB_ADMIN pytest", {"Agent-Tools", "web.admin"}
+        )
+        == []
+    )
+    assert _missing_extras_from_uv_command("uv sync --locked --extra agent", {"Agent", "Web_Admin"}) == ["web-admin"]
 
 
 def test_workflow_uv_scanner_catches_multiline_run_blocks() -> None:
@@ -1697,13 +1716,45 @@ def _pytest_flag_value(tokens: list[str], short_flag: str, long_flag: str) -> st
     return None
 
 
+def _extract_agents_md_uv_commands(agents_text: str) -> list[str]:
+    """Extract executable `uv sync`/`mypy`/`pytest` commands from fenced code blocks and inline code spans."""
+    commands: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    fence_lines: list[str] = []
+
+    for line in agents_text.splitlines():
+        stripped = line.lstrip(" ")
+        if not in_fence:
+            fence_match = re.match(r"^(?P<fence>`{3,}|~{3,})", stripped)
+            if fence_match:
+                in_fence = True
+                fence = fence_match.group("fence")
+                fence_char = fence[0]
+                fence_len = len(fence)
+                fence_lines = []
+                continue
+            for span_match in re.finditer(r"`([^`\n]+)`", line):
+                commands.extend(_extract_uv_commands_from_script(span_match.group(1)))
+        else:
+            close_match = re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", stripped)
+            if close_match:
+                commands.extend(_extract_uv_commands_from_script("\n".join(fence_lines)))
+                in_fence = False
+                fence_lines = []
+            else:
+                fence_lines.append(line)
+
+    if in_fence and fence_lines:
+        commands.extend(_extract_uv_commands_from_script("\n".join(fence_lines)))
+
+    return commands
+
+
 def _assert_agents_md_extras_coverage(agents_text: str, declared_extras: set[str]) -> None:
     """Assert required `uv` command kinds, both platform pytest variants, and full extras coverage in AGENTS.md."""
-    agents_commands = [
-        match.group(0).strip()
-        for match in re.finditer(r"\buv (?:sync|run)\b[^`\n)]*", agents_text)
-        if _is_uv_sync_mypy_or_pytest_command(match.group(0).strip())
-    ]
+    agents_commands = _extract_agents_md_uv_commands(agents_text)
 
     expected_counts: dict[str, int] = {"sync": 1, "mypy": 1, "pytest": 2}
     actual_counts = Counter(_uv_command_kind(cmd) for cmd in agents_commands)
@@ -1724,7 +1775,7 @@ def _assert_agents_md_extras_coverage(agents_text: str, declared_extras: set[str
         pytest_args = cmd_tokens[1:]
         workers = _pytest_flag_value(pytest_args, "-n", "--numprocesses")
         dist = _pytest_flag_value(pytest_args, "", "--dist")
-        if dist == "loadscope":
+        if workers == "4" and dist == "loadscope":
             pytest_variants.add("windows")
         elif workers == "auto":
             pytest_variants.add("non-windows")
@@ -1732,7 +1783,7 @@ def _assert_agents_md_extras_coverage(agents_text: str, declared_extras: set[str
     expected_variants = {"non-windows", "windows"}
     assert expected_variants <= pytest_variants, (
         "Expected both platform-specific pytest invocations in AGENTS.md "
-        f"({sorted(expected_variants)}: `-n auto` and `--dist loadscope`), "
+        f"({sorted(expected_variants)}: `-n auto` and `-n 4 --dist loadscope`), "
         f"found: {sorted(pytest_variants)}"
     )
 
@@ -1806,6 +1857,62 @@ def test_agents_md_extras_guard_requires_expected_kinds_and_platform_variants() 
     )
     with pytest.raises(AssertionError, match="pytest"):
         _assert_agents_md_extras_coverage(echoed_pytest, declared)
+
+    echo_prefixed_non_windows_pytest = base_agents.replace(
+        "QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto",
+        "echo uv run --locked --all-extras pytest -n auto",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(echo_prefixed_non_windows_pytest, declared)
+
+    echo_prefixed_windows_pytest = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "echo uv run --locked --all-extras pytest -n 4 --dist loadscope",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(echo_prefixed_windows_pytest, declared)
+
+    commented_out_pytest = base_agents.replace(
+        "QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto",
+        "# QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_agents_md_extras_coverage(commented_out_pytest, declared)
+
+    echo_prefixed_sync = base_agents.replace(
+        "uv sync --locked --all-extras",
+        "echo uv sync --locked --all-extras",
+    )
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_agents_md_extras_coverage(echo_prefixed_sync, declared)
+
+    windows_missing_workers = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest --dist loadscope",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(windows_missing_workers, declared)
+
+    windows_wrong_workers = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest -n auto --dist loadscope",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(windows_wrong_workers, declared)
+
+    windows_missing_dist = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest -n 4",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(windows_missing_dist, declared)
+
+    inline_partial_extra = base_agents.replace(
+        "`uv run --locked --all-extras mypy src/napos scripts`",
+        "`uv run --locked --extra agent mypy src/napos scripts`",
+    )
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_agents_md_extras_coverage(inline_partial_extra, declared)
 
 
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
