@@ -2496,7 +2496,9 @@ def test_connect_falls_back_to_pragma_optimize_when_mask_fails(
         db.close()
 
 
-def test_maintain_database_passive_checkpoint_is_safe_under_active_read_snapshot(tmp_path: Path) -> None:
+def test_maintain_database_passive_checkpoint_is_safe_under_active_read_snapshot(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     folder = tmp_path / "till"
     till = open_trial(folder, [BREAD, SOAP], TaxSettings())
     key = read_key(folder / "till.key")
@@ -2509,8 +2511,13 @@ def test_maintain_database_passive_checkpoint_is_safe_under_active_read_snapshot
         assert reader.execute("SELECT count(*) FROM sale").fetchone() == (1,)
         till.store.save_sale("c2", "Alex", paid_sale())
 
-        maintain_database(till.store.db)
+        with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+            maintain_database(till.store.db)
 
+        assert any(
+            "WAL checkpoint did not complete during database maintenance (busy=0," in record.message
+            for record in caplog.records
+        )
         assert till.store.db.execute("PRAGMA busy_timeout").fetchone() == (BUSY_TIMEOUT_MS,)
         assert reader.execute("SELECT count(*) FROM sale").fetchone() == (1,)
         assert till.store.db.execute("SELECT count(*) FROM sale").fetchone() == (2,)
@@ -2538,8 +2545,46 @@ def test_maintain_database_logs_warnings_on_busy_checkpoint_and_pragma_errors(
     with caplog.at_level(logging.WARNING, logger="napos.data.database"):
         maintain_database(BusyCheckpointConn())
     assert any(
-        "WAL checkpoint did not complete during database maintenance" in record.message for record in caplog.records
+        "WAL checkpoint did not complete during database maintenance (busy=1, log=10, checkpointed=4)" in record.message
+        for record in caplog.records
     )
+
+    caplog.clear()
+
+    class PartialZeroBusyCheckpointConn:
+        def execute(self, sql: str) -> Any:
+            if sql == "PRAGMA wal_checkpoint(PASSIVE)":
+
+                class FakeCursor:
+                    def fetchone(self) -> tuple[int, int, int]:
+                        return (0, 3, 2)
+
+                return FakeCursor()
+            return None
+
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        maintain_database(PartialZeroBusyCheckpointConn())
+    assert any(
+        "WAL checkpoint did not complete during database maintenance (busy=0, log=3, checkpointed=2)" in record.message
+        for record in caplog.records
+    )
+
+    caplog.clear()
+
+    class CompleteCheckpointConn:
+        def execute(self, sql: str) -> Any:
+            if sql == "PRAGMA wal_checkpoint(PASSIVE)":
+
+                class FakeCursor:
+                    def fetchone(self) -> tuple[int, int, int]:
+                        return (0, 3, 3)
+
+                return FakeCursor()
+            return None
+
+    with caplog.at_level(logging.WARNING, logger="napos.data.database"):
+        maintain_database(CompleteCheckpointConn())
+    assert not caplog.records
 
     caplog.clear()
     attempted: list[str] = []

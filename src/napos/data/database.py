@@ -1212,13 +1212,15 @@ def maintain_database(connection: Connection) -> None:
         log.warning("PRAGMA optimize failed during database maintenance: %s", error)
     try:
         row = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
-        if row and row[0]:
-            log.warning(
-                "WAL checkpoint did not complete during database maintenance (busy=%s, log=%s, checkpointed=%s)",
-                row[0],
-                row[1],
-                row[2],
-            )
+        if row is not None:
+            busy, log_frames, checkpointed = row
+            if busy or (log_frames > 0 and checkpointed < log_frames):
+                log.warning(
+                    "WAL checkpoint did not complete during database maintenance (busy=%s, log=%s, checkpointed=%s)",
+                    busy,
+                    log_frames,
+                    checkpointed,
+                )
     except sqlcipher.Error as error:
         log.warning("WAL checkpoint failed during database maintenance: %s", error)
 
