@@ -491,7 +491,7 @@ class Controller(QObject):
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
-        self._confirm_discard_pack = False
+        self._confirm_discard_pack, self._confirm_remove_pack = False, False
         self._pack_exit: tuple[str, str] | None = None
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._history_page = 0
@@ -1670,6 +1670,9 @@ class Controller(QObject):
     def _emit(self, message: str = "", *, cart_only: bool = False, pack_exit: tuple[str, str] | None = None) -> None:
         self._pack_exit = pack_exit
         self._confirm_discard_pack = pack_exit is not None
+        modal_open = bool(self._naming or self._lock or self._drawer_action or self._receipt_preview)
+        if self._screen != "admin" or self._admin_panel != AdminPanel.SELLING or not self._elevated or modal_open:
+            self._confirm_remove_pack = False
         if self._admin_panel == AdminPanel.PICTURES and (
             not self._elevated or self._screen != "admin" or self._picture_for != self._admin
         ):
@@ -3980,6 +3983,7 @@ class Controller(QObject):
             "packDirty": self._pack_dirty(p),
             "packNotice": self._pack_notice,
             "confirmDiscardPack": self._confirm_discard_pack,
+            "confirmRemovePack": self._confirm_remove_pack,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._admin_panel == AdminPanel.THRESHOLD,
             "viewingHistory": viewing_history,
@@ -4995,10 +4999,12 @@ class Controller(QObject):
         if self._screen == "pay" and self._pay == "voucher" and self._drawer_action is None:
             self._paying_ctrl.voucherKey(pressed)
             return
-        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
-            p = self.products.get(self._admin)
-            if p is not None and p.decimals:
-                return
+        selling = self._screen == "admin" and self._admin_panel == AdminPanel.SELLING
+        if selling and (p := self.products.get(self._admin)) is not None and p.decimals:
+            return
+        disarmed, self._confirm_remove_pack = (
+            (True, False) if selling and self._confirm_remove_pack else (False, self._confirm_remove_pack)
+        )
         before = self._entry
         prefilled, self._threshold_prefilled = (
             self._admin_panel == AdminPanel.THRESHOLD and self._threshold_prefilled,
@@ -5024,27 +5030,28 @@ class Controller(QObject):
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
-                    if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
-                        self._pack_notice, self._confirm_discard_pack = "", False
-                    self._emit()
-                return
-            quantity = self._drawer_action is None and (
-                self._sell_panel == SellPanel.WEIGH
-                or self._screen == "refund"
-                or (self._screen == "payouts" and self._payouts.wants_quantity)
-                or (self._delivery_ctrl.keypad_active() and self._delivery_ctrl.edit_field == "qty")
-                or (not self._delivery_ctrl.is_open and self._admin_panel in ADMIN_QUANTITY_PANELS)
-            )
-            places = self._quantity_places() if quantity else 2
-            try:
-                parse_decimal(candidate if candidate != "." else "0.", places)
-            except ValueError:
-                return
-            if len(candidate) <= 8:
-                self._entry = candidate
-                if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
-                    self._paying_ctrl.note_gift_card_edit()
-        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
+                elif not disarmed:
+                    return
+            else:
+                quantity = self._drawer_action is None and (
+                    self._sell_panel == SellPanel.WEIGH
+                    or self._screen == "refund"
+                    or (self._screen == "payouts" and self._payouts.wants_quantity)
+                    or (self._delivery_ctrl.keypad_active() and self._delivery_ctrl.edit_field == "qty")
+                    or (not self._delivery_ctrl.is_open and self._admin_panel in ADMIN_QUANTITY_PANELS)
+                )
+                places = self._quantity_places() if quantity else 2
+                try:
+                    parse_decimal(candidate if candidate != "." else "0.", places)
+                except ValueError:
+                    if disarmed:
+                        self._emit()
+                    return
+                if len(candidate) <= 8:
+                    self._entry = candidate
+                    if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                        self._paying_ctrl.note_gift_card_edit()
+        if selling and self._entry != before:
             self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
@@ -7043,7 +7050,7 @@ class Controller(QObject):
             self._attach_picked = True
         elif self._admin_panel != AdminPanel.MARKING:
             self._set_admin_panel(AdminPanel.DETAIL)
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         self._emit()
 
     @Slot(int)
@@ -7051,7 +7058,7 @@ class Controller(QObject):
         if not self._elevated or self._screen != "admin":
             return
         last = self._admin_pages(len(self._admin_products())) - 1
-        self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
+        self._admin_page, self._confirm_remove_pack = max(0, min(min(self._admin_page, last) + by, last)), False
         self._emit()
 
     @Slot()
@@ -7069,14 +7076,13 @@ class Controller(QObject):
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
             self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
-            self._admin_page, self._admin_notice = 0, ""
+            self._admin_page, self._admin_notice, self._confirm_remove_pack = 0, "", False
             self._emit()
 
     @Slot()
     def toggleAdminLowStock(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_low_stock = not self._admin_low_stock
-            self._admin_page = 0
+            self._admin_low_stock, self._admin_page, self._confirm_remove_pack = not self._admin_low_stock, 0, False
             self._emit()
 
     # ----- bulk edit in Admin Products -----
@@ -7865,11 +7871,10 @@ class Controller(QObject):
         if p.weighed:
             return
         self._set_admin_panel(AdminPanel.SELLING)
-        self._pack_name = p.pack_name
-        self._pack_size = str(p.pack_size) if p.pack_size else ""
+        self._pack_name, self._pack_size = p.pack_name, str(p.pack_size) if p.pack_size else ""
         self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
         self._pack_field, self._entry = "size", self._pack_size
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         self._emit()
 
     def _pack_draft(self) -> tuple[str, str, str]:
@@ -7890,23 +7895,23 @@ class Controller(QObject):
             return
         p = self.products[self._admin]
         if decimals == p.decimals:
+            if self._confirm_remove_pack:
+                self._confirm_remove_pack = False
+                self._emit()
             return
         if decimals and p.pack_size:
-            self._pack_notice, self._confirm_discard_pack = "", False
+            self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
             self._emit("Remove the pack first.")
             return
         threshold = p.low_stock_threshold
         if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
             threshold = None  # an alert at part of a piece means nothing for whole ones
         if self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold):
-            updated = self.products[self._admin]
-            self._pack_name = updated.pack_name
-            self._pack_size = str(updated.pack_size) if updated.pack_size else ""
-            self._pack_price = (
-                f"{updated.pack_price // 100}.{updated.pack_price % 100:02d}" if updated.pack_size else ""
-            )
+            u = self.products[self._admin]
+            self._pack_name, self._pack_size = u.pack_name, str(u.pack_size) if u.pack_size else ""
+            self._pack_price = f"{u.pack_price // 100}.{u.pack_price % 100:02d}" if u.pack_size else ""
             self._pack_field, self._entry = "size", self._pack_size
-            self._confirm_discard_pack = False
+            self._confirm_discard_pack, self._confirm_remove_pack = False, False
             self._pack_notice = "Saved: Up to 2 decimals" if decimals else "Saved: Whole numbers"
             self._emit()
 
@@ -7919,7 +7924,7 @@ class Controller(QObject):
         self._keep_pack_entry()
         self._pack_field = field
         self._entry = self._pack_size if field == "size" else self._pack_price
-        self._confirm_discard_pack = False
+        self._confirm_discard_pack, self._confirm_remove_pack = False, False
         self._emit()
 
     def _keep_pack_entry(self) -> None:
@@ -7930,14 +7935,12 @@ class Controller(QObject):
 
     @Slot()
     def editPackName(self) -> None:
-        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
-            return
-        if self.products[self._admin].decimals:
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING) or self.products[self._admin].decimals:
             return
 
         def take(name: str) -> str:
             self._pack_name = " ".join(name.split())
-            self._pack_notice, self._confirm_discard_pack = "", False
+            self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
             return ""
 
         self._naming = Naming(
@@ -7955,7 +7958,7 @@ class Controller(QObject):
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         if p.decimals:
             self._emit("Choose whole numbers first.")
             return
@@ -7983,13 +7986,18 @@ class Controller(QObject):
 
     @Slot()
     def removePack(self) -> None:
-        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING and self.products[self._admin].pack_size):
+            self._confirm_remove_pack = False
             return
-        if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
-            self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
-            self._confirm_discard_pack = False
-            self._pack_notice = "Saved: Pack removed"
+        if not self._confirm_remove_pack:
+            self._confirm_remove_pack, self._confirm_discard_pack, self._pack_notice = True, False, ""
             self._emit()
+        else:
+            self._confirm_remove_pack = False
+            if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
+                self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
+                self._confirm_discard_pack, self._pack_notice = False, "Saved: Pack removed"
+                self._emit()
 
     @Slot()
     def closeSelling(self) -> None:
@@ -8009,7 +8017,7 @@ class Controller(QObject):
             return True
         p = self.products.get(self._admin)
         if p is not None and self._pack_dirty(p) and self._pack_exit != destination:
-            self._pack_notice = ""
+            self._pack_notice, self._confirm_remove_pack = "", False
             self._emit("Unsaved pack changes. Tap again to discard.", pack_exit=destination)
             return False
         return True
@@ -8407,7 +8415,7 @@ class Controller(QObject):
             self._picture_for = ""
             self._picture_page = 0
         if previous != panel:
-            self._entry = ""
+            self._entry, self._confirm_remove_pack = "", False
         self._admin_panel = panel
 
     def _close_sell_panels(self) -> None:

@@ -309,7 +309,7 @@ Item {
                             visible: componentRoot.a.counted || !!componentRoot.a.picture
                             Btn { width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Receive stock"; onTapped: componentRoot.app.startReceive() }
                             Btn { x: 158; width: 150; height: 48; size: Theme.fontMd; visible: componentRoot.a.counted && !lastRow.asking; text: "Correct count"; onTapped: componentRoot.app.startCorrection() }
-                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.picture && !lastRow.asking; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
+                            Btn { x: 316; width: 144; height: 48; size: Theme.fontMd; visible: !!componentRoot.a.picture && !lastRow.asking; danger: true; text: "Remove picture"; onTapped: componentRoot.removingPicture = true }
                             Btn {
                                 width: 232; height: 48; size: Theme.fontMd; danger: true; selected: true
                                 visible: lastRow.asking
@@ -748,7 +748,16 @@ Item {
                     y: 188
                     spacing: 8
                     Btn { width: 136; height: 64; primary: true; text: "Save pack"; enabled: !componentRoot.a.decimals && !!componentRoot.a.packDirty; reason: componentRoot.a.decimals ? "Whole numbers only" : ""; onTapped: componentRoot.app.savePack() }
-                    Btn { width: 136; height: 64; text: "Remove pack"; enabled: !!componentRoot.a.hasPack; onTapped: componentRoot.app.removePack() }
+                    Btn {
+                        width: 136
+                        height: 64
+                        danger: true
+                        selected: !!componentRoot.a.confirmRemovePack
+                        size: componentRoot.a.confirmRemovePack ? 15 : 18
+                        text: componentRoot.a.confirmRemovePack ? "Tap again to remove" : "Remove pack"
+                        enabled: !!componentRoot.a.hasPack
+                        onTapped: componentRoot.app.removePack()
+                    }
                     Btn {
                         width: 136
                         height: 64
