@@ -556,3 +556,84 @@ def test_settings_confirming_long_discount_label_wraps_without_truncation(shop: 
     assert _box(code_label).right() < _box(confirm_btn).left()
     assert _box(confirm_btn).right() < _box(keep_btn).left()
     shop.clear()
+
+
+def test_settings_right_pane_scrollbar_clears_buttons_and_right_edge_taps(shop: ScreenHarness) -> None:
+    app = shop.app
+    extra_admins = [Person(f"Admin {idx}", admin=True, passcode="") for idx in range(2, 9)]
+    app.till.keep(extra_admins)
+    shop.admin("settings")
+    _add_code(shop, "1010", "10")
+    _add_code(shop, "2025", "15")
+    assert sum(1 for person in app.view["people"] if person["admin"]) == 8
+    assert len(app.view["codes"]) == 3
+
+    flickable = _item(shop, "settingsRightFlickable")
+    scrollbar = _item(shop, "settingsRightScrollBar")
+    assert float(flickable.property("contentHeight")) > flickable.height()
+    assert scrollbar.isVisible()
+    sb_rect = _box(scrollbar)
+    assert scrollbar.width() <= 10.0
+
+    # Top passcode button clears the scrollbar and responds to a tap at its right edge.
+    passcode_btn = shop.button("Change")
+    passcode_rect = _box(passcode_btn)
+    assert passcode_rect.right() <= sb_rect.left() - 4.0
+    shop.tap_at(int(passcode_rect.right()) - 2, int(passcode_rect.center().y()))
+    QTest.qWait(50)
+    assert app.view["lock"]
+
+    app.lockCancel()
+    QTest.qWait(50)
+    assert not app.view["lock"]
+    flickable = _item(shop, "settingsRightFlickable")
+    scrollbar = _item(shop, "settingsRightScrollBar")
+    sb_rect = _box(scrollbar)
+
+    # Scroll to the bottom so discount buttons and Add a code sit beside the active scrollbar.
+    max_y = float(flickable.property("contentHeight")) - flickable.height()
+    flickable.setProperty("contentY", max_y)
+    QTest.qWait(50)
+
+    add_btn = shop.button("Add a code")
+    add_rect = _box(add_btn)
+    assert add_rect.right() <= sb_rect.left() - 4.0
+    shop.tap_at(int(add_rect.right()) - 2, int(add_rect.center().y()))
+    QTest.qWait(50)
+    assert app.view["newCode"]
+    app.cancelCode()
+    QTest.qWait(50)
+
+    flickable.setProperty("contentY", max_y)
+    QTest.qWait(50)
+
+    # Tapping the right edge of a discount Remove button arms inline confirmation instead of hitting the scrollbar.
+    last_remove = max(_buttons(shop, "Remove"), key=lambda b: _box(b).top())
+    remove_rect = _box(last_remove)
+    assert remove_rect.right() <= sb_rect.left() - 4.0
+    shop.tap_at(int(remove_rect.right()) - 2, int(remove_rect.center().y()))
+    QTest.qWait(50)
+
+    keep_btn = shop.button("Keep")
+    keep_rect = _box(keep_btn)
+    assert keep_rect == remove_rect
+    assert keep_rect.right() <= sb_rect.left() - 4.0
+
+    # Tapping the right edge of Keep disarms confirmation safely.
+    shop.tap_at(int(keep_rect.right()) - 2, int(keep_rect.center().y()))
+    QTest.qWait(50)
+    assert _buttons(shop, "Keep") == []
+    assert _buttons(shop, "Confirm") == []
+
+    # Even if a wider 16 px platform scrollbar is present, the gutter expands so buttons stay clear and tappable.
+    scrollbar.setWidth(16.0)
+    QTest.qWait(50)
+    wider_sb_rect = _box(scrollbar)
+    assert wider_sb_rect.width() == pytest.approx(16.0)
+    last_remove = max(_buttons(shop, "Remove"), key=lambda b: _box(b).top())
+    wider_remove_rect = _box(last_remove)
+    assert wider_remove_rect.right() <= wider_sb_rect.left() - 4.0
+    shop.tap_at(int(wider_remove_rect.right()) - 2, int(wider_remove_rect.center().y()))
+    QTest.qWait(50)
+    assert len(_buttons(shop, "Keep")) == 1
+    assert len(_buttons(shop, "Confirm")) == 1

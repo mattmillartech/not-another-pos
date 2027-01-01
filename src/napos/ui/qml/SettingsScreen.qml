@@ -98,6 +98,7 @@ Item {
         contentWidth: width
         contentHeight: rightColumn.implicitHeight
         property Item focusedItem: null
+        readonly property real scrollbarGutter: Math.max(16, Math.ceil(rightScrollBar.width) + 4)
         onContentHeightChanged: {
             const maxY = Math.max(0, rightList.contentHeight - rightList.height)
             if (rightList.contentY > maxY) {
@@ -138,12 +139,26 @@ Item {
             }
         }
         Controls.ScrollBar.vertical: Controls.ScrollBar {
+            id: rightScrollBar
             objectName: "settingsRightScrollBar"
-            policy: rightList.contentHeight > rightList.height ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AsNeeded
+            policy: rightList.contentHeight > rightList.height
+                    ? Controls.ScrollBar.AlwaysOn
+                    : Controls.ScrollBar.AlwaysOff
+            implicitWidth: 10
+            contentItem: Rectangle {
+                implicitWidth: 6
+                radius: width / 2
+                color: rightScrollBar.pressed ? Theme.selected : Theme.border
+            }
+            background: Rectangle {
+                implicitWidth: 10
+                radius: width / 2
+                color: Theme.surfaceMuted
+            }
         }
         Column {
             id: rightColumn
-            width: rightList.width - 12
+            width: rightList.width - rightList.scrollbarGutter
             spacing: 8
             Label { width: rightColumn.width; text: "Admin passcodes" }
             Repeater {
@@ -152,7 +167,7 @@ Item {
                     id: delegateItem
                     required property var modelData
                     spacing: 8
-                    Label { width: 344; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: delegateItem.modelData.name }
+                    Label { width: rightColumn.width - 128; height: 56; verticalAlignment: Text.AlignVCenter; elide: Text.ElideRight; text: delegateItem.modelData.name }
                     Btn {
                         id: passcodeBtn
                         width: 120
@@ -176,7 +191,7 @@ Item {
                         id: codeLabel
                         objectName: "settingsDiscountCodeLabel"
                         x: 0
-                        width: codeRow.confirming ? 216 : 344
+                        width: codeRow.confirming ? codeRow.width - 256 : codeRow.width - 128
                         height: codeRow.height
                         verticalAlignment: Text.AlignVCenter
                         wrapMode: Text.Wrap
@@ -185,7 +200,7 @@ Item {
                     }
                     Btn {
                         id: removeBtn
-                        x: 352
+                        x: codeRow.width - 120
                         width: 120
                         danger: true
                         visible: !codeRow.confirming
@@ -197,7 +212,7 @@ Item {
                     // Keep takes the exact place of Remove, so a double tap keeps the code.
                     Btn {
                         id: confirmBtn
-                        x: 224
+                        x: codeRow.width - 248
                         width: 120
                         danger: true
                         selected: true
@@ -216,7 +231,7 @@ Item {
                     }
                     Btn {
                         id: keepBtn
-                        x: 352
+                        x: codeRow.width - 120
                         width: 120
                         visible: codeRow.confirming
                         text: "Keep"
