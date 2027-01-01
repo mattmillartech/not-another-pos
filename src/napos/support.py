@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 from .data.lock import LOCK
-from .data.permissions import is_link, owned_by_another_windows_user, try_to_restrict, windows_owner_sid
+from .data.permissions import is_link, owned_by_another_windows_user, restrict_file, windows_owner_sid
 from .diagnostics import LOG_DIR_NAME, sanitize_text
 
 DATABASE = "till.db"
@@ -36,6 +36,8 @@ LOW_DISK_BYTES = 50 * 1024 * 1024  # 50 MiB
 MAX_BUNDLE_FILE_BYTES = 5 * 1024 * 1024  # 5 MiB per log file
 MAX_BUNDLE_TOTAL_BYTES = 20 * 1024 * 1024  # 20 MiB aggregate log bytes
 _STREAM_CHUNK_BYTES = 64 * 1024  # 64 KiB streaming read chunk
+_MAX_LOG_LINE_CHARS = _STREAM_CHUNK_BYTES
+_OVERLONG_LINE_NOTICE = "[OMITTED: log line exceeded maximum length]\n"
 _TRUNCATION_NOTICE = "\n[TRUNCATED: support bundle size limit reached]\n"
 RESTORING_PART = f"{RESTORING}.part"
 ALLOWED_LOG_NAME_RE = re.compile(r"^(?:(?:napos|supervisor)\.log(?:\.[1-9][0-9]*)?|crash\.log)$")
@@ -704,64 +706,131 @@ def _is_inside_directory(candidate: Path, directory: Path) -> bool:
     return resolved_candidate == resolved_dir or resolved_candidate.is_relative_to(resolved_dir)
 
 
-def _open_staged_zip(output_path: Path) -> tuple[Path, int]:
-    """Exclusively create a private temporary file beside output_path for staged publication."""
-    output_path.parent.mkdir(parents=True, exist_ok=True)
+def _resolve_bundle_output_path(trial_dir: Path, output_path: Path) -> Path:
+    """Validate and resolve output_path so parent creation never traverses inside trial_dir."""
+    if is_link(output_path):
+        raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
+    normalized_output = Path(os.path.normpath(os.path.abspath(output_path)))
+    if is_link(normalized_output):
+        raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
+    if output_path.exists() and output_path.is_dir():
+        raise ValueError(f"Output path is a directory, not a file: {output_path}")
+    resolved_output = output_path.resolve(strict=False)
+    if is_link(resolved_output):
+        raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
+    if resolved_output.exists() and resolved_output.is_dir():
+        raise ValueError(f"Output path is a directory, not a file: {output_path}")
+    if _is_inside_directory(resolved_output, trial_dir):
+        raise ValueError(f"Refusing to write support bundle inside the trial directory: {output_path}")
+    return resolved_output
+
+
+def _open_staged_zip(target_path: Path) -> tuple[Path, int]:
+    """Exclusively create a private temporary file beside target_path for staged publication."""
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     for _ in range(32):
-        candidate = output_path.parent / f".{output_path.name}.{os.urandom(8).hex()}.tmp"
+        candidate = target_path.parent / f".{target_path.name}.{os.urandom(8).hex()}.tmp"
         try:
             fd = os.open(candidate, flags, 0o600)
         except FileExistsError:
             continue
         return candidate, fd
-    raise OSError(f"Could not create temporary support bundle beside {output_path}")
+    raise OSError(f"Could not create temporary support bundle beside {target_path}")
 
 
-def _stream_sanitized_log_to_zip(
+def _ensure_private_staged_file(staged_path: Path, fd: int) -> None:
+    """Establish and verify owner-only permissions on staged_path before writing diagnostic data."""
+    restrict_file(staged_path)
+    if os.name == "nt":
+        if is_link(staged_path):
+            raise OSError(f"{staged_path} is a link; refusing to write support bundle")
+        owner = windows_owner_sid(staged_path)
+        if owner is None:
+            raise PermissionError(
+                f"Could not verify owner-only ACL on {staged_path}: volume does not support security descriptors"
+            )
+        if owned_by_another_windows_user(staged_path):
+            raise PermissionError(f"Refusing to write support bundle to file owned by another user: {staged_path}")
+        return
+
+    mode = stat.S_IMODE(os.fstat(fd).st_mode)
+    if mode & 0o077:
+        raise PermissionError(
+            f"Could not verify owner-only permissions on {staged_path} (mode {mode:04o}; expected 0600)"
+        )
+
+
+def _read_sanitized_log(
     fd: int,
-    archive: zipfile.ZipFile,
-    arcname: str,
     *,
     max_bytes: int,
-) -> tuple[int, bool]:
-    """Stream an open log file descriptor through UTF-8 decoding and sanitize_text into archive."""
+) -> tuple[bytes, int, bool]:
+    """Read up to max_bytes from fd and return (sanitized_utf8_bytes, bytes_read, truncated).
+
+    Incomplete lines exceeding _MAX_LOG_LINE_CHARS or cut off at the max_bytes truncation
+    boundary are omitted conservatively so secrets split across chunk or truncation
+    boundaries cannot bypass complete-pattern redaction.
+    """
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+    output = bytearray()
     bytes_read = 0
     truncated = False
     pending = ""
+    skipping_overlong = False
 
-    with archive.open(arcname, mode="w") as member_stream:
-        while True:
-            remaining = max_bytes - bytes_read
-            read_size = min(_STREAM_CHUNK_BYTES, remaining + 1)
-            raw_chunk = os.read(fd, read_size)
-            if not raw_chunk:
-                break
-            if len(raw_chunk) > remaining:
-                raw_chunk = raw_chunk[:remaining]
-                truncated = True
-            bytes_read += len(raw_chunk)
-            if raw_chunk:
-                pending += decoder.decode(raw_chunk, final=False)
-                newline_pos = pending.rfind("\n")
-                if newline_pos != -1:
-                    complete = pending[: newline_pos + 1]
+    while True:
+        remaining = max_bytes - bytes_read
+        read_size = min(_STREAM_CHUNK_BYTES, remaining + 1)
+        raw_chunk = os.read(fd, read_size)
+        if not raw_chunk:
+            break
+        if len(raw_chunk) > remaining:
+            raw_chunk = raw_chunk[:remaining]
+            truncated = True
+        bytes_read += len(raw_chunk)
+        if raw_chunk:
+            text = decoder.decode(raw_chunk, final=False)
+            if skipping_overlong:
+                newline_pos = text.find("\n")
+                if newline_pos == -1:
+                    text = ""
+                else:
+                    text = text[newline_pos + 1 :]
+                    skipping_overlong = False
+            if text:
+                pending += text
+                while True:
+                    newline_pos = pending.find("\n")
+                    if newline_pos == -1:
+                        if len(pending) > _MAX_LOG_LINE_CHARS:
+                            output.extend(_OVERLONG_LINE_NOTICE.encode("utf-8"))
+                            pending = ""
+                            skipping_overlong = True
+                        break
+                    line = pending[: newline_pos + 1]
                     pending = pending[newline_pos + 1 :]
-                    member_stream.write(sanitize_text(complete).encode("utf-8"))
-                elif len(pending) >= _STREAM_CHUNK_BYTES:
-                    member_stream.write(sanitize_text(pending).encode("utf-8"))
-                    pending = ""
-            if truncated:
-                break
-
-        pending += decoder.decode(b"", final=True)
-        if pending:
-            member_stream.write(sanitize_text(pending).encode("utf-8"))
+                    if len(line) > _MAX_LOG_LINE_CHARS:
+                        output.extend(_OVERLONG_LINE_NOTICE.encode("utf-8"))
+                    else:
+                        output.extend(sanitize_text(line).encode("utf-8"))
         if truncated:
-            member_stream.write(_TRUNCATION_NOTICE.encode("utf-8"))
+            break
 
-    return bytes_read, truncated
+    if not truncated:
+        trailing = decoder.decode(b"", final=True)
+        if not skipping_overlong:
+            pending += trailing
+            if pending:
+                if len(pending) > _MAX_LOG_LINE_CHARS:
+                    output.extend(_OVERLONG_LINE_NOTICE.encode("utf-8"))
+                else:
+                    output.extend(sanitize_text(pending).encode("utf-8"))
+    else:
+        notice = _TRUNCATION_NOTICE.lstrip("\n") if not output else _TRUNCATION_NOTICE
+        output.extend(notice.encode("utf-8"))
+
+    return bytes(output), bytes_read, truncated
 
 
 def create_support_bundle(
@@ -775,12 +844,7 @@ def create_support_bundle(
     if not trial_dir.exists() or not trial_dir.is_dir():
         raise ValueError(f"Trial directory does not exist or is not a directory: {trial_dir}")
 
-    if is_link(output_path):
-        raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
-    if output_path.exists() and output_path.is_dir():
-        raise ValueError(f"Output path is a directory, not a file: {output_path}")
-    if _is_inside_directory(output_path, trial_dir):
-        raise ValueError(f"Refusing to write support bundle inside the trial directory: {output_path}")
+    target_path = _resolve_bundle_output_path(trial_dir, output_path)
 
     report = run_doctor(trial_dir, allowlisted_logs_only=True)
     doctor_text = sanitize_text(format_doctor_report(report))
@@ -801,72 +865,70 @@ def create_support_bundle(
         except OSError as error:
             skipped.append(f"{LOG_DIR_NAME} (unreadable: {error})")
 
-    staged_path, staged_fd = _open_staged_zip(output_path)
+    staged_path, staged_fd = _open_staged_zip(target_path)
     total_log_bytes = 0
     read_flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
-        with (
-            os.fdopen(staged_fd, "wb") as raw_file,
-            zipfile.ZipFile(raw_file, mode="w", compression=zipfile.ZIP_DEFLATED) as archive,
-        ):
-            archive.writestr("doctor.txt", doctor_text.encode("utf-8"))
-            for entry in log_entries:
-                entry_probe = _probe_path(entry)
-                if entry_probe.error is not None:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (inaccessible: {entry_probe.error})")
-                    continue
-                if entry_probe.is_link:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (symlink/junction)")
-                    continue
-                if not ALLOWED_LOG_NAME_RE.match(entry.name):
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not allowlisted)")
-                    continue
-                if not entry_probe.is_file:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
-                    continue
-                remaining_total = max_total_bytes - total_log_bytes
-                if remaining_total <= 0:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (aggregate size limit reached)")
-                    continue
-                try:
-                    entry_fd = os.open(entry, read_flags)
-                except OSError as error:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
-                    continue
-                try:
-                    entry_stat = os.fstat(entry_fd)
-                    if not stat.S_ISREG(entry_stat.st_mode):
+        with os.fdopen(staged_fd, "wb") as raw_file:
+            _ensure_private_staged_file(staged_path, raw_file.fileno())
+            with zipfile.ZipFile(raw_file, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr("doctor.txt", doctor_text.encode("utf-8"))
+                for entry in log_entries:
+                    entry_probe = _probe_path(entry)
+                    if entry_probe.error is not None:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (inaccessible: {entry_probe.error})")
+                        continue
+                    if entry_probe.is_link:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (symlink/junction)")
+                        continue
+                    if not ALLOWED_LOG_NAME_RE.match(entry.name):
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not allowlisted)")
+                        continue
+                    if not entry_probe.is_file:
                         skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
                         continue
-                    if entry_stat.st_nlink != 1:
-                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (hard-linked file)")
+                    remaining_total = max_total_bytes - total_log_bytes
+                    if remaining_total <= 0:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (aggregate size limit reached)")
                         continue
-                    arcname = f"{LOG_DIR_NAME}/{entry.name}"
-                    bytes_read, _truncated = _stream_sanitized_log_to_zip(
-                        entry_fd,
-                        archive,
-                        arcname,
-                        max_bytes=min(max_file_bytes, remaining_total),
-                    )
-                except OSError as error:
-                    skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
-                    continue
-                finally:
-                    os.close(entry_fd)
-                total_log_bytes += bytes_read
-                included.append(arcname)
+                    try:
+                        entry_fd = os.open(entry, read_flags)
+                    except OSError as error:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
+                        continue
+                    try:
+                        entry_stat = os.fstat(entry_fd)
+                        if not stat.S_ISREG(entry_stat.st_mode):
+                            skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
+                            continue
+                        if entry_stat.st_nlink != 1:
+                            skipped.append(f"{LOG_DIR_NAME}/{entry.name} (hard-linked file)")
+                            continue
+                        sanitized_bytes, bytes_read, _truncated = _read_sanitized_log(
+                            entry_fd,
+                            max_bytes=min(max_file_bytes, remaining_total),
+                        )
+                    except OSError as error:
+                        skipped.append(f"{LOG_DIR_NAME}/{entry.name} (unreadable: {error})")
+                        continue
+                    finally:
+                        os.close(entry_fd)
 
-        try_to_restrict(staged_path)
-        if is_link(output_path):
+                    arcname = f"{LOG_DIR_NAME}/{entry.name}"
+                    archive.writestr(arcname, sanitized_bytes)
+                    total_log_bytes += bytes_read
+                    included.append(arcname)
+
+        if is_link(target_path):
             raise ValueError(f"Refusing to write support bundle to a symlink or junction: {output_path}")
-        if output_path.exists() and output_path.is_dir():
+        if target_path.exists() and target_path.is_dir():
             raise ValueError(f"Output path is a directory, not a file: {output_path}")
-        os.replace(staged_path, output_path)
+        os.replace(staged_path, target_path)
     except BaseException:
         with suppress(OSError):
             staged_path.unlink(missing_ok=True)
         raise
 
-    try_to_restrict(output_path)
+    restrict_file(target_path)
 
     return SupportBundleResult(output_path=output_path, entries=tuple(included), skipped=tuple(skipped))

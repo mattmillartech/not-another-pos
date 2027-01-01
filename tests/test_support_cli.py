@@ -265,14 +265,14 @@ def test_support_bundle_enforces_allowlist_redacts_logs_skips_symlinks_and_restr
         # Windows without symlink privileges
         pass
 
-    restricted_paths: list[Path] = []
-    real_try_to_restrict = support.try_to_restrict
+    restricted_calls: list[tuple[Path, int]] = []
+    real_restrict_file = support.restrict_file
 
     def _track_restrict(path: Path) -> None:
-        restricted_paths.append(path)
-        real_try_to_restrict(path)
+        restricted_calls.append((path, path.stat().st_size))
+        real_restrict_file(path)
 
-    monkeypatch.setattr(support, "try_to_restrict", _track_restrict)
+    monkeypatch.setattr(support, "restrict_file", _track_restrict)
 
     def _forbid(*_args: object, **_kwargs: object) -> object:
         raise AssertionError("bootstrap_diagnostics and QGuiApplication must not run for --support-bundle")
@@ -288,7 +288,12 @@ def test_support_bundle_enforces_allowlist_redacts_logs_skips_symlinks_and_restr
     assert code == 0
     assert after == before
     assert output_zip.is_file()
-    assert output_zip in restricted_paths
+    assert len(restricted_calls) >= 2
+    # First restriction happens on the empty staged temp file before any diagnostic data is written.
+    staged_restricted_path, staged_size_at_restrict = restricted_calls[0]
+    assert staged_restricted_path.name.endswith(".tmp")
+    assert staged_size_at_restrict == 0
+    assert output_zip.resolve(strict=False) in [path for path, _ in restricted_calls]
     if os.name != "nt":
         assert stat.S_IMODE(output_zip.stat().st_mode) == 0o600
 
@@ -773,3 +778,222 @@ def test_doctor_distinguishes_recoverable_interrupted_first_start(
     assert "[FAIL] database.consistency: till.db is empty (0 bytes) while till.db-wal is present" in out
     assert "first move till.db-wal and till.db-shm to another folder" in out
     assert "Summary: UNHEALTHY" in out
+
+
+def test_support_bundle_handles_chunk_and_truncation_boundary_secret_splits(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "boundary-secrets-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+
+    chunk_size = support._STREAM_CHUNK_BYTES
+    raw_key = bytes(range(32))
+    continuous_key = raw_key.hex()
+    key_first_half = continuous_key[:32]
+    key_second_half = continuous_key[32:]
+
+    # 1. Normal-length line whose recovery key straddles the 64 KiB read chunk boundary.
+    line_template = "2026-01-01T00:00:00.000Z INFO ok padding\n"
+    repeat_count = (chunk_size // len(line_template)) - 1
+    prefix = line_template * repeat_count
+    # Position the secret line so the 64-hex key splits right across chunk_size.
+    pad_len = max(0, chunk_size - len(prefix) - len("key=") - 32)
+    straddling_line = f"{'x' * pad_len}key={continuous_key} email=owner@shop.example.com\n"
+    (logs_dir / "napos.log").write_text(prefix + straddling_line + "after-straddle\n", encoding="utf-8")
+
+    # 2. Overlong single line (>64 KiB) with a secret split across the chunk boundary.
+    overlong_line = ("A" * (chunk_size - 20)) + f"token=splitsecret999 {continuous_key} " + ("B" * 200) + "\n"
+    (logs_dir / "supervisor.log").write_text(
+        overlong_line + "2026-01-01T00:00:00.000Z INFO after-overlong\n",
+        encoding="utf-8",
+    )
+
+    # 3. Secrets cut right at the max_file_bytes truncation boundary.
+    truncated_header = "2026-01-01T00:00:00.000Z INFO kept-line\n"
+    truncated_secret_line = (
+        f'recovery_key={continuous_key} password="supersecretquotedvalue" email=owner@shop.example.com\n'
+    )
+    (logs_dir / "crash.log").write_text(truncated_header + truncated_secret_line, encoding="utf-8")
+
+    # Full-size bundle checks (1) normal straddling line and (2) overlong line omission.
+    full_zip = tmp_path / "full-boundary.zip"
+    support.create_support_bundle(trial_dir, full_zip)
+    with zipfile.ZipFile(full_zip, "r") as archive:
+        napos_txt = archive.read("logs/napos.log").decode("utf-8")
+        assert key_first_half not in napos_txt
+        assert key_second_half not in napos_txt
+        assert "owner@shop.example.com" not in napos_txt
+        assert "[REDACTED_KEY]" in napos_txt
+        assert "[REDACTED_EMAIL]" in napos_txt
+        assert "after-straddle" in napos_txt
+
+        supervisor_txt = archive.read("logs/supervisor.log").decode("utf-8")
+        assert "splitsecret999" not in supervisor_txt
+        assert key_first_half not in supervisor_txt
+        assert key_second_half not in supervisor_txt
+        assert "[OMITTED: log line exceeded maximum length]" in supervisor_txt
+        assert "after-overlong" in supervisor_txt
+
+    # Bounded bundle cuts crash.log mid-secret (50 chars into the 64-hex recovery key).
+    cutoff = len(truncated_header.encode("utf-8")) + len("recovery_key=") + 50
+    trunc_zip = tmp_path / "trunc-boundary.zip"
+    support.create_support_bundle(trial_dir, trunc_zip, max_file_bytes=cutoff, max_total_bytes=cutoff * 4)
+    with zipfile.ZipFile(trunc_zip, "r") as archive:
+        crash_txt = archive.read("logs/crash.log").decode("utf-8")
+        assert "kept-line" in crash_txt
+        assert key_first_half not in crash_txt
+        assert "supersecretquotedvalue" not in crash_txt
+        assert "owner@shop.example.com" not in crash_txt
+        assert "[TRUNCATED: support bundle size limit reached]" in crash_txt
+
+
+def test_support_bundle_fails_without_writing_when_staged_protection_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trial_dir = tmp_path / "acl-fail-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO ok\n", encoding="utf-8")
+
+    out_dir = tmp_path / "out"
+    output_zip = out_dir / "support.zip"
+    observed_sizes: list[int] = []
+
+    def _fail_restrict(path: Path) -> None:
+        observed_sizes.append(path.stat().st_size)
+        raise OSError("ACL restriction denied")
+
+    monkeypatch.setattr(support, "restrict_file", _fail_restrict)
+    with pytest.raises(OSError, match="ACL restriction denied"):
+        support.create_support_bundle(trial_dir, output_zip)
+
+    assert observed_sizes == [0]
+    assert not output_zip.exists()
+    assert not list(out_dir.glob(".*.tmp"))
+
+    # On POSIX, also verify that failing the post-restrict mode check aborts before writing data.
+    if os.name != "nt":
+        real_fstat = os.fstat
+
+        def _fake_wide_mode(fd: int) -> os.stat_result:
+            st = real_fstat(fd)
+            return os.stat_result(
+                (
+                    stat.S_IFREG | 0o644,
+                    st.st_ino,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    st.st_atime,
+                    st.st_mtime,
+                    st.st_ctime,
+                )
+            )
+
+        monkeypatch.setattr(support, "restrict_file", lambda _p: None)
+        monkeypatch.setattr(support.os, "fstat", _fake_wide_mode)
+        with pytest.raises(PermissionError, match="expected 0600"):
+            support.create_support_bundle(trial_dir, output_zip)
+
+        assert not output_zip.exists()
+        assert not list(out_dir.glob(".*.tmp"))
+
+    # Verify Windows security-descriptor verification rejects volumes without ACLs before writing.
+    monkeypatch.undo()
+    monkeypatch.setattr(support, "restrict_file", lambda _p: None)
+    monkeypatch.setattr(support, "is_link", lambda _p: False)
+    monkeypatch.setattr(support, "windows_owner_sid", lambda _p: None)
+    monkeypatch.setattr(support.os, "name", "nt")
+    with pytest.raises(PermissionError, match="security descriptors"):
+        support._ensure_private_staged_file(tmp_path / "dummy.tmp", -1)
+
+
+def test_support_bundle_separates_source_read_errors_from_archive_write_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    trial_dir = tmp_path / "io-errors-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    # napos.log is larger than one read chunk so a failure on the 2nd read tests mid-stream abort.
+    (logs_dir / "napos.log").write_text(
+        "line1\n" + ("A" * (support._STREAM_CHUNK_BYTES + 100)) + "\n", encoding="utf-8"
+    )
+    (logs_dir / "supervisor.log").write_text("2026-01-01T00:00:00.000Z INFO supervisor ok\n", encoding="utf-8")
+
+    # 1. Source read error mid-stream: napos.log is skipped, not left partial in ZIP, and doesn't consume total limit.
+    real_read = os.read
+    log_read_calls = 0
+
+    def _fail_second_log_read(fd: int, size: int) -> bytes:
+        nonlocal log_read_calls
+        if size > 16:
+            log_read_calls += 1
+            if log_read_calls == 2:
+                raise OSError("simulated disk read error")
+        return real_read(fd, size)
+
+    monkeypatch.setattr(support.os, "read", _fail_second_log_read)
+    out_zip = tmp_path / "read-error-bundle.zip"
+    result = support.create_support_bundle(
+        trial_dir,
+        out_zip,
+        max_file_bytes=support._STREAM_CHUNK_BYTES * 2,
+        max_total_bytes=support._STREAM_CHUNK_BYTES + 500,
+    )
+    monkeypatch.undo()
+
+    assert log_read_calls >= 3
+    assert result.entries == ("doctor.txt", "logs/supervisor.log")
+    assert any("logs/napos.log (unreadable: simulated disk read error)" in item for item in result.skipped)
+    with zipfile.ZipFile(out_zip, "r") as archive:
+        assert sorted(archive.namelist()) == ["doctor.txt", "logs/supervisor.log"]
+        assert "supervisor ok" in archive.read("logs/supervisor.log").decode("utf-8")
+
+    # 2. Destination archive write error: must propagate and clean up staged file (not report log unreadable).
+    real_writestr = zipfile.ZipFile.writestr
+
+    def _fail_log_write(
+        self: zipfile.ZipFile, zinfo_or_arcname: object, data: object, *args: object, **kwargs: object
+    ) -> None:
+        if zinfo_or_arcname == "logs/napos.log":
+            raise OSError("No space left on device")
+        real_writestr(self, zinfo_or_arcname, data, *args, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", _fail_log_write)
+    dest_dir = tmp_path / "dest-fail"
+    dest_zip = dest_dir / "support.zip"
+    with pytest.raises(OSError, match="No space left on device"):
+        support.create_support_bundle(trial_dir, dest_zip)
+
+    assert not dest_zip.exists()
+    assert not list(dest_dir.glob(".*.tmp"))
+
+
+def test_support_bundle_normalizes_parent_traversal_without_mutating_trial_dir(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "traversal-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    before = _snapshot_tree(trial_dir)
+    tricky_output = trial_dir / "nonexistent-inside" / ".." / ".." / "outside-bundle.zip"
+    tricky_nested = trial_dir / "another-inside" / ".." / ".." / "nested-out" / "outside-bundle.zip"
+
+    for candidate, expected_file in (
+        (tricky_output, tmp_path / "outside-bundle.zip"),
+        (tricky_nested, tmp_path / "nested-out" / "outside-bundle.zip"),
+    ):
+        assert start.main(["--support-bundle", str(trial_dir), "--output", str(candidate)]) == 0
+        assert expected_file.is_file()
+        assert not (trial_dir / "nonexistent-inside").exists()
+        assert not (trial_dir / "another-inside").exists()
+
+    assert _snapshot_tree(trial_dir) == before
