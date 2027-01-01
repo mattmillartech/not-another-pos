@@ -4250,13 +4250,25 @@ def _capacity_limited(monkeypatch: pytest.MonkeyPatch, usb: Path, capacity: int)
             raise full("system")
         real_deliver(local, destination, key, expected)
 
+    in_iterdir = False
+
     def tracked_iterdir(self: Path) -> Iterator[Path]:
         if in_make_room and self == usb:
             counts["iterdir"] += 1
+
+            def _wrap() -> Iterator[Path]:
+                nonlocal in_iterdir
+                in_iterdir = True
+                try:
+                    yield from real_iterdir(self)
+                finally:
+                    in_iterdir = False
+
+            return _wrap()
         return real_iterdir(self)
 
     def tracked_listdir(path: Any = ".") -> list[str]:
-        if in_make_room:
+        if in_make_room and not in_iterdir:
             counts["iterdir"] += 1
         return real_listdir(path)
 
@@ -6619,3 +6631,327 @@ def test_unlink_verified_preserves_concurrent_replacement_between_check_and_dele
         )
         assert len(disposition_handles) == 1
         assert not target_path.exists()
+
+
+@pytest.mark.parametrize("has_prior_backup", [False, True])
+def test_publish_verified_preserves_destination_and_rollback_on_inconclusive_first_verify(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, has_prior_backup: bool
+) -> None:
+    """An inconclusive transient error during the first post-rename metadata verification must
+    preserve the newly published destination (and any staged rollback) instead of rolling back
+    or deleting an intact newly published destination."""
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    prior_bytes = b"prior-verified-backup-" * 32
+    new_bytes = b"newly-published-verified-backup-" * 32
+    if has_prior_backup:
+        (folder / dst_name).write_bytes(prior_bytes)
+
+    src_name = f"{dst_name}.partial-abcd1234"
+    with permissions.pin_directory(folder) as pinned:
+        fd, expected_id = pinned.open_new_file(src_name)
+        with os.fdopen(fd, "r+b") as handle:
+            handle.write(new_bytes)
+            handle.flush()
+            os.fsync(handle.fileno())
+            st = os.fstat(handle.fileno())
+            expected_meta = permissions.FileMetadata(size=st.st_size, mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)
+
+            real_verify = permissions.PinnedDirectory._verify_file_metadata
+            real_rollback = permissions.PinnedDirectory._rollback_failed_publish
+            rollback_calls = 0
+            injected = False
+
+            def spy_rollback(self: permissions.PinnedDirectory, *args: Any, **kwargs: Any) -> None:
+                nonlocal rollback_calls
+                rollback_calls += 1
+                real_rollback(self, *args, **kwargs)
+
+            def flaky_verify(
+                self: permissions.PinnedDirectory,
+                name: str,
+                expected: permissions.FileIdentity,
+                expected_metadata: permissions.FileMetadata | None,
+                *,
+                check_ctime: bool,
+            ) -> os.stat_result:
+                nonlocal injected
+                if (
+                    not injected
+                    and name == dst_name
+                    and expected == expected_id
+                    and expected_metadata == expected_meta
+                    and not check_ctime
+                ):
+                    injected = True
+                    raise OSError(errno.EIO, "transient I/O error during post-rename metadata check")
+                return real_verify(self, name, expected, expected_metadata, check_ctime=check_ctime)
+
+            monkeypatch.setattr(permissions.PinnedDirectory, "_rollback_failed_publish", spy_rollback)
+            monkeypatch.setattr(permissions.PinnedDirectory, "_verify_file_metadata", flaky_verify)
+
+            if not pinned.keeps_open_across_replace:
+                handle.close()
+
+            with pytest.raises(OSError) as exc_info:
+                pinned.publish_verified(src_name, dst_name, expected_id, expected_metadata=expected_meta)
+            assert exc_info.value.errno == errno.EIO
+
+    assert injected is True
+    assert rollback_calls == 0
+    assert (folder / dst_name).exists()
+    assert (folder / dst_name).read_bytes() == new_bytes
+    rollbacks = list(folder.glob(f"{dst_name}.rollback-*"))
+    if has_prior_backup:
+        assert len(rollbacks) == 1
+        assert rollbacks[0].read_bytes() == prior_bytes
+    else:
+        assert rollbacks == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-hardlink rollback pre/post-hash metadata binding")
+def test_stage_rollback_copy_posix_rejects_in_place_mutation_during_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On POSIX no-hardlink fallback, in-place modification to bytes already read during
+    staged rollback hashing must be rejected by pre/post-hash fstat metadata binding."""
+    import hashlib
+
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    dst_path = folder / dst_name
+    # > 1 MiB so rb_file.read(1024 * 1024) spans two chunks.
+    dst_path.write_bytes(b"A" * (1024 * 1024) + b"B" * 4096)
+
+    with permissions.pin_directory(folder) as pinned:
+        pinned._hardlinks_unsupported = True
+        dst_st = os.lstat(dst_path)
+        dst_id = permissions.FileIdentity(posix=(dst_st.st_dev, dst_st.st_ino))
+
+        real_sha256 = hashlib.sha256
+        hash_index = 0
+        mutated = False
+
+        class _MutatingHash:
+            def __init__(self, inner: Any, mutate_on_first_chunk: bool) -> None:
+                self._inner = inner
+                self._mutate = mutate_on_first_chunk
+
+            def update(self, data: bytes | bytearray | memoryview) -> None:
+                nonlocal mutated
+                self._inner.update(data)
+                if self._mutate and not mutated:
+                    mutated = True
+                    partials = list(folder.glob(f"{dst_name}.partial-*"))
+                    assert len(partials) == 1
+                    # Mutate byte 0 (already read in chunk 1) in-place and bump mtime so
+                    # the running digest still matches src_digest while metadata changes.
+                    partial = partials[0]
+                    with partial.open("r+b") as tamper:
+                        tamper.seek(0)
+                        tamper.write(b"Z")
+                        tamper.flush()
+                    st = os.lstat(partial)
+                    os.utime(partial, ns=(st.st_atime_ns, st.st_mtime_ns + 5_000_000_000))
+
+            def digest(self) -> bytes:
+                return bytes(self._inner.digest())
+
+        def intercept_sha256() -> Any:
+            nonlocal hash_index
+            hash_index += 1
+            # 1st sha256 is _HashingWriter during copy; 2nd sha256 is the readback hash.
+            return _MutatingHash(real_sha256(), mutate_on_first_chunk=(hash_index == 2))
+
+        monkeypatch.setattr(permissions.hashlib, "sha256", intercept_sha256)
+
+        with pytest.raises(OSError, match="changed during readback"):
+            pinned._stage_rollback_copy(dst_name, dst_id)
+
+    assert mutated is True
+    assert list(folder.glob(f"{dst_name}.rollback-*")) == []
+
+
+def test_stage_rollback_copy_windows_binds_copy_to_verified_source_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows no-hardlink fallback, `_stage_rollback_copy` must read from the exact verified
+    read-only source handle (via `open_osfhandle`) rather than reopening `dst_name` by name."""
+    import ctypes
+
+    folder = tmp_path / "win_usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    dst_path = folder / dst_name
+    original_bytes = b"verified-source-handle-bytes-" * 64
+    swapped_bytes = b"ATTACKER-SWAPPED-SOURCE-BYTE-" * 64
+    assert len(original_bytes) == len(swapped_bytes)
+    dst_path.write_bytes(original_bytes)
+
+    dir_final = r"\\?\E:\napos-backups"
+    next_handle = 300
+    handle_paths: dict[int, Path] = {}
+    handle_fds: dict[int, int] = {}
+    file_ids: dict[str, tuple[int, int, int]] = {dst_name: (9, 0, 500)}
+    source_readonly_shares: list[int] = []
+    osfhandle_calls: list[int] = []
+    swapped_after_open = False
+
+    class _FakeWinSourceKernel32:
+        def __init__(self) -> None:
+            def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                nonlocal next_handle, swapped_after_open
+                next_handle += 1
+                p = Path(path)
+                handle_paths[next_handle] = p
+                if access == permissions._GENERIC_READ and p.name == dst_name:
+                    source_readonly_shares.append(share)
+                    # Open a real OS descriptor to the original inode before simulating a
+                    # concurrent name swap on disk.
+                    handle_fds[next_handle] = os.open(p, os.O_RDONLY)
+                    if not swapped_after_open:
+                        swapped_after_open = True
+                        tmp_swap = folder / "swapped.tmp"
+                        tmp_swap.write_bytes(swapped_bytes)
+                        os.replace(tmp_swap, p)
+                if p != folder and p.name not in file_ids:
+                    file_ids[p.name] = (9, 0, 600 + len(file_ids))
+                return next_handle
+
+            def get_file_type(handle: int) -> int:
+                return permissions._FILE_TYPE_DISK
+
+            def get_file_info(handle: int, info_ptr: Any) -> int:
+                info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                p = handle_paths[handle]
+                if p == folder:
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                    info.dwVolumeSerialNumber = 9
+                    info.nFileIndexHigh = 0
+                    info.nFileIndexLow = 101
+                else:
+                    vol, hi, lo = file_ids[p.name]
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                    info.dwVolumeSerialNumber = vol
+                    info.nFileIndexHigh = hi
+                    info.nFileIndexLow = lo
+                    if p.exists():
+                        st = os.lstat(p)
+                        info.nFileSizeHigh = (st.st_size >> 32) & 0xFFFFFFFF
+                        info.nFileSizeLow = st.st_size & 0xFFFFFFFF
+                return 1
+
+            def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                p = handle_paths[handle]
+                text = dir_final if p == folder else f"{dir_final}\\{p.name}"
+                buf.value = text
+                return len(text)
+
+            def set_file_info(handle: int, info_class: int, buf: Any, size: int) -> int:
+                return 1
+
+            def close_handle(handle: int) -> int:
+                fd = handle_fds.pop(handle, None)
+                if fd is not None:
+                    os.close(fd)
+                return 1
+
+            self.CreateFileW = create_file
+            self.GetFileType = get_file_type
+            self.GetFileInformationByHandle = get_file_info
+            self.GetFinalPathNameByHandleW = get_final_path
+            self.SetFileInformationByHandle = set_file_info
+            self.CloseHandle = close_handle
+
+    fake_k32 = _FakeWinSourceKernel32()
+    pinned = object.__new__(permissions.PinnedDirectory)
+    pinned.folder = folder
+    pinned._fd = None
+    pinned._win_handle = 101
+    pinned._kernel32 = fake_k32
+    pinned._posix_id = None
+    pinned._win_id = (9, 0, 101)
+    pinned._win_final = dir_final
+    pinned._hardlinks_unsupported = True
+    pinned._last_staged_hardlink_ctime_ns = None
+    pinned._last_staged_rollback_metadata = None
+    pinned._last_staged_rollback_is_hardlink = False
+    pinned._last_readback_metadata = None
+
+    def fake_open_osfhandle(handle: int, flags: int) -> int:
+        osfhandle_calls.append(handle)
+        return handle_fds.pop(handle)
+
+    def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
+        path = self.folder / name
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        win_id = (9, 0, 700)
+        file_ids[name] = win_id
+        return fd, permissions.FileIdentity(windows=win_id)
+
+    def fake_promote_exclusive(self: permissions.PinnedDirectory, src_name: str, dst: str) -> None:
+        os.rename(self.folder / src_name, self.folder / dst)
+        file_ids[dst] = file_ids.pop(src_name)
+
+    real_path_open = Path.open
+    reopened_dst_by_name = False
+
+    def spy_path_open(self: Path, *args: Any, **kwargs: Any) -> Any:
+        nonlocal reopened_dst_by_name
+        if self == dst_path:
+            reopened_dst_by_name = True
+        return real_path_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(permissions, "_WINDOWS_OPEN_OSFHANDLE", fake_open_osfhandle)
+    monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", fake_open_new_file)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", fake_promote_exclusive)
+    monkeypatch.setattr(Path, "open", spy_path_open)
+
+    rb_name, _rb_id = pinned._stage_rollback_copy(dst_name, permissions.FileIdentity(windows=(9, 0, 500)))
+
+    assert source_readonly_shares == [permissions._FILE_SHARE_READ]
+    assert len(osfhandle_calls) == 1
+    assert reopened_dst_by_name is False
+    # Even though dst_name was swapped on disk after handle open, the rollback copy received
+    # the exact bytes from the verified source handle, not the swapped path.
+    assert (folder / rb_name).read_bytes() == original_bytes
+    assert dst_path.read_bytes() == swapped_bytes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX unlink_verified fail-closed without renameat2")
+@pytest.mark.parametrize("mode", ["no_renameat2", "enotsup"])
+def test_unlink_verified_posix_fails_closed_when_renameat2_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """When POSIX `renameat2(RENAME_NOREPLACE)` quarantine is unavailable, `unlink_verified()`
+    must fail closed with `ENOTSUP` instead of falling back to name-based `unlink()`."""
+    import ctypes
+
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    target_name = "napos-20260101-120000Z.db.rollback-deadbeef"
+    target_path = folder / target_name
+    payload = b"preserve-when-verified-unlink-unavailable"
+    target_path.write_bytes(payload)
+
+    if mode == "no_renameat2":
+        monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+    else:
+
+        def fake_renameat2(*_args: Any) -> int:
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+
+        monkeypatch.setattr(permissions, "_linux_renameat2", lambda: fake_renameat2)
+
+    with permissions.pin_directory(folder) as pinned:
+        st = os.lstat(target_path)
+        target_id = permissions.FileIdentity(posix=(st.st_dev, st.st_ino))
+        with pytest.raises(OSError) as exc_info:
+            pinned.unlink_verified(target_name, target_id)
+        assert exc_info.value.errno == errno.ENOTSUP
+
+    assert target_path.exists()
+    assert target_path.read_bytes() == payload

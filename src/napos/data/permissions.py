@@ -1371,6 +1371,12 @@ class PinnedDirectory:
                     )
                 raise
 
+        if self._fd is not None and _linux_renameat2() is None:
+            raise OSError(
+                errno.ENOTSUP,
+                f"atomic no-replace promotion is not supported in {self.folder}",
+            )
+
         staging_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
         rb_fd, rb_id = self.open_new_file(staging_name)
         promoted = False
@@ -1413,21 +1419,59 @@ class PinnedDirectory:
                             or hashing_writer.bytes_written != src_post_info.st_size
                         ):
                             raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                elif self._win_handle is not None and self._kernel32 is not None:
+                    file_handle, win_id = _windows_open_readonly_regular_file(
+                        self._kernel32, self.folder, dst_name, self._win_final
+                    )
+                    try:
+                        if dst_id.windows is None or win_id != dst_id.windows:
+                            raise FileIdentityMismatchError(f"{self.folder / dst_name} changed while staging rollback")
+                        if _WINDOWS_OPEN_OSFHANDLE is not None:
+                            src_fd = int(_WINDOWS_OPEN_OSFHANDLE(file_handle, os.O_RDONLY | getattr(os, "O_BINARY", 0)))
+                            file_handle = -1
+                            try:
+                                src_info = os.fstat(src_fd)
+                                if not stat.S_ISREG(src_info.st_mode):
+                                    raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                                src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
+                                src_file = os.fdopen(src_fd, "rb")
+                            except BaseException:
+                                os.close(src_fd)
+                                raise
+                            with src_file:
+                                shutil.copyfileobj(src_file, hashing_writer)
+                                src_post_info = os.fstat(src_file.fileno())
+                                self.verify_file(dst_name, dst_id)
+                                if (
+                                    not stat.S_ISREG(src_post_info.st_mode)
+                                    or (src_post_info.st_size, src_post_info.st_mtime_ns, src_post_info.st_ctime_ns)
+                                    != (src_info.st_size, src_info.st_mtime_ns, src_info.st_ctime_ns)
+                                    or hashing_writer.bytes_written != src_post_info.st_size
+                                ):
+                                    raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                        else:
+                            # Test-only fallback on non-Windows hosts with mocked kernel32:
+                            # keep the verified read-only handle open (FILE_SHARE_READ only) across read.
+                            src_info = self.lstat(dst_name)
+                            if not stat.S_ISREG(src_info.st_mode):
+                                raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                            src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
+                            with (self.folder / dst_name).open("rb") as src_file:
+                                shutil.copyfileobj(src_file, hashing_writer)
+                            self.verify_file(dst_name, dst_id)
+                            src_post_info = self.lstat(dst_name)
+                            if (
+                                not stat.S_ISREG(src_post_info.st_mode)
+                                or (src_post_info.st_size, src_post_info.st_mtime_ns, src_post_info.st_ctime_ns)
+                                != (src_info.st_size, src_info.st_mtime_ns, src_info.st_ctime_ns)
+                                or hashing_writer.bytes_written != src_post_info.st_size
+                            ):
+                                raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                    finally:
+                        if file_handle != -1:
+                            _windows_close_handle(self._kernel32, file_handle)
                 else:
-                    self.verify_file(dst_name, dst_id)
-                    src_info = self.lstat(dst_name)
-                    src_times_ns = (src_info.st_atime_ns, src_info.st_mtime_ns)
-                    with (self.folder / dst_name).open("rb") as src_file:
-                        shutil.copyfileobj(src_file, hashing_writer)
-                    self.verify_file(dst_name, dst_id)
-                    src_post_info = self.lstat(dst_name)
-                    if (
-                        not stat.S_ISREG(src_post_info.st_mode)
-                        or src_post_info.st_size != src_info.st_size
-                        or src_post_info.st_mtime_ns != src_info.st_mtime_ns
-                        or hashing_writer.bytes_written != src_post_info.st_size
-                    ):
-                        raise OSError(f"{self.folder / dst_name} changed while staging rollback")
+                    raise OSError(f"cannot stage rollback copy in {self.folder} without a pinned directory handle")
                 src_bytes = hashing_writer.bytes_written
                 src_digest = hashing_writer.digest.digest()
                 rb_file.flush()
@@ -1435,6 +1479,12 @@ class PinnedDirectory:
                     with suppress(OSError, NotImplementedError):
                         os.utime(rb_file.fileno(), ns=src_times_ns)
                 os.fsync(rb_file.fileno())
+                pre_hash_info = os.fstat(rb_file.fileno()) if self.keeps_open_across_replace else None
+                if pre_hash_info is not None and (
+                    not stat.S_ISREG(pre_hash_info.st_mode)
+                    or (pre_hash_info.st_dev, pre_hash_info.st_ino) != rb_id.posix
+                ):
+                    raise OSError(f"rollback copy {self.folder / staging_name} changed during readback")
                 rb_file.seek(0)
                 rb_hash = hashlib.sha256()
                 rb_bytes = 0
@@ -1445,6 +1495,15 @@ class PinnedDirectory:
                     raise OSError(f"rollback copy {self.folder / staging_name} did not match {self.folder / dst_name}")
                 if self.keeps_open_across_replace:
                     fd_info = os.fstat(rb_file.fileno())
+                    assert pre_hash_info is not None
+                    if (
+                        not stat.S_ISREG(fd_info.st_mode)
+                        or (fd_info.st_dev, fd_info.st_ino) != rb_id.posix
+                        or (fd_info.st_size, fd_info.st_mtime_ns, fd_info.st_ctime_ns)
+                        != (pre_hash_info.st_size, pre_hash_info.st_mtime_ns, pre_hash_info.st_ctime_ns)
+                        or rb_bytes != fd_info.st_size
+                    ):
+                        raise OSError(f"rollback copy {self.folder / staging_name} changed during readback")
                     staged_metadata = FileMetadata(
                         size=fd_info.st_size,
                         mtime_ns=fd_info.st_mtime_ns,
@@ -1871,7 +1930,7 @@ class PinnedDirectory:
             replaced = True
             try:
                 published_info = self._verify_file_metadata(dst_name, expected, expected_metadata, check_ctime=False)
-            except BaseException as verify_error:
+            except (FileIdentityMismatchError, FileNotFoundError) as verify_error:
                 self._rollback_failed_publish(
                     dst_name,
                     rollback_name,
@@ -1881,6 +1940,21 @@ class PinnedDirectory:
                     rollback_metadata=rollback_metadata,
                     rollback_is_hardlink=rollback_is_hardlink,
                 )
+                raise
+            except (OSError, ValueError) as verify_error:
+                if rollback_name is not None:
+                    logging.getLogger(__name__).warning(
+                        "published destination %s could not be verified after replace (%s); preserving destination and rollback %s",
+                        self.folder / dst_name,
+                        verify_error,
+                        self.folder / rollback_name,
+                    )
+                else:
+                    logging.getLogger(__name__).warning(
+                        "published destination %s could not be verified after replace (%s); preserving destination",
+                        self.folder / dst_name,
+                        verify_error,
+                    )
                 raise
             published_metadata = FileMetadata(
                 size=published_info.st_size,
@@ -2043,69 +2117,75 @@ class PinnedDirectory:
 
         if self._fd is not None:
             renameat2 = _linux_renameat2()
-            if renameat2 is not None:
-                quarantine: str | None = None
-                for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
-                    candidate = f".napos-rm-{secrets.token_hex(4)}"
-                    rc = int(
-                        renameat2(
-                            self._fd,
-                            os.fsencode(name),
-                            self._fd,
-                            os.fsencode(candidate),
-                            _RENAME_NOREPLACE,
-                        )
+            if renameat2 is None:
+                raise OSError(
+                    errno.ENOTSUP,
+                    f"verified unlink is not supported in {self.folder}",
+                )
+            quarantine: str | None = None
+            for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
+                candidate = f".napos-rm-{secrets.token_hex(4)}"
+                rc = int(
+                    renameat2(
+                        self._fd,
+                        os.fsencode(name),
+                        self._fd,
+                        os.fsencode(candidate),
+                        _RENAME_NOREPLACE,
                     )
-                    if rc == 0:
-                        quarantine = candidate
-                        break
-                    err = ctypes.get_errno()
-                    if err == errno.EEXIST:
-                        continue
-                    if err == errno.ENOENT:
-                        if missing_ok:
-                            return False
-                        raise FileNotFoundError(err, os.strerror(err), str(self.folder / name))
-                    if err in (
-                        errno.ENOSYS,
-                        errno.EINVAL,
+                )
+                if rc == 0:
+                    quarantine = candidate
+                    break
+                err = ctypes.get_errno()
+                if err == errno.EEXIST:
+                    continue
+                if err == errno.ENOENT:
+                    if missing_ok:
+                        return False
+                    raise FileNotFoundError(err, os.strerror(err), str(self.folder / name))
+                if err in (
+                    errno.ENOSYS,
+                    errno.EINVAL,
+                    errno.ENOTSUP,
+                    getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                ):
+                    raise OSError(
                         errno.ENOTSUP,
-                        getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
-                    ):
-                        quarantine = None
-                        break
-                    raise OSError(err, os.strerror(err), str(self.folder / name))
-                else:
-                    raise FileExistsError(
-                        errno.EEXIST, f"could not allocate unique quarantine name for {self.folder / name}"
+                        f"verified unlink is not supported in {self.folder}",
                     )
-                if quarantine is not None:
-                    try:
-                        if expected_metadata is not None:
-                            self._verify_file_metadata(quarantine, expected, expected_metadata, check_ctime=False)
-                        else:
-                            self.verify_file(quarantine, expected)
-                    except (OSError, ValueError) as mismatch_error:
-                        try:
-                            self._promote_exclusive(quarantine, name)
-                        except (OSError, ValueError) as restore_error:
-                            logging.getLogger(__name__).warning(
-                                "entry displaced into %s during verified unlink did not match expected identity and could not be restored to %s (%s); preserving %s",
-                                self.folder / quarantine,
-                                self.folder / name,
-                                restore_error,
-                                self.folder / quarantine,
-                            )
-                        if isinstance(mismatch_error, FileIdentityMismatchError):
-                            raise
-                        raise FileIdentityMismatchError(
-                            f"{self.folder / name} changed before unlink"
-                        ) from mismatch_error
-                    self.unlink(quarantine, missing_ok=True)
-                    return True
+                raise OSError(err, os.strerror(err), str(self.folder / name))
+            else:
+                raise FileExistsError(
+                    errno.EEXIST, f"could not allocate unique quarantine name for {self.folder / name}"
+                )
+            assert quarantine is not None
+            try:
+                if expected_metadata is not None:
+                    self._verify_file_metadata(quarantine, expected, expected_metadata, check_ctime=False)
+                else:
+                    self.verify_file(quarantine, expected)
+            except (OSError, ValueError) as mismatch_error:
+                try:
+                    self._promote_exclusive(quarantine, name)
+                except (OSError, ValueError) as restore_error:
+                    logging.getLogger(__name__).warning(
+                        "entry displaced into %s during verified unlink did not match expected identity and could not be restored to %s (%s); preserving %s",
+                        self.folder / quarantine,
+                        self.folder / name,
+                        restore_error,
+                        self.folder / quarantine,
+                    )
+                if isinstance(mismatch_error, FileIdentityMismatchError):
+                    raise
+                raise FileIdentityMismatchError(f"{self.folder / name} changed before unlink") from mismatch_error
+            self.unlink(quarantine, missing_ok=True)
+            return True
 
-        self.unlink(name, missing_ok=missing_ok)
-        return True
+        raise OSError(
+            errno.ENOTSUP,
+            f"verified unlink is not supported in {self.folder}",
+        )
 
     def unlink(self, name: str, *, missing_ok: bool = False, verify: bool = True) -> None:
         """Remove `name` inside the pinned directory without following links."""
