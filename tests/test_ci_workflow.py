@@ -941,22 +941,32 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
     else:
         uv_options = rest
 
-    if "--all-extras" in uv_options:
-        return []
-
-    covered: set[str] = set()
+    all_extras = False
+    explicit_extras: set[str] = set()
+    excluded_extras: set[str] = set()
     idx = 0
     while idx < len(uv_options):
         token = uv_options[idx]
-        if token == "--extra" and idx + 1 < len(uv_options):
-            covered.add(uv_options[idx + 1])
+        if token == "--all-extras":
+            all_extras = True
+        elif token == "--no-all-extras":
+            all_extras = False
+        elif token == "--extra" and idx + 1 < len(uv_options):
+            explicit_extras.add(uv_options[idx + 1])
             idx += 2
             continue
-        if token.startswith("--extra="):
-            covered.add(token.split("=", 1)[1])
+        elif token.startswith("--extra="):
+            explicit_extras.add(token.split("=", 1)[1])
+        elif token == "--no-extra" and idx + 1 < len(uv_options):
+            excluded_extras.add(uv_options[idx + 1])
+            idx += 2
+            continue
+        elif token.startswith("--no-extra="):
+            excluded_extras.add(token.split("=", 1)[1])
         idx += 1
 
-    return sorted(declared_extras - covered)
+    covered = set(declared_extras) if all_extras else explicit_extras
+    return sorted(declared_extras - (covered - excluded_extras))
 
 
 def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
@@ -974,6 +984,97 @@ def _is_uv_sync_mypy_or_pytest_command(command: str) -> bool:
     return False
 
 
+def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
+    """Extract single-line and multiline YAML `run:` script bodies from a job."""
+    scripts: list[str] = []
+    idx = 0
+    while idx < len(job_lines):
+        line = job_lines[idx]
+        match = re.match(r"^\s*(?:-\s+)?(?P<key>run):\s*(?P<value>.*)$", line)
+        if not match:
+            idx += 1
+            continue
+
+        key_indent = match.start("key")
+        raw_value = _strip_yaml_comment(match.group("value"))
+        idx += 1
+
+        if re.fullmatch(r"[|>](?:[+-]\d?|\d[+-]?)?", raw_value):
+            block_lines: list[str] = []
+            while idx < len(job_lines):
+                candidate = job_lines[idx]
+                if not candidate.strip():
+                    block_lines.append("")
+                    idx += 1
+                    continue
+                indent = len(candidate) - len(candidate.lstrip(" "))
+                if indent <= key_indent:
+                    break
+                block_lines.append(candidate)
+                idx += 1
+            script = textwrap.dedent("\n".join(block_lines)).strip()
+            if raw_value.startswith(">"):
+                script = " ".join(part.strip() for part in script.splitlines() if part.strip())
+            if script:
+                scripts.append(script)
+        elif raw_value:
+            if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] and raw_value[0] in {"'", '"'}:
+                raw_value = raw_value[1:-1]
+            scripts.append(raw_value)
+
+    return scripts
+
+
+def _extract_uv_commands_from_script(script: str) -> list[str]:
+    """Extract `uv sync` and `uv run ... (mypy|pytest)` commands from a shell script."""
+    normalized = re.sub(r"\\\r?\n\s*", " ", script)
+    commands: list[str] = []
+    separators = {"&&", "||", ";", "|", "&"}
+
+    for raw_line in normalized.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or not re.search(r"\buv\b", stripped):
+            continue
+
+        lexer = shlex.shlex(stripped, posix=True, punctuation_chars=";&|")
+        lexer.whitespace_split = True
+        lexer.commenters = "#"
+        try:
+            tokens = list(lexer)
+        except ValueError:
+            if re.search(r"\buv\s+(?:sync|run)\b", stripped):
+                raise
+            continue
+
+        segment: list[str] = []
+        for token in tokens:
+            if token in separators:
+                if segment:
+                    cmd = shlex.join(segment)
+                    if _is_uv_sync_mypy_or_pytest_command(cmd):
+                        commands.append(cmd)
+                    segment = []
+            else:
+                segment.append(token)
+        if segment:
+            cmd = shlex.join(segment)
+            if _is_uv_sync_mypy_or_pytest_command(cmd):
+                commands.append(cmd)
+
+    return commands
+
+
+def _extract_workflow_uv_commands(workflow_text: str) -> list[tuple[str, str]]:
+    """Return `(job_name, command)` pairs for `uv sync`/`mypy`/`pytest` commands across a workflow."""
+    jobs = _parse_workflow_jobs(workflow_text)
+    ci_commands: list[tuple[str, str]] = []
+    for job_name, job_lines in jobs.items():
+        for script in _iter_job_run_scripts(job_lines):
+            for cmd in _extract_uv_commands_from_script(script):
+                ci_commands.append((job_name, cmd))
+    return ci_commands
+
+
 def test_missing_extras_detector_catches_partial_extras() -> None:
     declared = {"agent", "web"}
     assert _missing_extras_from_uv_command("uv sync --locked --all-extras", declared) == []
@@ -981,23 +1082,71 @@ def test_missing_extras_detector_catches_partial_extras() -> None:
     assert _missing_extras_from_uv_command("uv run --locked --extra agent --extra=web pytest", declared) == []
     assert _missing_extras_from_uv_command("uv sync --locked --extra agent", declared) == ["web"]
     assert _missing_extras_from_uv_command("uv run --locked pytest -n auto", declared) == ["agent", "web"]
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras --no-extra web", declared) == ["web"]
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras --no-extra=web", declared) == ["web"]
+    assert _missing_extras_from_uv_command("uv run --locked --no-extra web --all-extras pytest -n auto", declared) == [
+        "web"
+    ]
+    assert _missing_extras_from_uv_command("uv run --locked --all-extras --no-extra=web mypy src/napos", declared) == [
+        "web"
+    ]
+    assert _missing_extras_from_uv_command(
+        "uv run --locked --extra agent --extra=web --no-extra web pytest", declared
+    ) == ["web"]
+    assert _missing_extras_from_uv_command("uv sync --locked --all-extras --no-all-extras", declared) == [
+        "agent",
+        "web",
+    ]
+
+
+def test_workflow_uv_scanner_catches_multiline_run_blocks() -> None:
+    declared = {"agent", "web"}
+    workflow = textwrap.dedent(
+        """\
+        jobs:
+          test:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - name: Run tests in multiline block
+                run: |
+                  set -euo pipefail
+                  # uv run --locked pytest -n auto
+                  QT_QPA_PLATFORM=offscreen uv run --locked pytest -n auto
+                env:
+                  CI: "true"
+              - name: Run mypy with excluded extra and line continuation
+                run: |-
+                  uv run --locked \\
+                    --all-extras --no-extra=web \\
+                    mypy src/napos
+              - name: Folded scalar pytest
+                run: >
+                  uv run --locked
+                  --extra agent
+                  pytest -n auto
+        """
+    )
+
+    commands = _extract_workflow_uv_commands(workflow)
+    assert len(commands) == 4, f"Expected 4 uv commands (1 sync + 3 multiline run commands), got: {commands}"
+    missing_by_cmd = [
+        (job_name, cmd, _missing_extras_from_uv_command(cmd, declared))
+        for job_name, cmd in commands
+        if _missing_extras_from_uv_command(cmd, declared)
+    ]
+    assert missing_by_cmd == [
+        ("test", "QT_QPA_PLATFORM=offscreen uv run --locked pytest -n auto", ["agent", "web"]),
+        ("test", "uv run --locked --all-extras --no-extra=web mypy src/napos", ["web"]),
+        ("test", "uv run --locked --extra agent pytest -n auto", ["web"]),
+    ]
 
 
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
     declared_extras = _declared_optional_extras()
 
-    jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
-    ci_commands: list[tuple[str, str]] = []
-    jobs_with_commands: set[str] = set()
-    for job_name, job_lines in jobs.items():
-        for line in job_lines:
-            match = re.match(r"^\s*(?:-\s+)?run:\s*(?P<cmd>.+?)\s*$", line)
-            if not match:
-                continue
-            cmd = _strip_yaml_comment(match.group("cmd"))
-            if _is_uv_sync_mypy_or_pytest_command(cmd):
-                ci_commands.append((job_name, cmd))
-                jobs_with_commands.add(job_name)
+    ci_commands = _extract_workflow_uv_commands(CI_WORKFLOW.read_text(encoding="utf-8"))
+    jobs_with_commands = {job_name for job_name, _ in ci_commands}
 
     assert {"test", "arch", "fedora"} <= jobs_with_commands, (
         f"Expected `uv sync`/`mypy`/`pytest` commands in test, arch, and fedora CI jobs, found: {jobs_with_commands}"
