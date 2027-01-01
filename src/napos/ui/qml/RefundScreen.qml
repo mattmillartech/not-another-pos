@@ -9,6 +9,7 @@ Item {
     property string mode: r.mode || ""
     property var given: r.gives || []
     property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
+    readonly property bool doneBrief: given.length > 3  // done screen has no store-credit controls; keep 3-tender details full
     property int fits: mode === "sale" ? (r.storeCreditEligible && r.saleNote ? 5 : 7) : 20  // a note takes two rows
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
@@ -478,11 +479,11 @@ Item {
                         id: delegateItem4
                         required property var modelData
                         anchors.horizontalCenter: parent.horizontalCenter
-                        columns: screen.brief ? 2 : 1
+                        columns: screen.doneBrief ? 2 : 1
                         columnSpacing: 16
                         horizontalItemAlignment: Grid.AlignHCenter
                         verticalItemAlignment: Grid.AlignVCenter
-                        Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
+                        Label { font.pixelSize: screen.doneBrief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
                         Label { text: delegateItem4.modelData.label }
                     }
                 }
@@ -522,10 +523,11 @@ Item {
                     }
                 }
                 Rectangle {
+                    objectName: "refundDoneSummaryCard"
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: 720
                     height: refundSummaryLines.height + 20
-                    visible: !screen.brief && !!(screen.r.doneLines && screen.r.doneLines.length > 0)
+                    visible: !!(screen.r.doneLines && screen.r.doneLines.length > 0)
                     radius: Theme.radiusMd
                     color: Theme.surface
                     border.color: Theme.borderSubtle

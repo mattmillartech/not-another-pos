@@ -15,9 +15,12 @@ from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from ui_helpers import ScreenHarness
 
+from napos.devices import ReceiptPrinterSimulator
 from napos.domain.refunds import CASH
 from napos.domain.sale import Sale
+from napos.domain.tax import TaxRate, TaxSettings
 from napos.services.invoices import InvoiceService
+from napos.ui.controller import Controller
 
 SCROLLBAR_THUMB_HEX = "#6b7580"
 CANVAS = QRectF(0, 0, 1024, 768)
@@ -188,10 +191,13 @@ def test_refund_summary_touch_scroll_area_shows_high_contrast_thumb_and_paging_b
 
 def test_refund_done_pins_actions_and_scrolls_overflow_on_three_tender_refund() -> None:
     assert QGuiApplication.instance() or QGuiApplication([])
-    shop = ScreenHarness(start_clerk="Alex")
+    printer = ReceiptPrinterSimulator()
+    shop = ScreenHarness(Controller(printer=printer), start_clerk="Alex")
     try:
         app = shop.app
-        for key in ("jam", "jam", "jam", "pie"):
+        app.till.set_tax(TaxSettings(enabled=True, rates=(TaxRate("std", "Sales tax", 1000),), default="std"))
+        app.newSale()
+        for key in ("jam", "jam", "jam", "pie", "bread", "coffee"):
             app.tap(key)
         app.go("pay")
         app.paying.payOther("")
@@ -205,56 +211,54 @@ def test_refund_done_pins_actions_and_scrolls_overflow_on_three_tender_refund() 
         app.cardResult("approved")
         app.quickCash(0)
         app.acceptCash()
+        for _ in range(40):
+            if not app.view["saved"].get("printing"):
+                break
+            QTest.qWait(25)
         app.newSale()
 
         shop.admin("refund")
         app.refundOpen(1)
         app.refundAll(True)
+        app.refundRestock(0)
         app.refundReason("Damaged or spoiled")
         app.refundReview()
         app.refundConfirm()
+        for _ in range(40):
+            if app.view["refund"].get("mode") == "done" and not app.view["refund"].get("printing"):
+                break
+            QTest.qWait(25)
         QTest.qWait(60)
 
         done_view = app.view["refund"]
         assert done_view["mode"] == "done"
         assert done_view["storeCreditEligible"]
-        assert len(done_view["gives"]) >= 3
+        assert len(done_view["gives"]) == 3
+        assert done_view["doneLines"]
+        assert any("(back into stock)" in line for line in done_view["doneLines"])
+        assert done_view["doneMore"] == "and 1 more item"
+        assert "Reason: Damaged or spoiled" in done_view["doneSummary"]
+        assert "Tax returned:" in done_view["doneSummary"]
 
         root = shop.view.rootObject()
         assert root is not None
         flickable = _find(root, "refundDoneFlickable")
         thumb = _find(root, "refundDoneScrollThumb")
         footer = _find(root, "refundDoneFooter")
+        summary_card = _find(root, "refundDoneSummaryCard")
 
-        # Inject a 3-tender non-brief done payload with alerts and summary lines to verify scrolling + pinned footer.
         screen_item = flickable.parentItem().parentItem().parentItem()
         assert screen_item is not None
-        overflow_done = dict(done_view)
-        overflow_done.update(
-            {
-                "canReprint": True,
-                "printing": False,
-                "openByKey": True,
-                "forfeited": "$2.50",
-                "printerAlert": "The refund slip did not print. The refund is saved.",
-                "reprintStatus": "Tap Reprint refund receipt after checking paper.",
-                "gives": [
-                    {"amount": "$12.00", "label": "back to Visa"},
-                    {"amount": "$8.00", "label": "back to Debit"},
-                    {"amount": "$5.00", "label": "in cash from the drawer"},
-                ],
-                "storeCreditEligible": False,
-                "doneLines": [
-                    "Strawberry Jam × 3 — $18.00 (back into stock)",
-                    "Apple Pie × 1 — $12.00",
-                    "Sourdough Bread × 2 — $14.00 (back into stock)",
-                ],
-                "doneMore": "and 2 more items",
-                "doneSummary": "Reason: Damaged or spoiled  ·  Tax returned: $4.20",
-            }
-        )
-        screen_item.setProperty("r", overflow_done)
-        QTest.qWait(60)
+        assert screen_item.property("doneBrief") is False
+        assert summary_card.isVisible()
+        summary_texts = [
+            str(item.property("text"))
+            for item in _walk(summary_card)
+            if item.isVisible() and item.metaObject().className().startswith(("QQuickText", "Label_"))
+        ]
+        assert any("(back into stock)" in text for text in summary_texts)
+        assert any(text == "and 1 more item" for text in summary_texts)
+        assert any("Reason: Damaged or spoiled" in text and "Tax returned:" in text for text in summary_texts)
 
         assert thumb.isVisible()
         assert _color_hex(thumb) == SCROLLBAR_THUMB_HEX
