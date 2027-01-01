@@ -380,3 +380,94 @@ def test_admin_remove_pack_resets_on_search_filters_and_modals(app: QGuiApplicat
     finally:
         ui.close(clear_source=True)
         till.close()
+
+
+def test_admin_remove_pack_resets_on_selling_panel_noop_actions(app: QGuiApplication, qt_messages: list[str]) -> None:
+    till = demo_till()
+    till.put_product(Product("bun", "Bun", 50, "Food", pack_name="box", pack_size=6, pack_price=250))
+    ui = ScreenHarness(till=till, messages=qt_messages)
+    try:
+        ui.admin("admin")
+        ui.app.pick("bun")
+        ui.app.editSelling()
+        QTest.qWait(30)
+
+        # 1. Remove pack -> Whole numbers (already selected) -> Remove pack starts a fresh confirmation.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("Whole numbers")
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+        ui.tap("Remove pack")
+        assert till.products["bun"].pack_size == 6
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        _assert_armed_danger(ui.button("Tap again to remove"))
+
+        # 2. Tapping the already-selected pack field ("Pieces: 6") disarms Remove pack.
+        ui.tap("Pieces: 6")
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 3. No-op keypad taps on Price ("2.50" + "5" or ".") disarm Remove pack.
+        ui.tap("Price: $2.50")
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("5")
+        assert ui.app.view["admin"]["packPrice"] == "2.50"
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+        ui.tap("Remove pack")
+        assert till.products["bun"].pack_size == 6
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+
+        ui.tap(".")
+        assert ui.app.view["admin"]["packPrice"] == "2.50"
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 4. No-op backspace on an empty pack field disarms Remove pack.
+        ui.tap("Pieces: 6")
+        ui.tap("\u232b")
+        assert ui.app.view["admin"]["packSize"] == ""
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("\u232b")
+        assert ui.app.view["admin"]["packSize"] == ""
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 5. No-op Save pack validation failure disarms Remove pack.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("Save pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        assert ui.app.view["message"] != ""
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 6. No-op digit at max length (8 digits) on Pieces disarms Remove pack.
+        for digit in "12345678":
+            ui.tap(digit)
+        assert ui.app.view["admin"]["packSize"] == "12345678"
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("9")
+        assert ui.app.view["admin"]["packSize"] == "12345678"
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 7. Dirty Done (closeSelling discard prompt) disarms Remove pack.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.tap("Done")
+        assert ui.app.view["admin"]["confirmDiscardPack"] is True
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # Final Remove pack tap re-arms without deleting the pack.
+        ui.tap("Remove pack")
+        assert till.products["bun"].pack_size == 6
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        assert ui.app.view["admin"]["confirmDiscardPack"] is False
+    finally:
+        ui.close(clear_source=True)
+        till.close()
