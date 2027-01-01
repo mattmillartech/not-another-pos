@@ -1,15 +1,15 @@
 # Web administration
 
-This experimental editor is off by default. It edits product names, prices, shop name and receipt footer. An administrator can filter products, inspect edited rows and review up to 16 changes together. The editor never requests the till's database key or passcodes.
+This experimental editor is off by default. It edits product names, prices, shop name and receipt footer. Hidden products are excluded and pack prices stay unchanged. An administrator can filter products, inspect edited rows and review up to 16 edited products together. The editor never requests the till's database key or passcodes.
 
 Use a dedicated administrator certificate authority. Never use a public or general-purpose CA. Keep the CA signing key offline, store client private keys only on the administrator's device and keep the configuration outside the repository. Limit configuration and key access to the till account.
 
 By default the editor is reachable only on the till itself, and every client certificate issued by the dedicated authority has the rights of the single active administrator named in the configuration. An optional `access.json` in the configuration folder can instead bind a private LAN address and list each client certificate by fingerprint against the administrator it acts as. Then access is attributed per person in the audit record, a certificate that is not listed is refused even though the CA issued it, and removing a certificate from the list revokes it on the next request without restarting the till or replacing the CA.
 
 1. Install the web extra with `uv sync --locked --extra web`.
-2. Start `uv run --locked --extra web napos --trial DIR` without the editor, complete setup, check the exact active administrator names and quit.
+2. Start `uv run --locked --extra web napos --trial DIR` without the editor, finish first-start setup on the till (catalogue and editing requests fail until setup is complete), check the exact active administrator names (a new trial uses the case-sensitive default `Admin`) and quit.
 3. Provide a TLS certificate in `server.pem`, its private key in `server.key`, and the dedicated client CA certificate in `admin-ca.pem` in a private configuration folder. Import each administrator's client certificate and key in that administrator's browser. The browser must trust the server certificate, and the certificate must cover the hostname or address used to reach the editor.
-4. For use on the till itself, put the active administrator name in `administrator.txt`, provide a TLS certificate for localhost, start `uv run --locked --extra web napos --trial DIR --web-admin CONFIG`, and open https://localhost:8443 on the same machine. The listener binds only to IPv4 loopback. Use the hostname exactly as shown. The numeric loopback address returns HTTP 403.
+4. For use on the till itself, put the active administrator name in `administrator.txt`, provide a TLS certificate for localhost, start `uv run --locked --extra web napos --trial DIR --web-admin CONFIG`, and open `https://localhost:8443` (not `https://127.0.0.1:8443`) on the same machine. The listener binds only to IPv4 loopback, and any other `Host` header returns HTTP 403. Do not expose it via a proxy. If startup fails, errors are logged to `DIR/logs/napos.log` (or the fallback log directory under [Logs and kiosk restarts](RUNBOOK.md#logs-and-kiosk-restarts)) while the till continues to open with no on-screen dialog.
 5. For use from other devices on a trusted LAN, add `access.json` to the configuration folder instead:
 
    ```json

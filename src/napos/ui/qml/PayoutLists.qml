@@ -40,8 +40,8 @@ Item {
         Btn { width: 480; height: 64; text: screen.tab === "rates" ? "Pays for: " + (screen.one.unit || "") : "Rename"; onTapped: screen.app.payouts.payoutRename() }
         Btn { width: 480; height: 64; visible: screen.tab !== "kinds"; text: (screen.tab === "rates" ? "For: " : "Kind: ") + (screen.one.detail || ""); onTapped: screen.app.payouts.payoutNextKind() }
         Btn { width: 480; height: 64; visible: screen.tab === "kinds"; selected: !!screen.one.bringsStock; text: screen.one.bringsStock ? "Brings stock: yes" : "Brings stock: no"; onTapped: screen.app.payouts.payoutBringsStock() }
-        Btn { width: 480; height: 64; selected: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off: not offered when paying"; onTapped: screen.app.payouts.payoutActive() }
-        Btn { width: 480; height: 64; selected: !!screen.one.deleting; text: screen.one.deleting ? "Tap again to delete" : "Delete"; onTapped: screen.app.payouts.payoutDelete() }
+        Btn { width: 480; height: 64; primary: !screen.one.active; text: screen.one.active ? "In use. Tap to switch it off" : "Off: not offered when paying"; onTapped: screen.app.payouts.payoutActive() }
+        Btn { width: 480; height: 64; danger: true; selected: !!screen.one.deleting; text: screen.one.deleting ? "Tap again to delete" : "Delete"; onTapped: screen.app.payouts.payoutDelete() }
         Label { width: 480; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Payouts already made keep the names and rates they were made with." }
     }
     Item {

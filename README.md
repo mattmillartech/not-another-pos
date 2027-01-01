@@ -47,6 +47,11 @@ The screens use the Inter font, which is under the SIL Open Font License 1.1. Se
 Administrators can share the catalogue with an MCP client and review proposed pictures,
 product changes and new products. See the [agent connector setup](docs/agent-connector.md).
 
+## Local web administration
+
+Trial tills also include an experimental, opt-in local browser editor for product names,
+prices, shop name and receipt footer. See [local web administration](docs/web-admin.md).
+
 ## Customer display
 
 An optional customer-facing second display opens automatically on an extended monitor.
