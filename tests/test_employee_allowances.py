@@ -38,6 +38,51 @@ def test_own_discount_limit_and_refund_allowance_persist_and_rename(tmp_path: Pa
         till.close()
 
 
+@pytest.mark.parametrize("line", [False, True])
+def test_rename_keeps_held_basket_discount_attribution(tmp_path: Path, line: bool) -> None:
+    """A held basket's staff discount follows its clerk's new name; saved sales keep theirs."""
+    from napos.domain.discount import STAFF, Discount
+    from napos.domain.sale import Line, Sale
+
+    clerk = demo.CLERKS[0]
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        till.set_staff_discount_limit(1000)
+        till.set_own_staff_discount_limit(clerk, 2500)
+        product = next(iter(till.products.values()))
+
+        def discounted() -> Sale:
+            sale = Sale(lines=[Line(product, 1000)])
+            if line:
+                sale.set_line_discount(0, "percent", 2000, STAFF + clerk)
+            else:
+                sale.set_discount(Discount(STAFF + clerk, points=2000))
+            return sale
+
+        saved = discounted()
+        saved.pay_cash(saved.total)
+        till.store.save_sale("saved-before-rename", clerk, saved)
+        parked = till.park(clerk, discounted(), "held-before-rename")
+        held_total = parked.total
+        till.rename_clerk(clerk, "Renamed")
+    finally:
+        till.close()
+
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        resumed, _, _ = till.resume(parked.id, "Renamed")
+        assert resumed is not None
+        assert not resumed.staff_discounts_cleared
+        assert resumed.cart.sale.total == held_total
+        assert resumed.cart.sale.staff_discount_labels() == (STAFF + "Renamed",)
+        # The sale saved before the rename keeps the name it was made under.
+        table = "sale_line" if line else "sale"
+        labels = [row[0] for row in till.store.db.execute(f"SELECT discount_label FROM {table}").fetchall()]
+        assert STAFF + clerk in labels
+    finally:
+        till.close()
+
+
 def _controller() -> Controller:
     products = [Product("mug", "Ceramic Mug", 2000, "Home", tax="none")]
     till = open_demo(products, TaxSettings(), [], demo.people())
