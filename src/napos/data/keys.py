@@ -313,6 +313,8 @@ def _systemd_creds_encrypt(executable: str, data: bytes) -> bytes:
                 "systemd-creds requires --user (systemd 256+) or TPM 2.0 access for unprivileged accounts"
             )
         key_modes: tuple[str, ...] = ("tpm2",)
+    elif use_user:
+        key_modes = ("host+tpm2", "host") if has_tpm2 else ("host",)
     elif has_tpm2:
         key_modes = ("host+tpm2", "tpm2", "host")
     else:

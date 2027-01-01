@@ -65,13 +65,13 @@ def check_health(folder: Path) -> HealthReport:
         try:
             if is_link(folder / RESTORING) or (folder / RESTORING).exists():
                 return HealthReport("restore incomplete", None, None)
+            protection = inspect_key_protection(folder / KEY)
+            key = read_key(folder / KEY, repair_permissions=False)
             source = folder / DATABASE
             for suffix in ("-wal", "-journal"):
                 sidecar = folder / (DATABASE + suffix)
                 if is_link(sidecar) or (sidecar.exists() and sidecar.stat().st_size):
-                    return HealthReport("recovery required", None, None)
-            protection = inspect_key_protection(folder / KEY)
-            key = read_key(folder / KEY, repair_permissions=False)
+                    return HealthReport("recovery required", None, protection)
             with TemporaryDirectory() as work:
                 staged = Path(work) / DATABASE
                 _copy_private(source, staged)

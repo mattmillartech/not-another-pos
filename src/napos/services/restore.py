@@ -27,6 +27,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import MIGRATIONS, WrongKey, _statements, check_copy, open_encrypted, transaction
 from ..data.keys import (
     KeyBackend,
+    _reject_multiply_linked_key,
     create_key,
     inspect_key_protection,
     key_from_recovery,
@@ -718,8 +719,9 @@ def seal_till_key(folder: Path) -> KeyBackend:
             if sidecar.is_symlink() or (sidecar.exists() and sidecar.stat().st_size):
                 raise RestoreError("Close the till cleanly first.")
         key_file = folder / KEY
-        key = read_key(key_file)
+        _reject_multiply_linked_key(key_file)
         protection = inspect_key_protection(key_file)
+        key = read_key(key_file, repair_permissions=False)
         with TemporaryDirectory() as work:
             staged = Path(work) / DATABASE
             _copy_private(source, staged)

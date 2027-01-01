@@ -156,6 +156,7 @@ def _patch_systemd_creds_roundtrip(
     decrypt_corrupt: bool = False,
     encrypt_fail_code: int = 0,
     encrypt_fail_stderr: bytes = b"",
+    encrypt_fail_modes: dict[str, tuple[int, bytes]] | None = None,
     encrypt_timeout: bool = False,
     recorded_commands: list[list[str]] | None = None,
 ) -> None:
@@ -196,6 +197,13 @@ def _patch_systemd_creds_roundtrip(
             assert command[-2:] == ["-", "-"]
             if encrypt_timeout:
                 raise subprocess.TimeoutExpired(command, 15)
+            mode = next((arg.split("=", 1)[1] for arg in command if arg.startswith("--with-key=")), "")
+            if use_user and mode == "tpm2":
+                # Mirror real systemd-creds rejecting --user combined with --with-key=tpm2.
+                return subprocess.CompletedProcess(command, 1, b"", b"Refusing to combine --user with --with-key=tpm2.")
+            if encrypt_fail_modes and mode in encrypt_fail_modes:
+                code, stderr = encrypt_fail_modes[mode]
+                return subprocess.CompletedProcess(command, code, b"", stderr)
             if encrypt_fail_code:
                 return subprocess.CompletedProcess(command, encrypt_fail_code, b"", encrypt_fail_stderr)
             assert input_bytes is not None
@@ -438,6 +446,55 @@ def test_systemd_creds_root_uses_system_scope(
     assert "--user" not in encrypt_cmd
     assert "--user" not in decrypt_cmd
     assert expected_mode in encrypt_cmd
+
+
+def test_systemd_creds_user_scope_falls_back_from_host_tpm2_to_host_without_trying_tpm2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch,
+        has_tpm2=True,
+        supports_user=True,
+        unprivileged=True,
+        encrypt_fail_modes={"host+tpm2": (1, b"Failed to create TPM2 context")},
+        recorded_commands=commands,
+    )
+
+    key_path = tmp_path / "till.key"
+    key = create_key(key_path)
+
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == key
+    encrypt_cmds = [cmd for cmd in commands if "encrypt" in cmd]
+    assert len(encrypt_cmds) == 2
+    assert "--user" in encrypt_cmds[0] and "--with-key=host+tpm2" in encrypt_cmds[0]
+    assert "--user" in encrypt_cmds[1] and "--with-key=host" in encrypt_cmds[1]
+    assert not any("--with-key=tpm2" in cmd for cmd in encrypt_cmds)
+
+
+def test_systemd_creds_root_scope_falls_back_from_host_tpm2_to_tpm2(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commands: list[list[str]] = []
+    _patch_systemd_creds_roundtrip(
+        monkeypatch,
+        has_tpm2=True,
+        supports_user=True,
+        unprivileged=False,
+        encrypt_fail_modes={"host+tpm2": (1, b"Host key located on temporary file system")},
+        recorded_commands=commands,
+    )
+
+    key_path = tmp_path / "till.key"
+    key = create_key(key_path)
+
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == key
+    encrypt_cmds = [cmd for cmd in commands if "encrypt" in cmd]
+    assert len(encrypt_cmds) == 2
+    assert "--user" not in encrypt_cmds[0] and "--with-key=host+tpm2" in encrypt_cmds[0]
+    assert "--user" not in encrypt_cmds[1] and "--with-key=tpm2" in encrypt_cmds[1]
 
 
 def test_systemd_creds_unprivileged_decrypt_falls_back_from_user_to_system_scope(
@@ -901,6 +958,46 @@ def test_seal_key_rejects_multiply_linked_source_key(
     assert read_key(key_path) == raw_key
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize("starting_mode", ["legacy-raw", "raw"])
+def test_seal_key_does_not_mutate_permissions_on_unsafe_multiply_linked_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    starting_mode: str,
+) -> None:
+    folder = tmp_path / "till"
+    monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
+    monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
+    till = make_trial(folder)
+    till.close()
+
+    key_path = folder / "till.key"
+    raw_key = read_key(key_path)
+    if starting_mode == "legacy-raw":
+        key_path.write_bytes(raw_key)
+    extra_link = folder / "extra-unsafe-link.key"
+    os.link(key_path, extra_link)
+    os.chmod(key_path, 0o644)
+    before_bytes = key_path.read_bytes()
+
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=True)
+    with pytest.raises(OSError, match="multiple hard links"):
+        seal_till_key(folder)
+    # Permissions must remain untouched across all links when sealing is rejected.
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o644
+    assert stat.S_IMODE(extra_link.stat().st_mode) == 0o644
+    assert key_path.read_bytes() == before_bytes
+    assert not list(folder.glob("till.key.*"))
+
+    # Even for a single-linked unsafe-mode key, seal_till_key must not mutate permissions before failing.
+    extra_link.unlink()
+    with pytest.raises(PermissionError, match="Unsafe key permissions"):
+        seal_till_key(folder)
+    assert stat.S_IMODE(key_path.stat().st_mode) == 0o644
+    assert key_path.read_bytes() == before_bytes
+
+
 def test_health_reports_failure_when_sealed_key_cannot_unseal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -953,6 +1050,49 @@ def test_health_reports_distinct_unseal_status_for_dpapi_and_generic_status_for_
     (folder / "till.db").write_bytes(b"not a database")
     db_report = check_health(folder)
     assert db_report == ("database or key check failed", None, "dpapi")
+
+
+@pytest.mark.parametrize("suffix", ["-wal", "-journal"])
+def test_health_inspects_and_unseals_key_when_wal_or_journal_requires_recovery(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    suffix: str,
+) -> None:
+    folder = tmp_path / "till"
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+    till = make_trial(folder)
+    till.close()
+
+    sidecar = folder / f"till.db{suffix}"
+    sidecar.write_bytes(b"nonempty-journal-frame")
+
+    # When the key unseals cleanly, recovery required still reports key_protection.
+    report = check_health(folder)
+    assert report == ("recovery required", None, "systemd-creds")
+    assert main(["--health", str(folder)]) == 1
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload == {
+        "status": "recovery required",
+        "log_counts": None,
+        "key_protection": "systemd-creds",
+    }
+
+    # When the sealed key cannot unseal, the unseal failure is surfaced rather than masked by recovery required.
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False, decrypt_fail_code=1)
+    unseal_report = check_health(folder)
+    assert unseal_report == (
+        "sealed key cannot unseal; recreate till.key from recovery key",
+        None,
+        "systemd-creds",
+    )
+    assert main(["--health", str(folder)]) == 1
+    unseal_payload = json.loads(capsys.readouterr().out.strip())
+    assert unseal_payload == {
+        "status": "sealed key cannot unseal; recreate till.key from recovery key",
+        "log_counts": None,
+        "key_protection": "systemd-creds",
+    }
 
 
 def test_rotate_restore_and_check_installed_with_sealed_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
