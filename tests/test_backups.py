@@ -5820,23 +5820,33 @@ def test_stage_rollback_copy_fallback_rejects_silent_write_corruption_before_pro
     def corrupt_after_staging_fsync(fd: int) -> None:
         nonlocal corrupted_staging
         real_fsync(fd)
-        if not corrupted_staging:
-            partials = [
-                p for p in folder.glob(f"{destination.name}.partial-*") if p.stat().st_size == len(original_bytes)
-            ]
-            # The second partial in the folder (matching original_bytes) is the rollback staging file.
-            if len(partials) >= 1:
-                for candidate in partials:
-                    if candidate.read_bytes() == original_bytes:
-                        # Inject silent single-byte corruption into the staged rollback copy on disk.
-                        with candidate.open("r+b") as handle:
-                            handle.seek(0)
-                            first = handle.read(1)
-                            handle.seek(0)
-                            handle.write(bytes([first[0] ^ 0xFF]))
-                            handle.flush()
-                        corrupted_staging = True
-                        break
+        if corrupted_staging:
+            return
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size != len(original_bytes):
+            return
+        # Read and corrupt through the already-open descriptor rather than reopening by path:
+        # on Windows `open_new_file` opens `.partial-*` with `FILE_SHARE_READ` only (no write sharing),
+        # so opening a second `"r+b"` handle raises `PermissionError` (`[Errno 13] Permission denied`).
+        pos = os.lseek(fd, 0, os.SEEK_CUR)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            chunks: list[bytes] = []
+            remaining = len(original_bytes)
+            while remaining > 0:
+                chunk = os.read(fd, remaining)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                remaining -= len(chunk)
+            if b"".join(chunks) == original_bytes:
+                os.lseek(fd, 0, os.SEEK_SET)
+                written = os.write(fd, bytes([original_bytes[0] ^ 0xFF]))
+                assert written == 1
+                real_fsync(fd)
+                corrupted_staging = True
+        finally:
+            os.lseek(fd, pos, os.SEEK_SET)
 
     def spy_promote_staging(self: permissions.PinnedDirectory, staging_name: str, dst_name: str) -> str:
         nonlocal promoted_rollback
