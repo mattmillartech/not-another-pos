@@ -6064,9 +6064,12 @@ def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
     pinned._last_staged_rollback_is_hardlink = False
     pinned._last_readback_metadata = None
 
+    def fake_open_osfhandle(handle: int, flags: int) -> int:
+        return os.open(handle_paths[handle], os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
     def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
         path = self.folder / name
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         win_id = (42, 0, 700)
         file_ids[name] = win_id
         return fd, permissions.FileIdentity(windows=win_id)
@@ -6087,6 +6090,7 @@ def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
             # Preserve size and mtime_ns so only the SHA-256 content verification catches the tampering.
             os.utime(rb_path, ns=(before.st_atime_ns, before.st_mtime_ns))
 
+    monkeypatch.setattr(permissions, "_WINDOWS_OPEN_OSFHANDLE", fake_open_osfhandle)
     monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", fake_open_new_file)
     monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", fake_promote_exclusive)
 
@@ -6255,9 +6259,12 @@ def test_stage_rollback_copy_fallback_windows_rehashes_after_close_before_promot
     pinned._last_staged_rollback_is_hardlink = False
     pinned._last_readback_metadata = None
 
+    def fake_open_osfhandle(handle: int, flags: int) -> int:
+        return os.open(handle_paths[handle], os.O_RDONLY | getattr(os, "O_BINARY", 0))
+
     def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
         path = self.folder / name
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         win_id = (7, 0, 700)
         file_ids[name] = win_id
         return fd, permissions.FileIdentity(windows=win_id)
@@ -6287,6 +6294,7 @@ def test_stage_rollback_copy_fallback_windows_rehashes_after_close_before_promot
         promoted_calls.append(dst_entry)
         raise AssertionError("tampered post-close staging file must never be promoted")
 
+    monkeypatch.setattr(permissions, "_WINDOWS_OPEN_OSFHANDLE", fake_open_osfhandle)
     monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", fake_open_new_file)
     monkeypatch.setattr(os, "utime", tamper_during_post_close_utime)
     monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", forbid_promote)
@@ -6655,7 +6663,11 @@ def test_publish_verified_preserves_destination_and_rollback_on_inconclusive_fir
             handle.write(new_bytes)
             handle.flush()
             os.fsync(handle.fileno())
-            st = os.fstat(handle.fileno())
+            if not pinned.keeps_open_across_replace:
+                handle.close()
+                st = pinned.lstat(src_name)
+            else:
+                st = os.fstat(handle.fileno())
             expected_meta = permissions.FileMetadata(size=st.st_size, mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)
 
             real_verify = permissions.PinnedDirectory._verify_file_metadata
@@ -6690,9 +6702,6 @@ def test_publish_verified_preserves_destination_and_rollback_on_inconclusive_fir
 
             monkeypatch.setattr(permissions.PinnedDirectory, "_rollback_failed_publish", spy_rollback)
             monkeypatch.setattr(permissions.PinnedDirectory, "_verify_file_metadata", flaky_verify)
-
-            if not pinned.keeps_open_across_replace:
-                handle.close()
 
             with pytest.raises(OSError) as exc_info:
                 pinned.publish_verified(src_name, dst_name, expected_id, expected_metadata=expected_meta)
@@ -6788,6 +6797,8 @@ def test_stage_rollback_copy_windows_binds_copy_to_verified_source_handle(
     original_bytes = b"verified-source-handle-bytes-" * 64
     swapped_bytes = b"ATTACKER-SWAPPED-SOURCE-BYTE-" * 64
     assert len(original_bytes) == len(swapped_bytes)
+    orig_backing = tmp_path / "orig_backing.bin"
+    orig_backing.write_bytes(original_bytes)
     dst_path.write_bytes(original_bytes)
 
     dir_final = r"\\?\E:\napos-backups"
@@ -6808,9 +6819,9 @@ def test_stage_rollback_copy_windows_binds_copy_to_verified_source_handle(
                 handle_paths[next_handle] = p
                 if access == permissions._GENERIC_READ and p.name == dst_name:
                     source_readonly_shares.append(share)
-                    # Open a real OS descriptor to the original inode before simulating a
-                    # concurrent name swap on disk.
-                    handle_fds[next_handle] = os.open(p, os.O_RDONLY)
+                    # Bind the verified source handle to a separate backing descriptor with the
+                    # original bytes so replacing dst_path works on Windows without WinError 5.
+                    handle_fds[next_handle] = os.open(orig_backing, os.O_RDONLY | getattr(os, "O_BINARY", 0))
                     if not swapped_after_open:
                         swapped_after_open = True
                         tmp_swap = folder / "swapped.tmp"
@@ -6886,7 +6897,7 @@ def test_stage_rollback_copy_windows_binds_copy_to_verified_source_handle(
 
     def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
         path = self.folder / name
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
         win_id = (9, 0, 700)
         file_ids[name] = win_id
         return fd, permissions.FileIdentity(windows=win_id)
