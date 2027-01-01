@@ -926,6 +926,59 @@ class PinnedDirectory:
         finally:
             self._last_readback_metadata = prev_metadata
 
+    def verify_fd_digest(
+        self,
+        fd: int,
+        name: str,
+        expected: FileIdentity,
+        *,
+        expected_digest: bytes,
+        expected_size: int,
+    ) -> FileMetadata:
+        """Read back `fd` directly in streaming chunks and verify its SHA-256 digest without temp disk copies."""
+        self.verify_file(name, expected)
+        if self._fd is None or expected.posix is None:
+            raise OSError(f"cannot verify descriptor digest for {self.folder / name} without a pinned POSIX directory")
+        pre_stat = os.fstat(fd)
+        if not stat.S_ISREG(pre_stat.st_mode) or (pre_stat.st_dev, pre_stat.st_ino) != expected.posix:
+            raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
+        digest = hashlib.sha256()
+        bytes_read = 0
+        pread = getattr(os, "pread", None)
+        if callable(pread):
+            offset = 0
+            while True:
+                chunk = pread(fd, 1024 * 1024, offset)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                bytes_read += len(chunk)
+                offset += len(chunk)
+        else:
+            os.lseek(fd, 0, os.SEEK_SET)
+            while True:
+                chunk = os.read(fd, 1024 * 1024)
+                if not chunk:
+                    break
+                digest.update(chunk)
+                bytes_read += len(chunk)
+        post_stat = os.fstat(fd)
+        if (
+            not stat.S_ISREG(post_stat.st_mode)
+            or (post_stat.st_dev, post_stat.st_ino) != expected.posix
+            or (post_stat.st_size, post_stat.st_mtime_ns, post_stat.st_ctime_ns)
+            != (pre_stat.st_size, pre_stat.st_mtime_ns, pre_stat.st_ctime_ns)
+            or bytes_read != post_stat.st_size
+        ):
+            raise OSError(f"{self.folder / name} changed during readback")
+        if bytes_read != expected_size or digest.digest() != expected_digest:
+            raise RuntimeError("the backup does not read back")
+        return FileMetadata(
+            size=post_stat.st_size,
+            mtime_ns=post_stat.st_mtime_ns,
+            ctime_ns=post_stat.st_ctime_ns,
+        )
+
     def verify_file(self, name: str, expected: FileIdentity) -> None:
         """Confirm `name` in the pinned directory is still the exact regular file `expected`, failing closed."""
         _validate_entry_name(name)
@@ -1111,16 +1164,16 @@ class PinnedDirectory:
         src_name: str,
         dst_name: str,
         expected_dst_id: FileIdentity,
-        expected_dst_metadata: FileMetadata,
+        expected_dst_metadata: FileMetadata | None,
         expected_src_id: FileIdentity,
     ) -> None:
-        """Replace `dst_name` with `src_name` only if `dst_name` still matches the expected corrupt target.
+        """Replace `dst_name` with `src_name` only if `dst_name` still matches `expected_dst_id` (and optional metadata).
 
         On Linux, uses atomic `renameat2(..., RENAME_EXCHANGE)` so a competing publication arriving
         before the swap is never unlinked and is swapped back to `dst_name`.
-        On Windows, opens `dst_name` without write/delete sharing, verifies its identity and metadata
-        on the open handle, marks that exact handle for deletion via `FileDispositionInfo`, and
-        promotes `src_name` with atomic no-replace (`_promote_exclusive`).
+        On Windows, opens `dst_name` without write/delete sharing, verifies its identity and optional
+        metadata on the open handle, marks that exact handle for deletion via `FileDispositionInfo`,
+        and promotes `src_name` with atomic no-replace (`_promote_exclusive`).
         Fails closed with `ENOTSUP` when no atomic verified replacement primitive is available.
         """
         _validate_entry_name(src_name)
@@ -1218,8 +1271,13 @@ class PinnedDirectory:
                     (attrs & _FILE_ATTRIBUTE_REPARSE_POINT)
                     or (attrs & _FILE_ATTRIBUTE_DIRECTORY)
                     or identity != expected_dst_id.windows
-                    or size != expected_dst_metadata.size
-                    or (mtime_ns is not None and (mtime_ns // 100) != (expected_dst_metadata.mtime_ns // 100))
+                    or (
+                        expected_dst_metadata is not None
+                        and (
+                            size != expected_dst_metadata.size
+                            or (mtime_ns is not None and (mtime_ns // 100) != (expected_dst_metadata.mtime_ns // 100))
+                        )
+                    )
                 ):
                     raise FileExistsError(errno.EEXIST, f"{dst_path} changed concurrently before rollback restore")
                 if self._win_final is not None:
@@ -1407,12 +1465,29 @@ class PinnedDirectory:
                 if src_times_ns is not None:
                     with suppress(OSError, NotImplementedError):
                         os.utime(self.folder / staging_name, ns=src_times_ns)
-                pre_promote_info = self._verify_file_metadata(staging_name, rb_id, None, check_ctime=False)
-                staged_metadata = FileMetadata(
-                    size=pre_promote_info.st_size,
-                    mtime_ns=pre_promote_info.st_mtime_ns,
-                    ctime_ns=pre_promote_info.st_ctime_ns,
-                )
+                # Reopen read-only (FILE_SHARE_READ only on Windows) after closing the writer handle
+                # so any post-close LastWriteTime finalization has settled and bytes are rehashed
+                # against the original digest under the exact metadata baseline before promotion.
+                with self.verified_readback(staging_name) as (readback_path, readback_id):
+                    if readback_id != rb_id:
+                        raise FileIdentityMismatchError(f"{self.folder / staging_name} changed while writing")
+                    pre_promote_info = self._verify_file_metadata(staging_name, rb_id, None, check_ctime=False)
+                    staged_metadata = FileMetadata(
+                        size=pre_promote_info.st_size,
+                        mtime_ns=pre_promote_info.st_mtime_ns,
+                        ctime_ns=pre_promote_info.st_ctime_ns,
+                    )
+                    rehash = hashlib.sha256()
+                    rehash_bytes = 0
+                    with readback_path.open("rb") as verify_handle:
+                        while chunk := verify_handle.read(1024 * 1024):
+                            rehash.update(chunk)
+                            rehash_bytes += len(chunk)
+                    if rehash_bytes != src_bytes or rehash.digest() != src_digest:
+                        raise OSError(
+                            f"rollback copy {self.folder / staging_name} did not match {self.folder / dst_name}"
+                        )
+                    self._verify_file_metadata(staging_name, rb_id, staged_metadata, check_ctime=True)
                 rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                 promoted = True
                 try:
@@ -1614,9 +1689,21 @@ class PinnedDirectory:
                 if dst_missing:
                     self._promote_exclusive(rollback_name, dst_name)
                 else:
-                    if expected_id is not None:
-                        self.verify_file(dst_name, expected_id)
-                    self.replace(rollback_name, dst_name)
+                    if expected_id is None:
+                        log.warning(
+                            "failed publication %s (%s) has no established ownership identity; preserving destination and rollback %s",
+                            self.folder / dst_name,
+                            cause,
+                            self.folder / rollback_name,
+                        )
+                        return
+                    self._replace_verified_corrupt_target(
+                        rollback_name,
+                        dst_name,
+                        expected_id,
+                        None,
+                        rollback_id,
+                    )
                 replaced = True
                 # Renaming rollback_name to dst_name updates st_ctime_ns on POSIX; size and mtime_ns stay stable.
                 self._verify_file_metadata(
@@ -1878,8 +1965,72 @@ class PinnedDirectory:
         check_ctime: bool = True,
         missing_ok: bool = False,
     ) -> bool:
-        """Unlink `name` only after confirming it still matches `expected` (and optional metadata) in the pinned directory."""
+        """Unlink `name` only while it still matches `expected` (and optional metadata) in the pinned directory.
+
+        On Windows, opens `name` with `DELETE | FILE_READ_ATTRIBUTES` and `FILE_SHARE_READ` only,
+        verifies identity and optional metadata on the open handle, and marks that exact handle for
+        deletion via `SetFileInformationByHandle(FileDispositionInfo)` so a concurrent replacement
+        cannot be deleted by name.
+        On Linux (`dir_fd` + `renameat2`), atomically quarantines `name` to a private sibling via
+        `renameat2(..., RENAME_NOREPLACE)`, re-verifies the quarantined entry before unlinking, and
+        restores it to `name` via `_promote_exclusive` if a replacement occurred between check and
+        quarantine.
+        """
         _validate_entry_name(name)
+        self.verify()
+        if self._win_handle is not None and self._kernel32 is not None:
+            if expected.windows is None or (expected.windows[1] == 0 and expected.windows[2] == 0):
+                raise OSError(f"{self.folder / name} has no verifiable file identity")
+            dst_path = self.folder / name
+            try:
+                handle = _windows_create_file(
+                    self._kernel32,
+                    dst_path,
+                    _DELETE | _FILE_READ_ATTRIBUTES,
+                    _FILE_SHARE_READ,
+                    _OPEN_EXISTING,
+                    _FILE_FLAG_OPEN_REPARSE_POINT,
+                )
+            except FileNotFoundError:
+                if missing_ok:
+                    return False
+                raise
+            try:
+                get_type = self._kernel32.GetFileType
+                get_type.argtypes = (wintypes.HANDLE,)
+                get_type.restype = wintypes.DWORD
+                if int(get_type(handle)) != _FILE_TYPE_DISK:
+                    raise FileIdentityMismatchError(f"{dst_path} is not a regular file")
+                attrs, identity, size, mtime_ns = _windows_handle_details(self._kernel32, handle)
+                if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+                    raise OSError(errno.ELOOP, f"{dst_path} is a link")
+                if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+                    raise FileIdentityMismatchError(f"{dst_path} is not a regular file")
+                if (identity[1] == 0 and identity[2] == 0) or identity != expected.windows:
+                    raise FileIdentityMismatchError(f"{dst_path} changed while writing")
+                if self._win_final is not None:
+                    file_final = _windows_final_path(self._kernel32, handle)
+                    if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(self._win_final):
+                        raise FileIdentityMismatchError(f"{dst_path} changed while writing")
+                if expected_metadata is not None:
+                    if size != expected_metadata.size or (
+                        mtime_ns is not None and (mtime_ns // 100) != (expected_metadata.mtime_ns // 100)
+                    ):
+                        raise FileIdentityMismatchError(f"{dst_path} changed while writing")
+                    if check_ctime and expected_metadata.ctime_ns is not None:
+                        info = self.lstat(name)
+                        if info.st_ctime_ns != expected_metadata.ctime_ns:
+                            raise FileIdentityMismatchError(f"{dst_path} changed while writing")
+                set_info = self._kernel32.SetFileInformationByHandle
+                set_info.argtypes = (wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+                set_info.restype = wintypes.BOOL
+                disp = _FILE_DISPOSITION_INFO_STRUCT(DeleteFile=1)
+                if not set_info(handle, _FILE_DISPOSITION_INFO, ctypes.byref(disp), ctypes.sizeof(disp)):
+                    raise _win_error(_last_win_error(), f"could not mark {dst_path} for deletion")
+                return True
+            finally:
+                _windows_close_handle(self._kernel32, handle)
+
         try:
             if expected_metadata is not None:
                 self._verify_file_metadata(name, expected, expected_metadata, check_ctime=check_ctime)
@@ -1889,6 +2040,70 @@ class PinnedDirectory:
             if missing_ok:
                 return False
             raise
+
+        if self._fd is not None:
+            renameat2 = _linux_renameat2()
+            if renameat2 is not None:
+                quarantine: str | None = None
+                for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
+                    candidate = f".napos-rm-{secrets.token_hex(4)}"
+                    rc = int(
+                        renameat2(
+                            self._fd,
+                            os.fsencode(name),
+                            self._fd,
+                            os.fsencode(candidate),
+                            _RENAME_NOREPLACE,
+                        )
+                    )
+                    if rc == 0:
+                        quarantine = candidate
+                        break
+                    err = ctypes.get_errno()
+                    if err == errno.EEXIST:
+                        continue
+                    if err == errno.ENOENT:
+                        if missing_ok:
+                            return False
+                        raise FileNotFoundError(err, os.strerror(err), str(self.folder / name))
+                    if err in (
+                        errno.ENOSYS,
+                        errno.EINVAL,
+                        errno.ENOTSUP,
+                        getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                    ):
+                        quarantine = None
+                        break
+                    raise OSError(err, os.strerror(err), str(self.folder / name))
+                else:
+                    raise FileExistsError(
+                        errno.EEXIST, f"could not allocate unique quarantine name for {self.folder / name}"
+                    )
+                if quarantine is not None:
+                    try:
+                        if expected_metadata is not None:
+                            self._verify_file_metadata(quarantine, expected, expected_metadata, check_ctime=False)
+                        else:
+                            self.verify_file(quarantine, expected)
+                    except (OSError, ValueError) as mismatch_error:
+                        try:
+                            self._promote_exclusive(quarantine, name)
+                        except (OSError, ValueError) as restore_error:
+                            logging.getLogger(__name__).warning(
+                                "entry displaced into %s during verified unlink did not match expected identity and could not be restored to %s (%s); preserving %s",
+                                self.folder / quarantine,
+                                self.folder / name,
+                                restore_error,
+                                self.folder / quarantine,
+                            )
+                        if isinstance(mismatch_error, FileIdentityMismatchError):
+                            raise
+                        raise FileIdentityMismatchError(
+                            f"{self.folder / name} changed before unlink"
+                        ) from mismatch_error
+                    self.unlink(quarantine, missing_ok=True)
+                    return True
+
         self.unlink(name, missing_ok=missing_ok)
         return True
 

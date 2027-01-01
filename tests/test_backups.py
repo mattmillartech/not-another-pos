@@ -354,10 +354,10 @@ def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
         nonlocal swapped
         readback_paths.append(path)
         result = real_check(path, check_key)
-        is_deliver_readback = path.parent == folder or path.parent.name.startswith("napos-readback-")
-        if is_deliver_readback and not swapped:
+        partials = list(folder.glob("*.partial-*"))
+        if partials and not swapped:
             swapped = True
-            partial = next(folder.glob("*.partial-*"))
+            partial = partials[0]
             partial.unlink()
             partial.symlink_to(outside_target)
         return result
@@ -367,10 +367,7 @@ def test_snapshot_barrier_swap_partial_to_symlink_before_check_and_replace(
         backups.snapshot(till.backups.database, key, folder, START)
     assert swapped
     if os.name != "nt":
-        assert any(
-            p.parent != folder and p.parent != Path("/proc/self/fd") and p.parent.name.startswith("napos-readback-")
-            for p in readback_paths
-        )
+        assert all(not p.parent.name.startswith("napos-readback-") for p in readback_paths)
     assert outside_target.read_bytes() == b"do-not-clobber"
     assert copies(folder) == []
 
@@ -578,25 +575,36 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
     corrupted_payload = bytes(corrupted_bytes)
 
     real_replace = permissions.PinnedDirectory.replace
+    real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
     replace_calls = 0
 
-    def failing_publish_and_rollback(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+    def failing_publish(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
         nonlocal replace_calls
         if dst_name != destination.name:
             real_replace(self, src_name, dst_name)
             return
         replace_calls += 1
-        if replace_calls == 1:
-            real_replace(self, src_name, dst_name)
-            with (self.folder / dst_name).open("r+b") as handle:
-                handle.seek(0)
-                handle.truncate(len(corrupted_payload))
-                handle.write(corrupted_payload)
-                handle.flush()
-            return
+        real_replace(self, src_name, dst_name)
+        with (self.folder / dst_name).open("r+b") as handle:
+            handle.seek(0)
+            handle.truncate(len(corrupted_payload))
+            handle.write(corrupted_payload)
+            handle.flush()
+
+    def failing_rollback(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: permissions.FileIdentity,
+        expected_dst_metadata: permissions.FileMetadata | None,
+        expected_src_id: permissions.FileIdentity,
+    ) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
         raise OSError(errno.EIO, "transient rollback failure")
 
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", failing_publish_and_rollback)
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", failing_publish)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", failing_rollback)
     with pytest.raises(OSError, match="changed while writing"):
         backups.snapshot(till.backups.database, key, folder, START)
 
@@ -615,6 +623,7 @@ def test_failed_rollback_survives_clear_partials_and_recovers_before_cleanup(
     # Restore normal replace; even if the next snapshot fails later during delivery,
     # recovery runs before cleanup and restores the last good copy.
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", real_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", real_replace_corrupt)
     real_deliver = database._deliver
     fail_once = True
 
@@ -1444,6 +1453,7 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
 
     sell(till, 2)
     real_replace = permissions.PinnedDirectory.replace
+    real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
     real_sync = permissions.PinnedDirectory.sync
     replace_calls = 0
     sync_failed = False
@@ -1465,7 +1475,19 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
                 tampered_rb = self.folder / f"{rb.name}.tampered"
                 tampered_rb.write_bytes(b"tampered rollback before replace")
                 tampered_rb.replace(rb)
-        elif replace_calls == 2 and mode == "swapped_after_replace":
+
+    def racing_rollback_replace(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: permissions.FileIdentity,
+        expected_dst_metadata: permissions.FileMetadata | None,
+        expected_src_id: permissions.FileIdentity,
+    ) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        real_replace_corrupt(self, src_name, dst_name, expected_dst_id, expected_dst_metadata, expected_src_id)
+        if mode == "swapped_after_replace":
             # Swap destination to a foreign entry right after rollback replace so post-replace verify_file fails.
             tampered_dst = self.folder / f"{dst_name}.post-tampered"
             tampered_dst.write_bytes(b"tampered destination after rollback replace")
@@ -1479,6 +1501,7 @@ def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace
         real_sync(self)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", racing_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", racing_rollback_replace)
     monkeypatch.setattr(permissions.PinnedDirectory, "sync", racing_sync)
 
     with pytest.raises(OSError, match="changed while writing"):
@@ -1521,6 +1544,7 @@ def test_rollback_failed_publish_preserves_restored_copy_on_inconclusive_verify(
 
     sell(till, 2)
     real_replace = permissions.PinnedDirectory.replace
+    real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
     real_verify_file = permissions.PinnedDirectory.verify_file
     replace_calls = 0
     injected = False
@@ -1537,6 +1561,18 @@ def test_rollback_failed_publish_preserves_restored_copy_on_inconclusive_verify(
                     handle.write(b"unverified published byt")
                     handle.flush()
 
+    def racing_rollback_replace(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: permissions.FileIdentity,
+        expected_dst_metadata: permissions.FileMetadata | None,
+        expected_src_id: permissions.FileIdentity,
+    ) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        real_replace_corrupt(self, src_name, dst_name, expected_dst_id, expected_dst_metadata, expected_src_id)
+
     def inconclusive_rollback_verify(
         self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity
     ) -> None:
@@ -1549,6 +1585,7 @@ def test_rollback_failed_publish_preserves_restored_copy_on_inconclusive_verify(
         real_verify_file(self, name, expected)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", racing_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", racing_rollback_replace)
     monkeypatch.setattr(permissions.PinnedDirectory, "verify_file", inconclusive_rollback_verify)
 
     with pytest.raises(OSError, match="changed while writing"):
@@ -2267,15 +2304,16 @@ def test_publish_verified_revalidates_destination_after_sync_and_preserves_rollb
         backups.snapshot(till.backups.database, key, folder, START)
 
     assert synced_after_replace
-    assert unlink_calls == []
     rollbacks = list(folder.glob(f"{destination.name}.rollback-*"))
     if mode == "modified_in_place_during_sync":
-        # Confirmed post-sync mismatch restores the verified previous backup over the damaged file.
+        # Confirmed post-sync mismatch restores the verified previous backup over the damaged file
+        # (via atomic RENAME_EXCHANGE + verified unlink of the displaced damaged destination).
         assert rollbacks == []
         assert destination.exists()
         assert destination.read_bytes() == previous_bytes
         assert check_copy(destination, key)[1] == 1
     else:
+        assert unlink_calls == []
         assert len(rollbacks) == 1
         assert rollbacks[0].read_bytes() == previous_bytes
         assert check_copy(rollbacks[0], key)[1] == 1
@@ -2813,21 +2851,34 @@ def test_rollback_failed_publish_revalidates_rollback_metadata(
                     assert after.st_ctime_ns != before.st_ctime_ns
                     tampered_rollback = True
                 return
-            if replace_calls == 2 and mode == "post_replace_in_place_tamper_during_restore":
-                real_replace(self, src_name, dst_name)
-                before = os.lstat(destination)
-                with destination.open("r+b") as handle:
-                    handle.seek(0)
-                    handle.truncate(16)
-                    handle.write(b"tampered-restord")
-                    handle.flush()
-                after = os.lstat(destination)
-                assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
-                tampered_rollback = True
-                return
         real_replace(self, src_name, dst_name)
 
+    real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
+
+    def intercept_rollback_replace(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected_dst_id: permissions.FileIdentity,
+        expected_dst_metadata: permissions.FileMetadata | None,
+        expected_src_id: permissions.FileIdentity,
+    ) -> None:
+        nonlocal replace_calls, tampered_rollback
+        replace_calls += 1
+        real_replace_corrupt(self, src_name, dst_name, expected_dst_id, expected_dst_metadata, expected_src_id)
+        if mode == "post_replace_in_place_tamper_during_restore":
+            before = os.lstat(destination)
+            with destination.open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(16)
+                handle.write(b"tampered-restord")
+                handle.flush()
+            after = os.lstat(destination)
+            assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+            tampered_rollback = True
+
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", intercept_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", intercept_rollback_replace)
 
     with pytest.raises(permissions.FileIdentityMismatchError):
         backups.snapshot(till.backups.database, key, folder, START)
@@ -5016,6 +5067,12 @@ def test_bound_readback_local_enospc_does_not_evict_destination_backups(
     before_files = {p.name: p.read_bytes() for p in sorted(folder.glob("napos-*.db"))}
     assert len(before_files) == 3
 
+    # Plant a valid rollback file so `verified_readback()` -> `bound_readback()` runs during recovery,
+    # and also exercise `bound_readback()` directly.
+    target = folder / backups.name_for(START)
+    rb = folder / f"{target.name}.rollback-11111111"
+    rb.write_bytes(target.read_bytes())
+
     make_room_calls: list[int] = []
     real_make_room = backups._make_room
 
@@ -5053,15 +5110,29 @@ def test_bound_readback_local_enospc_does_not_evict_destination_backups(
 
         monkeypatch.setattr(database, "check_copy", disk_full_readback_check)
 
-    sell(till, 4)
-    with pytest.raises(permissions.LocalReadbackSpaceError) as exc_info:
-        backups.snapshot(till.backups.database, key, folder, START + 180)
+    # Direct bound_readback / _check_readback_copy must surface LocalReadbackSpaceError (not destination-full).
+    with permissions.pin_directory(folder) as pinned:
+        if stage in ("tmpdir", "snapshot_write"):
+            with pytest.raises(permissions.LocalReadbackSpaceError) as exc_info, pinned.verified_readback(target.name):
+                pass
+        else:
+            with (
+                pytest.raises(permissions.LocalReadbackSpaceError) as exc_info,
+                pinned.verified_readback(target.name) as (readback_path, _),
+            ):
+                database._check_readback_copy(readback_path, key, target)
 
     assert not database.is_full(exc_info.value)
     assert backups.problem(exc_info.value) != "The backup drive is full."
+
+    # During snapshot() recovery, local readback ENOSPC is treated as inconclusive, preserves the
+    # rollback and all historical backups, and never calls make_room().
+    sell(till, 4)
+    backups.snapshot(till.backups.database, key, folder, START + 180)
     assert make_room_calls == []
-    after_files = {p.name: p.read_bytes() for p in sorted(folder.glob("napos-*.db"))}
-    assert after_files == before_files
+    assert rb.exists()
+    for name, content in before_files.items():
+        assert (folder / name).read_bytes() == content
     assert list(folder.glob("*.partial-*")) == []
 
 
@@ -5934,6 +6005,10 @@ def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
                     info.dwVolumeSerialNumber = vol
                     info.nFileIndexHigh = hi
                     info.nFileIndexLow = lo
+                    if p.exists():
+                        st = os.lstat(p)
+                        info.nFileSizeHigh = (st.st_size >> 32) & 0xFFFFFFFF
+                        info.nFileSizeLow = st.st_size & 0xFFFFFFFF
                 return 1
 
             def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
@@ -5942,14 +6017,24 @@ def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
                 buf.value = text
                 return len(text)
 
+            marked_delete: set[int] = set()
+
+            def set_file_info(handle: int, info_class: int, buf: Any, size: int) -> int:
+                if info_class == permissions._FILE_DISPOSITION_INFO:
+                    marked_delete.add(handle)
+                return 1
+
             def close_handle(handle: int) -> int:
                 closed_handles.append(handle)
+                if handle in marked_delete:
+                    handle_paths[handle].unlink(missing_ok=True)
                 return 1
 
             self.CreateFileW = create_file
             self.GetFileType = get_file_type
             self.GetFileInformationByHandle = get_file_info
             self.GetFinalPathNameByHandleW = get_final_path
+            self.SetFileInformationByHandle = set_file_info
             self.CloseHandle = close_handle
 
     fake_k32 = _FakeFatKernel32()
@@ -6005,3 +6090,532 @@ def test_stage_rollback_copy_fallback_windows_fat_file_id_change_on_promotion(
         with pytest.raises(permissions.FileIdentityMismatchError):
             pinned._stage_rollback_copy(dst_name, dst_id)
     assert dst_path.read_bytes() == original_bytes
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX zero-extra-copy streaming fd readback")
+def test_deliver_posix_readback_creates_no_extra_local_copy_and_catches_corruption(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """POSIX `_deliver()` must verify the destination fd by streaming SHA-256 without creating
+    an extra full copy in local temporary storage while `local` exists, and still reject silent
+    destination corruption before publication."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    tempdir_calls: list[str] = []
+    real_tempdir = permissions.tempfile.TemporaryDirectory
+
+    def spy_tempdir(*args: Any, **kwargs: Any) -> Any:
+        prefix = str(kwargs.get("prefix", ""))
+        if prefix.startswith("napos-readback-"):
+            tempdir_calls.append(prefix)
+        return real_tempdir(*args, **kwargs)
+
+    monkeypatch.setattr(permissions.tempfile, "TemporaryDirectory", spy_tempdir)
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    assert check_copy(destination, key)[1] == 1
+    assert tempdir_calls == []
+
+    # Inject silent single-byte corruption on the destination fd right after fsync (preserving size/mtime/ctime via pread).
+    real_pread = os.pread
+    corrupted = False
+
+    def corrupt_once(fd: int, n: int, offset: int) -> bytes:
+        nonlocal corrupted
+        data = real_pread(fd, n, offset)
+        if data and not corrupted:
+            corrupted = True
+            mutated = bytearray(data)
+            mutated[0] ^= 0xFF
+            return bytes(mutated)
+        return data
+
+    monkeypatch.setattr(os, "pread", corrupt_once)
+    sell(till, 2)
+    with pytest.raises(RuntimeError, match="does not read back"):
+        backups.snapshot(till.backups.database, key, folder, START + 60)
+
+    assert corrupted
+    assert tempdir_calls == []
+    assert not (folder / backups.name_for(START + 60)).exists()
+    assert list(folder.glob("*.partial-*")) == []
+
+
+def test_stage_rollback_copy_fallback_windows_rehashes_after_close_before_promotion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows no-hardlink fallback, bytes modified in-place after the writer handle closes
+    must be caught by post-close read-only rehashing before promoting `.partial-*` to `.rollback-*`."""
+    import ctypes
+
+    folder = tmp_path / "win_usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    dst_path = folder / dst_name
+    original_bytes = b"good-backup-before-post-close-tamper-" * 64
+    dst_path.write_bytes(original_bytes)
+
+    dir_final = r"\\?\E:\napos-backups"
+    next_handle = 200
+    handle_paths: dict[int, Path] = {}
+    file_ids: dict[str, tuple[int, int, int]] = {dst_name: (7, 0, 500)}
+    readback_shares: list[int] = []
+
+    class _FakeWinKernel32:
+        def __init__(self) -> None:
+            def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                nonlocal next_handle
+                next_handle += 1
+                p = Path(path)
+                handle_paths[next_handle] = p
+                if access == permissions._GENERIC_READ and p.name.startswith(f"{dst_name}.partial-"):
+                    readback_shares.append(share)
+                if p != folder and p.name not in file_ids:
+                    file_ids[p.name] = (7, 0, 600 + len(file_ids))
+                return next_handle
+
+            def get_file_type(handle: int) -> int:
+                return permissions._FILE_TYPE_DISK
+
+            def get_file_info(handle: int, info_ptr: Any) -> int:
+                info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                p = handle_paths[handle]
+                if p == folder:
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                    info.dwVolumeSerialNumber = 7
+                    info.nFileIndexHigh = 0
+                    info.nFileIndexLow = 101
+                else:
+                    vol, hi, lo = file_ids[p.name]
+                    info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                    info.dwVolumeSerialNumber = vol
+                    info.nFileIndexHigh = hi
+                    info.nFileIndexLow = lo
+                    if p.exists():
+                        st = os.lstat(p)
+                        info.nFileSizeHigh = (st.st_size >> 32) & 0xFFFFFFFF
+                        info.nFileSizeLow = st.st_size & 0xFFFFFFFF
+                return 1
+
+            def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                p = handle_paths[handle]
+                text = dir_final if p == folder else f"{dir_final}\\{p.name}"
+                buf.value = text
+                return len(text)
+
+            marked_delete: set[int] = set()
+
+            def set_file_info(handle: int, info_class: int, buf: Any, size: int) -> int:
+                if info_class == permissions._FILE_DISPOSITION_INFO:
+                    marked_delete.add(handle)
+                return 1
+
+            def close_handle(handle: int) -> int:
+                if handle in marked_delete:
+                    handle_paths[handle].unlink(missing_ok=True)
+                return 1
+
+            self.CreateFileW = create_file
+            self.GetFileType = get_file_type
+            self.GetFileInformationByHandle = get_file_info
+            self.GetFinalPathNameByHandleW = get_final_path
+            self.SetFileInformationByHandle = set_file_info
+            self.CloseHandle = close_handle
+
+    fake_k32 = _FakeWinKernel32()
+    pinned = object.__new__(permissions.PinnedDirectory)
+    pinned.folder = folder
+    pinned._fd = None
+    pinned._win_handle = 101
+    pinned._kernel32 = fake_k32
+    pinned._posix_id = None
+    pinned._win_id = (7, 0, 101)
+    pinned._win_final = dir_final
+    pinned._hardlinks_unsupported = True
+    pinned._last_staged_hardlink_ctime_ns = None
+    pinned._last_staged_rollback_metadata = None
+    pinned._last_staged_rollback_is_hardlink = False
+    pinned._last_readback_metadata = None
+
+    def fake_open_new_file(self: permissions.PinnedDirectory, name: str) -> tuple[int, permissions.FileIdentity]:
+        path = self.folder / name
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL, 0o600)
+        win_id = (7, 0, 700)
+        file_ids[name] = win_id
+        return fd, permissions.FileIdentity(windows=win_id)
+
+    real_utime = os.utime
+    tampered_after_close = False
+
+    def tamper_during_post_close_utime(path: Any, *args: Any, **kwargs: Any) -> None:
+        nonlocal tampered_after_close
+        real_utime(path, *args, **kwargs)
+        p = Path(path) if isinstance(path, (str, Path)) else None
+        if p is not None and p.parent == folder and ".partial-" in p.name and not tampered_after_close:
+            tampered_after_close = True
+            before = os.lstat(p)
+            raw = bytearray(p.read_bytes())
+            raw[-1] ^= 0xFF
+            with p.open("r+b") as handle:
+                handle.seek(0)
+                handle.write(raw)
+                handle.flush()
+            # Preserve size and mtime_ns so only post-close rehashing catches the post-close write.
+            real_utime(p, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+    promoted_calls: list[str] = []
+
+    def forbid_promote(self: permissions.PinnedDirectory, src_name: str, dst_entry: str) -> None:
+        promoted_calls.append(dst_entry)
+        raise AssertionError("tampered post-close staging file must never be promoted")
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "open_new_file", fake_open_new_file)
+    monkeypatch.setattr(os, "utime", tamper_during_post_close_utime)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", forbid_promote)
+
+    dst_id = permissions.FileIdentity(windows=(7, 0, 500))
+    with pytest.raises(OSError, match="did not match"):
+        pinned._stage_rollback_copy(dst_name, dst_id)
+
+    assert tampered_after_close
+    assert readback_shares == [permissions._FILE_SHARE_READ]
+    assert promoted_calls == []
+    assert list(folder.glob("*.rollback-*")) == []
+    assert list(folder.glob("*.partial-*")) == []
+    assert dst_path.read_bytes() == original_bytes
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["linux_rename_exchange", "linux_enotsup_fail_closed", "windows_disposition_and_promote_exclusive"],
+)
+def test_rollback_failed_publish_preserves_concurrent_publication_before_replace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """`_rollback_failed_publish()` must never overwrite a good concurrent publication that arrives
+    after ownership verification and before rollback replacement."""
+    if mode.startswith("linux_") and os.name == "nt":
+        pytest.skip("Linux renameat2 RENAME_EXCHANGE test")
+
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    dst_name = "napos-20260101-120000Z.db"
+    rb_name = f"{dst_name}.rollback-12345678"
+    dst_path = folder / dst_name
+    rb_path = folder / rb_name
+
+    old_rollback_bytes = b"previous-verified-rollback-payload"
+    failed_publish_bytes = b"failed-publication-owned-by-writer"
+    concurrent_good_bytes = b"good-concurrent-publication-must-survive"
+    rb_path.write_bytes(old_rollback_bytes)
+    dst_path.write_bytes(failed_publish_bytes)
+
+    if mode.startswith("linux_"):
+        with permissions.pin_directory(folder) as pinned:
+            dst_stat = pinned.lstat(dst_name)
+            rb_stat = pinned.lstat(rb_name)
+            expected_id = permissions.FileIdentity(posix=(dst_stat.st_dev, dst_stat.st_ino))
+            rollback_id = permissions.FileIdentity(posix=(rb_stat.st_dev, rb_stat.st_ino))
+            rollback_meta = permissions.FileMetadata(
+                size=rb_stat.st_size, mtime_ns=rb_stat.st_mtime_ns, ctime_ns=rb_stat.st_ctime_ns
+            )
+
+            real_replace_corrupt = permissions.PinnedDirectory._replace_verified_corrupt_target
+            injected = False
+
+            def race_before_exchange(
+                self: permissions.PinnedDirectory,
+                src_entry: str,
+                dst_entry: str,
+                exp_dst_id: permissions.FileIdentity,
+                exp_dst_meta: permissions.FileMetadata | None,
+                exp_src_id: permissions.FileIdentity,
+            ) -> None:
+                nonlocal injected
+                if not injected:
+                    injected = True
+                    # A good concurrent publication replaces dst_name right after pre-checks and
+                    # right before rollback replacement runs.
+                    competing = folder / "concurrent.tmp"
+                    competing.write_bytes(concurrent_good_bytes)
+                    competing.replace(dst_path)
+                real_replace_corrupt(self, src_entry, dst_entry, exp_dst_id, exp_dst_meta, exp_src_id)
+
+            monkeypatch.setattr(permissions.PinnedDirectory, "_replace_verified_corrupt_target", race_before_exchange)
+            if mode == "linux_enotsup_fail_closed":
+                monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+
+            pinned._rollback_failed_publish(
+                dst_name,
+                rb_name,
+                rollback_id,
+                permissions.FileIdentityMismatchError("injected post-replace mismatch"),
+                expected_id=expected_id,
+                rollback_metadata=rollback_meta,
+            )
+
+        assert injected
+        assert dst_path.read_bytes() == concurrent_good_bytes
+        assert rb_path.read_bytes() == old_rollback_bytes
+    else:
+        import ctypes
+
+        dir_final = r"\\?\E:\napos-backups"
+        next_handle = 300
+        handle_paths: dict[int, Path] = {}
+        file_ids: dict[str, tuple[int, int, int]] = {
+            dst_name: (9, 0, 500),
+            rb_name: (9, 0, 600),
+        }
+        disposition_calls: list[Path] = []
+        swapped = False
+
+        class _FakeWinRollbackKernel32:
+            def __init__(self) -> None:
+                def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                    nonlocal next_handle, swapped
+                    next_handle += 1
+                    p = Path(path)
+                    handle_paths[next_handle] = p
+                    # Simulate a concurrent publication replacing dst_name right when rollback opens dst_name for DELETE.
+                    if (access & permissions._DELETE) and p == dst_path and not swapped:
+                        swapped = True
+                        dst_path.write_bytes(concurrent_good_bytes)
+                        file_ids[dst_name] = (9, 0, 999)
+                    return next_handle
+
+                def get_file_type(handle: int) -> int:
+                    return permissions._FILE_TYPE_DISK
+
+                def get_file_info(handle: int, info_ptr: Any) -> int:
+                    info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                    p = handle_paths[handle]
+                    if p == folder:
+                        info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                        info.dwVolumeSerialNumber = 9
+                        info.nFileIndexHigh = 0
+                        info.nFileIndexLow = 101
+                    else:
+                        vol, hi, lo = file_ids[p.name]
+                        info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                        info.dwVolumeSerialNumber = vol
+                        info.nFileIndexHigh = hi
+                        info.nFileIndexLow = lo
+                        if p.exists():
+                            st = os.lstat(p)
+                            info.nFileSizeHigh = (st.st_size >> 32) & 0xFFFFFFFF
+                            info.nFileSizeLow = st.st_size & 0xFFFFFFFF
+                    return 1
+
+                def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                    p = handle_paths[handle]
+                    text = dir_final if p == folder else f"{dir_final}\\{p.name}"
+                    buf.value = text
+                    return len(text)
+
+                def set_file_info(handle: int, info_class: int, buf: Any, size: int) -> int:
+                    disposition_calls.append(handle_paths[handle])
+                    return 1
+
+                def close_handle(handle: int) -> int:
+                    return 1
+
+                self.CreateFileW = create_file
+                self.GetFileType = get_file_type
+                self.GetFileInformationByHandle = get_file_info
+                self.GetFinalPathNameByHandleW = get_final_path
+                self.SetFileInformationByHandle = set_file_info
+                self.CloseHandle = close_handle
+
+        fake_k32 = _FakeWinRollbackKernel32()
+        pinned = object.__new__(permissions.PinnedDirectory)
+        pinned.folder = folder
+        pinned._fd = None
+        pinned._win_handle = 101
+        pinned._kernel32 = fake_k32
+        pinned._posix_id = None
+        pinned._win_id = (9, 0, 101)
+        pinned._win_final = dir_final
+        pinned._hardlinks_unsupported = True
+        pinned._last_staged_hardlink_ctime_ns = None
+        pinned._last_staged_rollback_metadata = None
+        pinned._last_staged_rollback_is_hardlink = False
+        pinned._last_readback_metadata = None
+
+        rb_stat = os.lstat(rb_path)
+        pinned._rollback_failed_publish(
+            dst_name,
+            rb_name,
+            permissions.FileIdentity(windows=(9, 0, 600)),
+            permissions.FileIdentityMismatchError("injected post-replace mismatch"),
+            expected_id=permissions.FileIdentity(windows=(9, 0, 500)),
+            rollback_metadata=permissions.FileMetadata(
+                size=rb_stat.st_size, mtime_ns=rb_stat.st_mtime_ns, ctime_ns=rb_stat.st_ctime_ns
+            ),
+        )
+
+        assert swapped
+        assert disposition_calls == []
+        assert dst_path.read_bytes() == concurrent_good_bytes
+        assert rb_path.read_bytes() == old_rollback_bytes
+
+
+@pytest.mark.parametrize("mode", ["linux_quarantine_restore", "windows_handle_disposition"])
+def test_unlink_verified_preserves_concurrent_replacement_between_check_and_delete(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """`unlink_verified()` must not delete a different entry that replaces `name` between identity
+    verification and deletion."""
+    if mode == "linux_quarantine_restore" and os.name == "nt":
+        pytest.skip("Linux renameat2 quarantine-and-restore test")
+
+    folder = tmp_path / "usb"
+    folder.mkdir()
+    target_name = "napos-20260101-120000Z.db.rollback-abcdef01"
+    target_path = folder / target_name
+    original_bytes = b"original-obsolete-rollback"
+    replacement_bytes = b"fresh-replacement-must-not-be-deleted"
+    target_path.write_bytes(original_bytes)
+
+    if mode == "linux_quarantine_restore":
+        with permissions.pin_directory(folder) as pinned:
+            orig_stat = pinned.lstat(target_name)
+            orig_id = permissions.FileIdentity(posix=(orig_stat.st_dev, orig_stat.st_ino))
+            orig_meta = permissions.FileMetadata(
+                size=orig_stat.st_size, mtime_ns=orig_stat.st_mtime_ns, ctime_ns=orig_stat.st_ctime_ns
+            )
+
+            real_renameat2 = permissions._linux_renameat2()
+            assert real_renameat2 is not None
+            replaced = False
+
+            def racing_renameat2(olddirfd: int, oldpath: bytes, newdirfd: int, newpath: bytes, flags: int) -> int:
+                nonlocal replaced
+                if not replaced and oldpath == os.fsencode(target_name):
+                    replaced = True
+                    # Replace target_name right after pre-check and right before quarantine rename.
+                    swap = folder / "replacement.tmp"
+                    swap.write_bytes(replacement_bytes)
+                    swap.replace(target_path)
+                return int(real_renameat2(olddirfd, oldpath, newdirfd, newpath, flags))
+
+            monkeypatch.setattr(permissions, "_linux_renameat2", lambda: racing_renameat2)
+            with pytest.raises(permissions.FileIdentityMismatchError):
+                pinned.unlink_verified(target_name, orig_id, expected_metadata=orig_meta)
+
+        assert replaced
+        assert target_path.exists()
+        assert target_path.read_bytes() == replacement_bytes
+        assert list(folder.glob(".napos-rm-*")) == []
+    else:
+        import ctypes
+
+        dir_final = r"\\?\E:\napos-backups"
+        next_handle = 400
+        handle_paths: dict[int, Path] = {}
+        file_ids: dict[str, tuple[int, int, int]] = {target_name: (11, 0, 500)}
+        opened_access_and_share: list[tuple[int, int]] = []
+        disposition_handles: list[int] = []
+
+        class _FakeWinUnlinkKernel32:
+            def __init__(self) -> None:
+                def create_file(path: str, access: int, share: int, sec: Any, disp: int, flags: int, tmpl: Any) -> int:
+                    nonlocal next_handle
+                    next_handle += 1
+                    p = Path(path)
+                    handle_paths[next_handle] = p
+                    if p == target_path:
+                        opened_access_and_share.append((access, share))
+                    return next_handle
+
+                def get_file_type(handle: int) -> int:
+                    return permissions._FILE_TYPE_DISK
+
+                def get_file_info(handle: int, info_ptr: Any) -> int:
+                    info = ctypes.cast(info_ptr, ctypes.POINTER(permissions._BY_HANDLE_FILE_INFORMATION)).contents
+                    p = handle_paths[handle]
+                    if p == folder:
+                        info.dwFileAttributes = permissions._FILE_ATTRIBUTE_DIRECTORY
+                        info.dwVolumeSerialNumber = 11
+                        info.nFileIndexHigh = 0
+                        info.nFileIndexLow = 101
+                    else:
+                        vol, hi, lo = file_ids[p.name]
+                        info.dwFileAttributes = permissions._FILE_ATTRIBUTE_NORMAL
+                        info.dwVolumeSerialNumber = vol
+                        info.nFileIndexHigh = hi
+                        info.nFileIndexLow = lo
+                        if p.exists():
+                            st = os.lstat(p)
+                            info.nFileSizeHigh = (st.st_size >> 32) & 0xFFFFFFFF
+                            info.nFileSizeLow = st.st_size & 0xFFFFFFFF
+                    return 1
+
+                def get_final_path(handle: int, buf: Any, size: int, flags: int) -> int:
+                    p = handle_paths[handle]
+                    text = dir_final if p == folder else f"{dir_final}\\{p.name}"
+                    buf.value = text
+                    return len(text)
+
+                marked_delete: set[int] = set()
+
+                def set_file_info(handle: int, info_class: int, buf: Any, size: int) -> int:
+                    if info_class == permissions._FILE_DISPOSITION_INFO:
+                        marked_delete.add(handle)
+                        disposition_handles.append(handle)
+                    return 1
+
+                def close_handle(handle: int) -> int:
+                    if handle in marked_delete:
+                        handle_paths[handle].unlink(missing_ok=True)
+                    return 1
+
+                self.CreateFileW = create_file
+                self.GetFileType = get_file_type
+                self.GetFileInformationByHandle = get_file_info
+                self.GetFinalPathNameByHandleW = get_final_path
+                self.SetFileInformationByHandle = set_file_info
+                self.CloseHandle = close_handle
+
+        fake_k32 = _FakeWinUnlinkKernel32()
+        pinned = object.__new__(permissions.PinnedDirectory)
+        pinned.folder = folder
+        pinned._fd = None
+        pinned._win_handle = 101
+        pinned._kernel32 = fake_k32
+        pinned._posix_id = None
+        pinned._win_id = (11, 0, 101)
+        pinned._win_final = dir_final
+        pinned._hardlinks_unsupported = True
+        pinned._last_staged_hardlink_ctime_ns = None
+        pinned._last_staged_rollback_metadata = None
+        pinned._last_staged_rollback_is_hardlink = False
+        pinned._last_readback_metadata = None
+
+        # When identity on the DELETE handle mismatches (replacement occurred), FileDispositionInfo is never called.
+        file_ids[target_name] = (11, 0, 999)
+        target_path.write_bytes(replacement_bytes)
+        with pytest.raises(permissions.FileIdentityMismatchError):
+            pinned.unlink_verified(target_name, permissions.FileIdentity(windows=(11, 0, 500)))
+        assert opened_access_and_share == [
+            (permissions._DELETE | permissions._FILE_READ_ATTRIBUTES, permissions._FILE_SHARE_READ)
+        ]
+        assert disposition_handles == []
+        assert target_path.read_bytes() == replacement_bytes
+
+        # When identity and metadata match on the DELETE handle, that exact handle is marked for deletion.
+        st = os.lstat(target_path)
+        meta = permissions.FileMetadata(size=st.st_size, mtime_ns=st.st_mtime_ns, ctime_ns=st.st_ctime_ns)
+        assert pinned.unlink_verified(
+            target_name,
+            permissions.FileIdentity(windows=(11, 0, 999)),
+            expected_metadata=meta,
+        )
+        assert len(disposition_handles) == 1
+        assert not target_path.exists()

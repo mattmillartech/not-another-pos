@@ -30,6 +30,7 @@ from .permissions import (
     FileMetadata,
     LocalReadbackSpaceError,
     PinnedDirectory,
+    _HashingWriter,
     active_pinned_directory,
     pin_directory,
     try_to_restrict,
@@ -2287,11 +2288,11 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
     - Exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on POSIX `dir_fd`, `CREATE_NEW` without
       `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE` on Windows) yields a non-zero `FileIdentity` (or fails
       closed if the filesystem cannot provide one).
-    - On POSIX (`dir_fd`), `copy` stays open across readback (`bound_readback`, which copies bytes
-      directly from the open file descriptor into a private local temporary file so SQLCipher
-      never re-resolves a pathname inside the backup folder) and transactional publication
-      (`publish_verified`), preventing inode reuse while verifying the published entry matches the
-      exact verified inode.
+    - On POSIX (`dir_fd`), `copy` stays open across readback (`verify_fd_digest`, which streams
+      bytes directly from the open file descriptor and verifies its SHA-256 digest against the
+      verified `local` export with zero additional local temporary copies) and transactional
+      publication (`publish_verified`), preventing inode reuse while verifying the published entry
+      matches the exact verified inode.
     - On Windows, `copy` is flushed, fsynced, and closed first so any writer-close LastWriteTime
       finalization completes, then reopened read-only via `verified_readback` (`FILE_SHARE_READ`
       only) for `check_copy` and metadata capture immediately before `publish_verified`.
@@ -2316,18 +2317,42 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 os.close(handle)
                 raise
             with copy:
+                hashing_writer = _HashingWriter(copy)
                 with local.open("rb") as incoming:
-                    shutil.copyfileobj(incoming, copy)
+                    local_pre = os.fstat(incoming.fileno())
+                    shutil.copyfileobj(incoming, hashing_writer)
+                local_bytes = hashing_writer.bytes_written
+                local_digest = hashing_writer.digest.digest()
                 copy.flush()
                 os.fsync(copy.fileno())
                 if pinned.keeps_open_across_replace:
                     pre_info = pinned.lstat(partial_name)
-                    with pinned.bound_readback(copy.fileno(), partial_name, partial_id) as readback_path:
-                        baseline = _readback_baseline(pinned, partial_name, partial_id)
-                        if (baseline.size, baseline.mtime_ns, baseline.ctime_ns) != _stat_signature(pre_info):
-                            raise OSError(f"{destination.parent / partial_name} changed during verification")
-                        if _check_readback_copy(readback_path, key, destination.parent / partial_name) != expected:
-                            raise RuntimeError("the backup does not read back")
+                    baseline = pinned.verify_fd_digest(
+                        copy.fileno(),
+                        partial_name,
+                        partial_id,
+                        expected_digest=local_digest,
+                        expected_size=local_bytes,
+                    )
+                    if (baseline.size, baseline.mtime_ns, baseline.ctime_ns) != _stat_signature(pre_info):
+                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    if _check_readback_copy(local, key, destination.parent / partial_name) != expected:
+                        raise RuntimeError("the backup does not read back")
+                    local_post = os.lstat(local)
+                    if (
+                        local_post.st_dev,
+                        local_post.st_ino,
+                        local_post.st_size,
+                        local_post.st_mtime_ns,
+                        local_post.st_ctime_ns,
+                    ) != (
+                        local_pre.st_dev,
+                        local_pre.st_ino,
+                        local_pre.st_size,
+                        local_pre.st_mtime_ns,
+                        local_pre.st_ctime_ns,
+                    ):
+                        raise OSError(f"{local} changed during verification")
                     post_info = pinned._verify_file_metadata(partial_name, partial_id, baseline, check_ctime=True)
                     partial_metadata = FileMetadata(
                         size=post_info.st_size,
