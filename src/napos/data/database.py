@@ -1715,23 +1715,23 @@ def _publish_restored_rollback(
     log: logging.Logger,
     *,
     expected_metadata: FileMetadata | None = None,
-) -> bool:
+) -> FileMetadata | None:
     """Publish verified rollback `candidate` to `target`, removing any unverified entry on post-replace mismatch."""
     if not pinned.supports_transactional_publish:
         log.warning(
             "rollback copy %s cannot be restored transactionally; preserving it",
             folder / candidate,
         )
-        return False
+        return None
     replaced = False
     verified = False
     try:
         pinned._verify_file_metadata(candidate, expected_id, expected_metadata, check_ctime=True)
         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
-            return False
+            return None
         pinned.replace(candidate, target)
         replaced = True
-        pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
+        restored_info = pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
         verified = True
     except FileIdentityMismatchError as error:
         if replaced and not verified:
@@ -1751,7 +1751,7 @@ def _publish_restored_rollback(
                 )
         else:
             log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
-        return False
+        return None
     except (OSError, ValueError) as error:
         if replaced and not verified:
             log.warning(
@@ -1763,7 +1763,12 @@ def _publish_restored_rollback(
             log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
         if isinstance(error, ValueError):
             raise
-        return False
+        return None
+    restored_metadata = FileMetadata(
+        size=restored_info.st_size,
+        mtime_ns=restored_info.st_mtime_ns,
+        ctime_ns=restored_info.st_ctime_ns,
+    )
     try:
         pinned.sync()
     except OSError as sync_error:
@@ -1772,8 +1777,17 @@ def _publish_restored_rollback(
             folder / target,
             sync_error,
         )
-        return False
-    return True
+        return None
+    try:
+        pinned._verify_file_metadata(target, expected_id, restored_metadata, check_ctime=True)
+    except (OSError, ValueError) as post_sync_error:
+        log.warning(
+            "restored verified backup %s could not be reconfirmed after directory sync (%s); preserving remaining rollback copies",
+            folder / target,
+            post_sync_error,
+        )
+        return None
+    return restored_metadata
 
 
 def _cleanup_obsolete_rollbacks(
@@ -1926,7 +1940,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 continue
             # target_check.status is MISSING or CORRUPT: safe to restore a verified rollback copy.
             restored = False
-            for index, (candidate_mtime_ns, candidate) in enumerate(timed):
+            for index, (_candidate_mtime_ns, candidate) in enumerate(timed):
                 try:
                     pinned.verify()
                     pinned.lstat(candidate)
@@ -1944,8 +1958,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 deferred_corrupt_id: FileIdentity | None = None
                 stop_recovery = False
                 restored_id: FileIdentity | None = None
-                restored_mtime_ns = candidate_mtime_ns
-                restored_size: int | None = None
+                restored_metadata: FileMetadata | None = None
                 restored_sales: int | None = None
                 try:
                     with pinned.verified_readback(candidate) as (readback_path, file_id):
@@ -1976,11 +1989,9 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                                 ctime_ns=cand_info.st_ctime_ns,
                             )
                             restored_id = file_id
-                            restored_mtime_ns = cand_info.st_mtime_ns
-                            restored_size = cand_info.st_size
                             restored_sales = sales
                             if pinned.keeps_open_across_replace:
-                                restored = _publish_restored_rollback(
+                                restored_metadata = _publish_restored_rollback(
                                     pinned,
                                     candidate,
                                     target,
@@ -1990,8 +2001,10 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                                     log,
                                     expected_metadata=cand_metadata,
                                 )
-                                if not restored:
+                                if restored_metadata is None:
                                     stop_recovery = True
+                                else:
+                                    restored = True
                             else:
                                 deferred_restore = (file_id, cand_metadata, sales)
                 except FileNotFoundError:
@@ -2010,9 +2023,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     continue
                 if deferred_restore is not None:
                     restored_id, cand_metadata, restored_sales = deferred_restore
-                    restored_mtime_ns = cand_metadata.mtime_ns
-                    restored_size = cand_metadata.size
-                    restored = _publish_restored_rollback(
+                    restored_metadata = _publish_restored_rollback(
                         pinned,
                         candidate,
                         target,
@@ -2022,16 +2033,19 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                         log,
                         expected_metadata=cand_metadata,
                     )
-                    if not restored:
+                    if restored_metadata is None:
                         stop_recovery = True
+                    else:
+                        restored = True
                 if stop_recovery:
                     break
-                if restored:
+                if restored and restored_metadata is not None:
                     restored_check = _BackupCheckResult(
                         _BackupCheckStatus.VALID,
                         file_id=restored_id,
-                        mtime_ns=restored_mtime_ns,
-                        size=restored_size,
+                        mtime_ns=restored_metadata.mtime_ns,
+                        size=restored_metadata.size,
+                        ctime_ns=restored_metadata.ctime_ns,
                         sales=restored_sales,
                     )
                     _cleanup_obsolete_rollbacks(pinned, target, restored_check, folder, key, timed[index + 1 :], log)

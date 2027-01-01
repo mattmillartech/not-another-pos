@@ -588,6 +588,7 @@ class PinnedDirectory:
         self._win_id: tuple[int, int, int] | None = None
         self._win_final: str | None = None
         self._hardlinks_unsupported = False
+        self._last_staged_hardlink_ctime_ns: int | None = None
 
         if is_link(folder):
             raise ValueError(f"The backup folder cannot be a link: {folder}")
@@ -897,14 +898,28 @@ class PinnedDirectory:
 
     def _stage_rollback_copy(self, dst_name: str, dst_id: FileIdentity) -> tuple[str, FileIdentity]:
         """Preserve existing regular file `dst_name` into a sibling rollback entry before replacement."""
+        self._last_staged_hardlink_ctime_ns = None
         rollback_name = f"{dst_name}.rollback-{secrets.token_hex(4)}"
         if self._try_hardlink(dst_name, rollback_name):
             try:
                 self.verify_file(rollback_name, dst_id)
+                post_link_info = self._verify_file_metadata(dst_name, dst_id, None, check_ctime=False)
+                post_link_metadata = FileMetadata(
+                    size=post_link_info.st_size,
+                    mtime_ns=post_link_info.st_mtime_ns,
+                    ctime_ns=post_link_info.st_ctime_ns,
+                )
+                self.sync()
+                self.verify_file(rollback_name, dst_id)
+                self._verify_file_metadata(dst_name, dst_id, post_link_metadata, check_ctime=True)
+                self._last_staged_hardlink_ctime_ns = post_link_info.st_ctime_ns
                 return rollback_name, dst_id
             except BaseException:
+                self._last_staged_hardlink_ctime_ns = None
                 with suppress(ValueError):
-                    self._cleanup_staged_rollback(rollback_name, dst_id)
+                    if self._cleanup_staged_rollback(rollback_name, dst_id):
+                        with suppress(OSError):
+                            self.sync()
                 raise
 
         staging_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
@@ -1135,9 +1150,31 @@ class PinnedDirectory:
         try:
             self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
             prev_id = self._probe_existing_regular_file(dst_name)
+            prev_metadata: FileMetadata | None = None
             if prev_id is not None:
+                prev_info = self._verify_file_metadata(dst_name, prev_id, None, check_ctime=False)
+                prev_metadata = FileMetadata(
+                    size=prev_info.st_size,
+                    mtime_ns=prev_info.st_mtime_ns,
+                    ctime_ns=prev_info.st_ctime_ns,
+                )
                 rollback_name, rollback_id = self._stage_rollback_copy(dst_name, prev_id)
+                if self._last_staged_hardlink_ctime_ns is not None:
+                    prev_metadata = FileMetadata(
+                        size=prev_metadata.size,
+                        mtime_ns=prev_metadata.mtime_ns,
+                        ctime_ns=self._last_staged_hardlink_ctime_ns,
+                    )
             self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
+            if prev_id is not None:
+                self._verify_file_metadata(dst_name, prev_id, prev_metadata, check_ctime=True)
+            else:
+                try:
+                    self.lstat(dst_name)
+                except FileNotFoundError:
+                    pass
+                else:
+                    raise OSError(f"{self.folder / dst_name} appeared before replacement")
             self.replace(src_name, dst_name)
             replaced = True
             try:
@@ -1150,22 +1187,28 @@ class PinnedDirectory:
                 mtime_ns=published_info.st_mtime_ns,
                 ctime_ns=published_info.st_ctime_ns,
             )
-            # Sync the verified replacement directory entry while retaining the rollback entry
+            # Sync the verified replacement directory entry while retaining any rollback entry
             # so a sync failure never leaves the directory without a recovery copy.
             self.sync()
-            if rollback_name is not None:
-                try:
-                    self._verify_file_metadata(dst_name, expected, published_metadata, check_ctime=True)
-                except (OSError, ValueError) as post_sync_error:
+            try:
+                self._verify_file_metadata(dst_name, expected, published_metadata, check_ctime=True)
+            except (OSError, ValueError) as post_sync_error:
+                if rollback_name is not None:
                     logging.getLogger(__name__).warning(
                         "verified destination %s could not be reconfirmed after directory sync (%s); preserving rollback %s",
                         self.folder / dst_name,
                         post_sync_error,
                         self.folder / rollback_name,
                     )
-                    raise
-                if self._cleanup_staged_rollback(rollback_name, rollback_id):
-                    self.sync()
+                else:
+                    logging.getLogger(__name__).warning(
+                        "verified destination %s could not be reconfirmed after directory sync (%s)",
+                        self.folder / dst_name,
+                        post_sync_error,
+                    )
+                raise
+            if rollback_name is not None and self._cleanup_staged_rollback(rollback_name, rollback_id):
+                self.sync()
         finally:
             if not replaced:
                 self.unlink(src_name, missing_ok=True, verify=False)
