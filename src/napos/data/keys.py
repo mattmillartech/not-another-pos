@@ -266,9 +266,13 @@ def _systemd_creds_supports_user(executable: str) -> bool:
             capture_output=True,
             timeout=10,
         )
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0 and b"--user" in done.stdout
+    except subprocess.TimeoutExpired as error:
+        raise OSError("systemd-creds timed out while probing --user support") from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise OSError("could not execute systemd-creds to probe --user support") from error
+    if done.returncode != 0:
+        raise OSError(f"systemd-creds capability probe failed (exit {done.returncode})")
+    return b"--user" in done.stdout
 
 
 def _systemd_creds_has_tpm2(executable: str) -> bool:
@@ -280,9 +284,16 @@ def _systemd_creds_has_tpm2(executable: str) -> bool:
             capture_output=True,
             timeout=10,
         )
-    except (OSError, subprocess.SubprocessError):
+    except subprocess.TimeoutExpired as error:
+        raise OSError("systemd-creds timed out while probing TPM 2.0 availability") from error
+    except (OSError, subprocess.SubprocessError) as error:
+        raise OSError("could not execute systemd-creds to probe TPM 2.0 availability") from error
+    if done.returncode == 0:
+        return True
+    # `systemd-creds has-tpm2` returns a 1..31 bitmask of missing TPM 2.0 components when unavailable/partial.
+    if 1 <= done.returncode <= 31:
         return False
-    return done.returncode == 0
+    raise OSError(f"systemd-creds TPM 2.0 probe failed (exit {done.returncode})")
 
 
 def _is_systemd_creds_unavailable_stderr(stderr: bytes) -> bool:
@@ -343,8 +354,13 @@ def _systemd_creds_encrypt(executable: str, data: bytes) -> bytes:
 def _systemd_creds_decrypt(executable: str, payload: bytes) -> bytes:
     """Unseal key bytes with `systemd-creds` strictly over stdin/stdout pipes."""
     commands: list[list[str]] = []
-    if _is_unprivileged_posix() and _systemd_creds_supports_user(executable):
-        commands.append([executable, "--user", "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"])
+    if _is_unprivileged_posix():
+        try:
+            supports_user = _systemd_creds_supports_user(executable)
+        except OSError as error:
+            raise KeyUnsealError(f"{error}; {_RECOVERY_HINT}") from error
+        if supports_user:
+            commands.append([executable, "--user", "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"])
     commands.append([executable, "decrypt", f"--name={_SYSTEMD_CREDENTIAL_NAME}", "-", "-"])
 
     last_code: int | None = None
@@ -403,10 +419,31 @@ def _seal_for_storage(key: bytes, *, allow_raw_fallback: bool = True) -> tuple[K
         return "raw", pack_envelope("raw", key)
 
 
+def _reject_multiply_linked_key(path: Path) -> None:
+    """Reject symlinks, non-regular files, or multiply hard-linked key files before replacement."""
+    if os.name == "nt" and (path.is_symlink() or path.is_junction()):
+        raise OSError(f"{path} is a link; its target is left alone")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    if os.name != "nt":
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        handle = os.open(path, flags)
+    except FileNotFoundError:
+        return
+    try:
+        info = os.fstat(handle)
+    finally:
+        os.close(handle)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError(f"{path} is not a regular file")
+    if info.st_nlink > 1:
+        raise OSError(f"{path} has multiple hard links ({info.st_nlink}); remove extra links before sealing")
+
+
 def write_key(path: Path, key: bytes, *, require_sealed: bool = False) -> bytes:
     """Write a new private key envelope, whole and on the disk, or none at all."""
     validate_key(key)
-    _, envelope = _seal_for_storage(key, allow_raw_fallback=not require_sealed)
+    backend, envelope = _seal_for_storage(key, allow_raw_fallback=not require_sealed)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)  # Windows must not translate bytes
     handle = os.open(path, flags, 0o600)
     try:
@@ -415,6 +452,8 @@ def write_key(path: Path, key: bytes, *, require_sealed: bool = False) -> bytes:
             file.write(envelope)
             file.flush()
             os.fsync(file.fileno())
+        if backend != "raw" and not secrets.compare_digest(read_key(path, repair_permissions=False), key):
+            raise OSError("sealed key failed round-trip verification")
     except BaseException:
         path.unlink(missing_ok=True)
         raise
@@ -425,6 +464,7 @@ def write_key(path: Path, key: bytes, *, require_sealed: bool = False) -> bytes:
 def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
     """Atomically replace `path` with a natively sealed envelope for `key`, leaving no plaintext copy."""
     validate_key(key)
+    _reject_multiply_linked_key(path)
     backend, envelope = _seal_native(key)
     temp_path = path.with_name(f"{path.name}.sealing-{secrets.token_hex(4)}")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
@@ -437,6 +477,7 @@ def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
             os.fsync(file.fileno())
         if not secrets.compare_digest(read_key(temp_path, repair_permissions=False), key):
             raise OSError("sealed key failed round-trip verification")
+        _reject_multiply_linked_key(path)
         os.replace(temp_path, path)
     except BaseException:
         temp_path.unlink(missing_ok=True)
