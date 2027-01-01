@@ -1529,6 +1529,11 @@ class _BackupCheckResult:
     error: Exception | None = None
 
 
+def _stat_signature(info: os.stat_result) -> tuple[int, int, int]:
+    """Return metadata signature `(size, mtime_ns, ctime_ns)` to detect in-place rewrites during readback."""
+    return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
 def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> _BackupCheckResult:
     """Verify `entry_name` via `pinned`, distinguishing valid, missing, definitively corrupt, and inconclusive."""
     try:
@@ -1536,23 +1541,44 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
     except OSError as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
     try:
-        initial_info = pinned.lstat(entry_name)
+        pinned.lstat(entry_name)
     except FileNotFoundError as error:
         return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
     except OSError as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
-    verified_id: FileIdentity | None = None
     try:
         with pinned.verified_readback(entry_name) as (readback_path, file_id):
-            verified_id = file_id
-            _, sales = check_copy(readback_path, key)
             pinned.verify_file(entry_name, file_id)
-            info = pinned.lstat(entry_name)
+            pre_info = pinned.lstat(entry_name)
+            try:
+                _, sales = check_copy(readback_path, key)
+            except RuntimeError as error:
+                pinned.verify_file(entry_name, file_id)
+                post_info = pinned.lstat(entry_name)
+                if _stat_signature(post_info) != _stat_signature(pre_info):
+                    return _BackupCheckResult(
+                        _BackupCheckStatus.INCONCLUSIVE,
+                        error=OSError(f"{pinned.folder / entry_name} changed during verification"),
+                    )
+                return _BackupCheckResult(
+                    _BackupCheckStatus.CORRUPT,
+                    file_id=file_id,
+                    mtime_ns=post_info.st_mtime_ns,
+                    size=post_info.st_size,
+                    error=error,
+                )
+            pinned.verify_file(entry_name, file_id)
+            post_info = pinned.lstat(entry_name)
+            if _stat_signature(post_info) != _stat_signature(pre_info):
+                return _BackupCheckResult(
+                    _BackupCheckStatus.INCONCLUSIVE,
+                    error=OSError(f"{pinned.folder / entry_name} changed during verification"),
+                )
             return _BackupCheckResult(
                 _BackupCheckStatus.VALID,
                 file_id=file_id,
-                mtime_ns=info.st_mtime_ns,
-                size=info.st_size,
+                mtime_ns=post_info.st_mtime_ns,
+                size=post_info.st_size,
                 sales=sales,
             )
     except FileNotFoundError as error:
@@ -1564,14 +1590,6 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
         except OSError as verify_error:
             return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=verify_error)
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
-    except RuntimeError as error:
-        return _BackupCheckResult(
-            _BackupCheckStatus.CORRUPT,
-            file_id=verified_id,
-            mtime_ns=initial_info.st_mtime_ns,
-            size=initial_info.st_size,
-            error=error,
-        )
     except (OSError, WrongKey, sqlcipher.Error) as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
 
@@ -1780,9 +1798,15 @@ def _cleanup_obsolete_rollbacks(
         stop_cleanup = False
         try:
             with pinned.verified_readback(candidate) as (readback_path, file_id):
+                pinned.verify_file(candidate, file_id)
+                pre_info = pinned.lstat(candidate)
                 try:
                     _, sales = check_copy(readback_path, key)
                 except RuntimeError:
+                    pinned.verify_file(candidate, file_id)
+                    post_info = pinned.lstat(candidate)
+                    if _stat_signature(post_info) != _stat_signature(pre_info):
+                        raise OSError(f"{folder / candidate} changed during verification") from None
                     if pinned.keeps_open_across_replace:
                         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
                             stop_cleanup = True
@@ -1792,7 +1816,10 @@ def _cleanup_obsolete_rollbacks(
                         unlink_after_close = (file_id, "a damaged")
                 else:
                     pinned.verify_file(candidate, file_id)
-                    candidate_mtime = pinned.lstat(candidate).st_mtime_ns
+                    post_info = pinned.lstat(candidate)
+                    if _stat_signature(post_info) != _stat_signature(pre_info):
+                        raise OSError(f"{folder / candidate} changed during verification")
+                    candidate_mtime = post_info.st_mtime_ns
                     newer_by_mtime = candidate_mtime > target_mtime_ns
                     newer_by_sales = target_sales is not None and sales > target_sales
                     if newer_by_mtime or newer_by_sales:
@@ -1901,9 +1928,15 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 restored_sales: int | None = None
                 try:
                     with pinned.verified_readback(candidate) as (readback_path, file_id):
+                        pinned.verify_file(candidate, file_id)
+                        pre_info = pinned.lstat(candidate)
                         try:
                             _, sales = check_copy(readback_path, key)
                         except RuntimeError:
+                            pinned.verify_file(candidate, file_id)
+                            post_info = pinned.lstat(candidate)
+                            if _stat_signature(post_info) != _stat_signature(pre_info):
+                                raise OSError(f"{folder / candidate} changed during verification") from None
                             # Definitively damaged rollback copy (decrypted with key, failed integrity check);
                             # do not restore, and remove only if verified identity still matches.
                             if pinned.keeps_open_across_replace:
@@ -1914,6 +1947,8 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                         else:
                             pinned.verify_file(candidate, file_id)
                             cand_info = pinned.lstat(candidate)
+                            if _stat_signature(cand_info) != _stat_signature(pre_info):
+                                raise OSError(f"{folder / candidate} changed during verification")
                             restored_id = file_id
                             restored_mtime_ns = cand_info.st_mtime_ns
                             restored_size = cand_info.st_size

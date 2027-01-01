@@ -894,7 +894,8 @@ class PinnedDirectory:
                 self.verify_file(rollback_name, dst_id)
                 return rollback_name, dst_id
             except BaseException:
-                self.unlink(rollback_name, missing_ok=True, verify=False)
+                with suppress(ValueError):
+                    self._cleanup_staged_rollback(rollback_name, dst_id)
                 raise
 
         staging_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
@@ -958,10 +959,11 @@ class PinnedDirectory:
             self.sync()
             return rollback_name, rb_id
         except BaseException:
-            if not promoted:
-                self.unlink(staging_name, missing_ok=True, verify=False)
-            else:
-                self.unlink(rollback_name, missing_ok=True, verify=False)
+            with suppress(ValueError):
+                if not promoted:
+                    self._cleanup_staged_rollback(staging_name, rb_id)
+                else:
+                    self._cleanup_staged_rollback(rollback_name, rb_id)
             raise
 
     def _rollback_failed_publish(
@@ -1055,6 +1057,18 @@ class PinnedDirectory:
                 rollback_error,
             )
 
+    def _cleanup_staged_rollback(self, name: str, expected: FileIdentity | None) -> bool:
+        """Unlink staged rollback `name` only if `expected` identity is established and still matches."""
+        log = logging.getLogger(__name__)
+        if expected is None:
+            log.warning("staged rollback %s has no established identity; preserving it", self.folder / name)
+            return False
+        try:
+            return self.unlink_verified(name, expected, missing_ok=True)
+        except OSError as error:
+            log.warning("staged rollback %s could not be removed (%s); preserving it", self.folder / name, error)
+            return False
+
     def publish_verified(self, src_name: str, dst_name: str, expected: FileIdentity) -> None:
         """Transactionally publish `src_name` (verified as `expected`) to `dst_name`.
 
@@ -1063,6 +1077,8 @@ class PinnedDirectory:
         If `dst_name` already exists as a regular file, preserves a rollback entry before
         replacing; if post-replace verification fails, restores the previous good file (or
         removes any unverified entry when no previous file existed) before raising.
+        Syncs the verified replacement directory entry before removing the staged rollback
+        (using identity-checked cleanup) and syncs cleanup.
         """
         _validate_entry_name(src_name)
         _validate_entry_name(dst_name)
@@ -1073,7 +1089,6 @@ class PinnedDirectory:
         replaced = False
         rollback_name: str | None = None
         rollback_id: FileIdentity | None = None
-        rollback_consumed = False
         try:
             self.verify_file(src_name, expected)
             prev_id = self._probe_existing_regular_file(dst_name)
@@ -1086,17 +1101,20 @@ class PinnedDirectory:
                 self.verify_file(dst_name, expected)
             except BaseException as verify_error:
                 self._rollback_failed_publish(dst_name, rollback_name, rollback_id, verify_error)
-                rollback_consumed = True
                 raise
-            if rollback_name is not None:
-                self.unlink(rollback_name, missing_ok=True)
-                rollback_consumed = True
+            # Sync the verified replacement directory entry while retaining the rollback entry
+            # so a sync failure never leaves the directory without a recovery copy.
             self.sync()
+            if rollback_name is not None and self._cleanup_staged_rollback(rollback_name, rollback_id):
+                self.sync()
         finally:
             if not replaced:
                 self.unlink(src_name, missing_ok=True, verify=False)
-            if rollback_name is not None and not rollback_consumed:
-                self.unlink(rollback_name, missing_ok=True, verify=False)
+                if rollback_name is not None:
+                    with suppress(ValueError):
+                        if self._cleanup_staged_rollback(rollback_name, rollback_id):
+                            with suppress(OSError):
+                                self.sync()
 
     def replace(self, src_name: str, dst_name: str) -> None:
         """Atomically rename `src_name` over `dst_name` within the pinned directory."""
