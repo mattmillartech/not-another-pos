@@ -38,6 +38,51 @@ def test_own_discount_limit_and_refund_allowance_persist_and_rename(tmp_path: Pa
         till.close()
 
 
+@pytest.mark.parametrize("line", [False, True])
+def test_rename_keeps_held_basket_discount_attribution(tmp_path: Path, line: bool) -> None:
+    """A held basket's staff discount follows its clerk's new name; saved sales keep theirs."""
+    from napos.domain.discount import STAFF, Discount
+    from napos.domain.sale import Line, Sale
+
+    clerk = demo.CLERKS[0]
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        till.set_staff_discount_limit(1000)
+        till.set_own_staff_discount_limit(clerk, 2500)
+        product = next(iter(till.products.values()))
+
+        def discounted() -> Sale:
+            sale = Sale(lines=[Line(product, 1000)])
+            if line:
+                sale.set_line_discount(0, "percent", 2000, STAFF + clerk)
+            else:
+                sale.set_discount(Discount(STAFF + clerk, points=2000))
+            return sale
+
+        saved = discounted()
+        saved.pay_cash(saved.total)
+        till.store.save_sale("saved-before-rename", clerk, saved)
+        parked = till.park(clerk, discounted(), "held-before-rename")
+        held_total = parked.total
+        till.rename_clerk(clerk, "Renamed")
+    finally:
+        till.close()
+
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        resumed, _, _ = till.resume(parked.id, "Renamed")
+        assert resumed is not None
+        assert not resumed.staff_discounts_cleared
+        assert resumed.cart.sale.total == held_total
+        assert resumed.cart.sale.staff_discount_labels() == (STAFF + "Renamed",)
+        # The sale saved before the rename keeps the name it was made under.
+        table = "sale_line" if line else "sale"
+        labels = [row[0] for row in till.store.db.execute(f"SELECT discount_label FROM {table}").fetchall()]
+        assert STAFF + clerk in labels
+    finally:
+        till.close()
+
+
 def _controller() -> Controller:
     products = [Product("mug", "Ceramic Mug", 2000, "Home", tax="none")]
     till = open_demo(products, TaxSettings(), [], demo.people())
@@ -102,5 +147,78 @@ def test_refund_allowance_opens_refunds_without_admin(app) -> None:
         controller.lockCancel()
         controller.go("sell")
         assert controller._screen == "sell"
+    finally:
+        controller.till.close()
+
+
+@pytest.mark.parametrize("line", [False, True])
+@pytest.mark.parametrize("rename", [False, True])
+def test_pending_checkout_discount_survives_other_clerk_rename(tmp_path: Path, line: bool, rename: bool) -> None:
+    """An unfinished checkout carrying another clerk's discount still completes."""
+    from napos.domain.discount import STAFF, Discount
+    from napos.domain.sale import Line, Sale
+
+    clerk, other = demo.CLERKS[0], demo.CLERKS[1]
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        till.set_staff_discount_limit(1000)
+        till.set_own_staff_discount_limit(clerk, 2500)
+        product = next(iter(till.products.values()))
+        sale = Sale(lines=[Line(product, 1000)])
+        if line:
+            sale.set_line_discount(0, "percent", 2000, STAFF + clerk)
+        else:
+            sale.set_discount(Discount(STAFF + clerk, points=2000))
+        total = sale.total
+        sale.pay_cash(total)
+        till.save_pending("pending-rename", other, sale)
+    finally:
+        till.close()
+
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        assert till.pending is not None
+        if rename:
+            till.rename_clerk(clerk, "Renamed")
+        assert till.pending.sale.total == total
+        assert till.pending.sale.staff_discount_labels() == (STAFF + ("Renamed" if rename else clerk),)
+        assert till.store.save_sale("pending-rename", other, till.pending.sale) > 0
+    finally:
+        till.close()
+
+
+@pytest.mark.parametrize("line", [False, True])
+@pytest.mark.parametrize("rename", [False, True])
+def test_on_screen_discount_survives_other_clerk_rename(app, line: bool, rename: bool) -> None:
+    """Renaming a clerk in Staff does not clear their discount on the basket on screen."""
+    from ui_helpers import admin
+
+    from napos.domain.discount import STAFF, Discount
+
+    clerk, other = demo.CLERKS[0], demo.CLERKS[1]
+    controller = _controller()
+    try:
+        controller.till.set_staff_discount_limit(1000)
+        controller.till.set_own_staff_discount_limit(clerk, 2500)
+        controller.start(other)
+        controller.tap("mug")
+        if line:
+            controller.sale.set_line_discount(0, "percent", 2000, STAFF + clerk)
+        else:
+            controller.sale.set_discount(Discount(STAFF + clerk, points=2000))
+        total = controller.sale.total
+        if rename:
+            admin(controller, "staff")
+            controller.staff.pick(clerk)
+            controller.staff.rename()
+            for _ in clerk:
+                controller.nameBack()
+            for letter in "renamed":
+                controller.nameKey(letter)
+            controller.nameOk()
+            assert "Renamed" in controller.till.people
+        controller._emit()
+        assert controller.sale.total == total
+        assert controller.sale.staff_discount_labels() == (STAFF + ("Renamed" if rename else clerk),)
     finally:
         controller.till.close()
