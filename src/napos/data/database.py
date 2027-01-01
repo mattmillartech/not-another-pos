@@ -1782,7 +1782,7 @@ def _publish_restored_rollback(
         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
             return None
         if target_check.status is _BackupCheckStatus.MISSING:
-            pinned._promote_if_missing(candidate, target)
+            pinned._promote_exclusive(candidate, target)
         else:
             pinned.replace(candidate, target)
         replaced = True

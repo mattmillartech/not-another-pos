@@ -1058,29 +1058,12 @@ class PinnedDirectory:
             f"atomic no-replace promotion is not supported in {self.folder}",
         )
 
-    def _promote_if_missing(self, src_name: str, dst_name: str) -> None:
-        """Promote `src_name` to absent `dst_name`, using atomic no-replace when supported or dir_fd lstat+replace on POSIX ENOTSUP mounts."""
-        try:
-            self._promote_exclusive(src_name, dst_name)
-        except OSError as error:
-            if error.errno != errno.ENOTSUP or self._fd is None:
-                raise
-            # Compatible path for POSIX filesystems supporting neither RENAME_NOREPLACE nor
-            # hard links (for example Linux exFAT or FUSE-mounted FAT USB drives): verify absence
-            # inside `dir_fd` immediately before renaming.
-            try:
-                self.lstat(dst_name)
-            except FileNotFoundError:
-                self.replace(src_name, dst_name)
-            else:
-                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(self.folder / dst_name)) from None
-
     def _promote_staging_to_rollback(self, staging_name: str, dst_name: str) -> str:
         """Promote `staging_name` to a fresh unused `.rollback-*` name without overwriting existing rollbacks."""
         for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
             candidate = f"{dst_name}.rollback-{secrets.token_hex(4)}"
             try:
-                self._promote_if_missing(staging_name, candidate)
+                self._promote_exclusive(staging_name, candidate)
             except FileExistsError:
                 continue
             return candidate
@@ -1342,7 +1325,7 @@ class PinnedDirectory:
             verified = False
             try:
                 if dst_missing:
-                    self._promote_if_missing(rollback_name, dst_name)
+                    self._promote_exclusive(rollback_name, dst_name)
                 else:
                     if expected_id is not None:
                         self.verify_file(dst_name, expected_id)

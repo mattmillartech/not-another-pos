@@ -4925,13 +4925,13 @@ def test_bound_readback_reads_pinned_fd_despite_pathname_substitution(
     assert rb.read_bytes() == v2_bytes
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks FAT USB path")
-def test_no_renameat2_no_hardlinks_backup_replacement_succeeds_and_preserves_existing_rollback(
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks fail-closed path")
+def test_no_renameat2_no_hardlinks_backup_replacement_fails_closed_preserving_existing_files(
     till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """On POSIX filesystems supporting neither RENAME_NOREPLACE nor hard links (such as Linux exFAT
-    or FUSE-mounted FAT USB drives), replacing an existing backup must succeed while still preserving
-    any pre-existing rollback entry on random token collision."""
+    """On POSIX filesystems supporting neither RENAME_NOREPLACE nor hard links, replacing an
+    existing backup must fail closed with ENOTSUP instead of falling back to lstat+os.replace,
+    preserving the existing backup and any pre-existing rollback entry untouched."""
     assert till.backups is not None
     usb = tmp_path / "usb"
     usb.mkdir()
@@ -4943,49 +4943,30 @@ def test_no_renameat2_no_hardlinks_backup_replacement_succeeds_and_preserves_exi
     destination = folder / backups.name_for(START)
     assert check_copy(destination, key)[1] == 1
 
-    # Simulate a pre-existing unresolved rollback whose token collides with the first random candidate.
     existing_rollback = folder / f"{destination.name}.rollback-deadbeef"
     existing_sentinel = b"preexisting-fat-rollback-must-not-be-overwritten"
     existing_rollback.write_bytes(existing_sentinel)
 
-    # Simulate Linux exFAT / FUSE FAT: no renameat2(RENAME_NOREPLACE) and no hard links.
+    # Simulate a POSIX mount with neither renameat2(RENAME_NOREPLACE) nor hard links.
     monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
 
     def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
         self._hardlinks_unsupported = True
         return False
 
+    def forbid_replace(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("os.replace must never be called when atomic no-replace promotion is unavailable")
+
     monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
     monkeypatch.setattr(database, "recover_rollbacks", lambda *_args, **_kwargs: None)
-
-    tokens = iter(["deadbeef", "cafebabe"])
-    real_token_hex = permissions.secrets.token_hex
-    real_promote_staging = permissions.PinnedDirectory._promote_staging_to_rollback
-    in_promote_staging = False
-
-    def colliding_token_hex(nbytes: int | None = None) -> str:
-        if in_promote_staging:
-            try:
-                return next(tokens)
-            except StopIteration:
-                pass
-        return real_token_hex(nbytes)
-
-    def wrap_promote_staging(self: permissions.PinnedDirectory, staging_name: str, dst_name: str) -> str:
-        nonlocal in_promote_staging
-        in_promote_staging = True
-        try:
-            return real_promote_staging(self, staging_name, dst_name)
-        finally:
-            in_promote_staging = False
-
-    monkeypatch.setattr(permissions.secrets, "token_hex", colliding_token_hex)
-    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_staging_to_rollback", wrap_promote_staging)
+    monkeypatch.setattr(os, "replace", forbid_replace)
 
     sell(till, 2)
-    backups.snapshot(till.backups.database, key, folder, START)
+    with pytest.raises(OSError) as exc_info:
+        backups.snapshot(till.backups.database, key, folder, START)
+    assert exc_info.value.errno == errno.ENOTSUP
 
-    assert check_copy(destination, key)[1] == 2
+    assert check_copy(destination, key)[1] == 1
     assert existing_rollback.exists()
     assert existing_rollback.read_bytes() == existing_sentinel
     assert list(folder.glob("*.partial-*")) == []
@@ -5158,14 +5139,14 @@ def test_recovery_binds_bound_readback_snapshot_metadata_against_pre_baseline_re
         assert rb.read_bytes() == rewrite_payload
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks FAT USB recovery path")
-@pytest.mark.parametrize("concurrent_collision", [False, True])
-def test_missing_target_recovery_succeeds_on_no_renameat2_no_hardlinks_mount_and_preserves_collision(
-    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent_collision: bool
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks fail-closed recovery path")
+@pytest.mark.parametrize("mode", ["absent_target", "foreign_target_injected_after_stat"])
+def test_missing_target_recovery_fails_closed_on_no_renameat2_no_hardlinks_mount_preserving_entries(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
 ) -> None:
-    """Missing-target rollback recovery must remain available on POSIX mounts lacking both
-    `RENAME_NOREPLACE` and hard links (e.g. Linux exFAT / FUSE FAT), while still preserving
-    both destination and rollback if a concurrent destination appears before promotion."""
+    """When neither `renameat2(RENAME_NOREPLACE)` nor hard links are supported, missing-target
+    rollback recovery must fail closed without falling back to `lstat`+`os.replace`, preserving
+    both any concurrently created foreign destination and the rollback candidate."""
     assert till.backups is not None
     usb = tmp_path / "usb"
     usb.mkdir()
@@ -5186,36 +5167,108 @@ def test_missing_target_recovery_succeeds_on_no_renameat2_no_hardlinks_mount_and
     rb = folder / f"{target.name}.rollback-22222222"
     rb.write_bytes(v1_bytes)
 
-    # Simulate Linux exFAT / FUSE FAT: no renameat2(RENAME_NOREPLACE) and no hard links.
+    # Simulate a POSIX mount with neither renameat2(RENAME_NOREPLACE) nor hard links.
     monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
 
     def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
         self._hardlinks_unsupported = True
         return False
 
+    def forbid_replace(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("os.replace must never be called when atomic no-replace promotion is unavailable")
+
     monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+    monkeypatch.setattr(os, "replace", forbid_replace)
 
-    if concurrent_collision:
-        real_promote_if_missing = permissions.PinnedDirectory._promote_if_missing
+    injected = False
+    if mode == "foreign_target_injected_after_stat":
+        real_promote_exclusive = permissions.PinnedDirectory._promote_exclusive
 
-        def create_target_before_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
-            if dst_name == target.name and not target.exists():
+        def inject_foreign_target_during_promote(
+            self: permissions.PinnedDirectory, src_name: str, dst_name: str
+        ) -> None:
+            nonlocal injected
+            if dst_name == target.name and not injected:
+                injected = True
                 target.write_bytes(v2_bytes)
-            real_promote_if_missing(self, src_name, dst_name)
+            real_promote_exclusive(self, src_name, dst_name)
 
-        monkeypatch.setattr(permissions.PinnedDirectory, "_promote_if_missing", create_target_before_promote)
+        monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", inject_foreign_target_during_promote)
 
     database.recover_rollbacks(folder, re.escape(target.name), key)
 
-    if concurrent_collision:
+    assert rb.exists()
+    assert check_copy(rb, key)[1] == 1
+    if mode == "foreign_target_injected_after_stat":
+        assert injected
         assert target.exists()
         assert check_copy(target, key)[1] == 2
-        assert rb.exists()
-        assert check_copy(rb, key)[1] == 1
     else:
-        assert target.exists()
-        assert check_copy(target, key)[1] == 1
-        assert not rb.exists()
+        assert not target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks fail-closed rollback path")
+def test_rollback_failed_publish_dst_missing_fails_closed_without_replace_on_enotsup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When `_rollback_failed_publish` sees `dst_name` missing and no atomic no-replace primitive
+    is available, it must fail closed without calling `os.replace`, preserving both any concurrently
+    created foreign destination and the staged rollback."""
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    dst = folder / "napos-20260101-000000Z.db"
+    rb = folder / f"{dst.name}.rollback-33333333"
+    rb.write_bytes(b"older-verified-rollback")
+    foreign_bytes = b"concurrent-foreign-destination"
+
+    monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+
+    def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+        self._hardlinks_unsupported = True
+        return False
+
+    def forbid_replace(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("os.replace must never be called when atomic no-replace promotion is unavailable")
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+    monkeypatch.setattr(os, "replace", forbid_replace)
+
+    with permissions.pin_directory(folder) as pinned:
+        rb_info = pinned.lstat(rb.name)
+        rb_id = permissions.FileIdentity(posix=(rb_info.st_dev, rb_info.st_ino))
+        rb_meta = permissions.FileMetadata(
+            size=rb_info.st_size,
+            mtime_ns=rb_info.st_mtime_ns,
+            ctime_ns=rb_info.st_ctime_ns,
+        )
+        # Missing destination triggers the `dst_missing` branch in `_rollback_failed_publish`.
+        fake_expected_id = permissions.FileIdentity(posix=(rb_info.st_dev, rb_info.st_ino + 1))
+
+        real_promote_exclusive = permissions.PinnedDirectory._promote_exclusive
+        injected = False
+
+        def inject_foreign_target(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+            nonlocal injected
+            if dst_name == dst.name and not injected:
+                injected = True
+                dst.write_bytes(foreign_bytes)
+            real_promote_exclusive(self, src_name, dst_name)
+
+        monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", inject_foreign_target)
+
+        pinned._rollback_failed_publish(
+            dst.name,
+            rb.name,
+            rb_id,
+            OSError("simulated post-replace failure"),
+            expected_id=fake_expected_id,
+            rollback_metadata=rb_meta,
+            rollback_is_hardlink=False,
+        )
+
+    assert injected
+    assert dst.read_bytes() == foreign_bytes
+    assert rb.read_bytes() == b"older-verified-rollback"
 
 
 @pytest.mark.parametrize("failure_mode", ["damaged_log", "till_in_use"])
