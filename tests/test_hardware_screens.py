@@ -1122,7 +1122,7 @@ def test_network_printer_entry_validates_normalizes_persists_and_survives_rescan
         reopened.nextPrinter()
         assert reopened.till.devices.printer == "tcp://printer.local:9101"
 
-        # Submitting blank clears the saved network printer.
+        # Submitting blank clears the saved network printer when it is the active printer.
         reopened.editNetworkPrinter()
         _type_on_name_screen(reopened, "")
         assert reopened.view["naming"] == {}
@@ -1130,3 +1130,70 @@ def test_network_printer_entry_validates_normalizes_persists_and_survives_rescan
     finally:
         reopened.till.close()
         reopened.close()
+
+
+def test_clearing_network_editor_preserves_unrelated_local_printer_selection(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+
+        # Save a network printer, then cycle to the local printer.
+        controller.editNetworkPrinter()
+        _type_on_name_screen(controller, "192.0.2.10:9100")
+        assert controller.till.devices.printer == "tcp://192.0.2.10:9100"
+
+        controller.nextPrinter()
+        assert controller.till.devices.printer == ""
+        controller.nextPrinter()
+        assert controller.till.devices.printer == "Counter printer"
+
+        # Clearing the network editor clears the saved network address without disturbing the local printer.
+        controller.editNetworkPrinter()
+        assert controller.view["naming"]["text"] == "tcp://192.0.2.10:9100"
+        _type_on_name_screen(controller, "")
+        assert controller.view["naming"] == {}
+        assert controller.till.devices.printer == "Counter printer"
+        assert controller.view["devices"]["printer"] == "Counter printer"
+
+        # Cycling printers no longer includes the cleared network printer.
+        controller.nextPrinter()
+        assert controller.till.devices.printer == ""
+        controller.nextPrinter()
+        assert controller.till.devices.printer == "Counter printer"
+
+        # Clearing again when no network printer is saved also keeps the local printer intact.
+        controller.editNetworkPrinter()
+        assert controller.view["naming"]["text"] == ""
+        _type_on_name_screen(controller, "")
+        assert controller.till.devices.printer == "Counter printer"
+    finally:
+        controller.till.close()
+        controller.close()
+
+
+def test_network_printer_editor_accepts_long_hostnames_and_bracketed_ipv6_with_port(
+    tmp_path: Path, app: QCoreApplication
+) -> None:
+    controller = open_app(tmp_path, MadeUp())
+    try:
+        admin(controller, "devices")
+        until(lambda: not controller.view["devices"]["scanning"])
+
+        long_host = "receipt-printer-front-counter-building-a.shop.example.com:9101"
+        assert len(long_host) > 40
+        controller.editNetworkPrinter()
+        assert controller.view["naming"]["purpose"] == "network_printer"
+        _type_on_name_screen(controller, long_host)
+        assert controller.view["naming"] == {}
+        assert controller.till.devices.printer == f"tcp://{long_host}"
+
+        controller.editNetworkPrinter()
+        _type_on_name_screen(controller, "[2001:db8::1]:9102")
+        assert controller.view["naming"] == {}
+        assert controller.till.devices.printer == "tcp://[2001:db8::1]:9102"
+    finally:
+        controller.till.close()
+        controller.close()

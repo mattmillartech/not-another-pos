@@ -25,6 +25,7 @@ from .state import Good, ShellHost
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
 PRINTER_WAIT = 5.0
+MAX_NETWORK_PRINTER_LENGTH = 265  # tcp:// (6) + 253-char hostname + :65535 (6)
 
 
 @QmlElement
@@ -140,10 +141,10 @@ class DevicesController(QObject):
 
         def done(value: str) -> str:
             if not value.strip():
-                if self._set_devices(printer=""):
-                    self.saved_network_printer = ""
-                    return ""
-                return self._get_message() or "Could not save printer setting."
+                if self._host.till.devices.printer.lower().startswith("tcp://") and not self._set_devices(printer=""):
+                    return self._get_message() or "Could not save printer setting."
+                self.saved_network_printer = ""
+                return ""
             try:
                 normalized = normalize_tcp_printer(value)
             except ValueError as error:
@@ -157,8 +158,9 @@ class DevicesController(QObject):
             "network_printer",
             current,
             title="Network printer address",
-            hint="Host or IP, with optional port (default 9100). Example: 192.0.2.10:9100",
+            hint="Host or IP, with optional port (default 9100). Example: 192.0.2.10:9100 or [::1]:9100",
             done=done,
+            max_length=MAX_NETWORK_PRINTER_LENGTH,
         )
 
     @Slot()

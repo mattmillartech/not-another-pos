@@ -40,7 +40,9 @@ Rectangle {
     Column {
         x: 16; y: 220; width: 992; spacing: 10
         Repeater {
-            model: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
+            model: screen.n.purpose === "network_printer"
+                ? ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", ":/[]"]
+                : ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
             Row {
                 required property var modelData
                 id: keyRow

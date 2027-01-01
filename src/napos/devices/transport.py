@@ -19,7 +19,7 @@ import threading
 from contextlib import suppress
 from pathlib import Path
 from time import monotonic, sleep
-from typing import Protocol
+from typing import Any, Protocol
 
 from . import escpos
 from .base import DeviceError, PrinterReadiness, readiness_error, readiness_from_error
@@ -713,6 +713,85 @@ def _cups_error(queue: str, stderr: str, *, fallback: str) -> DeviceError:
     return DeviceError(fallback, code="printer_failed")
 
 
+def _resolve_tcp(host: str, port: int, deadline: float) -> list[tuple[int, int, int, str, Any]]:
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if addr.version == 6:
+            return [(socket.AF_INET6, socket.SOCK_STREAM, 0, "", (str(addr), port, 0, 0))]
+        return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", (str(addr), port))]
+
+    left = deadline - monotonic()
+    if left <= 0:
+        raise TimeoutError("timed out")
+
+    done = threading.Event()
+    resolved: list[tuple[int, int, int, str, Any]] = []
+    failure: list[BaseException] = []
+
+    def lookup() -> None:
+        try:
+            resolved.extend(socket.getaddrinfo(host, port, 0, socket.SOCK_STREAM))
+        except BaseException as error:  # noqa: BLE001
+            failure.append(error)
+        finally:
+            done.set()
+
+    threading.Thread(target=lookup, name="napos-tcp-dns", daemon=True).start()
+    if not done.wait(timeout=left):
+        raise TimeoutError("timed out")
+    if failure:
+        raise failure[0]
+    if not resolved:
+        raise socket.gaierror(f"Could not resolve {host}")
+    return resolved
+
+
+def _connect_tcp(host: str, port: int, deadline: float) -> socket.socket:
+    infos = _resolve_tcp(host, port, deadline)
+    last_error: OSError | None = None
+    for family, socktype, proto, _canonname, sockaddr in infos:
+        left = deadline - monotonic()
+        if left <= 0:
+            raise TimeoutError("timed out") from last_error
+        sock = socket.socket(family, socktype, proto)
+        try:
+            sock.settimeout(left)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as error:
+            with suppress(OSError):
+                sock.close()
+            last_error = error
+            if monotonic() >= deadline:
+                raise TimeoutError("timed out") from error
+    if last_error is not None:
+        raise last_error
+    raise OSError("Could not connect to printer.")
+
+
+def _parse_cups_completed_alerts(stdout: str, job_id: str) -> set[str] | None:
+    """Return lowercased `Alerts:` tokens for `job_id` from `lpstat -W completed -l -o` output, or None if absent."""
+    found = False
+    in_job = False
+    alerts: set[str] = set()
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            parts = line.split()
+            in_job = bool(parts) and parts[0] == job_id
+            if in_job:
+                found = True
+        elif in_job:
+            stripped = line.strip()
+            if stripped.lower().startswith("alerts:"):
+                alerts.update(stripped.split(":", 1)[1].lower().split())
+    return alerts if found else None
+
+
 class Tcp9100Transport:
     """A network ESC/POS printer listening on raw TCP (usually port 9100)."""
 
@@ -731,11 +810,10 @@ class Tcp9100Transport:
                 host, port = _parse_tcp_address(self.address)
             except DeviceError as error:
                 return readiness_from_error(error)
-            left = deadline - monotonic()
-            if left <= 0:
+            if monotonic() >= deadline:
                 return PrinterReadiness("busy", "The printer is busy.")
             try:
-                sock = socket.create_connection((host, port), timeout=left)
+                sock = _connect_tcp(host, port, deadline)
             except socket.gaierror:
                 return PrinterReadiness("offline", f"Could not find network printer {host}.")
             except ConnectionRefusedError:
@@ -756,9 +834,9 @@ class Tcp9100Transport:
             raise DeviceError("The printer is busy.", code="printer_busy")
         try:
             host, port = _parse_tcp_address(self.address)
-            left = _time_left(deadline)
+            _time_left(deadline)
             try:
-                sock = socket.create_connection((host, port), timeout=left)
+                sock = _connect_tcp(host, port, deadline)
             except socket.gaierror as error:
                 raise DeviceError(f"Could not find network printer {host}.", code="printer_dns") from error
             except ConnectionRefusedError as error:
@@ -785,11 +863,7 @@ class Tcp9100Transport:
                     submitted = True
                 if data:
                     sock.settimeout(_time_left(deadline))
-                    try:
-                        sock.shutdown(socket.SHUT_WR)
-                    except OSError as error:
-                        if error.errno not in (errno.ENOTCONN, errno.EINVAL):
-                            raise
+                    sock.shutdown(socket.SHUT_WR)
             except (DeviceError, TimeoutError, OSError) as error:
                 if submitted:
                     raise DeviceError(
@@ -850,8 +924,7 @@ class CupsQueue:
             if not data:
                 return
             job_id = self._submit(queue, data, deadline)
-            if job_id:
-                self._follow(queue, job_id, deadline)
+            self._follow(queue, job_id, deadline)
         finally:
             self._one_at_a_time.release()
 
@@ -917,10 +990,15 @@ class CupsQueue:
         if proc.returncode != 0:
             raise _cups_error(queue, stderr, fallback=f"CUPS did not take the print job for {queue}.")
         match = _CUPS_JOB_ID.search(stdout)
-        return match.group(1) if match else ""
+        if not match:
+            raise DeviceError(
+                "CUPS accepted the print job without a job ID. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            )
+        return match.group(1)
 
     def _follow(self, queue: str, job_id: str, deadline: float) -> None:
-        """Wait until the submitted job leaves the CUPS queue, or cancel it."""
+        """Wait until the submitted job leaves the CUPS queue and confirm completed status, or cancel it."""
         try:
             while True:
                 result = subprocess.run(
@@ -938,7 +1016,7 @@ class CupsQueue:
                     )
                 active_jobs = {line.split()[0] for line in result.stdout.splitlines() if line.split()}
                 if job_id not in active_jobs:
-                    return
+                    break
                 sleep(min(LOOK_EVERY, _time_left(deadline)))
         except (subprocess.TimeoutExpired, DeviceError, OSError) as error:
             self._cancel(job_id)
@@ -946,6 +1024,38 @@ class CupsQueue:
                 "The printer did not confirm delivery. Check the printer and its CUPS queue before retrying.",
                 code="printer_status_unknown",
             ) from error
+        self._confirm_completed(queue, job_id, deadline)
+
+    def _confirm_completed(self, queue: str, job_id: str, deadline: float) -> None:
+        try:
+            result = subprocess.run(
+                ["lpstat", "-W", "completed", "-l", "-o", queue],
+                capture_output=True,
+                text=True,
+                timeout=_time_left(deadline),
+                check=False,
+                env=_cups_env(),
+            )
+        except (subprocess.TimeoutExpired, DeviceError, OSError) as error:
+            raise DeviceError(
+                "CUPS did not confirm job completion. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            ) from error
+        if result.returncode != 0:
+            raise DeviceError(
+                "CUPS did not confirm job completion. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            )
+        alerts = _parse_cups_completed_alerts(result.stdout, job_id)
+        if (
+            alerts is None
+            or "job-completed-successfully" not in alerts
+            or any(bad in token for token in alerts for bad in ("cancel", "abort", "error"))
+        ):
+            raise DeviceError(
+                "CUPS did not confirm job completion. Check the printer and its CUPS queue before retrying.",
+                code="printer_status_unknown",
+            )
 
     def _cancel(self, job_id: str) -> None:
         with suppress(OSError, subprocess.TimeoutExpired):

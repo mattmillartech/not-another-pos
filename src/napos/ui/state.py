@@ -176,6 +176,7 @@ class ShellHost(Protocol):
         title: str = "",
         hint: str = "",
         done: Callable[[str], str] | None = None,
+        max_length: int = 0,
     ) -> None: ...
     def ask_admin(
         self,

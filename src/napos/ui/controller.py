@@ -196,7 +196,7 @@ def _percent(points: int) -> str:
 
 
 NAME_LENGTH = 40
-NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+"
+NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+[]"
 CORRECTION_REASONS = ("Stock count", "Damaged", "Spoiled", "Missing")
 TAX_EXEMPT_REASONS = ("Charity / non-profit", "School / government", "Reseller", "Agricultural", "Other")
 
@@ -279,8 +279,9 @@ class _ShellBridge:
         title: str = "",
         hint: str = "",
         done: Callable[[str], str] | None = None,
+        max_length: int = 0,
     ) -> None:
-        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done, max_length=max_length)
 
     def ask_admin(
         self,
@@ -1530,9 +1531,10 @@ class Controller(QObject):
         title: str = "",
         hint: str = "",
         done: Callable[[str], str] | None = None,
+        max_length: int = 0,
     ) -> None:
         """Open the on-screen keyboard and refresh the view."""
-        self._naming = Naming(purpose, text, title=title, hint=hint, done=done)
+        self._naming = Naming(purpose, text, title=title, hint=hint, done=done, max_length=max_length)
         self._emit()
 
     def _run_action(
@@ -2371,6 +2373,7 @@ class Controller(QObject):
             "network_printer",
         )
         return {
+            "purpose": naming.purpose,
             "title": title,
             "text": naming.text,
             "cursor": naming.cursor,
