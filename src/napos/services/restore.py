@@ -27,6 +27,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from ..data.database import MIGRATIONS, WrongKey, _statements, check_copy, open_encrypted, transaction
 from ..data.keys import (
     KeyBackend,
+    KeyReplaceSyncError,
     _reject_multiply_linked_key,
     create_key,
     inspect_key_protection,
@@ -706,6 +707,9 @@ def seal_till_key(folder: Path) -> KeyBackend:
     files = (folder / DATABASE, folder / KEY)
     if not (folder / RESTORING).exists() and not all(path.is_file() for path in files):
         raise RestoreError("Choose an existing till with a database and key.")
+    committed_backend: KeyBackend | None = None
+    sync_error: KeyReplaceSyncError | None = None
+    result: KeyBackend | None = None
     lock = FolderLock(folder)
     try:
         if _pending_switch(folder):
@@ -732,7 +736,39 @@ def seal_till_key(folder: Path) -> KeyBackend:
             if not has_till_schema(staged, key, version):
                 raise RestoreError("Incomplete or inconsistent till schema.")
         if protection in ("dpapi", "systemd-creds"):
-            return protection
-        return replace_key_sealed(key_file, key)
-    finally:
+            result = protection
+        else:
+            try:
+                committed_backend = replace_key_sealed(key_file, key)
+                result = committed_backend
+            except KeyReplaceSyncError as error:
+                committed_backend = error.backend
+                sync_error = error
+    except BaseException as error:
+        try:
+            lock.release()
+        except (OSError, RuntimeError, KeyboardInterrupt) as cleanup:
+            error.add_note(f"Could not release the till lock: {cleanup}")
+        raise
+    try:
         lock.release()
+    except BaseException as error:
+        if committed_backend is not None:
+            if sync_error is not None:
+                raise Finished(
+                    f"Key sealed with {committed_backend}, but syncing the till folder and releasing the till lock "
+                    "failed. Check the disk, close the maintenance tool, and run napos --health DIR before reopening "
+                    "the till."
+                ) from error
+            raise Finished(
+                f"Key sealed with {committed_backend}, but releasing the till lock failed. "
+                "Close the maintenance tool and run napos --health DIR before reopening the till."
+            ) from error
+        raise
+    if sync_error is not None:
+        raise Finished(
+            f"Key sealed with {committed_backend}, but syncing the till folder failed. "
+            "Check the disk and run napos --health DIR before reopening the till."
+        ) from sync_error
+    assert result is not None
+    return result

@@ -274,6 +274,9 @@ def main(argv: list[str] | None = None) -> int:
         assert options.trial_dir is not None
         try:
             protection = seal_till_key(options.trial_dir)
+        except Finished as error:
+            print(f"Warning: {error}", file=sys.stderr)
+            return 1
         except (TillInUse, RestoreError, Unfinished, OSError, ValueError) as error:
             print(f"Key sealing failed. {error}", file=sys.stderr)
             return 1

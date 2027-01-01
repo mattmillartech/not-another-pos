@@ -60,6 +60,14 @@ class KeyUnsealError(OSError):
     """Raised when a sealed `till.key` cannot be unsealed on this host or account."""
 
 
+class KeyReplaceSyncError(OSError):
+    """Raised when a sealed key replacement committed on disk, but syncing the folder failed."""
+
+    def __init__(self, backend: KeyBackend, message: str) -> None:
+        super().__init__(message)
+        self.backend: KeyBackend = backend
+
+
 class _DataBlob(ctypes.Structure):
     _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.c_void_p)]
 
@@ -484,7 +492,13 @@ def replace_key_sealed(path: Path, key: bytes) -> KeyBackend:
     except BaseException:
         temp_path.unlink(missing_ok=True)
         raise
-    sync_folder(path.parent)
+    try:
+        sync_folder(path.parent)
+    except OSError as error:
+        raise KeyReplaceSyncError(
+            backend,
+            f"key was replaced with {backend}, but syncing {path.parent} failed: {error}",
+        ) from error
     return backend
 
 
@@ -519,8 +533,18 @@ def _tighten_key_permissions(path: Path, handle: int, info: os.stat_result) -> N
     raise PermissionError(f"{path} has unsafe permissions ({mode:04o}); restrict it to 0600 before continuing")
 
 
-def _read_key_file_bytes(path: Path, *, repair_permissions: bool) -> bytes:
-    """Safely read bounded bytes from `path` without following links or relaxing permissions."""
+def _parse_key_file_data(data: bytes, path: Path) -> tuple[KeyProtection, bytes]:
+    """Parse bounded `till.key` file bytes into `(protection, payload)` without mutating or unsealing."""
+    if len(data) == LENGTH:
+        return "legacy-raw", data
+    if data.startswith(ENVELOPE_MAGIC):
+        backend, payload = unpack_envelope(data, path)
+        return backend, payload
+    raise ValueError(f"{path} is not a database key")
+
+
+def _read_and_parse_key_file(path: Path, *, repair_permissions: bool) -> tuple[KeyProtection, bytes]:
+    """Safely read and validate `path` before checking or repairing POSIX permissions."""
     if os.name == "nt" and path.is_symlink():
         raise OSError(f"{path} is a link; its target is left alone")
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
@@ -533,59 +557,48 @@ def _read_key_file_bytes(path: Path, *, repair_permissions: bool) -> bytes:
             raise ValueError(f"{path} is not a regular file")
         if info.st_size == 0 or info.st_size > MAX_KEY_FILE_BYTES:
             raise ValueError(f"{path} is not a database key")
-        if os.name != "nt":
-            if not repair_permissions and info.st_mode & 0o077:
-                raise PermissionError("Unsafe key permissions")
-            _tighten_key_permissions(path, handle, info)
     except BaseException:
         os.close(handle)
         raise
     with os.fdopen(handle, "rb") as file:
         data = file.read(MAX_KEY_FILE_BYTES + 1)
-    if len(data) == 0 or len(data) > MAX_KEY_FILE_BYTES:
-        raise ValueError(f"{path} is not a database key")
-    return data
+        if len(data) == 0 or len(data) > MAX_KEY_FILE_BYTES:
+            raise ValueError(f"{path} is not a database key")
+        protection, payload = _parse_key_file_data(data, path)
+        if os.name != "nt":
+            if not repair_permissions and info.st_mode & 0o077:
+                raise PermissionError("Unsafe key permissions")
+            _tighten_key_permissions(path, file.fileno(), info)
+    return protection, payload
 
 
 def inspect_key_protection(path: Path) -> KeyProtection:
     """Read-only inspection of `till.key` protection mode without unsealing or mutating permissions."""
-    data = _read_key_file_bytes(path, repair_permissions=False)
-    if data.startswith(ENVELOPE_MAGIC):
-        backend, _ = unpack_envelope(data, path)
-        return backend
-    if len(data) == LENGTH:
-        return "legacy-raw"
-    raise ValueError(f"{path} is not a database key")
+    protection, _ = _read_and_parse_key_file(path, repair_permissions=False)
+    return protection
 
 
 def read_key(path: Path, *, repair_permissions: bool = True) -> bytes:
     """Read and unseal a private database key file without following links or reading unbounded data."""
-    data = _read_key_file_bytes(path, repair_permissions=repair_permissions)
-    if data.startswith(ENVELOPE_MAGIC):
-        backend, payload = unpack_envelope(data, path)
-        if backend == "raw":
-            return payload
-        if backend == "dpapi":
-            try:
-                crypt32, kernel32 = _windows_dpapi_dlls()
-            except OSError as error:
-                raise KeyUnsealError(str(error)) from error
-            key = _dpapi_unprotect(crypt32, kernel32, payload)
-        else:
-            if not _is_linux():
-                raise KeyUnsealError(
-                    f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}"
-                )
-            executable = _find_systemd_creds()
-            if executable is None:
-                raise KeyUnsealError(f"systemd-creds is not installed to unseal {path}; {_RECOVERY_HINT}")
-            key = _systemd_creds_decrypt(executable, payload)
-        if len(key) != LENGTH:
-            raise ValueError(f"{path} is not a database key")
-        return key
-    if len(data) != LENGTH:
+    protection, payload = _read_and_parse_key_file(path, repair_permissions=repair_permissions)
+    if protection in ("legacy-raw", "raw"):
+        return payload
+    if protection == "dpapi":
+        try:
+            crypt32, kernel32 = _windows_dpapi_dlls()
+        except OSError as error:
+            raise KeyUnsealError(str(error)) from error
+        key = _dpapi_unprotect(crypt32, kernel32, payload)
+    else:
+        if not _is_linux():
+            raise KeyUnsealError(f"{path} is sealed with systemd-creds and cannot be unsealed here; {_RECOVERY_HINT}")
+        executable = _find_systemd_creds()
+        if executable is None:
+            raise KeyUnsealError(f"systemd-creds is not installed to unseal {path}; {_RECOVERY_HINT}")
+        key = _systemd_creds_decrypt(executable, payload)
+    if len(key) != LENGTH:
         raise ValueError(f"{path} is not a database key")
-    return data
+    return key
 
 
 def recovery_text(key: bytes) -> str:

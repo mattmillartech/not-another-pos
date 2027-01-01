@@ -25,6 +25,7 @@ from napos.data.keys import (
     ENVELOPE_VERSION,
     LENGTH,
     MAX_KEY_FILE_BYTES,
+    KeyReplaceSyncError,
     KeySealingUnavailableError,
     KeyUnsealError,
     create_key,
@@ -41,7 +42,7 @@ from napos.data.keys import (
 from napos.data.lock import FolderLock
 from napos.services import restore
 from napos.services.health import check_health
-from napos.services.restore import RestoreError, Unfinished, rotate_key, seal_till_key
+from napos.services.restore import Finished, RestoreError, Unfinished, rotate_key, seal_till_key
 from napos.services.till import Till
 
 
@@ -284,6 +285,60 @@ def test_legacy_32_byte_key_is_readable_and_inspected_as_legacy_raw(tmp_path: Pa
     assert key_from_recovery(recovery_text(raw_key)) == raw_key
 
 
+@pytest.mark.parametrize(
+    "legacy_key",
+    [
+        ENVELOPE_MAGIC + bytes(range(LENGTH - len(ENVELOPE_MAGIC))),
+        ENVELOPE_MAGIC + b"\x01\x05dpapi" + b"\x00\x00\x00\x0d" + b"a" * 13,
+    ],
+)
+def test_legacy_32_byte_key_starting_with_envelope_magic_works_and_seals(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    legacy_key: bytes,
+) -> None:
+    assert len(legacy_key) == LENGTH
+    assert legacy_key.startswith(ENVELOPE_MAGIC)
+
+    key_only = tmp_path / "standalone.key"
+    key_only.write_bytes(legacy_key)
+    if os.name != "nt":
+        os.chmod(key_only, 0o600)
+    assert inspect_key_protection(key_only) == "legacy-raw"
+    assert read_key(key_only) == legacy_key
+
+    # Create a real closed till whose database is encrypted with this exact legacy key.
+    folder = tmp_path / "till"
+    monkeypatch.setattr(keys.sys, "platform", "linux")
+    monkeypatch.setattr(keys, "_is_linux", lambda: True)
+    monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
+    real_token_bytes = keys.secrets.token_bytes
+    monkeypatch.setattr(
+        keys.secrets, "token_bytes", lambda n=LENGTH: legacy_key if n == LENGTH else real_token_bytes(n)
+    )
+    till = make_trial(folder)
+    till.close()
+    monkeypatch.setattr(keys.secrets, "token_bytes", real_token_bytes)
+    key_path = folder / "till.key"
+    key_path.write_bytes(legacy_key)
+    if os.name != "nt":
+        os.chmod(key_path, 0o600)
+
+    assert inspect_key_protection(key_path) == "legacy-raw"
+    assert read_key(key_path) == legacy_key
+    health = check_health(folder)
+    assert health.status == "ok"
+    assert health.key_protection == "legacy-raw"
+
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=True)
+    assert main(["--seal-key", str(folder)]) == 0
+    assert "Key sealed with systemd-creds." in capsys.readouterr().out
+    assert inspect_key_protection(key_path) == "systemd-creds"
+    assert read_key(key_path) == legacy_key
+    assert check_health(folder).status == "ok"
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
 def test_inspect_key_protection_is_strictly_read_only_on_unsafe_permissions(tmp_path: Path) -> None:
     path = tmp_path / "till.key"
@@ -291,6 +346,35 @@ def test_inspect_key_protection_is_strictly_read_only_on_unsafe_permissions(tmp_
     os.chmod(path, 0o644)
     with pytest.raises(PermissionError, match="Unsafe key permissions"):
         inspect_key_protection(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+@pytest.mark.parametrize(
+    "malformed",
+    [
+        b"not a database key",
+        ENVELOPE_MAGIC + b"\x01\x05dpapi" + b"\x00\x00",
+        b"x" * 128,
+    ],
+)
+def test_read_key_does_not_mutate_permissions_on_malformed_files_or_hard_links(
+    tmp_path: Path, malformed: bytes
+) -> None:
+    path = tmp_path / "till.key"
+    path.write_bytes(malformed)
+    extra_link = tmp_path / "other-link.txt"
+    os.link(path, extra_link)
+    os.chmod(path, 0o644)
+
+    with pytest.raises(ValueError, match="not a database key"):
+        read_key(path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644
+    assert stat.S_IMODE(extra_link.stat().st_mode) == 0o644
+
+    extra_link.unlink()
+    with pytest.raises(ValueError, match="not a database key"):
+        read_key(path)
     assert stat.S_IMODE(path.stat().st_mode) == 0o644
 
 
@@ -996,6 +1080,113 @@ def test_seal_key_does_not_mutate_permissions_on_unsafe_multiply_linked_key(
         seal_till_key(folder)
     assert stat.S_IMODE(key_path.stat().st_mode) == 0o644
     assert key_path.read_bytes() == before_bytes
+
+
+def test_seal_key_distinguishes_post_commit_sync_failure_from_pre_commit_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def make_raw_till(name: str) -> tuple[Path, bytes]:
+        folder = tmp_path / name
+        monkeypatch.setattr(keys.sys, "platform", "linux")
+        monkeypatch.setattr(keys, "_is_linux", lambda: True)
+        monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
+        till = make_trial(folder)
+        till.close()
+        raw_key = read_key(folder / "till.key")
+        assert inspect_key_protection(folder / "till.key") == "raw"
+        return folder, raw_key
+
+    # Create all three raw tills before monkeypatching sync_folder.
+    direct_folder, direct_key = make_raw_till("direct")
+    svc_folder, svc_key = make_raw_till("service")
+    cli_folder, cli_key = make_raw_till("cli")
+
+    def fail_sync(_folder: Path) -> None:
+        raise OSError("disk sync failed")
+
+    # 1. Direct replace_key_sealed raises KeyReplaceSyncError carrying the committed backend.
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+    monkeypatch.setattr(keys, "sync_folder", fail_sync)
+    with pytest.raises(KeyReplaceSyncError, match="key was replaced with systemd-creds") as sync_exc:
+        replace_key_sealed(direct_folder / "till.key", direct_key)
+    assert sync_exc.value.backend == "systemd-creds"
+    assert inspect_key_protection(direct_folder / "till.key") == "systemd-creds"
+    assert read_key(direct_folder / "till.key") == direct_key
+
+    # 2. seal_till_key raises Finished with a durability warning and still releases the lock.
+    with pytest.raises(Finished, match="Key sealed with systemd-creds, but syncing the till folder failed"):
+        seal_till_key(svc_folder)
+    assert inspect_key_protection(svc_folder / "till.key") == "systemd-creds"
+    assert read_key(svc_folder / "till.key") == svc_key
+    # Lock was released cleanly.
+    lock = FolderLock(svc_folder)
+    lock.release()
+
+    # 3. CLI --seal-key prints a Warning (not "Key sealing failed.") for post-commit sync failure.
+    assert main(["--seal-key", str(cli_folder)]) == 1
+    stderr = capsys.readouterr().err
+    assert stderr.startswith("Warning: Key sealed with systemd-creds, but syncing the till folder failed.")
+    assert "Key sealing failed." not in stderr
+    assert inspect_key_protection(cli_folder / "till.key") == "systemd-creds"
+    assert read_key(cli_folder / "till.key") == cli_key
+
+
+def test_seal_key_distinguishes_post_commit_lock_release_and_combined_failures(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def make_raw_till(name: str) -> tuple[Path, bytes]:
+        folder = tmp_path / name
+        monkeypatch.setattr(keys.sys, "platform", "linux")
+        monkeypatch.setattr(keys, "_is_linux", lambda: True)
+        monkeypatch.setattr(keys, "_find_systemd_creds", lambda: None)
+        till = make_trial(folder)
+        till.close()
+        return folder, read_key(folder / "till.key")
+
+    real_release = FolderLock.release
+    lock_folder, lock_key = make_raw_till("lock-only")
+    both_folder, both_key = make_raw_till("sync-and-lock")
+    pre_folder, pre_key = make_raw_till("pre-commit")
+
+    # 1. Post-commit lock release failure raises Finished and CLI emits Warning.
+    _patch_systemd_creds_roundtrip(monkeypatch, has_tpm2=False)
+
+    def fail_release(self: FolderLock) -> None:
+        real_release(self)
+        raise OSError("lock release failed")
+
+    monkeypatch.setattr(FolderLock, "release", fail_release)
+    assert main(["--seal-key", str(lock_folder)]) == 1
+    stderr = capsys.readouterr().err
+    assert stderr.startswith("Warning: Key sealed with systemd-creds, but releasing the till lock failed.")
+    assert "Key sealing failed." not in stderr
+    assert inspect_key_protection(lock_folder / "till.key") == "systemd-creds"
+    assert read_key(lock_folder / "till.key") == lock_key
+
+    # 2. Combined post-commit sync + lock release failure mentions both in Finished.
+    monkeypatch.setattr(keys, "sync_folder", lambda _folder: (_ for _ in ()).throw(OSError("sync failed")))
+    with pytest.raises(
+        Finished,
+        match="Key sealed with systemd-creds, but syncing the till folder and releasing the till lock failed",
+    ):
+        seal_till_key(both_folder)
+    assert inspect_key_protection(both_folder / "till.key") == "systemd-creds"
+    assert read_key(both_folder / "till.key") == both_key
+
+    # 3. Pre-commit failure (os.replace fails) still reports ordinary "Key sealing failed." and leaves key untouched.
+    monkeypatch.setattr(FolderLock, "release", real_release)
+    before_bytes = (pre_folder / "till.key").read_bytes()
+    monkeypatch.setattr(keys.os, "replace", lambda _src, _dst: (_ for _ in ()).throw(OSError("replace failed")))
+    assert main(["--seal-key", str(pre_folder)]) == 1
+    pre_err = capsys.readouterr().err
+    assert pre_err.startswith("Key sealing failed.")
+    assert (pre_folder / "till.key").read_bytes() == before_bytes
+    assert read_key(pre_folder / "till.key") == pre_key
+    assert not list(pre_folder.glob("till.key.*"))
 
 
 def test_health_reports_failure_when_sealed_key_cannot_unseal(
