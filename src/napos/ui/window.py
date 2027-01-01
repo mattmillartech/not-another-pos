@@ -300,13 +300,13 @@ def _handle_setup_input(
 ) -> bool:
     if is_enter:
         if not repeated:
-            controller.setupOk()
+            controller._setup_ctrl.setupOk()
         return True
     if key == Qt.Key.Key_Backspace:
-        controller.setupBack()
+        controller._setup_ctrl.setupBack()
         return True
     if not ctrl and len(text) == 1 and text in "0123456789":
-        controller.setupKey(text)
+        controller._setup_ctrl.setupKey(text)
         return True
     return False
 
@@ -370,6 +370,43 @@ _KEY_HANDLERS: dict[InputMode, _KeyHandler] = {
 }
 
 
+def clerk_fullscreen_flags(platform: str, flags: Qt.WindowType, *, fullscreen: bool) -> Qt.WindowType:
+    """Stay above an X11 panel only while the clerk window is fullscreen.
+
+    Wayland does not get this hint: a stays-on-top clerk window there can cover
+    the customer display. The desktop panel process and its settings are never changed.
+    """
+    stays = Qt.WindowType.WindowStaysOnTopHint
+    if fullscreen and platform == "xcb":
+        return flags | stays
+    return flags & ~stays
+
+
+def present_clerk_window(view: QQuickView, *, fullscreen: bool) -> None:
+    """Show the clerk window over its whole output, or maximized when not fullscreen.
+
+    Fullscreen uses ``screen.geometry()``, the full output, not the area left
+    after a desktop panel. ``showFullScreen()`` alone leaves an XFCE panel that
+    stacks above fullscreen windows still visible.
+    """
+    # platformName() is "xcb" until a QGuiApplication exists, which would raise
+    # the clerk window on Wayland. Trust the platform only after the app starts.
+    # instance() is typed as QCoreApplication, which has no platformName.
+    # Call the static method only after an application exists. Before that it
+    # reports "xcb" even on Wayland.
+    platform = QGuiApplication.platformName() if QGuiApplication.instance() is not None else ""
+    flags = clerk_fullscreen_flags(platform, view.flags(), fullscreen=fullscreen)
+    if flags != view.flags():
+        view.setFlags(flags)
+    if fullscreen:
+        screen = view.screen()
+        if screen is not None:
+            view.setGeometry(screen.geometry())
+        view.showFullScreen()
+    else:
+        view.showMaximized()
+
+
 def make_view(controller: Controller, mode: RunMode | None = None) -> QQuickView:
     use_bundled_font()
     resolved_mode: RunMode = mode if mode is not None else ("trial" if controller.till.saves else "demo")
@@ -423,6 +460,7 @@ class CustomerView(QQuickView):
             | Qt.WindowType.WindowTransparentForInput
         )
         self.setResizeMode(QQuickView.ResizeMode.SizeRootObjectToView)
+        self.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
         self.setInitialProperties({"app": controller})
         self.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
         if self.status() != QQuickView.Status.Ready:

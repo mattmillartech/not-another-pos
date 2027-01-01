@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 
 from ..domain.access import Person
+from ..domain.branding import DEFAULT_THEME_KEY, MAX_STORED_LOGO_BYTES, BrandingSettings
 from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
@@ -454,6 +457,38 @@ class Store:
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
+        ).normalized()
+
+    # ----- branding & themes -----
+
+    def put_branding(self, settings: BrandingSettings) -> None:
+        settings.check()
+        clean = settings.normalized()
+        clean.check()
+        encoded_logo = base64.b64encode(clean.logo_png).decode("ascii") if clean.logo_png else ""
+        with transaction(self.db):
+            for name, value in (
+                ("branding.theme", clean.theme),
+                ("branding.receipt_logo", "1" if clean.receipt_logo else "0"),
+                ("branding.logo_png", encoded_logo),
+            ):
+                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+
+    def branding(self) -> BrandingSettings:
+        values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'branding.%'").fetchall())
+        raw_logo = values.get("branding.logo_png", "")
+        logo_png = b""
+        if raw_logo:
+            try:
+                decoded = base64.b64decode(raw_logo.encode("ascii"), validate=True)
+            except (ValueError, binascii.Error, UnicodeEncodeError):
+                decoded = b""
+            if 0 < len(decoded) <= MAX_STORED_LOGO_BYTES and decoded.startswith(b"\x89PNG\r\n\x1a\n"):
+                logo_png = decoded
+        return BrandingSettings(
+            theme=values.get("branding.theme", DEFAULT_THEME_KEY),
+            logo_png=logo_png,
+            receipt_logo=values.get("branding.receipt_logo") == "1",
         ).normalized()
 
     # ----- weighing settings -----

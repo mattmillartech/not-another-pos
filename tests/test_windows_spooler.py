@@ -281,7 +281,14 @@ def test_unready_printer_never_starts_a_job(spooler, flags) -> None:
     report_printer(driver, api, last_error, status=flags)
     with pytest.raises(DeviceError) as failure:
         driver.WindowsQueue("fake").send(b"receipt")
-    expected_code = "printer_paper" if flags & (0x10 | 0x20) else "printer_offline"
+    if flags & 0x400000:
+        expected_code = "printer_cover_open"
+    elif flags & (0x8 | 0x10 | 0x20 | 0x40):
+        expected_code = "printer_paper_out"
+    elif flags & 0x1000:
+        expected_code = "printer_missing"
+    else:
+        expected_code = "printer_offline"
     assert failure.value.code == expected_code
     api.StartDocPrinterW.assert_not_called()
     api.ClosePrinter.assert_called_once()

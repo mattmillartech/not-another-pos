@@ -9,21 +9,27 @@ from __future__ import annotations
 import errno
 import os
 import select
+import stat
 import sys
 import threading
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Protocol
 
-from .base import DeviceError
+from . import escpos
+from .base import DeviceError, PrinterReadiness, readiness_error, readiness_from_error
 
 SEND_WAIT = 4.0  # seconds for a job to leave, under the 5 the screen waits for a receipt
 LOOK_EVERY = 0.05  # seconds between looks at a job in the queue
+DLE_EOT_TIMEOUT = 0.2  # seconds to wait for optional bidirectional ESC/POS status replies
 
 
 class Transport(Protocol):
     def send(self, data: bytes, *, deadline: float | None = None) -> None:
         """Send the bytes before the monotonic deadline, or raise DeviceError."""
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        """Check printer readiness before the monotonic deadline without submitting a print job."""
 
 
 def _time_left(deadline: float) -> float:
@@ -54,10 +60,32 @@ def _open_error(path: str, error: OSError) -> DeviceError:
     return DeviceError(f"The printer at {path} cannot be opened.", code="printer_failed")
 
 
-def _check_usb_status(number: int) -> None:
+def _open_readiness(path: str, error: OSError) -> PrinterReadiness:
+    if isinstance(error, PermissionError) or error.errno == errno.EACCES:
+        return PrinterReadiness(
+            "permission_denied",
+            f"Permission denied for printer at {path}. Check permissions or join the lp group.",
+        )
+    if isinstance(error, FileNotFoundError) or error.errno in (errno.ENOENT, errno.ENODEV):
+        return PrinterReadiness("missing", f"The printer at {path} was not found. It may be unplugged.")
+    if error.errno == errno.EBUSY:
+        return PrinterReadiness("busy", f"The printer at {path} is busy.")
+    return PrinterReadiness("offline", f"The printer at {path} cannot be opened.")
+
+
+def _decode_usb_status(status: int) -> PrinterReadiness:
+    """Decode Linux usblp LPGETSTATUS bitmask into a PrinterReadiness."""
+    if status & 0x20:
+        return PrinterReadiness("paper_out", "The printer is out of paper.")
+    if status & 0x18 != 0x18:  # selected (0x10) and no error (0x08)
+        return PrinterReadiness("offline", "Check the printer cover and connection.")
+    return PrinterReadiness("ready")
+
+
+def _read_usb_status(number: int) -> PrinterReadiness:
     """Read the Linux printer status byte when supported by the device."""
     if sys.platform != "linux":
-        return
+        return PrinterReadiness("unknown")
     import fcntl
     from array import array
 
@@ -66,21 +94,133 @@ def _check_usb_status(number: int) -> None:
         fcntl.ioctl(number, 0x060B, status, True)  # LPGETSTATUS
     except OSError as error:
         if error.errno in (errno.ENOTTY, errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP):
-            return  # write-only adapters cannot report readiness
-        raise
-    if status[0] & 0x20:
-        raise DeviceError("The printer is out of paper.", code="printer_paper")
-    if status[0] & 0x18 != 0x18:  # selected and no error
-        raise DeviceError("Check the printer cover and connection.", code="printer_offline")
+            return PrinterReadiness("unknown")  # write-only adapters cannot report readiness
+        return PrinterReadiness("offline", "Check the printer cover and connection.")
+    return _decode_usb_status(status[0])
+
+
+def _is_bidirectional(number: int) -> bool:
+    """Return True when `number` refers to a non-regular file that may answer bidirectional reads."""
+    if sys.platform == "win32":
+        return False
+    try:
+        return not stat.S_ISREG(os.fstat(number).st_mode)
+    except OSError:
+        return False
+
+
+def _query_dle_eot(
+    number: int, *, deadline: float, drawer_sensor_open_high: bool | None = None
+) -> PrinterReadiness | None:
+    """Send DLE EOT 1..4 with a short bounded timeout; return None when unsupported or silent."""
+    if sys.platform == "win32":
+        return None
+    end = min(deadline, monotonic() + DLE_EOT_TIMEOUT)
+    replies: list[int] = []
+    for query in escpos.STATUS_QUERIES:
+        left = end - monotonic()
+        if left <= 0:
+            break
+        try:
+            if not select.select([], [number], [], left)[1]:
+                break
+            written = os.write(number, query)
+            if written != len(query):
+                break
+            left = end - monotonic()
+            if left <= 0:
+                break
+            if not select.select([number], [], [], left)[0]:
+                break
+            raw = os.read(number, 1)
+        except OSError:
+            break
+        if not raw or not escpos.is_valid_status_byte(raw[0]):
+            break
+        replies.append(raw[0])
+    if not replies:
+        return None
+    printer_byte = replies[0]
+    offline_byte = replies[1] if len(replies) > 1 else None
+    error_byte = replies[2] if len(replies) > 2 else None
+    paper_byte = replies[3] if len(replies) > 3 else None
+    return escpos.readiness_from_escpos(
+        printer_byte,
+        offline_byte,
+        error_byte,
+        paper_byte,
+        drawer_sensor_open_high=drawer_sensor_open_high,
+    )
+
+
+def _merge_readiness(usb: PrinterReadiness, escpos_status: PrinterReadiness | None) -> PrinterReadiness:
+    if escpos_status is None:
+        return usb
+    if escpos_status.state == "unknown":
+        if usb.state in ("paper_out", "offline", "ready"):
+            return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
+        return escpos_status
+    if escpos_status.state != "ready":
+        if usb.state == "paper_out" and escpos_status.state == "offline":
+            return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
+        return escpos_status
+    if usb.state in ("paper_out", "offline"):
+        return PrinterReadiness(usb.state, usb.message, drawer_open=escpos_status.drawer_open)
+    return escpos_status
 
 
 class DeviceFile:
     """A printer that Linux shows as a file, such as /dev/usb/lp0. The user needs the right to write to it."""
 
-    def __init__(self, path: str, wait: float = SEND_WAIT) -> None:
+    def __init__(
+        self,
+        path: str,
+        wait: float = SEND_WAIT,
+        *,
+        drawer_sensor_open_high: bool | None = None,
+    ) -> None:
         self.path = path
         self._wait = wait
+        self._drawer_sensor_open_high = drawer_sensor_open_high
         self._one_at_a_time = threading.Lock()
+
+    def _open_device(self, *, append: bool) -> tuple[int, bool]:
+        nonblock = getattr(os, "O_NONBLOCK", 0)
+        extra = (os.O_APPEND if append else 0) | nonblock
+        try:
+            return os.open(self.path, os.O_RDWR | extra), True
+        except OSError as error:
+            if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS, errno.EINVAL):
+                raise
+            return os.open(self.path, os.O_WRONLY | extra), False
+
+    def _probe_fd(self, number: int, *, can_read: bool, deadline: float) -> PrinterReadiness:
+        usb = _read_usb_status(number)
+        escpos_status = (
+            _query_dle_eot(number, deadline=deadline, drawer_sensor_open_high=self._drawer_sensor_open_high)
+            if can_read and _is_bidirectional(number)
+            else None
+        )
+        return _merge_readiness(usb, escpos_status)
+
+    def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+        deadline = _send_by(self._wait, deadline)
+        left = deadline - monotonic()
+        if left <= 0 or not self._one_at_a_time.acquire(timeout=left):
+            return PrinterReadiness("busy", "The printer is busy.")
+        try:
+            if monotonic() >= deadline:
+                return PrinterReadiness("busy", "The printer is busy.")
+            try:
+                number, can_read = self._open_device(append=False)
+            except OSError as error:
+                return _open_readiness(self.path, error)
+            try:
+                return self._probe_fd(number, can_read=can_read, deadline=deadline)
+            finally:
+                os.close(number)
+        finally:
+            self._one_at_a_time.release()
 
     def send(self, data: bytes, *, deadline: float | None = None) -> None:
         deadline = _send_by(self._wait, deadline)
@@ -90,12 +230,14 @@ class DeviceFile:
             _time_left(deadline)
             try:
                 # Never made if missing. Nonblocking writes let us close and cancel a pending USB transfer.
-                number = os.open(self.path, os.O_WRONLY | os.O_APPEND | getattr(os, "O_NONBLOCK", 0))
+                number, can_read = self._open_device(append=True)
             except OSError as error:
                 raise _open_error(self.path, error) from error
             try:
                 if data:
-                    _check_usb_status(number)
+                    problem = readiness_error(self._probe_fd(number, can_read=can_read, deadline=deadline))
+                    if problem is not None:
+                        raise problem
                     self._write(number, data, deadline)
             except OSError as error:
                 raise DeviceError("The printer stopped taking data.", code="printer_failed") from error
@@ -228,10 +370,39 @@ if sys.platform == "win32":
     # Paused, error, deleting, offline, out of paper, deleted, blocked or awaiting intervention.
     _INTERRUPTED = 0x1 | 0x2 | 0x4 | 0x20 | 0x40 | 0x100 | 0x200 | 0x400
 
-    # GetPrinter level 2. Allow normal activity, warm-up, low toner and power saving.
+    # GetPrinter level 2 (PRINTER_INFO_2W). Allow normal activity, warm-up, low toner and power saving.
     # Stop on faults (including server offline), work-offline, or any state we cannot interpret.
     _NORMAL_PRINTER_STATES = 0x100 | 0x200 | 0x400 | 0x2000 | 0x4000 | 0x8000 | 0x10000 | 0x20000 | 0x1000000
     _WORK_OFFLINE = 0x00000400  # PRINTER_ATTRIBUTE_WORK_OFFLINE
+    _PRINTER_STATUS_PAUSED = 0x1
+    _PRINTER_STATUS_ERROR = 0x2
+    _PRINTER_STATUS_PAPER_JAM = 0x8
+    _PRINTER_STATUS_PAPER_OUT = 0x10
+    _PRINTER_STATUS_MANUAL_FEED = 0x20
+    _PRINTER_STATUS_PAPER_PROBLEM = 0x40
+    _PRINTER_STATUS_OFFLINE = 0x80
+    _PRINTER_STATUS_NOT_AVAILABLE = 0x1000
+    _PRINTER_STATUS_DOOR_OPEN = 0x400000
+    _PRINTER_STATUS_SERVER_OFFLINE = 0x02000000
+
+    def _windows_readiness(flags: int, attributes: int = 0) -> PrinterReadiness:
+        if flags & _PRINTER_STATUS_DOOR_OPEN:
+            return PrinterReadiness("cover_open", "The printer cover is open.")
+        if flags & (_PRINTER_STATUS_PAPER_OUT | _PRINTER_STATUS_MANUAL_FEED):
+            return PrinterReadiness("paper_out", "The printer is out of paper.")
+        if flags & (_PRINTER_STATUS_PAPER_JAM | _PRINTER_STATUS_PAPER_PROBLEM):
+            return PrinterReadiness("paper_out", "Check the printer paper.")
+        if flags & _PRINTER_STATUS_PAUSED:
+            return PrinterReadiness("offline", "The printer is paused.")
+        if flags & (_PRINTER_STATUS_OFFLINE | _PRINTER_STATUS_SERVER_OFFLINE) or attributes & _WORK_OFFLINE:
+            return PrinterReadiness("offline", "The printer is offline.")
+        if flags & _PRINTER_STATUS_NOT_AVAILABLE:
+            return PrinterReadiness("missing", "The printer is not available.")
+        if flags & _PRINTER_STATUS_ERROR:
+            return PrinterReadiness("offline", "The printer reported an error.")
+        if flags & ~_NORMAL_PRINTER_STATES:
+            return PrinterReadiness("offline", "Check the printer cover and connection.")
+        return PrinterReadiness("ready")
 
     def _win_spooler_error(error: int, *, permission_message: str, fallback_message: str) -> DeviceError:
         if error in (_RPC_SERVER_UNAVAILABLE, _RPC_SERVER_TOO_BUSY):
@@ -267,6 +438,27 @@ if sys.platform == "win32":
             self._wait = wait
             self._one_at_a_time = threading.Lock()
 
+        def probe(self, *, deadline: float | None = None) -> PrinterReadiness:
+            deadline = _send_by(self._wait, deadline)
+            left = deadline - monotonic()
+            if left <= 0 or not self._one_at_a_time.acquire(timeout=left):
+                return PrinterReadiness("busy", "The printer is busy.")
+            try:
+                if monotonic() >= deadline:
+                    return PrinterReadiness("busy", "The printer is busy.")
+                handle = wintypes.HANDLE()
+                if not _spooler.OpenPrinterW(self.name, ctypes.byref(handle), None):
+                    return readiness_from_error(_win_open_error(self.name, ctypes.get_last_error()))
+                try:
+                    status, attributes = self._printer_state(handle, deadline)
+                    return _windows_readiness(status, attributes)
+                except DeviceError as error:
+                    return readiness_from_error(error)
+                finally:
+                    _spooler.ClosePrinter(handle)
+            finally:
+                self._one_at_a_time.release()
+
         def send(self, data: bytes, *, deadline: float | None = None) -> None:
             deadline = _send_by(self._wait, deadline)
             if not self._one_at_a_time.acquire(timeout=_time_left(deadline)):
@@ -279,10 +471,9 @@ if sys.platform == "win32":
                 try:
                     _time_left(deadline)
                     status, attributes = self._printer_state(handle, deadline)
-                    if status & (0x10 | 0x20):
-                        raise DeviceError("The printer needs paper.", code="printer_paper")
-                    if status & ~_NORMAL_PRINTER_STATES or attributes & _WORK_OFFLINE:
-                        raise DeviceError("Check the printer cover and connection.", code="printer_offline")
+                    problem = readiness_error(_windows_readiness(status, attributes))
+                    if problem is not None:
+                        raise problem
                     _time_left(deadline)
                     job = self._submit(handle, data, deadline)
                     self._follow(handle, job, deadline)
