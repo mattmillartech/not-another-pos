@@ -4983,10 +4983,7 @@ class Controller(QObject):
             product = self._weighing_product()
             return product is not None and not product.weighed and not product.decimals
         if self._screen == "admin" and self._delivery_ctrl.keypad_active():
-            if self._delivery_ctrl.edit_field == "qty":
-                product = self.products.get(self._delivery_ctrl.edit_key)
-                return product is not None and not product.weighed and not product.decimals
-            return False
+            return self._delivery_ctrl.integer_only()
         if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
             return self._pack_field == "size"
         if self._screen == "refund":

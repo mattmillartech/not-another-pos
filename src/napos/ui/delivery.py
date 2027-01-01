@@ -132,6 +132,12 @@ class DeliveryController(QObject):
     def keypad_active(self) -> bool:
         return self._host.screen() == "admin" and self._open and self._done is None and bool(self._edit_key)
 
+    def integer_only(self) -> bool:
+        if self._edit_field != "qty":
+            return False
+        product = self._products().get(self._edit_key)
+        return product is not None and not product.weighed and not product.decimals
+
     def _active(self) -> bool:
         return self._host.elevated() and self._host.screen() == "admin" and self._open and self._done is None
 
