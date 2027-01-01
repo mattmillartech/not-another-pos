@@ -1064,7 +1064,7 @@ def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_o
     readback_open_during_replace: list[bool] = []
     seen_proc_fd: list[bool] = []
     real_check_copy = database.check_copy
-    real_replace = permissions.PinnedDirectory.replace
+    real_promote = permissions.PinnedDirectory._promote_exclusive
     active_readback_fd: list[int | None] = [None]
 
     def spy_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
@@ -1073,7 +1073,7 @@ def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_o
             active_readback_fd[0] = int(path.name)
         return real_check_copy(path, check_key)
 
-    def swap_before_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+    def swap_before_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
         if active_readback_fd[0] is not None:
             try:
                 os.fstat(active_readback_fd[0])
@@ -1084,10 +1084,10 @@ def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_o
         unverified = self.folder / f"{src_name}.swapped"
         unverified.write_bytes(b"unverified tampered payload")
         unverified.replace(self.folder / src_name)
-        real_replace(self, src_name, dst_name)
+        real_promote(self, src_name, dst_name)
 
     monkeypatch.setattr(database, "check_copy", spy_check_copy)
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", swap_before_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", swap_before_promote)
 
     database.recover_rollbacks(folder, re.escape(destination.name), key)
 
@@ -1570,14 +1570,14 @@ def test_recover_rollbacks_preserves_restored_copy_on_inconclusive_post_replace_
     os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
     os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
 
-    real_replace = permissions.PinnedDirectory.replace
+    real_promote = permissions.PinnedDirectory._promote_exclusive
     real_verify_file = permissions.PinnedDirectory.verify_file
     replaced_target = False
     injected = False
 
-    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
         nonlocal replaced_target
-        real_replace(self, src_name, dst_name)
+        real_promote(self, src_name, dst_name)
         if dst_name == destination.name:
             replaced_target = True
 
@@ -1592,7 +1592,7 @@ def test_recover_rollbacks_preserves_restored_copy_on_inconclusive_post_replace_
             raise PermissionError(errno.EACCES, "transient sharing violation during recovery post-replace check")
         real_verify_file(self, name, expected)
 
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
     monkeypatch.setattr(permissions.PinnedDirectory, "verify_file", inconclusive_post_replace_verify)
 
     database.recover_rollbacks(folder, re.escape(destination.name), key)
@@ -2257,19 +2257,26 @@ def test_publish_verified_revalidates_destination_after_sync_and_preserves_rollb
     assert synced_after_replace
     assert unlink_calls == []
     rollbacks = list(folder.glob(f"{destination.name}.rollback-*"))
-    assert len(rollbacks) == 1
-    assert rollbacks[0].read_bytes() == previous_bytes
-    assert check_copy(rollbacks[0], key)[1] == 1
-    if mode == "disappeared_during_sync":
-        # Recovery can now restore the preserved rollback over the missing destination.
-        monkeypatch.setattr(permissions.PinnedDirectory, "sync", real_sync)
-        monkeypatch.setattr(permissions.PinnedDirectory, "verify_file", real_verify_file)
-        monkeypatch.setattr(permissions.PinnedDirectory, "unlink_verified", real_unlink_verified)
-        database.recover_rollbacks(folder, re.escape(destination.name), key)
+    if mode == "modified_in_place_during_sync":
+        # Confirmed post-sync mismatch restores the verified previous backup over the damaged file.
+        assert rollbacks == []
+        assert destination.exists()
         assert destination.read_bytes() == previous_bytes
         assert check_copy(destination, key)[1] == 1
-    elif mode == "uncertain_recheck":
-        assert check_copy(destination, key)[1] == 2
+    else:
+        assert len(rollbacks) == 1
+        assert rollbacks[0].read_bytes() == previous_bytes
+        assert check_copy(rollbacks[0], key)[1] == 1
+        if mode == "disappeared_during_sync":
+            # Recovery can now restore the preserved rollback over the missing destination.
+            monkeypatch.setattr(permissions.PinnedDirectory, "sync", real_sync)
+            monkeypatch.setattr(permissions.PinnedDirectory, "verify_file", real_verify_file)
+            monkeypatch.setattr(permissions.PinnedDirectory, "unlink_verified", real_unlink_verified)
+            database.recover_rollbacks(folder, re.escape(destination.name), key)
+            assert destination.read_bytes() == previous_bytes
+            assert check_copy(destination, key)[1] == 1
+        elif mode == "uncertain_recheck":
+            assert check_copy(destination, key)[1] == 2
 
 
 @pytest.mark.parametrize("mode", ["disappeared_during_sync", "modified_in_place_during_sync", "uncertain_recheck"])
@@ -2336,6 +2343,15 @@ def test_publish_verified_revalidates_new_destination_after_sync(
     assert check_copy(earlier, key)[1] == 1
     assert list(folder.glob("*.partial-*")) == []
     assert list(folder.glob("*.rollback-*")) == []
+    if mode == "modified_in_place_during_sync":
+        # Confirmed post-sync mismatch removes the damaged final-named file so rotation cannot pick it.
+        assert not destination.exists()
+    elif mode == "uncertain_recheck":
+        # Inconclusive I/O preserves the verified newly published backup.
+        assert destination.exists()
+        assert check_copy(destination, key)[1] == 2
+    elif mode == "disappeared_during_sync":
+        assert not destination.exists()
 
 
 @pytest.mark.parametrize("mode", ["normal_order", "staging_sync_fails"])
@@ -4382,3 +4398,237 @@ def test_failed_initial_backup_clears_stale_folder_chosen_message(
     screens.settle()
     assert screens.view["backups"]["error"]
     assert screens.view["message"] == ""
+
+
+def test_post_sync_confirmed_mismatch_does_not_let_full_drive_retry_evict_last_good_snapshot(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A confirmed post-sync mismatch on a new snapshot removes the damaged final-named file
+    so a subsequent full-drive retry cannot treat it as newest and evict the actual last good snapshot."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    oldest = folder / backups.name_for(START)
+    assert check_copy(oldest, key)[1] == 1
+
+    sell(till, 2)
+    last_good_at = START + 300
+    backups.snapshot(till.backups.database, key, folder, last_good_at)
+    last_good = folder / backups.name_for(last_good_at)
+    last_good_bytes = last_good.read_bytes()
+    assert check_copy(last_good, key)[1] == 2
+
+    sell(till, 3)
+    damaged_at = START + 600
+    damaged_dest = folder / backups.name_for(damaged_at)
+    real_replace = permissions.PinnedDirectory.replace
+    real_sync = permissions.PinnedDirectory.sync
+    replaced_damaged = False
+    corrupted_in_sync = False
+
+    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal replaced_damaged
+        real_replace(self, src_name, dst_name)
+        if dst_name == damaged_dest.name:
+            replaced_damaged = True
+
+    def corrupt_during_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal corrupted_in_sync
+        real_sync(self)
+        if replaced_damaged and not corrupted_in_sync:
+            corrupted_in_sync = True
+            with damaged_dest.open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(16)
+                handle.write(b"damaged-in-sync!")
+                handle.flush()
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", corrupt_during_sync)
+
+    with pytest.raises(permissions.FileIdentityMismatchError):
+        backups.snapshot(till.backups.database, key, folder, damaged_at)
+
+    assert corrupted_in_sync
+    assert not damaged_dest.exists()
+    assert last_good.exists()
+    assert last_good.read_bytes() == last_good_bytes
+
+    # A later full-drive retry must only see `oldest` as removable and keep `last_good` intact.
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", real_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", real_sync)
+    retry_at = START + 900
+    removable = backups._removable(folder, backups.name_for(retry_at))
+    assert removable == [oldest]
+    assert last_good not in removable
+
+
+@pytest.mark.parametrize("mode", ["confirmed_mismatch", "inconclusive_io"])
+def test_recover_rollbacks_post_sync_separates_confirmed_mismatch_from_inconclusive_io(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    destination.unlink()
+    rb_older = folder / f"{destination.name}.rollback-00000001"
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_older.write_bytes(older_bytes)
+    rb_newer.write_bytes(newer_bytes)
+    os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    real_promote = permissions.PinnedDirectory._promote_exclusive
+    real_sync = permissions.PinnedDirectory.sync
+    real_verify_file = permissions.PinnedDirectory.verify_file
+    promoted = False
+    synced_after_promote = False
+
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal promoted
+        real_promote(self, src_name, dst_name)
+        if dst_name == destination.name:
+            promoted = True
+
+    def spy_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal synced_after_promote
+        real_sync(self)
+        if promoted and not synced_after_promote:
+            synced_after_promote = True
+            if mode == "confirmed_mismatch":
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.truncate(16)
+                    handle.write(b"corrupt-on-sync!")
+                    handle.flush()
+
+    def spy_verify_file(self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity) -> None:
+        if mode == "inconclusive_io" and synced_after_promote and name == destination.name:
+            raise OSError(errno.EIO, "transient post-sync error")
+        real_verify_file(self, name, expected)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
+    monkeypatch.setattr(permissions.PinnedDirectory, "verify_file", spy_verify_file)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert promoted and synced_after_promote
+    assert rb_older.exists()
+    assert rb_older.read_bytes() == older_bytes
+    if mode == "confirmed_mismatch":
+        assert not destination.exists()
+    else:
+        assert destination.exists()
+        assert destination.read_bytes() == newer_bytes
+        assert check_copy(destination, key)[1] == 2
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX renameat2 fallback behavior")
+@pytest.mark.parametrize("mode", ["linkat_success", "linkat_collision", "no_renameat2_no_hardlinks_fails_closed"])
+def test_promote_exclusive_without_renameat2_uses_atomic_link_or_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    folder = tmp_path / "backups"
+    folder.mkdir()
+    src = folder / "napos-20260101-000000Z.db.partial-11111111"
+    dst = folder / "napos-20260101-000000Z.db.rollback-22222222"
+    src.write_bytes(b"new-staged-rollback")
+    if mode != "linkat_success":
+        dst.write_bytes(b"existing-concurrent-entry")
+
+    monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+
+    def forbid_replace(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("os.replace must never be called as a fallback in _promote_exclusive")
+
+    monkeypatch.setattr(os, "replace", forbid_replace)
+
+    with permissions.pin_directory(folder) as pinned:
+        if mode == "no_renameat2_no_hardlinks_fails_closed":
+            pinned._hardlinks_unsupported = True
+            with pytest.raises(OSError) as exc_info:
+                pinned._promote_exclusive(src.name, dst.name)
+            assert exc_info.value.errno == errno.ENOTSUP
+            assert src.read_bytes() == b"new-staged-rollback"
+            assert dst.read_bytes() == b"existing-concurrent-entry"
+        elif mode == "linkat_collision":
+            with pytest.raises(FileExistsError):
+                pinned._promote_exclusive(src.name, dst.name)
+            assert src.read_bytes() == b"new-staged-rollback"
+            assert dst.read_bytes() == b"existing-concurrent-entry"
+        else:
+            pinned._promote_exclusive(src.name, dst.name)
+            assert not src.exists()
+            assert dst.read_bytes() == b"new-staged-rollback"
+
+
+def test_recover_rollbacks_missing_destination_preserves_concurrent_destination_on_collision(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When recovering a missing destination, a concurrent creator racing before promotion
+    must not be overwritten; both the concurrent destination and the rollback copy stay intact."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    concurrent_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 2
+
+    # Leave destination missing and stage the older backup as a rollback candidate.
+    destination.unlink()
+    rb = folder / f"{destination.name}.rollback-12345678"
+    rb.write_bytes(older_bytes)
+
+    real_promote = permissions.PinnedDirectory._promote_exclusive
+    raced = False
+
+    def create_concurrent_destination_before_promote(
+        self: permissions.PinnedDirectory, src_name: str, dst_name: str
+    ) -> None:
+        nonlocal raced
+        if dst_name == destination.name and not raced:
+            raced = True
+            # Concurrent process creates a brand-new verified destination after absence check.
+            destination.write_bytes(concurrent_bytes)
+        real_promote(self, src_name, dst_name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", create_concurrent_destination_before_promote)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert raced
+    # Both the concurrent new destination and the older rollback must be preserved untouched.
+    assert destination.exists()
+    assert destination.read_bytes() == concurrent_bytes
+    assert check_copy(destination, key)[1] == 2
+    assert rb.exists()
+    assert rb.read_bytes() == older_bytes
+    assert check_copy(rb, key)[1] == 1

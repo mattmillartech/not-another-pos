@@ -1737,10 +1737,20 @@ def _publish_restored_rollback(
         pinned._verify_file_metadata(candidate, expected_id, expected_metadata, check_ctime=True)
         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
             return None
-        pinned.replace(candidate, target)
+        if target_check.status is _BackupCheckStatus.MISSING:
+            pinned._promote_exclusive(candidate, target)
+        else:
+            pinned.replace(candidate, target)
         replaced = True
         restored_info = pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
         verified = True
+    except FileExistsError:
+        log.warning(
+            "destination %s appeared concurrently before rollback restore; preserving both destination and rollback %s",
+            folder / target,
+            folder / candidate,
+        )
+        return None
     except FileIdentityMismatchError as error:
         if replaced and not verified:
             log.warning(
@@ -1788,9 +1798,25 @@ def _publish_restored_rollback(
         return None
     try:
         pinned._verify_file_metadata(target, expected_id, restored_metadata, check_ctime=True)
+    except FileIdentityMismatchError as post_sync_error:
+        log.warning(
+            "restored verified backup %s failed post-sync identity check (%s); removing unverified entry",
+            folder / target,
+            post_sync_error,
+        )
+        try:
+            pinned.unlink(target, missing_ok=True)
+            pinned.sync()
+        except (OSError, ValueError) as cleanup_error:
+            log.warning(
+                "could not remove unverified restored entry %s: %s",
+                folder / target,
+                cleanup_error,
+            )
+        return None
     except (OSError, ValueError) as post_sync_error:
         log.warning(
-            "restored verified backup %s could not be reconfirmed after directory sync (%s); preserving remaining rollback copies",
+            "restored verified backup %s could not be reconfirmed after directory sync (%s); preserving restored entry and remaining rollback copies",
             folder / target,
             post_sync_error,
         )

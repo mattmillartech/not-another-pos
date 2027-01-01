@@ -932,7 +932,7 @@ class PinnedDirectory:
         return True
 
     def _promote_exclusive(self, src_name: str, dst_name: str) -> None:
-        """Rename `src_name` to `dst_name` inside the pinned directory without overwriting an existing entry."""
+        """Atomically rename `src_name` to `dst_name` inside the pinned directory without overwriting an existing entry."""
         _validate_entry_name(src_name)
         _validate_entry_name(dst_name)
         self.verify()
@@ -952,25 +952,23 @@ class PinnedDirectory:
                     getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
                 ):
                     raise OSError(err, os.strerror(err), str(self.folder / dst_name))
-            try:
-                self.lstat(dst_name)
-            except FileNotFoundError:
-                pass
-            else:
-                raise FileExistsError(errno.EEXIST, f"{self.folder / dst_name} already exists")
-            os.replace(src_name, dst_name, src_dir_fd=self._fd, dst_dir_fd=self._fd)
-            return
+            # Atomic POSIX fallback when renameat2(RENAME_NOREPLACE) is unavailable:
+            # linkat fails atomically with EEXIST if dst_name already exists.
+            if self._try_hardlink(src_name, dst_name):
+                self.unlink(src_name, missing_ok=True, verify=False)
+                return
+            raise OSError(
+                errno.ENOTSUP,
+                f"atomic no-replace promotion is not supported in {self.folder}",
+            )
         if os.name == "nt":
             # On Windows, os.rename uses MoveFileW without MOVEFILE_REPLACE_EXISTING and fails with FileExistsError.
             os.rename(self.folder / src_name, self.folder / dst_name)
             return
-        try:
-            self.lstat(dst_name)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(errno.EEXIST, f"{self.folder / dst_name} already exists")
-        (self.folder / src_name).replace(self.folder / dst_name)
+        raise OSError(
+            errno.ENOTSUP,
+            f"atomic no-replace promotion is not supported in {self.folder}",
+        )
 
     def _promote_staging_to_rollback(self, staging_name: str, dst_name: str) -> str:
         """Promote `staging_name` to a fresh unused `.rollback-*` name without overwriting existing rollbacks."""
@@ -1372,6 +1370,16 @@ class PinnedDirectory:
             self.sync()
             try:
                 self._verify_file_metadata(dst_name, expected, published_metadata, check_ctime=True)
+            except FileIdentityMismatchError as post_sync_error:
+                self._rollback_failed_publish(
+                    dst_name,
+                    rollback_name,
+                    rollback_id,
+                    post_sync_error,
+                    rollback_metadata=rollback_metadata,
+                    rollback_is_hardlink=rollback_is_hardlink,
+                )
+                raise
             except (OSError, ValueError) as post_sync_error:
                 if rollback_name is not None:
                     logging.getLogger(__name__).warning(
