@@ -135,7 +135,8 @@ Item {
     }
     Btn { x: 624; y: 552; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.changed; text: screen.r.changed ? "Save changes to " + screen.r.layout : "Save changes"; onTapped: screen.app.reports.reportSaveChanges() }
     Btn { x: 624; y: 624; width: 392; height: 64; visible: !screen.r.removing; text: "Save as a new layout"; onTapped: screen.app.reports.reportSaveAs() }
-    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.layout; text: "Delete this layout"; onTapped: screen.app.reports.reportRemove() }
-    Btn { x: 624; y: 552; width: 392; height: 64; visible: !!screen.r.removing; danger: true; text: "Delete " + (screen.r.layout || ""); onTapped: screen.app.reports.reportConfirmRemove() }
+    Btn { x: 624; y: 696; width: 392; height: 64; visible: !screen.r.removing; enabled: !!screen.r.layout; danger: true; text: "Delete this layout"; onTapped: screen.app.reports.reportRemove() }
+    // Delete <layout> sits over Save changes (disabled once deleted) so a repeat tap cannot open Save as; Keep it stays over Delete this layout.
+    Btn { x: 624; y: 552; width: 392; height: 64; visible: !!screen.r.removing; danger: true; selected: true; text: "Delete " + (screen.r.layout || ""); onTapped: screen.app.reports.reportConfirmRemove() }
     Btn { x: 624; y: 696; width: 392; height: 64; visible: !!screen.r.removing; text: "Keep it"; onTapped: screen.app.reports.reportKeep() }
 }
