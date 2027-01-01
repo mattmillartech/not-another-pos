@@ -21,6 +21,7 @@ from napos.__main__ import till_for
 from napos.data import database
 from napos.data.keys import create_key
 from napos.data.reports import ReportStore, local
+from napos.domain.methods import OtherMethod
 from napos.domain.reports import (
     AUDIT,
     audit_amount_kind,
@@ -54,15 +55,17 @@ def _unlock(app: Controller, screen: str) -> None:
         wait_for_passcode(app)
 
 
-def _seed_sale(db: database.Connection, sale_id: int, at: str, clerk: str = "Sam", amount: int = 1800) -> None:
+def _seed_sale(
+    db: database.Connection, sale_id: int, at: str, clerk: str = "Sam", amount: int = 1800, method: str = "Cash"
+) -> None:
     db.execute(
         "INSERT INTO sale (id, checkout, at, clerk, total, rounding) VALUES (?, ?, ?, ?, ?, 0)",
         (sale_id, f"chk-sale-{sale_id}", at, clerk, amount),
     )
     db.execute(
         "INSERT INTO payment (sale_id, position, method, applied, received, vouchers, denomination,"
-        " restricted, same_form, gives_change) VALUES (?, 0, 'Cash', ?, ?, 0, 0, 0, 0, 1)",
-        (sale_id, amount, amount),
+        " restricted, same_form, gives_change) VALUES (?, 0, ?, ?, ?, 0, 0, 0, 0, 1)",
+        (sale_id, method, amount, amount),
     )
 
 
@@ -488,6 +491,138 @@ def test_report_desk_audit_filters_pagination_reset_and_full_csv_export(tmp_path
         assert desk.view()["clerkLabel"] == "Clerk: Sam" and desk.view()["count"] == 4
         desk.cycle_audit_clerk()
         assert desk.view()["clerkLabel"] == "Clerk: All" and desk.view()["count"] == 8
+    finally:
+        till.close()
+
+
+def test_audit_csv_export_resolves_inactive_custom_method_names(tmp_path: Path) -> None:
+    now = datetime(2026, 6, 15, 16, 0).astimezone()
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    try:
+        voucher = OtherMethod(key="custom-voucher-1", name="Market Voucher", active=True)
+        till.put_method(voucher)
+        till.put_method(OtherMethod(key="custom-voucher-1", name="Market Voucher", active=False))
+        assert "custom-voucher-1" not in till.methods
+        assert "custom-voucher-1" in till.others
+
+        db = till.store.db
+        _seed_sale(
+            db,
+            2001,
+            (now - timedelta(hours=3)).isoformat(timespec="seconds"),
+            "Sam",
+            1500,
+            method="custom-voucher-1",
+        )
+        _seed_correction(
+            db,
+            "cor-inactive",
+            (now - timedelta(hours=2)).isoformat(timespec="seconds"),
+            2001,
+            "custom-voucher-1",
+            1500,
+            "Card",
+            1500,
+            "Retendered",
+            "Sam",
+            "Hannah",
+        )
+        _seed_reversal(
+            db,
+            "rev-inactive",
+            (now - timedelta(hours=1)).isoformat(timespec="seconds"),
+            "Maya",
+            "custom-voucher-1",
+            2500,
+            "Hannah",
+            "chk-old-voucher",
+        )
+
+        desk = ReportDesk(till, lambda: now, till.method_name)
+        desk.choose_report(AUDIT)
+        screen_rows = desk.view()["rows"]
+        assert len(screen_rows) == 2
+        assert "Market Voucher" in screen_rows[0]["detail"]
+        assert "Market Voucher" in screen_rows[1]["detail"]
+        assert "custom-voucher-1" not in screen_rows[0]["detail"]
+        assert "custom-voucher-1" not in screen_rows[1]["detail"]
+
+        name, csv_text = desk.export()
+        assert name == "audit-log-2026-06-15.csv"
+        parsed = list(csv.reader(io.StringIO(csv_text)))
+        assert parsed[1][1] == "Payment reversal"
+        assert "Market Voucher" in parsed[1][2]
+        assert "custom-voucher-1" not in parsed[1][2]
+        assert parsed[2][1] == "Payment correction"
+        assert "Market Voucher to Card" in parsed[2][2]
+        assert "custom-voucher-1" not in parsed[2][2]
+    finally:
+        till.close()
+
+
+def test_audit_date_filtered_paging_and_export_stay_consistent_across_midnight(tmp_path: Path) -> None:
+    before_midnight = datetime(2026, 6, 15, 23, 55).astimezone()
+    after_midnight = datetime(2026, 6, 16, 0, 5).astimezone()
+    clock = [before_midnight]
+
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    db = till.store.db
+    try:
+        # 8 events on June 15 (spans 2 pages with AUDIT_ROWS = 6)
+        for i in range(8):
+            ts = (before_midnight - timedelta(hours=8 - i)).isoformat(timespec="seconds")
+            _seed_drawer(db, f"d-june15-{i}", ts, "no_sale", 0, "Sam", f"June 15 open #{i}")
+        # 1 event on June 16 (just after midnight)
+        _seed_drawer(
+            db,
+            "d-june16-0",
+            (after_midnight - timedelta(minutes=3)).isoformat(timespec="seconds"),
+            "cash_drop",
+            -5000,
+            "Maya",
+            "June 16 early drop",
+        )
+
+        desk = ReportDesk(till, lambda: clock[0], till.method_name)
+        desk.choose_report(AUDIT)
+        desk.set_audit_date_preset("today")
+        v = desk.view()
+        assert v["count"] == 8 and v["pages"] == 2 and len(v["rows"]) == AUDIT_ROWS
+        assert desk.file_name == "audit-log-2026-06-15.csv"
+
+        # Clock crosses midnight while the date-filtered report remains open
+        clock[0] = after_midnight
+
+        # Paging retains the applied June 15 bounds instead of leaking June 16 events
+        desk.turn(1)
+        v2 = desk.view()
+        assert v2["page"] == 1 and len(v2["rows"]) == 2
+        assert all("June 15 open" in row["detail"] for row in v2["rows"])
+        assert not any("June 16" in row["detail"] for row in v2["rows"])
+
+        # Exporting retains the applied June 15 bounds matching summary and filename
+        name, csv_text = desk.export()
+        assert name == "audit-log-2026-06-15.csv"
+        parsed = list(csv.reader(io.StringIO(csv_text)))
+        data_rows = parsed[1 : parsed.index([]) - 1]
+        assert len(data_rows) == 8
+        assert all("June 15 open" in row[2] for row in data_rows)
+        assert not any("June 16" in row[2] for row in data_rows)
+
+        # Re-applying the preset refreshes bounds, summary, rows, and filename to June 16
+        desk.set_audit_date_preset("today")
+        v3 = desk.view()
+        assert v3["count"] == 1 and v3["pages"] == 1 and len(v3["rows"]) == 1
+        assert "June 16 early drop" in v3["rows"][0]["detail"]
+        assert desk.file_name == "audit-log-2026-06-16.csv"
+        name2, csv_text2 = desk.export()
+        assert name2 == "audit-log-2026-06-16.csv"
+        parsed2 = list(csv.reader(io.StringIO(csv_text2)))
+        data_rows2 = parsed2[1 : parsed2.index([]) - 1]
+        assert len(data_rows2) == 1
+        assert "June 16 early drop" in data_rows2[0][2]
     finally:
         till.close()
 

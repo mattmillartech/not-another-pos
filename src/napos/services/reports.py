@@ -107,6 +107,7 @@ class ReportDesk:
         self.audit_date_preset = "all"
         self.audit_event_type = "all"
         self.audit_clerk = ""
+        self._audit_bounds: tuple[int, int] | None = None
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
@@ -126,6 +127,7 @@ class ReportDesk:
             self.page, self.line_page = 0, 0
             self.closes_date_preset = "all"
             self.closes_variance_only = False
+            self._audit_bounds = None
             self.refresh_closes()
         elif report == AUDIT:
             self.report = AUDIT
@@ -141,21 +143,21 @@ class ReportDesk:
         elif report in GROUPS:
             self._new(report)
 
-    def _preset_seconds(self, preset: str) -> tuple[int, int] | None:
-        today = self.now().date()
+    def _preset_seconds(self, preset: str, today: date | None = None) -> tuple[int, int] | None:
+        day = self.now().date() if today is None else today
         if preset == "today":
-            return dates(today, today).bounds()
+            return dates(day, day).bounds()
         if preset == "7d":
-            return dates(today - timedelta(days=6), today).bounds()
+            return dates(day - timedelta(days=6), day).bounds()
         if preset == "30d":
-            return dates(today - timedelta(days=29), today).bounds()
+            return dates(day - timedelta(days=29), day).bounds()
         return None
 
     def _closes_seconds(self) -> tuple[int, int] | None:
         return self._preset_seconds(self.closes_date_preset)
 
-    def _audit_seconds(self) -> tuple[int, int] | None:
-        return self._preset_seconds(self.audit_date_preset)
+    def _audit_seconds(self, today: date | None = None) -> tuple[int, int] | None:
+        return self._preset_seconds(self.audit_date_preset, today)
 
     def refresh_closes(self) -> None:
         """Load the current page and summary of day_close history newest first."""
@@ -219,7 +221,9 @@ class ReportDesk:
         self._apply_audit_filters()
 
     def _apply_audit_filters(self) -> None:
-        seconds = self._audit_seconds()
+        today = self.now().date()
+        seconds = self._audit_seconds(today)
+        self._audit_bounds = seconds
         self.audit_summary = self.book.audit_summary(
             seconds=seconds,
             event_type=self.audit_event_type,
@@ -254,7 +258,7 @@ class ReportDesk:
         if self.audit_clerk:
             parts.append(f"Clerk: {self.audit_clerk}")
         self.label = " \u00b7 ".join(parts)
-        self.file_name = f"audit-log-{self.now():%Y-%m-%d}.csv"
+        self.file_name = f"audit-log-{today:%Y-%m-%d}.csv"
 
     def set_audit_date_preset(self, preset: str) -> None:
         if self.report == AUDIT and preset in AUDIT_DATE_PRESETS:
@@ -533,7 +537,7 @@ class ReportDesk:
             if new_page != self.page:
                 self.page = new_page
                 self.audit_records = self.book.audit_events(
-                    seconds=self._audit_seconds(),
+                    seconds=self._audit_bounds,
                     event_type=self.audit_event_type,
                     clerk=self.audit_clerk,
                     limit=AUDIT_ROWS,
@@ -648,11 +652,11 @@ class ReportDesk:
             return build_closes
 
         if self.report == AUDIT:
-            seconds = self._audit_seconds()
+            seconds = self._audit_bounds
             event_type = self.audit_event_type
             clerk = self.audit_clerk
             till = self.till
-            method_names = {key: self.method_name(key) for key in till.methods}
+            method_names = {key: self.method_name(key) for key in till.others}
 
             def resolve_method(key: str) -> str:
                 return method_names.get(key, key)
