@@ -1,6 +1,6 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls as Controls
+import QtQuick.Controls.Basic as Controls
 
 // The links to each part of the settings, the switches that have no page of their own, and passcodes.
 Item {

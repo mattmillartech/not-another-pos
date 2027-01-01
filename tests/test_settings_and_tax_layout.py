@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, QRectF, Qt
@@ -637,3 +638,11 @@ def test_settings_right_pane_scrollbar_clears_buttons_and_right_edge_taps(shop: 
     QTest.qWait(50)
     assert len(_buttons(shop, "Keep")) == 1
     assert len(_buttons(shop, "Confirm")) == 1
+
+
+def test_settings_screen_uses_basic_controls_style_for_custom_scrollbar() -> None:
+    """Native Qt styles (such as Windows) reject customized ScrollBar contentItem/background."""
+    qml_path = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "qml" / "SettingsScreen.qml"
+    source = qml_path.read_text(encoding="utf-8")
+    assert "import QtQuick.Controls.Basic as Controls" in source
+    assert "\nimport QtQuick.Controls as Controls\n" not in source
