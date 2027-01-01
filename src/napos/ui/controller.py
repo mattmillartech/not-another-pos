@@ -1463,6 +1463,8 @@ class Controller(QObject):
             self._locked_monotonic[new] = self._locked_monotonic.pop(old)
         if self._owner == old:
             self._owner = new
+        # The basket on screen may carry the renamed clerk's staff discount.
+        self.sale.relabel_staff_discount(old, new)
 
     def _set_naming(self, naming: Naming) -> None:
         self._naming = naming

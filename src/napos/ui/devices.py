@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import threading
 from collections.abc import Callable, Sequence
+from contextlib import suppress
 from datetime import datetime
 from time import monotonic
 from typing import Any
@@ -12,6 +13,7 @@ from typing import Any
 from ..data.store import SavedReceipt, SavedRefundReceipt
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.base import PrinterReadiness
+from ..devices.drawer import PrinterDrawer
 from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..devices.serial_scale import SerialScale
@@ -32,6 +34,7 @@ from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.scale import ScaleReading
 from ..domain.shop import ShopProfile
 from ..domain.stored_value import mask_code
+from .state import Good, ShellHost
 from .workers import DaemonPool
 
 TEST_SLIP = ("Not Another POS", "Test slip", "Price line  $12.50", "Accents: é è ç à")
@@ -179,6 +182,76 @@ def send_receipt(
                 code="printer_status_unknown",
             ) from error
         raise
+
+
+def run_test_print(
+    host: ShellHost,
+    *,
+    screen: str,
+    printer: ReceiptPrinter | None,
+    get_test_print: Callable[[], object | None],
+    set_test_print: Callable[[object | None], None],
+    printer_gate: Callable[[], Patience],
+    send_receipt: Callable[..., None],
+    lines_factory: Callable[[], tuple[str, ...]],
+    ok_message: str,
+    fail_message: str,
+    barcode: str = "",
+    logo: bytes = b"",
+    currency: CurrencySpec | str | None = None,
+    on_start: Callable[[], None] | None = None,
+    drawer: PrinterDrawer | None = None,
+    refresh_readiness: bool = False,
+    wait: float = 5.0,
+) -> None:
+    """Run an off-thread test print with screen/elevation guards and stale-token cancellation."""
+    if not (host.elevated() and host.screen() == screen) or printer is None or get_test_print() is not None:
+        return
+    lines = lines_factory()
+    if on_start is not None:
+        on_start()
+    request = object()
+    set_test_print(request)
+    gate = printer_gate()
+
+    def work() -> None:
+        kwargs: dict[str, Any] = {}
+        if barcode or logo:
+            kwargs["barcode"] = barcode
+            kwargs["logo"] = logo
+        if currency is not None:
+            kwargs["currency"] = currency
+        send_receipt(printer, gate, lines, **kwargs)
+        if refresh_readiness and isinstance(printer, EscposPrinter):
+            deadline = monotonic() + wait
+
+            def run_probe() -> None:
+                readiness = printer.refresh_status(deadline=deadline)
+                if drawer is not None:
+                    drawer.update_readiness(readiness)
+
+            # Print was already accepted; leave readiness unconfirmed if post-print probe fails.
+            with suppress(DeviceError):
+                gate.call(run_probe, deadline=deadline)
+
+    def done(_result: Any, error: Exception | None) -> None:
+        if get_test_print() is not request:
+            return
+        set_test_print(None)
+        if (
+            refresh_readiness
+            and drawer is not None
+            and isinstance(printer, EscposPrinter)
+            and printer.readiness is not None
+        ):
+            drawer.update_readiness(printer.readiness)
+        if error is None:
+            host.emit(Good(ok_message))
+        else:
+            host.emit(str(error) if isinstance(error, DeviceError) else fail_message)
+
+    host.emit()
+    host.run_off_thread(work, done)
 
 
 def build_gift_receipt(
