@@ -284,3 +284,57 @@ def test_back_and_exit_are_off_while_a_file_is_read_or_written(
     busy()
     buttons = header_buttons(shop.view)
     assert len(buttons) == 2 and not any(enabled for _, enabled in buttons.values()), buttons
+
+
+def test_admin_home_message_does_not_overlap_any_tile_with_agent(
+    app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
+    """With hasAgent=True (10 tiles), the status Message never intersects any tile at 1024x768."""
+    from PySide6.QtQuick import QQuickItem
+
+    from napos.devices.scanner import BarcodeScannerSimulator
+    from napos.domain.receipt import SAMPLE_RECEIPT_BARCODE
+
+    scanner = BarcodeScannerSimulator()
+    till, _ = open_past_setup(tmp_path / "till_msg")
+    ctrl = Controller(till, hardware=DemoHardware(), scanner=scanner)
+    shop = ScreenHarness(ctrl, messages=qt_messages)
+    try:
+        open_admin(shop)
+        assert ctrl.view["hasAgent"] is True
+        scanner.scan(SAMPLE_RECEIPT_BARCODE)
+        QTest.qWait(50)
+        assert "sample test receipt" in ctrl.status["message"]
+
+        root = shop.view.rootObject()
+        assert root is not None
+        message = root.findChild(QQuickItem, "adminHomeMessage")
+        assert message is not None
+        assert message.isVisible()
+        msg_rect = message.mapRectToScene(QRectF(0, 0, message.width(), message.height()))
+        assert msg_rect.height() > 0
+        assert msg_rect.left() >= 0 and msg_rect.right() <= 1024
+        assert msg_rect.top() >= 0 and msg_rect.bottom() <= 768
+
+        tiles: list[QQuickItem] = []
+
+        def walk(item: QQuickItem) -> None:
+            if item.objectName().startswith("adminTile_") and item.isVisible():
+                tiles.append(item)
+            for child in item.childItems():
+                walk(child)
+
+        walk(root)
+        assert len(tiles) == 10
+        for tile in tiles:
+            tile_rect = tile.mapRectToScene(QRectF(0, 0, tile.width(), tile.height()))
+            assert tile_rect.left() >= 0 and tile_rect.right() <= 1024
+            assert tile_rect.top() >= 0 and tile_rect.bottom() <= 768
+            assert not msg_rect.intersects(tile_rect), (
+                f"adminHomeMessage {msg_rect} overlaps {tile.objectName()} {tile_rect}"
+            )
+        shop.clear()
+    finally:
+        shop.close()
+        ctrl.close()
+        till.close()

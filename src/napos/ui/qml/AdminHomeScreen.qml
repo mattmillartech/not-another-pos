@@ -28,12 +28,6 @@ Item {
         section: true
         title: ""
     }
-    Message {
-        app: screen.app
-        x: 8; y: 596; width: 1008
-        horizontalAlignment: Text.AlignHCenter
-        visible: text !== ""
-    }
     Repeater {
         model: screen.sections
         ListRow {
@@ -42,16 +36,16 @@ Item {
             required property int index
             objectName: "adminTile_" + tile.modelData.to
             x: 8 + (tile.index % 3) * 340
-            y: 72 + Math.floor(tile.index / 3) * 172
+            y: 72 + Math.floor(tile.index / 3) * 156
             width: 328
-            height: 160
+            height: 144
             accessibleName: tile.modelData.name || ""
             onTapped: screen.app.go(tile.modelData.to)
             Column {
                 x: 16
                 width: 296
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 12
+                spacing: 8
                 Label {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
@@ -71,5 +65,14 @@ Item {
                 }
             }
         }
+    }
+    Message {
+        objectName: "adminHomeMessage"
+        app: screen.app
+        x: 8
+        y: 72 + Math.ceil(screen.sections.length / 3) * 156
+        width: 1008
+        horizontalAlignment: Text.AlignHCenter
+        visible: text !== ""
     }
 }
