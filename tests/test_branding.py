@@ -754,7 +754,15 @@ def test_branding_screen_and_settings_fit_at_1024x768(qt_app: QGuiApplication, q
         )
         shop.app._emit()
         shop.read("Replace logo")
+        shop.read("Show logo in clerk header: off")
         shop.read("Include logo on receipt header: on")
+        shop.clear()
+
+        shop.tap("Show logo in clerk header: off")
+        assert shop.app.till.branding.header_logo is True
+        shop.read("Show logo in clerk header: on")
+        preview_logo = shop.view.rootObject().findChild(QQuickItem, "brandingClerkHeaderLogoPreview")
+        assert preview_logo is not None and preview_logo.isVisible()
         shop.clear()
     finally:
         shop.close()
@@ -814,3 +822,167 @@ def test_branding_persists_across_restart_and_backup_restore_and_is_isolated(tmp
         assert restored.branding_logo_path.read_bytes() == logo_a
     finally:
         restored.close()
+
+
+# ----- 7. Clerk Header Merchant Logo (Issue #491) -----
+
+
+def test_header_logo_toggle_independence_authorization_and_removal(tmp_path: Path) -> None:
+    """Header logo toggle is independent of receipt toggle, admin-gated, and clears on logo removal."""
+    printer = ReceiptPrinterSimulator()
+    till, _ = open_past_setup(tmp_path / "till")
+    app = Controller(till, printer=printer)
+    try:
+        logo_path = tmp_path / "brand-logo.png"
+        logo_path.write_bytes(_synthetic_logo_png(280, 100, transparent=True))
+
+        # Non-elevated clerk on sell screen cannot mutate header_logo
+        app.start("Alex")
+        assert app.till.branding.header_logo is False
+        app.toggleHeaderLogo()
+        assert app.till.branding.header_logo is False
+
+        # Admin on branding screen without a logo gets a clear message
+        admin(app, "branding")
+        app.toggleHeaderLogo()
+        assert app.till.branding.header_logo is False
+        assert "Add a merchant logo" in app.view["message"]
+
+        # Import logo: header_logo defaults to off, customer display already gets logoSource
+        app.import_logo_file(str(logo_path))
+        assert app.till.branding.has_logo is True
+        assert app.till.branding.header_logo is False
+        assert app.till.branding.receipt_logo is False
+        assert app.sell["headerLogoSource"] == ""
+        assert app.customer["logoSource"].startswith("image://pictures/logo/")
+
+        # Enable header logo independently of receipt logo
+        app.toggleHeaderLogo()
+        assert app.till.branding.header_logo is True
+        assert app.till.branding.receipt_logo is False
+        assert app.sell["headerLogoSource"].startswith("image://pictures/logo/")
+        assert app.customer["logoSource"].startswith("image://pictures/logo/")
+
+        # Toggling receipt logo on and off does not affect header logo
+        app.toggleReceiptLogo()
+        assert app.till.branding.receipt_logo is True
+        assert app.till.branding.header_logo is True
+        app.toggleReceiptLogo()
+        assert app.till.branding.receipt_logo is False
+        assert app.till.branding.header_logo is True
+
+        # Leaving admin (non-elevated) blocks direct slot calls
+        app.go("sell")
+        assert app.view["screen"] == "sell"
+        app.toggleHeaderLogo()
+        assert app.till.branding.header_logo is True
+
+        # Removing the logo clears both toggles and falls back to text
+        admin(app, "branding")
+        app.removeLogo()
+        assert app.till.branding.has_logo is False
+        assert app.till.branding.header_logo is False
+        assert app.till.branding.receipt_logo is False
+        assert app.sell["headerLogoSource"] == ""
+        assert app.customer["logoSource"] == ""
+        assert printer.printed == []
+    finally:
+        app.close()
+        till.close()
+
+
+def test_header_logo_persists_across_restart_backup_restore_and_legacy_db(tmp_path: Path) -> None:
+    """header_logo persists independently across restart and backup/restore; missing DB key defaults off."""
+    logo_a = decode_logo(_synthetic_logo_png(260, 100, transparent=True))
+    folder_a = tmp_path / "till-header-a"
+    till_a, recovery_a = open_past_setup(folder_a)
+    try:
+        till_a.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_a, receipt_logo=False, header_logo=True))
+        backup_dir = tmp_path / "usb-backups"
+        backup_dir.mkdir()
+        assert till_a.backups is not None
+        snapshot(till_a.backups.database, till_a.backups._key, backup_dir, 1_700_000_000.0)
+    finally:
+        till_a.close()
+
+    # Restart preserves header_logo=True while receipt_logo remains False
+    reopened = till_for(["--trial", str(folder_a)])
+    try:
+        assert reopened.branding == BrandingSettings(
+            theme="berry_hut", logo_png=logo_a, receipt_logo=False, header_logo=True
+        )
+        # Simulate legacy DB missing branding.header_logo row -> defaults safely to False
+        reopened.store.db.execute("DELETE FROM setting WHERE name = 'branding.header_logo'")
+        reopened.store.db.commit()
+        legacy = reopened.store.branding()
+        assert legacy.has_logo is True
+        assert legacy.header_logo is False
+        assert legacy.receipt_logo is False
+    finally:
+        reopened.close()
+
+    # Backup/restore into a fresh folder preserves header_logo=True
+    backup_file = next(backup_dir.glob("napos-*.db"))
+    folder_c = tmp_path / "till-header-restored"
+    restore(backup_file, folder_c, lambda: " ".join(recovery_a))
+    restored = till_for(["--trial", str(folder_c)])
+    try:
+        assert restored.branding == BrandingSettings(
+            theme="berry_hut", logo_png=logo_a, receipt_logo=False, header_logo=True
+        )
+    finally:
+        restored.close()
+
+
+def test_header_logo_corrupt_image_and_disable_fall_back_to_business_name_in_qml(
+    qt_app: QGuiApplication, qt_messages: list[str]
+) -> None:
+    """Header shows logo + accessible clerk identity when valid, and falls back to text on disable/corrupt image."""
+    assert qt_app
+    shop = ScreenHarness(messages=qt_messages, start_clerk="Alex")
+    try:
+        root = shop.view.rootObject()
+        assert root is not None
+        valid_logo = decode_logo(_synthetic_logo_png(280, 100, transparent=True))
+        shop.app.till.set_branding(
+            BrandingSettings(theme="berry_hut", logo_png=valid_logo, receipt_logo=False, header_logo=True)
+        )
+        shop.app._emit()
+        QTest.qWait(50)
+
+        brand_row = root.findChild(QQuickItem, "headerBrandRow")
+        logo_frame = root.findChild(QQuickItem, "headerBrandLogoFrame")
+        logo_img = root.findChild(QQuickItem, "headerBrandLogo")
+        clerk_label = root.findChild(QQuickItem, "headerClerkName")
+        title_label = root.findChild(QQuickItem, "headerTitleText")
+        assert brand_row is not None and brand_row.isVisible()
+        assert logo_frame is not None and logo_frame.isVisible()
+        assert logo_img is not None and float(logo_img.property("paintedWidth")) > 0
+        assert float(logo_img.property("paintedHeight")) > 0
+        assert clerk_label is not None and clerk_label.isVisible()
+        assert clerk_label.property("text") == "Alex"
+        assert title_label is not None and not title_label.isVisible()
+
+        # Corrupt PNG bytes stored in branding -> QML Image fails to decode and Header falls back to text
+        corrupt_png = b"\x89PNG\r\n\x1a\ncorrupt-image-bytes"
+        shop.app.till.branding = BrandingSettings(
+            theme="berry_hut", logo_png=corrupt_png, receipt_logo=False, header_logo=True
+        )
+        shop.app._emit()
+        QTest.qWait(50)
+        assert not brand_row.isVisible()
+        assert title_label.isVisible()
+        assert "Alex" in str(title_label.property("text"))
+        assert any("Failed to get image from provider" in msg for msg in qt_messages)
+        qt_messages[:] = [msg for msg in qt_messages if "Failed to get image from provider" not in msg]
+
+        # Valid logo again, then disabling header_logo -> falls back cleanly to business name text
+        shop.app.till.set_branding(
+            BrandingSettings(theme="berry_hut", logo_png=valid_logo, receipt_logo=False, header_logo=False)
+        )
+        shop.app._emit()
+        QTest.qWait(50)
+        assert not brand_row.isVisible()
+        assert title_label.isVisible()
+    finally:
+        shop.close()
