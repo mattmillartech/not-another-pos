@@ -31,7 +31,7 @@ DLE_EOT_TIMEOUT = 0.2  # seconds to wait for optional bidirectional ESC/POS stat
 _CUPS_DISCOVERY_WAIT = 2.0
 _CUPS_CANCEL_WAIT = 1.0
 _HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-_CUPS_JOB_ID = re.compile(r"request id is\s+(\S+)")
+_CUPS_JOB_ID = re.compile(r"request id is\s+([A-Za-z0-9][A-Za-z0-9._@+-]*-\d+)(?=\s)")
 _CUPS_QUEUE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
 
 
@@ -815,20 +815,24 @@ def _query_socket_dle_eot(sock: socket.socket, *, deadline: float) -> PrinterRea
     return escpos.readiness_from_escpos(printer_byte, offline_byte, error_byte, paper_byte)
 
 
+def _reconstruct_cups_stdout(drained_stdout: bytes, partial_stdout: bytes = b"") -> bytes:
+    """Reconstruct complete `lp` stdout from pre-timeout and post-drain chunks."""
+    if not partial_stdout:
+        return drained_stdout
+    if not drained_stdout:
+        return partial_stdout
+    if drained_stdout.startswith(partial_stdout):
+        return drained_stdout
+    return partial_stdout + drained_stdout
+
+
 def _extract_cups_job_id(drained_stdout: bytes, partial_stdout: bytes = b"") -> str | None:
-    """Extract a CUPS job ID from `lp` stdout chunks, preferring the complete post-drain output."""
-    candidates: list[bytes] = []
-    if drained_stdout:
-        candidates.append(drained_stdout)
-    if partial_stdout and partial_stdout != drained_stdout:
-        candidates.append(partial_stdout)
-    if partial_stdout and drained_stdout and not drained_stdout.startswith(partial_stdout):
-        candidates.append(partial_stdout + drained_stdout)
-    for raw in candidates:
-        match = _CUPS_JOB_ID.search(raw.decode("utf-8", errors="replace"))
-        if match:
-            return match.group(1)
-    return None
+    """Extract a complete CUPS job ID from reconstructed `lp` stdout."""
+    combined = _reconstruct_cups_stdout(drained_stdout, partial_stdout)
+    if not combined:
+        return None
+    match = _CUPS_JOB_ID.search(combined.decode("utf-8", errors="replace"))
+    return match.group(1) if match else None
 
 
 def _parse_cups_completed_alerts(stdout: str, job_id: str) -> set[str] | None:
@@ -881,9 +885,14 @@ class Tcp9100Transport:
                 return PrinterReadiness("offline", f"The printer at {self.address} did not answer.")
             except OSError:
                 return PrinterReadiness("offline", f"Could not reach printer at {self.address}.")
-            with suppress(OSError):
-                sock.close()
-            return PrinterReadiness("ready")
+            try:
+                with suppress(OSError):
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                readiness = _query_socket_dle_eot(sock, deadline=deadline)
+            finally:
+                with suppress(OSError):
+                    sock.close()
+            return readiness if readiness is not None else PrinterReadiness("unknown")
         finally:
             self._one_at_a_time.release()
 

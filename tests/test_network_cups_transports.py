@@ -650,14 +650,58 @@ def test_cups_lp_timeout_kills_process_and_raises_status_unknown(monkeypatch: py
 
 
 @pytest.mark.parametrize(
-    ("timeout_stdout", "drain_stdout", "timeout_on_drain"),
+    ("timeout_stdout", "drain_stdout", "timeout_on_drain", "expected_job_id"),
     [
-        (b"request id is receipt-77 (0 file(s))\n", b"", True),
-        (None, b"request id is receipt-77 (0 file(s))\n", False),
-        (b"request id is ", b"receipt-77 (0 file(s))\n", False),
+        (b"request id is receipt-77 (0 file(s))\n", b"", True, "receipt-77"),
+        (None, b"request id is receipt-77 (0 file(s))\n", False, "receipt-77"),
+        (b"request id is ", b"receipt-77 (0 file(s))\n", False, "receipt-77"),
+        (b"request id is receipt-1", b"23 (0 file(s))\n", False, "receipt-123"),
+        (b"request id is receipt-1", b"request id is receipt-123 (0 file(s))\n", False, "receipt-123"),
     ],
 )
 def test_cups_lp_timeout_cancels_emitted_job_id_before_raising_status_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_stdout: bytes | None,
+    drain_stdout: bytes,
+    timeout_on_drain: bool,
+    expected_job_id: str,
+) -> None:
+    cancelled: list[list[str]] = []
+    fake_proc = FakePopen(
+        stdout=drain_stdout,
+        timeout_on_communicate=True,
+        timeout_stdout=timeout_stdout,
+        timeout_on_drain=timeout_on_drain,
+    )
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["lpstat", "-p"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[0] == "cancel":
+            cancelled.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
+
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt", wait=0.1).send(b"receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert fake_proc.killed
+    assert cancelled == [["cancel", expected_job_id]]
+
+
+@pytest.mark.parametrize(
+    ("timeout_stdout", "drain_stdout", "timeout_on_drain"),
+    [
+        (b"request id is receipt-1", b"", True),
+        (b"request id is receipt-1", b"23", False),
+        (b"request id is receipt-", b"", True),
+        (b"request id is -bad-7 (0 file(s))\n", b"", True),
+    ],
+)
+def test_cups_lp_timeout_does_not_cancel_truncated_or_invalid_job_id(
     monkeypatch: pytest.MonkeyPatch,
     timeout_stdout: bytes | None,
     drain_stdout: bytes,
@@ -686,7 +730,7 @@ def test_cups_lp_timeout_cancels_emitted_job_id_before_raising_status_unknown(
         CupsQueue("cups:receipt", wait=0.1).send(b"receipt")
     assert exc_info.value.code == "printer_status_unknown"
     assert fake_proc.killed
-    assert cancelled == [["cancel", "receipt-77"]]
+    assert cancelled == []
 
 
 def test_cups_poll_timeout_cancels_job_and_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -798,7 +842,7 @@ def test_tcp9100_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -
     ready = Tcp9100Transport("tcp://192.0.2.10:9100").probe()
     assert ready.state == "ready"
     assert sock.closed
-    assert bytes(sock.sent) == b""
+    assert bytes(sock.sent) == b"".join(escpos.STATUS_QUERIES)
 
     monkeypatch.setattr(
         socket, "socket", lambda *args, **kwargs: FakeSocket(connect_error=ConnectionRefusedError("refused"))
@@ -825,6 +869,41 @@ def test_tcp9100_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -
 
     busy = Tcp9100Transport("tcp://192.0.2.10:9100").probe(deadline=0.0)
     assert busy.state == "busy"
+
+
+@pytest.mark.parametrize(
+    ("recv_chunks", "recv_error", "expected_state", "expected_connected"),
+    [
+        ([b"\x12", b"\x16", b"\x12", b"\x12"], None, "cover_open", False),
+        ([b"\x12", b"\x32", b"\x12", b"\x12"], None, "paper_out", False),
+        ([b"\x12", b"\x12", b"\x12", b"\x72"], None, "paper_out", False),
+        ([b"\x12", b"\x12", b"\x1a", b"\x12"], None, "offline", False),
+        ([b"\x1a", b"\x12", b"\x12", b"\x12"], None, "offline", False),
+        ([], None, "unknown", True),
+        (None, TimeoutError("timed out"), "unknown", True),
+        ([b"\xff"], None, "unknown", True),
+        ([b"\x12", b"\x12"], None, "unknown", True),
+    ],
+)
+def test_tcp9100_probe_reports_escpos_faults_and_unknown_readiness(
+    monkeypatch: pytest.MonkeyPatch,
+    recv_chunks: list[bytes] | None,
+    recv_error: Exception | None,
+    expected_state: str,
+    expected_connected: bool,
+) -> None:
+    sock = FakeSocket(recv_chunks=recv_chunks, recv_error=recv_error)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: sock)
+
+    hw = Hardware()
+    printer, _drawer = hw.open_printer(DeviceSettings(printer="tcp://192.0.2.10:9100"))
+    assert printer is not None
+    readiness = printer.refresh_status()
+    assert readiness.state == expected_state
+    assert printer.readiness == readiness
+    assert printer.connected is expected_connected
+    assert sock.closed
+    assert bytes(sock.sent).startswith(escpos.STATUS_PRINTER)
 
 
 def test_cups_queue_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -> None:
