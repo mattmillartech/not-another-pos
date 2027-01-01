@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -1187,25 +1188,83 @@ def _split_uv_run_options_and_command(rest: list[str]) -> tuple[list[str], list[
     return uv_options, []
 
 
+_PYTEST_OPTIONS_WITH_ARG = {
+    "-k",
+    "-m",
+    "-c",
+    "-o",
+    "-p",
+    "-n",
+    "--numprocesses",
+    "--dist",
+    "--rootdir",
+    "--confcutdir",
+    "--basetemp",
+}
+
+
+def _has_help_option(
+    tokens: list[str],
+    options_with_arg: set[str],
+    *,
+    include_version: bool = False,
+) -> bool:
+    """Return True if `tokens` contains `-h`/`--help` (or `-V`/`--version`) as an option before `--`."""
+    help_flags = {"-h", "--help", "-V", "--version"} if include_version else {"-h", "--help"}
+    idx = 0
+    n = len(tokens)
+    while idx < n:
+        token = tokens[idx]
+        if token == "--":
+            return False
+        if token in help_flags:
+            return True
+        if "=" not in token and token in options_with_arg:
+            idx += 2
+            continue
+        idx += 1
+    return False
+
+
 def _command_kind_from_run_tokens(command_tokens: list[str]) -> str | None:
     """Return `'mypy'` or `'pytest'` if `command_tokens` directly invokes mypy or pytest."""
     if not command_tokens:
         return None
     exe = re.split(r"[/\\]", command_tokens[0])[-1].lower()
     if exe in {"mypy", "mypy.exe"}:
+        if _has_help_option(command_tokens[1:], set(), include_version=True):
+            return None
         return "mypy"
     if exe in {"pytest", "pytest.exe"}:
+        if _has_help_option(command_tokens[1:], _PYTEST_OPTIONS_WITH_ARG, include_version=True):
+            return None
         return "pytest"
     if re.fullmatch(r"python(?:\d+(?:\.\d+)*)?(?:\.exe)?", exe):
         idx = 1
         while idx < len(command_tokens):
             token = command_tokens[idx]
+            if token in {"-h", "--help", "-V", "--version"}:
+                return None
             if token == "-m" and idx + 1 < len(command_tokens):
                 mod = command_tokens[idx + 1]
-                return mod if mod in {"mypy", "pytest"} else None
+                mod_args = command_tokens[idx + 2 :]
+                if mod == "mypy":
+                    return None if _has_help_option(mod_args, set(), include_version=True) else "mypy"
+                if mod == "pytest":
+                    return (
+                        None if _has_help_option(mod_args, _PYTEST_OPTIONS_WITH_ARG, include_version=True) else "pytest"
+                    )
+                return None
             if token.startswith("-m") and len(token) > 2:
                 mod = token[2:]
-                return mod if mod in {"mypy", "pytest"} else None
+                mod_args = command_tokens[idx + 1 :]
+                if mod == "mypy":
+                    return None if _has_help_option(mod_args, set(), include_version=True) else "mypy"
+                if mod == "pytest":
+                    return (
+                        None if _has_help_option(mod_args, _PYTEST_OPTIONS_WITH_ARG, include_version=True) else "pytest"
+                    )
+                return None
             if token in {"-W", "-X"}:
                 idx += 2
                 continue
@@ -1270,9 +1329,13 @@ def _uv_command_kind(command: str) -> str | None:
         return None
     subcommand, rest = parsed
     if subcommand == "sync":
+        if _has_help_option(rest, _UV_RUN_OPTIONS_WITH_ARG, include_version=True):
+            return None
         return "sync"
     if subcommand == "run":
-        _, command_tokens = _split_uv_run_options_and_command(rest)
+        uv_options, command_tokens = _split_uv_run_options_and_command(rest)
+        if _has_help_option(uv_options, _UV_RUN_OPTIONS_WITH_ARG, include_version=True):
+            return None
         return _command_kind_from_run_tokens(command_tokens)
     return None
 
@@ -1882,14 +1945,24 @@ def _step_if_condition(step: list[tuple[int, str]]) -> str | None:
     return None
 
 
+_ALL_PLATFORMS = {"linux", "macos", "windows"}
+
+
 def _runner_platform(runner: str) -> str | None:
-    """Classify a GitHub Actions runner label as `'windows'` or `'non-windows'`."""
+    """Classify a GitHub Actions runner label as `'windows'`, `'linux'`, or `'macos'`."""
     normalized = runner.strip().strip("\"'").lower()
     if normalized.startswith("windows"):
         return "windows"
-    if normalized.startswith(("ubuntu", "linux", "macos")):
-        return "non-windows"
+    if normalized.startswith(("ubuntu", "linux")):
+        return "linux"
+    if normalized.startswith("macos"):
+        return "macos"
     return None
+
+
+def _expected_pytest_variant_for_platform(platform: str) -> str:
+    """Map a concrete runner OS (`'windows'`, `'linux'`, `'macos'`) to its expected pytest variant."""
+    return "windows" if platform == "windows" else "non-windows"
 
 
 def _parse_yaml_inline_scalar(raw_value: str) -> str:
@@ -1905,9 +1978,123 @@ def _parse_yaml_inline_scalar(raw_value: str) -> str:
     return plain
 
 
+def _split_yaml_flow_items(raw: str) -> list[str]:
+    """Split a YAML flow sequence/mapping body on top-level commas outside quotes and braces."""
+    items: list[str] = []
+    current: list[str] = []
+    depth = 0
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(raw)
+    while idx < n:
+        ch = raw[idx]
+        if in_single:
+            if ch == "'" and idx + 1 < n and raw[idx + 1] == "'":
+                current.append("''")
+                idx += 2
+                continue
+            if ch == "'":
+                in_single = False
+            current.append(ch)
+            idx += 1
+            continue
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                current.append(raw[idx : idx + 2])
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        elif ch in "{[":
+            depth += 1
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+        elif ch == "," and depth == 0:
+            items.append("".join(current).strip())
+            current = []
+            idx += 1
+            continue
+        current.append(ch)
+        idx += 1
+    tail = "".join(current).strip()
+    if tail:
+        items.append(tail)
+    return items
+
+
+def _parse_yaml_flow_mapping(raw: str) -> dict[str, str]:
+    """Parse a single-line YAML flow mapping such as `{ os: windows-2025, python: '3.12' }`."""
+    text = raw.strip()
+    if text.startswith("{") and text.endswith("}"):
+        text = text[1:-1].strip()
+    result: dict[str, str] = {}
+    for entry in _split_yaml_flow_items(text):
+        match = re.match(r"^(?P<key>[A-Za-z0-9_-]+)\s*:\s*(?P<val>.+?)\s*$", entry)
+        if match:
+            result[match.group("key")] = _parse_yaml_inline_scalar(match.group("val"))
+    return result
+
+
+def _parse_matrix_mapping_list(
+    header_lines: list[str],
+    start_idx: int,
+    parent_indent: int,
+    inline_rest: str,
+) -> tuple[list[dict[str, str]], int]:
+    """Parse a `strategy.matrix.include` or `strategy.matrix.exclude` list of mappings."""
+    items: list[dict[str, str]] = []
+    if inline_rest.startswith("[") and inline_rest.endswith("]"):
+        for raw_item in _split_yaml_flow_items(inline_rest[1:-1]):
+            if raw_item.startswith("{") and raw_item.endswith("}"):
+                parsed = _parse_yaml_flow_mapping(raw_item)
+                if parsed:
+                    items.append(parsed)
+        return items, start_idx
+
+    idx = start_idx
+    n = len(header_lines)
+    while idx < n:
+        line = header_lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent <= parent_indent:
+            break
+        seq_match = re.match(r"^-\s*(?P<rest>.*)$", stripped)
+        if seq_match:
+            rest = _strip_yaml_comment(seq_match.group("rest"))
+            current: dict[str, str] = {}
+            if rest.startswith("{") and rest.endswith("}"):
+                current.update(_parse_yaml_flow_mapping(rest))
+            elif rest:
+                kv = re.match(r"^(?P<key>[A-Za-z0-9_-]+)\s*:\s*(?P<val>.+?)\s*$", rest)
+                if kv:
+                    current[kv.group("key")] = _parse_yaml_inline_scalar(kv.group("val"))
+            items.append(current)
+            idx += 1
+            continue
+        kv = re.match(r"^(?P<key>[A-Za-z0-9_-]+)\s*:\s*(?P<val>.+?)\s*$", stripped)
+        if kv and items:
+            items[-1][kv.group("key")] = _parse_yaml_inline_scalar(kv.group("val"))
+        idx += 1
+    return items, idx
+
+
 def _extract_matrix_key_values(header_lines: list[str], matrix_key: str) -> list[str]:
-    """Extract runner values for `matrix.<matrix_key>` from a job's `strategy.matrix` block."""
-    values: list[str] = []
+    """Extract effective runner values for `matrix.<matrix_key>` after applying `exclude` and `include`."""
+    dimensions: dict[str, list[str]] = {}
+    includes: list[dict[str, str]] = []
+    excludes: list[dict[str, str]] = []
     idx = 0
     n = len(header_lines)
     while idx < n:
@@ -1929,17 +2116,42 @@ def _extract_matrix_key_values(header_lines: list[str], matrix_key: str) -> list
                 if mindent <= matrix_indent:
                     break
 
-                key_match = re.match(rf"^{re.escape(matrix_key)}:\s*(?P<rest>.*)$", mstripped)
+                inc_header = re.match(r"^include:\s*(?P<rest>.*)$", mstripped)
+                if inc_header:
+                    parsed_includes, idx = _parse_matrix_mapping_list(
+                        header_lines,
+                        idx + 1,
+                        mindent,
+                        _strip_yaml_comment(inc_header.group("rest")),
+                    )
+                    includes.extend(parsed_includes)
+                    continue
+
+                exc_header = re.match(r"^exclude:\s*(?P<rest>.*)$", mstripped)
+                if exc_header:
+                    parsed_excludes, idx = _parse_matrix_mapping_list(
+                        header_lines,
+                        idx + 1,
+                        mindent,
+                        _strip_yaml_comment(exc_header.group("rest")),
+                    )
+                    excludes.extend(parsed_excludes)
+                    continue
+
+                key_match = re.match(r"^(?P<key>[A-Za-z0-9_-]+):\s*(?P<rest>.*)$", mstripped)
                 if key_match:
+                    dim_key = key_match.group("key")
                     rest = _strip_yaml_comment(key_match.group("rest"))
+                    dim_values: list[str] = []
                     idx += 1
                     if rest.startswith("[") and rest.endswith("]"):
-                        inner = rest[1:-1]
-                        values.extend(_parse_yaml_inline_scalar(item) for item in inner.split(",") if item.strip())
+                        dim_values.extend(
+                            _parse_yaml_inline_scalar(item) for item in _split_yaml_flow_items(rest[1:-1]) if item
+                        )
                     elif rest:
                         parsed = _parse_yaml_inline_scalar(rest)
                         if parsed:
-                            values.append(parsed)
+                            dim_values.append(parsed)
                     else:
                         while idx < n:
                             item_line = header_lines[idx]
@@ -1954,56 +2166,56 @@ def _extract_matrix_key_values(header_lines: list[str], matrix_key: str) -> list
                             if seq_match:
                                 parsed = _parse_yaml_inline_scalar(seq_match.group("val"))
                                 if parsed:
-                                    values.append(parsed)
+                                    dim_values.append(parsed)
                             idx += 1
-                    continue
-
-                if re.match(r"^include:\s*(?:#.*)?$", mstripped):
-                    include_indent = mindent
-                    idx += 1
-                    while idx < n:
-                        inc_line = header_lines[idx]
-                        inc_stripped = inc_line.strip()
-                        if not inc_stripped or inc_stripped.startswith("#"):
-                            idx += 1
-                            continue
-                        inc_indent = len(inc_line) - len(inc_line.lstrip(" "))
-                        if inc_indent <= include_indent:
-                            break
-                        inc_match = re.match(
-                            rf"^(?:-\s+)?{re.escape(matrix_key)}:\s*(?P<val>.+?)\s*$",
-                            inc_stripped,
-                        )
-                        if inc_match:
-                            parsed = _parse_yaml_inline_scalar(inc_match.group("val"))
-                            if parsed:
-                                values.append(parsed)
-                        idx += 1
-                    continue
-
-                if re.match(r"^exclude:\s*(?:#.*)?$", mstripped):
-                    exclude_indent = mindent
-                    idx += 1
-                    while idx < n:
-                        exc_line = header_lines[idx]
-                        exc_stripped = exc_line.strip()
-                        if not exc_stripped or exc_stripped.startswith("#"):
-                            idx += 1
-                            continue
-                        exc_indent = len(exc_line) - len(exc_line.lstrip(" "))
-                        if exc_indent <= exclude_indent:
-                            break
-                        idx += 1
+                    dimensions[dim_key] = dim_values
                     continue
 
                 idx += 1
             break
         idx += 1
+
+    combos: list[dict[str, str]] = []
+    if dimensions:
+        dim_keys = list(dimensions.keys())
+        for combo_vals in itertools.product(*(dimensions[k] for k in dim_keys)):
+            combo = dict(zip(dim_keys, combo_vals, strict=True))
+            if any(exc and all(combo.get(k) == v for k, v in exc.items()) for exc in excludes):
+                continue
+            combos.append(combo)
+
+    values = [combo[matrix_key] for combo in combos if matrix_key in combo]
+    for inc in includes:
+        if matrix_key in inc:
+            values.append(inc[matrix_key])
     return values
 
 
+def _job_if_condition(job_lines: list[str]) -> str | None:
+    """Return the job-level `if:` condition from a job's header lines, if present."""
+    header_lines: list[str] = []
+    for raw_line in job_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"^steps:\s*(?:#.*)?$", stripped):
+            break
+        header_lines.append(raw_line)
+    if not header_lines:
+        return None
+    job_key_indent = min(len(line) - len(line.lstrip(" ")) for line in header_lines)
+    for raw_line in header_lines:
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
+        if indent != job_key_indent:
+            continue
+        match = re.match(r"^\s*if:\s*(?P<cond>.+?)\s*$", raw_line)
+        if match:
+            return _strip_yaml_comment(match.group("cond"))
+    return None
+
+
 def _job_platforms(job_lines: list[str]) -> set[str]:
-    """Return the set of platforms (`'windows'`, `'non-windows'`) on which a job can execute."""
+    """Return the set of concrete runner OS platforms (`'linux'`, `'macos'`, `'windows'`) on which a job can execute."""
     header_lines: list[str] = []
     runs_on: str | None = None
     for raw_line in job_lines:
@@ -2020,33 +2232,34 @@ def _job_platforms(job_lines: list[str]) -> set[str]:
     if not runs_on:
         return set()
 
+    platforms: set[str]
     if "${{" not in runs_on:
         if runs_on.startswith("[") and runs_on.endswith("]"):
-            items = [_parse_yaml_inline_scalar(item) for item in runs_on[1:-1].split(",") if item.strip()]
+            items = [_parse_yaml_inline_scalar(item) for item in _split_yaml_flow_items(runs_on[1:-1]) if item]
             resolved = {_runner_platform(item) for item in items}
             known = {p for p in resolved if p is not None}
-            if known:
-                return known
+            platforms = known if known else set(_ALL_PLATFORMS)
         else:
             platform = _runner_platform(runs_on)
-            if platform is not None:
-                return {platform}
-        return {"windows", "non-windows"}
+            platforms = {platform} if platform is not None else set(_ALL_PLATFORMS)
+    else:
+        matrix_ref = re.fullmatch(
+            r"\$\{\{\s*matrix\.(?P<key>[A-Za-z_][A-Za-z0-9_-]*)\s*\}\}",
+            runs_on.strip().strip("\"'"),
+        )
+        if matrix_ref:
+            matrix_values = _extract_matrix_key_values(header_lines, matrix_ref.group("key"))
+            if not matrix_values:
+                return set()
+            resolved = {_runner_platform(item) for item in matrix_values}
+            platforms = {p for p in resolved if p is not None} if None not in resolved else set(_ALL_PLATFORMS)
+        else:
+            platforms = set(_ALL_PLATFORMS)
 
-    matrix_ref = re.fullmatch(
-        r"\$\{\{\s*matrix\.(?P<key>[A-Za-z_][A-Za-z0-9_-]*)\s*\}\}",
-        runs_on.strip().strip("\"'"),
-    )
-    if matrix_ref:
-        matrix_values = _extract_matrix_key_values(header_lines, matrix_ref.group("key"))
-        if not matrix_values:
-            return set()
-        resolved = {_runner_platform(item) for item in matrix_values}
-        if None not in resolved:
-            return {p for p in resolved if p is not None}
-        return {"windows", "non-windows"}
-
-    return {"windows", "non-windows"}
+    job_if = _job_if_condition(job_lines)
+    if job_if is not None:
+        platforms = _step_target_platforms(job_if, platforms)
+    return platforms
 
 
 def _split_top_level_expr(expr: str, operator: str) -> list[str]:
@@ -2150,6 +2363,22 @@ def _strip_outer_parens(expr: str) -> str:
     return text
 
 
+def _match_runner_os_comparison(text: str) -> tuple[str, str] | None:
+    """Return `(op, platform)` if `text` compares `runner.os` to `'windows'`, `'linux'`, or `'macos'`."""
+    match = re.fullmatch(
+        r"(?:runner\.os\s*(?P<op1>==|!=)\s*['\"](?P<os1>windows|linux|macos)['\"]"
+        r"|['\"](?P<os2>windows|linux|macos)['\"]\s*(?P<op2>==|!=)\s*runner\.os)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if not match:
+        return None
+    op = match.group("op1") or match.group("op2")
+    os_name = (match.group("os1") or match.group("os2") or "").lower()
+    assert op is not None
+    return op, os_name
+
+
 def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
     """Conservatively determine which platforms in `job_platforms` can satisfy `expr`."""
     text = _strip_outer_parens(expr)
@@ -2176,43 +2405,19 @@ def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
             return set()
         if inner.lower() in {"false", "0", "''", '""', "null"}:
             return set(job_platforms)
-        if re.fullmatch(
-            r"(?:runner\.os\s*==\s*['\"]windows['\"]|['\"]windows['\"]\s*==\s*runner\.os)",
-            inner,
-            flags=re.IGNORECASE,
-        ):
-            return job_platforms & {"non-windows"}
-        if re.fullmatch(
-            r"(?:runner\.os\s*!=\s*['\"]windows['\"]|['\"]windows['\"]\s*!=\s*runner\.os)",
-            inner,
-            flags=re.IGNORECASE,
-        ):
-            return job_platforms & {"windows"}
+        cmp_match = _match_runner_os_comparison(inner)
+        if cmp_match is not None:
+            op, os_name = cmp_match
+            return job_platforms - {os_name} if op == "==" else job_platforms & {os_name}
         return set(job_platforms)
 
     if text.lower() in {"false", "0", "''", '""', "null"}:
         return set()
 
-    if re.fullmatch(
-        r"(?:runner\.os\s*==\s*['\"]windows['\"]|['\"]windows['\"]\s*==\s*runner\.os)",
-        text,
-        flags=re.IGNORECASE,
-    ):
-        return job_platforms & {"windows"}
-
-    if re.fullmatch(
-        r"(?:runner\.os\s*!=\s*['\"]windows['\"]|['\"]windows['\"]\s*!=\s*runner\.os)",
-        text,
-        flags=re.IGNORECASE,
-    ):
-        return job_platforms & {"non-windows"}
-
-    if re.fullmatch(
-        r"(?:runner\.os\s*==\s*['\"](?:linux|macos)['\"]|['\"](?:linux|macos)['\"]\s*==\s*runner\.os)",
-        text,
-        flags=re.IGNORECASE,
-    ):
-        return job_platforms & {"non-windows"}
+    cmp_match = _match_runner_os_comparison(text)
+    if cmp_match is not None:
+        op, os_name = cmp_match
+        return job_platforms & {os_name} if op == "==" else job_platforms - {os_name}
 
     matrix_eq = re.fullmatch(
         r"(?:matrix\.os\s*==\s*['\"](?P<val1>[^'\"]+)['\"]|['\"](?P<val2>[^'\"]+)['\"]\s*==\s*matrix\.os)",
@@ -2239,10 +2444,12 @@ def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
 
 
 def _step_target_platforms(cond: str | None, job_platforms: set[str]) -> set[str]:
-    """Return the platforms in `job_platforms` on which a step with condition `cond` can execute."""
+    """Return the platforms in `job_platforms` on which a step or job with condition `cond` can execute."""
     if cond is None:
         return set(job_platforms)
-    expr = cond.strip()
+    expr = _parse_yaml_inline_scalar(cond).strip()
+    if not expr:
+        return set()
     if expr.startswith("${{") and expr.endswith("}}"):
         expr = expr[3:-2].strip()
     return _eval_condition_platforms(expr, job_platforms)
@@ -2259,7 +2466,8 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
         "fedora": {"sync": 1, "pytest": 1},
     }
 
-    expected_test_platforms = {"non-windows", "windows"}
+    required_test_platforms = {"linux", "windows"}
+    test_job_platforms: set[str] = set()
     reachable_counts_by_job: dict[str, Counter[str]] = {}
     covered_test_platforms: set[str] = set()
     test_pytest_summary: dict[str, list[str]] = {}
@@ -2267,9 +2475,10 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
     for job_name, job_lines in jobs.items():
         job_platforms = _job_platforms(job_lines)
         if job_name == "test":
-            assert job_platforms == expected_test_platforms, (
-                "Expected CI job 'test' runner matrix to cover both platforms "
-                f"({sorted(expected_test_platforms)}), derived: {sorted(job_platforms)}"
+            test_job_platforms = job_platforms
+            assert required_test_platforms <= job_platforms, (
+                "Expected CI job 'test' runner matrix to cover both Linux and Windows "
+                f"({sorted(required_test_platforms)}), derived: {sorted(job_platforms)}"
             )
 
         reachable_counts: Counter[str] = Counter()
@@ -2297,7 +2506,8 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
                 variant = _pytest_variant_from_uv_command(cmd)
                 if job_name == "test":
                     test_pytest_summary.setdefault(cond or "<unconditional>", []).append(variant or "<other>")
-                assert target_platforms == {variant}, (
+                target_variants = {_expected_pytest_variant_for_platform(p) for p in target_platforms}
+                assert target_variants == {variant}, (
                     f"CI job {job_name!r} step (if: {cond or '<unconditional>'}) can execute on "
                     f"{sorted(target_platforms)}, so platform-specific pytest command {cmd!r} "
                     f"(variant={variant!r}) is not valid for all target platforms"
@@ -2316,9 +2526,9 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
                 f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
             )
 
-    assert covered_test_platforms == expected_test_platforms, (
-        "Expected both platform-specific pytest steps in CI job 'test' "
-        f"({sorted(expected_test_platforms)}), found: {test_pytest_summary}"
+    assert covered_test_platforms == test_job_platforms, (
+        "Expected platform-specific pytest steps in CI job 'test' to cover all job platforms "
+        f"({sorted(test_job_platforms)}), covered: {sorted(covered_test_platforms)} ({test_pytest_summary})"
     )
 
     for job_name, cmd in ci_commands:
@@ -2394,9 +2604,150 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
         "        os: [ubuntu-24.04, windows-2025]\n",
         "        os: [ubuntu-24.04]\n",
     )
-    assert _job_platforms(_parse_workflow_jobs(test_matrix_without_windows)["test"]) == {"non-windows"}
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_without_windows)["test"]) == {"linux"}
     with pytest.raises(AssertionError, match="runner matrix"):
         _assert_ci_workflow_extras_coverage(test_matrix_without_windows, declared)
+
+    test_matrix_exclude_windows = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, windows-2025]\n        exclude:\n          - os: windows-2025\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_exclude_windows)["test"]) == {"linux"}
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_matrix_exclude_windows, declared)
+
+    test_matrix_exclude_windows_flow = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, windows-2025]\n        exclude: [{ os: windows-2025 }]\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_exclude_windows_flow)["test"]) == {"linux"}
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_matrix_exclude_windows_flow, declared)
+
+    test_matrix_partial_multidim_exclude = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, windows-2025]\n"
+        '        python: ["3.12", "3.15"]\n'
+        "        exclude:\n"
+        "          - os: windows-2025\n"
+        '            python: "3.12"\n',
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_partial_multidim_exclude)["test"]) == {"linux", "windows"}
+    _assert_ci_workflow_extras_coverage(test_matrix_partial_multidim_exclude, declared)
+
+    test_matrix_full_multidim_exclude = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, windows-2025]\n"
+        '        python: ["3.12", "3.15"]\n'
+        "        exclude:\n"
+        "          - os: windows-2025\n"
+        '            python: "3.12"\n'
+        "          - os: windows-2025\n"
+        '            python: "3.15"\n',
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_full_multidim_exclude)["test"]) == {"linux"}
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_matrix_full_multidim_exclude, declared)
+
+    test_matrix_exclude_readded_by_include = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, windows-2025]\n"
+        "        exclude:\n"
+        "          - os: windows-2025\n"
+        "        include:\n"
+        "          - os: windows-2025\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_exclude_readded_by_include)["test"]) == {"linux", "windows"}
+    _assert_ci_workflow_extras_coverage(test_matrix_exclude_readded_by_include, declared)
+
+    test_macos_only_pytest_on_ubuntu_matrix = base_workflow.replace(
+        "        if: runner.os != 'Windows'\n",
+        "        if: runner.os == 'macOS'\n",
+    )
+    with pytest.raises(AssertionError, match="never executes"):
+        _assert_ci_workflow_extras_coverage(test_macos_only_pytest_on_ubuntu_matrix, declared)
+
+    test_macos_only_sync_on_ubuntu_matrix = base_workflow.replace(
+        "      - run: uv sync --locked --all-extras\n",
+        "      - if: runner.os == 'macOS'\n        run: uv sync --locked --all-extras\n",
+        1,
+    )
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_ci_workflow_extras_coverage(test_macos_only_sync_on_ubuntu_matrix, declared)
+
+    arch_macos_only_sync = base_workflow.replace(
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n",
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - if: runner.os == 'macOS'\n        run: uv sync --locked --all-extras\n",
+    )
+    with pytest.raises(AssertionError, match="arch"):
+        _assert_ci_workflow_extras_coverage(arch_macos_only_sync, declared)
+
+    test_matrix_with_macos_and_linux_only_pytest = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, macos-15, windows-2025]\n",
+    ).replace(
+        "        if: runner.os != 'Windows'\n",
+        "        if: runner.os == 'Linux'\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_with_macos_and_linux_only_pytest)["test"]) == {
+        "linux",
+        "macos",
+        "windows",
+    }
+    with pytest.raises(AssertionError, match="cover all job platforms"):
+        _assert_ci_workflow_extras_coverage(test_matrix_with_macos_and_linux_only_pytest, declared)
+
+    test_matrix_with_macos_and_non_windows_pytest = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04, macos-15, windows-2025]\n",
+    )
+    _assert_ci_workflow_extras_coverage(test_matrix_with_macos_and_non_windows_pytest, declared)
+
+    test_job_if_false = base_workflow.replace(
+        "  test:\n    strategy:\n",
+        "  test:\n    if: false\n    strategy:\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_job_if_false)["test"]) == set()
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_job_if_false, declared)
+
+    arch_job_if_false = base_workflow.replace(
+        "  arch:\n    runs-on: ubuntu-24.04\n",
+        "  arch:\n    if: false\n    runs-on: ubuntu-24.04\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(arch_job_if_false)["arch"]) == set()
+    with pytest.raises(AssertionError, match="arch"):
+        _assert_ci_workflow_extras_coverage(arch_job_if_false, declared)
+
+    fedora_job_if_expr_false = base_workflow.replace(
+        "  fedora:\n    runs-on: ubuntu-24.04\n",
+        '  fedora:\n    if: "${{ false }}"\n    runs-on: ubuntu-24.04\n',
+    )
+    assert _job_platforms(_parse_workflow_jobs(fedora_job_if_expr_false)["fedora"]) == set()
+    with pytest.raises(AssertionError, match="fedora"):
+        _assert_ci_workflow_extras_coverage(fedora_job_if_expr_false, declared)
+
+    test_sync_help_only = base_workflow.replace(
+        "      - run: uv sync --locked --all-extras\n",
+        "      - run: uv sync --locked --all-extras --help\n",
+        1,
+    )
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_ci_workflow_extras_coverage(test_sync_help_only, declared)
+
+    test_run_help_only = base_workflow.replace(
+        "      - run: uv run --locked --all-extras mypy src/napos\n",
+        "      - run: uv run --locked --all-extras --help mypy src/napos\n",
+    )
+    with pytest.raises(AssertionError, match="mypy"):
+        _assert_ci_workflow_extras_coverage(test_run_help_only, declared)
+
+    test_pytest_help_only = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+        "        run: uv run --locked --all-extras pytest --help -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_ci_workflow_extras_coverage(test_pytest_help_only, declared)
 
     test_matrix_without_linux = base_workflow.replace(
         "        os: [ubuntu-24.04, windows-2025]\n",
@@ -2720,6 +3071,20 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
         assert _missing_extras_from_uv_command(cmd, {"agent", "web"}) == []
 
     assert _uv_command_kind("uv --help run --locked --all-extras pytest -n auto") is None
+    assert _uv_command_kind("uv sync --help") is None
+    assert _uv_command_kind("uv sync -h") is None
+    assert _uv_command_kind("uv sync --locked --all-extras --help") is None
+    assert _uv_command_kind("uv sync --locked --all-extras -h") is None
+    assert _uv_command_kind("uv run --help pytest -n auto") is None
+    assert _uv_command_kind("uv run --locked --all-extras --help pytest -n auto") is None
+    assert _uv_command_kind("uv run --locked --all-extras -h mypy src/napos") is None
+    assert _uv_command_kind("uv run --locked --all-extras pytest --help -n auto") is None
+    assert _uv_command_kind("uv run --locked --all-extras mypy --help src/napos") is None
+    assert _uv_command_kind("uv run --locked --all-extras python --help -m pytest -n auto") is None
+    assert _uv_command_kind("uv run --locked --all-extras python -m pytest --help -n auto") is None
+    assert _uv_command_kind("uv run --locked --all-extras pytest -n auto -- --help") == "pytest"
+    assert _extract_uv_commands_from_script("uv sync --locked --all-extras --help") == []
+    assert _extract_uv_commands_from_script("uv run --locked --all-extras --help pytest -n auto") == []
     assert _missing_extras_from_uv_command(
         "uv --quiet run --locked --extra agent pytest -n auto", {"agent", "web"}
     ) == ["web"]
