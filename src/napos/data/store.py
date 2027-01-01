@@ -363,6 +363,9 @@ class Store:
     ) -> tuple[list[StocktakeSummary], int]:
         return self.stocktake.list_completed(limit=limit, offset=offset)
 
+    def completed_stocktake_summary(self) -> tuple[int, int]:
+        return self.stocktake.completed_summary()
+
     # ----- staff, setup, and passcode/discount controls (delegated to StaffStore) -----
 
     def code_tries(self) -> tuple[int, float, float]:

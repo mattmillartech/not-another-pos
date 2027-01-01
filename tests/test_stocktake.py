@@ -713,3 +713,263 @@ def test_unicode_casefold_scope_preview_matches_session_creation(tmp_path: Path)
         assert {line.product_key for line in sup_session.lines} == {"espresso", "latte"}
     finally:
         db.close()
+
+
+def test_readback_failure_rolls_back_create_set_and_increment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    db = connect(tmp_path / "readback_rollback.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        session = store.start_stocktake(SCOPE_ALL, started_by="Alex")
+
+        def fail_readback(*_args: object, **_kwargs: object) -> Any:
+            raise sqlcipher.OperationalError("simulated readback failure")
+
+        # 1. Increment readback failure must roll back so retrying does not double-count.
+        with monkeypatch.context() as mp:
+            mp.setattr(store.stocktake, "_get_line", fail_readback)
+            with pytest.raises(sqlcipher.OperationalError, match="readback failure"):
+                store.increment_stocktake_count(session.id, "milk", ONE)
+        after_inc_fail = store.stocktake_session(session.id)
+        assert after_inc_fail is not None
+        assert next(line for line in after_inc_fail.lines if line.product_key == "milk").counted_qty is None
+
+        # Retry succeeds with a single count (not 2).
+        retried = store.increment_stocktake_count(session.id, "milk", ONE)
+        assert retried.counted_qty == ONE
+
+        # 2. Set readback failure must roll back to the previous persisted count.
+        with monkeypatch.context() as mp:
+            mp.setattr(store.stocktake, "_get_line", fail_readback)
+            with pytest.raises(sqlcipher.OperationalError, match="readback failure"):
+                store.set_stocktake_count(session.id, "milk", 5 * ONE)
+        after_set_fail = store.stocktake_session(session.id)
+        assert after_set_fail is not None
+        assert next(line for line in after_set_fail.lines if line.product_key == "milk").counted_qty == ONE
+
+        # 3. Create readback failure must roll back without leaving an orphaned draft.
+        drafts_before = len(store.stocktake_drafts())
+        with monkeypatch.context() as mp:
+            mp.setattr(store.stocktake, "get_session", fail_readback)
+            with pytest.raises(sqlcipher.OperationalError, match="readback failure"):
+                store.start_stocktake(SCOPE_ALL, started_by="Alex")
+        assert len(store.stocktake_drafts()) == drafts_before
+    finally:
+        db.close()
+
+
+def test_pause_and_row_switch_blocked_during_active_keypad_edit(tmp_path: Path) -> None:
+    db = connect(tmp_path / "edit_guards.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        app = Controller(Till(store))
+        try:
+            app.start("Alex")
+            admin(app, "stocktake")
+            app.stocktakeStart()
+
+            # Begin editing milk and enter an unsaved value.
+            app.stocktakeEditLine("milk")
+            type_keys(app, "5")
+            st = cast(dict[str, Any], app.view)["stocktake"]
+            assert st["editing"]["open"]
+            assert st["editing"]["key"] == "milk"
+            assert st["editing"]["entry"] == "5"
+
+            # Pausing during an edit must be rejected without clearing the pending entry.
+            app.stocktakePause()
+            view = cast(dict[str, Any], app.view)
+            assert view["stocktake"]["active"]
+            assert view["stocktake"]["editing"]["open"]
+            assert view["stocktake"]["editing"]["key"] == "milk"
+            assert view["stocktake"]["editing"]["entry"] == "5"
+            assert "Save or cancel the current count before pausing" in view["message"]
+
+            # Switching to another row must be rejected without losing the unsaved entry.
+            app.stocktakeEditLine("cheese")
+            view = cast(dict[str, Any], app.view)
+            assert view["stocktake"]["editing"]["open"]
+            assert view["stocktake"]["editing"]["key"] == "milk"
+            assert view["stocktake"]["editing"]["entry"] == "5"
+            assert "Save or cancel the current count before switching" in view["message"]
+
+            # Tapping the currently edited row must not overwrite the unsaved entry either.
+            app.stocktakeEditLine("milk")
+            assert cast(dict[str, Any], app.view)["stocktake"]["editing"]["entry"] == "5"
+
+            # Cancelling allows switching rows and pausing cleanly.
+            app.stocktakeCancelEdit()
+            app.stocktakeEditLine("cheese")
+            assert cast(dict[str, Any], app.view)["stocktake"]["editing"]["key"] == "cheese"
+            app.stocktakeCancelEdit()
+            app.stocktakePause()
+            assert not cast(dict[str, Any], app.view)["stocktake"]["active"]
+        finally:
+            app.stop_timers()
+            app.close()
+    finally:
+        db.close()
+
+
+def test_unit_or_weighing_change_requires_fresh_count_on_edit_and_scan(tmp_path: Path) -> None:
+    db = connect(tmp_path / "unit_change_fresh.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        till = Till(store)
+        app = Controller(till)
+        try:
+            app.start("Alex")
+            admin(app, "stocktake")
+            app.stocktakeStart()
+            session_id = cast(dict[str, Any], app.view)["stocktake"]["id"]
+
+            # Record counts under original rules: apples (weighed, kg) = 2.5, milk (piece, "") = 3.
+            store.set_stocktake_count(session_id, "apples", 2500)
+            store.set_stocktake_count(session_id, "milk", 3 * ONE)
+
+            # Change apples unit kg -> g and milk piece -> weighed L while draft is active.
+            till.put_product(
+                Product(
+                    key="apples",
+                    name="Royal Gala Apples",
+                    price=400,
+                    category="Produce",
+                    supplier="Orchard Fresh",
+                    barcode="9400001000035",
+                    weighed=True,
+                    unit="g",
+                    stock=2500,
+                    cost=200,
+                ),
+                actor="Admin",
+            )
+            till.put_product(
+                Product(
+                    key="milk",
+                    name="Whole Milk 1L",
+                    price=450,
+                    category="Dairy",
+                    supplier="Valley Dairy",
+                    barcode="9400001000011",
+                    weighed=True,
+                    unit="L",
+                    stock=10 * ONE,
+                    cost=250,
+                ),
+                actor="Admin",
+            )
+
+            # 1. Row edit on apples must NOT prefill old "2.5" under new "g" unit.
+            app.stocktakeEditLine("apples")
+            view = cast(dict[str, Any], app.view)
+            assert view["stocktake"]["editing"]["open"]
+            assert view["stocktake"]["editing"]["entry"] == ""
+            assert not view["stocktake"]["editing"]["canSave"]
+            assert view["stocktake"]["editing"]["unit"] == "g"
+            assert view["stocktake"]["editing"]["rulesNote"]
+            app.stocktakeSaveEdit()
+            assert "Enter a valid count" in cast(dict[str, Any], app.view)["message"]
+            app.stocktakeCancelEdit()
+
+            # 2. Hardware barcode scan on weighed apples must NOT prefill old "2.5".
+            app._on_scan("9400001000035")
+            view = cast(dict[str, Any], app.view)
+            assert view["stocktake"]["editing"]["open"]
+            assert view["stocktake"]["editing"]["key"] == "apples"
+            assert view["stocktake"]["editing"]["entry"] == ""
+            assert "changed unit or weighing rules" in view["message"]
+            app.stocktakeCancelEdit()
+
+            # 3. Manual barcode scan on milk (now weighed L) must NOT prefill old "3".
+            err = app.stocktake._manual_scan("9400001000011")
+            assert err == ""
+            st = cast(dict[str, Any], app.view)["stocktake"]
+            assert st["editing"]["open"]
+            assert st["editing"]["key"] == "milk"
+            assert st["editing"]["entry"] == ""
+            assert st["editing"]["rulesNote"]
+
+            # Entering a fresh count saves under the new unit.
+            type_keys(app, "1.5")
+            app.stocktakeSaveEdit()
+            updated_session = store.stocktake_session(session_id)
+            assert updated_session is not None
+            milk_line = next(line for line in updated_session.lines if line.product_key == "milk")
+            assert milk_line.counted_qty == 1500
+            assert milk_line.weighed is True
+            assert milk_line.unit == "L"
+        finally:
+            app.stop_timers()
+            app.close()
+    finally:
+        db.close()
+
+
+def test_stocktake_report_uses_retained_aggregate_without_full_history_scan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db = connect(tmp_path / "report_agg.db", KEY)
+    try:
+        store = Store(db)
+        _seed_stocktake_products(store)
+        # Create and commit 9 stocktakes (> 1 page of 7), each adjusting milk by -1 (-250 cents).
+        for idx in range(9):
+            session = store.start_stocktake(SCOPE_CATEGORY, "Dairy", started_by="Alex")
+            current_milk = {p.key: p for p in store.products()}["milk"].stock
+            assert current_milk is not None
+            store.set_stocktake_count(session.id, "milk", current_milk - ONE)
+            store.commit_stocktake(session.id, f"Count {idx + 1}", committed_by="Admin")
+
+        # Verify completed_summary query plans avoid full table scans.
+        for sql in (
+            "SELECT count(*) FROM stocktake_session WHERE status = 'committed'",
+            (
+                "SELECT coalesce(sum(l.cost_impact), 0) FROM stocktake_session s"
+                " JOIN stocktake_line l ON l.session_id = s.id WHERE s.status = 'committed'"
+            ),
+        ):
+            plan = "\n".join(str(r[3]) for r in db.execute(f"EXPLAIN QUERY PLAN {sql}").fetchall())
+            assert "SCAN " not in plan, f"Unexpected table scan in query plan: {plan}"
+
+        till = Till(store)
+        desk = ReportDesk(till, now=lambda: datetime(2026, 3, 11, 12, 0, tzinfo=UTC))
+        desk.choose_report(STOCKTAKES)
+
+        first_view = desk.view()
+        assert first_view["pages"] == 2
+        assert len(first_view["rows"]) == 7
+        assert first_view["totalLabel"] == "9 stocktakes"
+        # 9 sessions * -250 cents = -$22.50
+        assert first_view["totalCostImpact"] == "-$22.50"
+
+        # Repeated view() refreshes must NOT query completed_stocktakes or completed_stocktake_summary.
+        calls: list[tuple[str, int | None, int]] = []
+        orig_completed = till.completed_stocktakes
+        orig_summary = till.completed_stocktake_summary
+
+        def tracked_completed(*, limit: int | None = None, offset: int = 0) -> Any:
+            calls.append(("list", limit, offset))
+            return orig_completed(limit=limit, offset=offset)
+
+        def tracked_summary() -> tuple[int, int]:
+            calls.append(("summary", None, 0))
+            return orig_summary()
+
+        monkeypatch.setattr(till, "completed_stocktakes", tracked_completed)
+        monkeypatch.setattr(till, "completed_stocktake_summary", tracked_summary)
+
+        for _ in range(5):
+            refreshed = desk.view()
+            assert refreshed["totalCostImpact"] == "-$22.50"
+        assert calls == []
+
+        # Turning to page 2 only loads that page (limit=7) and retains the full aggregate total.
+        desk.turn(1)
+        second_view = desk.view()
+        assert len(second_view["rows"]) == 2
+        assert second_view["totalCostImpact"] == "-$22.50"
+        assert calls == [("list", 7, 7)]
+    finally:
+        db.close()

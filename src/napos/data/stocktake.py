@@ -163,8 +163,8 @@ class StocktakeStore:
                         None if cost is None else int(cost),
                     ),
                 )
-        session = self.get_session(session_id)
-        assert session is not None
+            session = self.get_session(session_id)
+            assert session is not None
         return session
 
     def set_line_count(self, session_id: int, product_key: str, counted_qty: int | None) -> StocktakeLine:
@@ -206,8 +206,8 @@ class StocktakeStore:
                 "UPDATE stocktake_session SET updated_at = ? WHERE id = ?",
                 (now, session_id),
             )
-        updated = self._get_line(session_id, product_key)
-        assert updated is not None
+            updated = self._get_line(session_id, product_key)
+            assert updated is not None
         return updated
 
     def increment_line_count(self, session_id: int, product_key: str, delta: int) -> StocktakeLine:
@@ -258,8 +258,8 @@ class StocktakeStore:
                 "UPDATE stocktake_session SET updated_at = ? WHERE id = ?",
                 (now, session_id),
             )
-        updated = self._get_line(session_id, product_key)
-        assert updated is not None
+            updated = self._get_line(session_id, product_key)
+            assert updated is not None
         return updated
 
     def discard_draft(self, session_id: int) -> None:
@@ -378,6 +378,27 @@ class StocktakeStore:
             net_cost_impact=net_cost,
             affected_keys=tuple(affected_keys),
         )
+
+    def completed_summary(self) -> tuple[int, int]:
+        """Return (count, net_cost_impact) across all committed stocktake sessions."""
+        count = int(
+            self.db.execute(
+                "SELECT count(*) FROM stocktake_session WHERE status = ?",
+                (STATUS_COMMITTED,),
+            ).fetchone()[0]
+        )
+        if not count:
+            return 0, 0
+        net_cost = int(
+            self.db.execute(
+                "SELECT coalesce(sum(l.cost_impact), 0)"
+                " FROM stocktake_session s"
+                " JOIN stocktake_line l ON l.session_id = s.id"
+                " WHERE s.status = ?",
+                (STATUS_COMMITTED,),
+            ).fetchone()[0]
+        )
+        return count, net_cost
 
     def list_completed(self, *, limit: int | None = None, offset: int = 0) -> tuple[list[StocktakeSummary], int]:
         """Completed stocktake sessions newest first, with total count."""

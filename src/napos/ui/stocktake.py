@@ -213,6 +213,19 @@ class StocktakeController(QObject):
             return [r for r in rows if not r["isCounted"]]
         return rows
 
+    @staticmethod
+    def _unit_or_weighing_changed(line: StocktakeLine, product: Product | None) -> bool:
+        if product is None:
+            return False
+        return bool(product.weighed) != bool(line.weighed) or str(product.unit) != str(line.unit)
+
+    def _prefill_entry(self, line: StocktakeLine, product: Product | None) -> tuple[str, bool]:
+        if line.counted_qty is None:
+            return "", False
+        if self._unit_or_weighing_changed(line, product):
+            return "", True
+        return quantity_text(line.counted_qty), False
+
     def on_scan(self, code: str) -> None:
         session = self._active_stocktake()
         if session is None:
@@ -230,10 +243,16 @@ class StocktakeController(QObject):
             return
         self._asking_discard = False
         if product.weighed:
+            entry, rules_changed = self._prefill_entry(line, product)
             self._selected_key = product.key
-            self._set_entry("" if line.counted_qty is None else quantity_text(line.counted_qty))
+            self._set_entry(entry)
             self._jump_to_key(session, product.key)
-            self._host.emit(Good(f"Scanned {product.display_name} \u2014 enter weight."))
+            if rules_changed:
+                self._host.emit(
+                    f"{product.display_name} changed unit or weighing rules. Enter a fresh count or clear it."
+                )
+            else:
+                self._host.emit(Good(f"Scanned {product.display_name} \u2014 enter weight."))
             return
         updated_holder: list[StocktakeLine] = []
 
@@ -277,8 +296,9 @@ class StocktakeController(QObject):
             return f"{product.display_name} is not in this stocktake."
         self._asking_discard = False
         if product.weighed:
+            entry, _rules_changed = self._prefill_entry(line, product)
             self._selected_key = product.key
-            self._set_entry("" if line.counted_qty is None else quantity_text(line.counted_qty))
+            self._set_entry(entry)
             self._jump_to_key(session, product.key)
             return ""
 
@@ -359,6 +379,9 @@ class StocktakeController(QObject):
     def stocktakePause(self) -> None:
         if not self._in_stocktake() or not self._session_id:
             return
+        if self._selected_key:
+            self._host.emit("Save or cancel the current count before pausing.")
+            return
         session_id = self._session_id
         self._session_id = 0
         self._selected_key = ""
@@ -416,13 +439,23 @@ class StocktakeController(QObject):
         session = self._active_stocktake()
         if not self._in_stocktake() or session is None:
             return
+        if self._selected_key:
+            if self._selected_key == product_key:
+                return
+            self._host.emit("Save or cancel the current count before switching items.")
+            return
         line = next((item for item in session.lines if item.product_key == product_key), None)
         if line is None:
             return
+        product = self._products().get(line.product_key)
+        entry, rules_changed = self._prefill_entry(line, product)
         self._selected_key = product_key
         self._asking_discard = False
-        self._set_entry("" if line.counted_qty is None else quantity_text(line.counted_qty))
-        self._host.emit()
+        self._set_entry(entry)
+        if rules_changed:
+            self._host.emit(f"{line.product_name} changed unit or weighing rules. Enter a fresh count or clear it.")
+        else:
+            self._host.emit()
 
     @Slot()
     def stocktakeCancelEdit(self) -> None:
@@ -656,6 +689,9 @@ class StocktakeController(QObject):
             edit_weighed = edit_product.weighed if edit_product is not None else bool(editing_row["weighed"])
             edit_decimals = edit_product.decimals if edit_product is not None else bool(editing_row["decimals"])
             edit_unit = edit_product.unit if edit_product is not None else str(editing_row["unit"])
+            rules_changed = bool(editing_row["isCounted"]) and (
+                edit_weighed != bool(editing_row["weighed"]) or edit_unit != str(editing_row["unit"])
+            )
             editing_view = {
                 "open": True,
                 "key": editing_row["key"],
@@ -663,11 +699,14 @@ class StocktakeController(QObject):
                 "unit": edit_unit,
                 "weighed": edit_weighed,
                 "allowDecimal": edit_weighed or edit_decimals,
-                "expected": editing_row["expected"],
+                "expected": format_qty(int(editing_row["expectedQty"]), edit_unit),
                 "entry": entry,
                 "canSave": entry != "",
                 "canClear": editing_row["isCounted"],
                 "driftNote": editing_row["driftNote"],
+                "rulesNote": (
+                    "Unit or weighing rules changed. Enter a fresh count or clear it." if rules_changed else ""
+                ),
             }
 
         has_reason = bool(" ".join(self._reason.split()))

@@ -300,6 +300,7 @@ Item {
                 height: 48
                 size: Theme.fontMd
                 text: "Pause draft"
+                enabled: !screen.editing.open
                 onTapped: screen.app.stocktake.stocktakePause()
             }
         }
@@ -755,7 +756,7 @@ Item {
                     font.pixelSize: Theme.fontSm
                     font.bold: true
                     color: screen.status.message ? (screen.status.messageGood ? Theme.primary : Theme.danger) : Theme.warningText
-                    text: screen.status.message || screen.editing.driftNote || ""
+                    text: screen.status.message || screen.editing.rulesNote || screen.editing.driftNote || ""
                 }
 
                 Btn {

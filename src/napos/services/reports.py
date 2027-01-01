@@ -99,6 +99,7 @@ class ReportDesk:
         self.closes_variance_only = False
         self.stocktake_records: list[StocktakeSummary] = []  # visible page of completed stocktakes
         self.stocktakes_count = 0
+        self.stocktakes_net_cost_impact = 0
         self.stocktake_session_id = 0  # opened session detail when report == STOCKTAKES and table is not None
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
@@ -134,15 +135,16 @@ class ReportDesk:
             self._new(report)
 
     def refresh_stocktakes(self) -> None:
-        """Load the current page of completed stocktakes newest first."""
-        records, total = self.till.completed_stocktakes(limit=CLOSES_ROWS, offset=self.page * CLOSES_ROWS)
-        self.stocktakes_count = total
-        pages = _pages(total, CLOSES_ROWS)
+        """Load the current page and aggregate summary of completed stocktakes newest first."""
+        self.stocktakes_count, self.stocktakes_net_cost_impact = self.till.completed_stocktake_summary()
+        pages = _pages(self.stocktakes_count, CLOSES_ROWS)
         if self.page >= pages:
             self.page = pages - 1
-            records, total = self.till.completed_stocktakes(limit=CLOSES_ROWS, offset=self.page * CLOSES_ROWS)
-            self.stocktakes_count = total
-        self.stocktake_records = records
+        if self.stocktakes_count:
+            records, _ = self.till.completed_stocktakes(limit=CLOSES_ROWS, offset=self.page * CLOSES_ROWS)
+            self.stocktake_records = records
+        else:
+            self.stocktake_records = []
         self.table = None
         self.stocktake_session_id = 0
         self.label = "All completed stocktakes, newest first"
@@ -634,8 +636,7 @@ class ReportDesk:
 
     def _stocktakes_view(self) -> dict[str, Any]:
         count = self.stocktakes_count
-        all_sessions, _ = self.till.completed_stocktakes()
-        total_cost = sum(s.net_cost_impact for s in all_sessions)
+        total_cost = self.stocktakes_net_cost_impact
         return {
             "rows": [
                 {

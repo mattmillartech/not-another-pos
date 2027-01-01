@@ -712,6 +712,9 @@ class Till:
     ) -> tuple[list[StocktakeSummary], int]:
         return self.store.completed_stocktakes(limit=limit, offset=offset)
 
+    def completed_stocktake_summary(self) -> tuple[int, int]:
+        return self.store.completed_stocktake_summary()
+
     def set_tax(self, settings: TaxSettings) -> None:
         with writing():
             self.store.put_tax_settings(settings)
