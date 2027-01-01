@@ -1605,8 +1605,10 @@ def _unlink_verified_rollback(
     expected_id: FileIdentity | None,
     log: logging.Logger,
     label: str,
+    *,
+    expected_metadata: FileMetadata | None = None,
 ) -> bool:
-    """Unlink `candidate` only if its verified `FileIdentity` is established and still matches."""
+    """Unlink `candidate` only if its verified `FileIdentity` (and optional metadata) still match."""
     if expected_id is None:
         log.warning(
             "%s rollback copy %s has no established identity; preserving it",
@@ -1615,7 +1617,13 @@ def _unlink_verified_rollback(
         )
         return False
     try:
-        return pinned.unlink_verified(candidate, expected_id, missing_ok=True)
+        return pinned.unlink_verified(
+            candidate,
+            expected_id,
+            expected_metadata=expected_metadata,
+            check_ctime=True,
+            missing_ok=True,
+        )
     except OSError as error:
         log.warning("%s rollback copy %s could not be removed: %s", label, folder / candidate, error)
         return False
@@ -1818,7 +1826,7 @@ def _cleanup_obsolete_rollbacks(
             )
             continue
 
-        unlink_after_close: tuple[FileIdentity, str] | None = None
+        unlink_after_close: tuple[FileIdentity, FileMetadata, str] | None = None
         stop_cleanup = False
         try:
             with pinned.verified_readback(candidate) as (readback_path, file_id):
@@ -1831,13 +1839,26 @@ def _cleanup_obsolete_rollbacks(
                     post_info = pinned.lstat(candidate)
                     if _stat_signature(post_info) != _stat_signature(pre_info):
                         raise OSError(f"{folder / candidate} changed during verification") from None
+                    candidate_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
                     if pinned.keeps_open_across_replace:
                         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
                             stop_cleanup = True
-                        elif _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
+                        elif _unlink_verified_rollback(
+                            pinned,
+                            folder,
+                            candidate,
+                            file_id,
+                            log,
+                            "a damaged",
+                            expected_metadata=candidate_metadata,
+                        ):
                             changed = True
                     else:
-                        unlink_after_close = (file_id, "a damaged")
+                        unlink_after_close = (file_id, candidate_metadata, "a damaged")
                 else:
                     pinned.verify_file(candidate, file_id)
                     post_info = pinned.lstat(candidate)
@@ -1852,13 +1873,26 @@ def _cleanup_obsolete_rollbacks(
                             folder / candidate,
                         )
                         continue
+                    candidate_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
                     if pinned.keeps_open_across_replace:
                         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
                             stop_cleanup = True
-                        elif _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "an obsolete"):
+                        elif _unlink_verified_rollback(
+                            pinned,
+                            folder,
+                            candidate,
+                            file_id,
+                            log,
+                            "an obsolete",
+                            expected_metadata=candidate_metadata,
+                        ):
                             changed = True
                     else:
-                        unlink_after_close = (file_id, "an obsolete")
+                        unlink_after_close = (file_id, candidate_metadata, "an obsolete")
         except FileNotFoundError:
             continue
         except (OSError, WrongKey, sqlcipher.Error) as error:
@@ -1874,8 +1908,16 @@ def _cleanup_obsolete_rollbacks(
         if unlink_after_close is not None:
             if not _destination_state_unchanged(pinned, target, target_check, folder, log):
                 break
-            verified_id, label = unlink_after_close
-            if _unlink_verified_rollback(pinned, folder, candidate, verified_id, log, label):
+            verified_id, verified_metadata, label = unlink_after_close
+            if _unlink_verified_rollback(
+                pinned,
+                folder,
+                candidate,
+                verified_id,
+                log,
+                label,
+                expected_metadata=verified_metadata,
+            ):
                 changed = True
     if changed:
         pinned.sync()
@@ -1955,7 +1997,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     continue
 
                 deferred_restore: tuple[FileIdentity, FileMetadata, int] | None = None
-                deferred_corrupt_id: FileIdentity | None = None
+                deferred_corrupt: tuple[FileIdentity, FileMetadata] | None = None
                 stop_recovery = False
                 restored_id: FileIdentity | None = None
                 restored_metadata: FileMetadata | None = None
@@ -1971,13 +2013,26 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                             post_info = pinned.lstat(candidate)
                             if _stat_signature(post_info) != _stat_signature(pre_info):
                                 raise OSError(f"{folder / candidate} changed during verification") from None
+                            candidate_metadata = FileMetadata(
+                                size=post_info.st_size,
+                                mtime_ns=post_info.st_mtime_ns,
+                                ctime_ns=post_info.st_ctime_ns,
+                            )
                             # Definitively damaged rollback copy (decrypted with key, failed integrity check);
-                            # do not restore, and remove only if verified identity still matches.
+                            # do not restore, and remove only if verified identity and metadata still match.
                             if pinned.keeps_open_across_replace:
-                                if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
+                                if _unlink_verified_rollback(
+                                    pinned,
+                                    folder,
+                                    candidate,
+                                    file_id,
+                                    log,
+                                    "a damaged",
+                                    expected_metadata=candidate_metadata,
+                                ):
                                     pinned.sync()
                             else:
-                                deferred_corrupt_id = file_id
+                                deferred_corrupt = (file_id, candidate_metadata)
                         else:
                             pinned.verify_file(candidate, file_id)
                             cand_info = pinned.lstat(candidate)
@@ -2017,8 +2072,17 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     )
                     continue
 
-                if deferred_corrupt_id is not None:
-                    if _unlink_verified_rollback(pinned, folder, candidate, deferred_corrupt_id, log, "a damaged"):
+                if deferred_corrupt is not None:
+                    corrupt_id, corrupt_metadata = deferred_corrupt
+                    if _unlink_verified_rollback(
+                        pinned,
+                        folder,
+                        candidate,
+                        corrupt_id,
+                        log,
+                        "a damaged",
+                        expected_metadata=corrupt_metadata,
+                    ):
                         pinned.sync()
                     continue
                 if deferred_restore is not None:

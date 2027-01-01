@@ -1147,7 +1147,13 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
         return real_check_copy(path, check_key)
 
     def race_unlink_verified(
-        self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
+        self: permissions.PinnedDirectory,
+        name: str,
+        expected: permissions.FileIdentity,
+        *,
+        expected_metadata: permissions.FileMetadata | None = None,
+        check_ctime: bool = True,
+        missing_ok: bool = False,
     ) -> bool:
         nonlocal swapped
         if name == rollback.name and not swapped:
@@ -1157,7 +1163,14 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
             replacement.write_bytes(replacement_payload)
             replacement.replace(rollback)
             swapped = True
-        return real_unlink_verified(self, name, expected, missing_ok=missing_ok)
+        return real_unlink_verified(
+            self,
+            name,
+            expected,
+            expected_metadata=expected_metadata,
+            check_ctime=check_ctime,
+            missing_ok=missing_ok,
+        )
 
     monkeypatch.setattr(database, "check_copy", race_check_copy)
     monkeypatch.setattr(permissions.PinnedDirectory, "unlink_verified", race_unlink_verified)
@@ -1169,6 +1182,117 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
     assert rollback.exists()
     assert rollback.read_bytes() == replacement_payload
     if mode != "corrupt_with_missing_dest":
+        assert destination.read_bytes() == newer_bytes
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "obsolete_immediate",
+        "obsolete_deferred",
+        "corrupt_immediate",
+        "corrupt_deferred",
+        "missing_dest_corrupt_deferred",
+    ],
+)
+def test_rollback_cleanup_preserves_candidate_modified_in_place_before_unlink(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    rollback = folder / f"{destination.name}.rollback-11111111"
+    rollback.write_bytes(older_bytes)
+    os.utime(rollback, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(destination, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    if mode == "missing_dest_corrupt_deferred":
+        destination.unlink()
+
+    before_stat = os.lstat(rollback)
+    rewritten_payload = b"in-place rewrite preserving inode before unlink"
+    rewritten = False
+
+    def rewrite_in_place() -> None:
+        nonlocal rewritten
+        if rewritten:
+            return
+        with rollback.open("r+b") as handle:
+            handle.seek(0)
+            handle.truncate(0)
+            handle.write(rewritten_payload)
+            handle.flush()
+        rewritten = True
+
+    real_check_copy = database.check_copy
+    real_dest_unchanged = database._destination_state_unchanged
+    real_unlink_rollback = database._unlink_verified_rollback
+
+    if mode.endswith("_deferred"):
+        monkeypatch.setattr(permissions.PinnedDirectory, "keeps_open_across_replace", property(lambda _self: False))
+
+    if mode.startswith("corrupt_") or mode == "missing_dest_corrupt_deferred":
+
+        def race_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
+            is_rb = False
+            try:
+                is_rb = rollback.exists() and path.samefile(rollback)
+            except OSError:
+                is_rb = False
+            if is_rb:
+                raise RuntimeError("the backup does not read back")
+            return real_check_copy(path, check_key)
+
+        monkeypatch.setattr(database, "check_copy", race_check_copy)
+
+    if mode == "missing_dest_corrupt_deferred":
+
+        def race_unlink_rollback(*args: Any, **kwargs: Any) -> bool:
+            rewrite_in_place()
+            return real_unlink_rollback(*args, **kwargs)
+
+        monkeypatch.setattr(database, "_unlink_verified_rollback", race_unlink_rollback)
+    else:
+        dest_rechecks = 0
+
+        def race_dest_unchanged(
+            pinned: permissions.PinnedDirectory,
+            target: str,
+            target_check: database._BackupCheckResult,
+            dir_path: Path,
+            log: logging.Logger,
+        ) -> bool:
+            nonlocal dest_rechecks
+            result = real_dest_unchanged(pinned, target, target_check, dir_path, log)
+            dest_rechecks += 1
+            # First call is the post-sync check before entering _cleanup_obsolete_rollbacks;
+            # second call runs immediately before _unlink_verified_rollback.
+            if dest_rechecks == 2:
+                rewrite_in_place()
+            return result
+
+        monkeypatch.setattr(database, "_destination_state_unchanged", race_dest_unchanged)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert rewritten
+    assert rollback.exists()
+    after_stat = os.lstat(rollback)
+    assert (after_stat.st_dev, after_stat.st_ino) == (before_stat.st_dev, before_stat.st_ino)
+    assert rollback.read_bytes() == rewritten_payload
+    if mode != "missing_dest_corrupt_deferred":
         assert destination.read_bytes() == newer_bytes
 
 
@@ -1754,11 +1878,14 @@ def test_publish_verified_syncs_replacement_before_removing_rollback_and_retains
         real_sync(self)
 
     def spy_unlink_verified(
-        self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
+        self: permissions.PinnedDirectory,
+        name: str,
+        expected: permissions.FileIdentity,
+        **kwargs: Any,
     ) -> bool:
         if replaced_dst:
             events.append(("unlink_verified", name))
-        return real_unlink_verified(self, name, expected, missing_ok=missing_ok)
+        return real_unlink_verified(self, name, expected, **kwargs)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
     monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)
@@ -2011,10 +2138,13 @@ def test_recover_rollbacks_requires_sync_before_deleting_rollback_for_valid_dest
     events: list[str] = []
 
     def tracked_unlink_verified(
-        self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
+        self: permissions.PinnedDirectory,
+        name: str,
+        expected: permissions.FileIdentity,
+        **kwargs: Any,
     ) -> bool:
         events.append(f"unlink:{name}")
-        return real_unlink_verified(self, name, expected, missing_ok=missing_ok)
+        return real_unlink_verified(self, name, expected, **kwargs)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "unlink_verified", tracked_unlink_verified)
 
@@ -2107,11 +2237,14 @@ def test_publish_verified_revalidates_destination_after_sync_and_preserves_rollb
         real_verify_file(self, name, expected)
 
     def spy_unlink_verified(
-        self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
+        self: permissions.PinnedDirectory,
+        name: str,
+        expected: permissions.FileIdentity,
+        **kwargs: Any,
     ) -> bool:
         if replaced_dst:
             unlink_calls.append(name)
-        return real_unlink_verified(self, name, expected, missing_ok=missing_ok)
+        return real_unlink_verified(self, name, expected, **kwargs)
 
     monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
     monkeypatch.setattr(permissions.PinnedDirectory, "sync", spy_sync)

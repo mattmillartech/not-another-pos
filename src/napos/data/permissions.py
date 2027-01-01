@@ -1236,14 +1236,27 @@ class PinnedDirectory:
                 rollback_error,
             )
 
-    def _cleanup_staged_rollback(self, name: str, expected: FileIdentity | None) -> bool:
-        """Unlink staged rollback `name` only if `expected` identity is established and still matches."""
+    def _cleanup_staged_rollback(
+        self,
+        name: str,
+        expected: FileIdentity | None,
+        *,
+        expected_metadata: FileMetadata | None = None,
+        check_ctime: bool = True,
+    ) -> bool:
+        """Unlink staged rollback `name` only if `expected` identity (and optional metadata) still match."""
         log = logging.getLogger(__name__)
         if expected is None:
             log.warning("staged rollback %s has no established identity; preserving it", self.folder / name)
             return False
         try:
-            return self.unlink_verified(name, expected, missing_ok=True)
+            return self.unlink_verified(
+                name,
+                expected,
+                expected_metadata=expected_metadata,
+                check_ctime=check_ctime,
+                missing_ok=True,
+            )
         except OSError as error:
             log.warning("staged rollback %s could not be removed (%s); preserving it", self.folder / name, error)
             return False
@@ -1374,7 +1387,12 @@ class PinnedDirectory:
                         post_sync_error,
                     )
                 raise
-            if rollback_name is not None and self._cleanup_staged_rollback(rollback_name, rollback_id):
+            if rollback_name is not None and self._cleanup_staged_rollback(
+                rollback_name,
+                rollback_id,
+                expected_metadata=rollback_metadata,
+                check_ctime=not rollback_is_hardlink,
+            ):
                 self.sync()
         finally:
             if not replaced:
@@ -1382,7 +1400,12 @@ class PinnedDirectory:
                 if rollback_name is not None:
                     if self._destination_intact(dst_name, prev_id, prev_metadata, check_ctime=True):
                         with suppress(ValueError):
-                            if self._cleanup_staged_rollback(rollback_name, rollback_id):
+                            if self._cleanup_staged_rollback(
+                                rollback_name,
+                                rollback_id,
+                                expected_metadata=rollback_metadata,
+                                check_ctime=True,
+                            ):
                                 with suppress(OSError):
                                     self.sync()
                     else:
@@ -1402,11 +1425,22 @@ class PinnedDirectory:
             return
         (self.folder / src_name).replace(self.folder / dst_name)
 
-    def unlink_verified(self, name: str, expected: FileIdentity, *, missing_ok: bool = False) -> bool:
-        """Unlink `name` only after confirming it still matches `expected` inside the pinned directory."""
+    def unlink_verified(
+        self,
+        name: str,
+        expected: FileIdentity,
+        *,
+        expected_metadata: FileMetadata | None = None,
+        check_ctime: bool = True,
+        missing_ok: bool = False,
+    ) -> bool:
+        """Unlink `name` only after confirming it still matches `expected` (and optional metadata) in the pinned directory."""
         _validate_entry_name(name)
         try:
-            self.verify_file(name, expected)
+            if expected_metadata is not None:
+                self._verify_file_metadata(name, expected, expected_metadata, check_ctime=check_ctime)
+            else:
+                self.verify_file(name, expected)
         except FileNotFoundError:
             if missing_ok:
                 return False
