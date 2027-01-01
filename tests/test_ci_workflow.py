@@ -1357,14 +1357,18 @@ def _unescape_yaml_quoted(text: str, quote: str) -> str:
     return "".join(out)
 
 
-def _has_trailing_unescaped_backslash(text: str) -> bool:
+def _has_trailing_unescaped_char(text: str, char: str) -> bool:
     count = 0
     for ch in reversed(text):
-        if ch == "\\":
+        if ch == char:
             count += 1
         else:
             break
     return count % 2 == 1
+
+
+def _has_trailing_unescaped_backslash(text: str) -> bool:
+    return _has_trailing_unescaped_char(text, "\\")
 
 
 def _parse_yaml_quoted_scalar(first_line: str, job_lines: list[str], idx: int, key_indent: int) -> tuple[str, int]:
@@ -1664,6 +1668,48 @@ def _extract_heredoc_specs(line: str) -> list[tuple[str, bool]]:
     return specs
 
 
+def _strip_shell_comment(line: str) -> str:
+    """Strip an unquoted word-start `# ...` comment from a shell line."""
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(line)
+
+    while idx < n:
+        ch = line[idx]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            idx += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            idx += 1
+            continue
+
+        if ch == "\\" and idx + 1 < n:
+            idx += 2
+            continue
+        if ch == "'":
+            in_single = True
+            idx += 1
+            continue
+        if ch == '"':
+            in_double = True
+            idx += 1
+            continue
+        if ch == "#" and (idx == 0 or line[idx - 1] in " \t;&|()"):
+            return line[:idx]
+        idx += 1
+
+    return line
+
+
 def _iter_logical_shell_lines(script: str) -> list[str]:
     """Yield logical shell command lines, skipping heredoc bodies and joining line continuations."""
     lines = script.splitlines()
@@ -1681,16 +1727,17 @@ def _iter_logical_shell_lines(script: str) -> list[str]:
             idx += 1
             continue
 
-        logical = raw_line
+        logical = _strip_shell_comment(raw_line)
         idx += 1
         while idx < len(lines) and (
-            (logical.endswith("\\") and _has_trailing_unescaped_backslash(logical)) or logical.endswith("`")
+            _has_trailing_unescaped_char(logical, "\\") or _has_trailing_unescaped_char(logical, "`")
         ):
-            logical = logical[:-1] + " " + lines[idx].lstrip()
+            logical = _strip_shell_comment(logical[:-1] + " " + lines[idx].lstrip())
             idx += 1
 
         pending_heredocs.extend(_extract_heredoc_specs(logical))
-        logical_lines.append(logical)
+        if logical.strip():
+            logical_lines.append(logical)
 
     return logical_lines
 
@@ -1835,6 +1882,245 @@ def _step_if_condition(step: list[tuple[int, str]]) -> str | None:
     return None
 
 
+def _runner_platform(runner: str) -> str | None:
+    """Classify a GitHub Actions runner label as `'windows'` or `'non-windows'`."""
+    normalized = runner.strip().strip("\"'").lower()
+    if normalized.startswith("windows"):
+        return "windows"
+    if normalized.startswith(("ubuntu", "linux", "macos")):
+        return "non-windows"
+    return None
+
+
+def _job_platforms(job_name: str, job_lines: list[str]) -> set[str]:
+    """Return the set of platforms (`'windows'`, `'non-windows'`) on which a job can execute."""
+    if job_name == "test":
+        return {"windows", "non-windows"}
+
+    runs_on: str | None = None
+    matrix_os_values: list[str] = []
+    for raw_line in job_lines:
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if re.match(r"^steps:\s*(?:#.*)?$", stripped):
+            break
+        runs_match = re.match(r"^runs-on:\s*(?P<value>.+?)\s*$", stripped)
+        if runs_match:
+            runs_on = _strip_yaml_comment(runs_match.group("value"))
+            continue
+        os_list_match = re.match(r"^os:\s*\[(?P<items>[^\]]+)\]", stripped)
+        if os_list_match:
+            matrix_os_values = [item.strip() for item in os_list_match.group("items").split(",") if item.strip()]
+
+    if runs_on and "${{" not in runs_on:
+        platform = _runner_platform(runs_on)
+        if platform is not None:
+            return {platform}
+
+    if matrix_os_values:
+        resolved = {_runner_platform(item) for item in matrix_os_values}
+        if resolved and None not in resolved:
+            return {p for p in resolved if p is not None}
+
+    return {"windows", "non-windows"}
+
+
+def _split_top_level_expr(expr: str, operator: str) -> list[str]:
+    """Split a GitHub Actions expression on top-level `&&` or `||` outside quotes and parentheses."""
+    parts: list[str] = []
+    current: list[str] = []
+    depth = 0
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(expr)
+    op_len = len(operator)
+
+    while idx < n:
+        ch = expr[idx]
+        if in_single:
+            if ch == "'" and idx + 1 < n and expr[idx + 1] == "'":
+                current.append("''")
+                idx += 2
+                continue
+            if ch == "'":
+                in_single = False
+            current.append(ch)
+            idx += 1
+            continue
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                current.append(expr[idx : idx + 2])
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            current.append(ch)
+            idx += 1
+            continue
+
+        if ch == "'":
+            in_single = True
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == '"':
+            in_double = True
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == "(":
+            depth += 1
+            current.append(ch)
+            idx += 1
+            continue
+        if ch == ")":
+            depth = max(0, depth - 1)
+            current.append(ch)
+            idx += 1
+            continue
+        if depth == 0 and expr[idx : idx + op_len] == operator:
+            parts.append("".join(current).strip())
+            current = []
+            idx += op_len
+            continue
+        current.append(ch)
+        idx += 1
+
+    parts.append("".join(current).strip())
+    return parts
+
+
+def _strip_outer_parens(expr: str) -> str:
+    """Strip balanced outer parentheses from a GitHub Actions expression."""
+    text = expr.strip()
+    while text.startswith("(") and text.endswith(")"):
+        depth = 0
+        in_single = False
+        in_double = False
+        matched_end = False
+        for idx, ch in enumerate(text):
+            if in_single:
+                if ch == "'":
+                    in_single = False
+                continue
+            if in_double:
+                if ch == '"':
+                    in_double = False
+                continue
+            if ch == "'":
+                in_single = True
+            elif ch == '"':
+                in_double = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    matched_end = idx == len(text) - 1
+                    break
+        if matched_end:
+            text = text[1:-1].strip()
+        else:
+            break
+    return text
+
+
+def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
+    """Conservatively determine which platforms in `job_platforms` can satisfy `expr`."""
+    text = _strip_outer_parens(expr)
+    if not text:
+        return set(job_platforms)
+
+    or_branches = _split_top_level_expr(text, "||")
+    if len(or_branches) > 1:
+        union: set[str] = set()
+        for branch in or_branches:
+            union |= _eval_condition_platforms(branch, job_platforms)
+        return union
+
+    and_branches = _split_top_level_expr(text, "&&")
+    if len(and_branches) > 1:
+        intersection = set(job_platforms)
+        for branch in and_branches:
+            intersection &= _eval_condition_platforms(branch, job_platforms)
+        return intersection
+
+    if text.startswith("!"):
+        inner = _strip_outer_parens(text[1:])
+        if re.fullmatch(
+            r"(?:runner\.os\s*==\s*['\"]windows['\"]|['\"]windows['\"]\s*==\s*runner\.os)",
+            inner,
+            flags=re.IGNORECASE,
+        ):
+            return job_platforms & {"non-windows"}
+        if re.fullmatch(
+            r"(?:runner\.os\s*!=\s*['\"]windows['\"]|['\"]windows['\"]\s*!=\s*runner\.os)",
+            inner,
+            flags=re.IGNORECASE,
+        ):
+            return job_platforms & {"windows"}
+        return set(job_platforms)
+
+    if text.lower() == "false":
+        return set()
+
+    if re.fullmatch(
+        r"(?:runner\.os\s*==\s*['\"]windows['\"]|['\"]windows['\"]\s*==\s*runner\.os)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return job_platforms & {"windows"}
+
+    if re.fullmatch(
+        r"(?:runner\.os\s*!=\s*['\"]windows['\"]|['\"]windows['\"]\s*!=\s*runner\.os)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return job_platforms & {"non-windows"}
+
+    if re.fullmatch(
+        r"(?:runner\.os\s*==\s*['\"](?:linux|macos)['\"]|['\"](?:linux|macos)['\"]\s*==\s*runner\.os)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return job_platforms & {"non-windows"}
+
+    matrix_eq = re.fullmatch(
+        r"(?:matrix\.os\s*==\s*['\"](?P<val1>[^'\"]+)['\"]|['\"](?P<val2>[^'\"]+)['\"]\s*==\s*matrix\.os)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if matrix_eq:
+        runner_val = matrix_eq.group("val1") or matrix_eq.group("val2") or ""
+        platform = _runner_platform(runner_val)
+        if platform is not None:
+            return job_platforms & {platform}
+
+    starts_match = re.fullmatch(
+        r"(?:startsWith|contains)\(\s*(?:matrix\.os|runner\.os)\s*,\s*['\"](?P<prefix>[^'\"]+)['\"]\s*\)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if starts_match:
+        platform = _runner_platform(starts_match.group("prefix"))
+        if platform is not None:
+            return job_platforms & {platform}
+
+    return set(job_platforms)
+
+
+def _step_target_platforms(cond: str | None, job_platforms: set[str]) -> set[str]:
+    """Return the platforms in `job_platforms` on which a step with condition `cond` can execute."""
+    if cond is None:
+        return set(job_platforms)
+    expr = cond.strip()
+    if expr.startswith("${{") and expr.endswith("}}"):
+        expr = expr[3:-2].strip()
+    return _eval_condition_platforms(expr, job_platforms)
+
+
 def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set[str]) -> None:
     """Assert required `uv` command types and full extras coverage across CI jobs."""
     jobs = _parse_workflow_jobs(workflow_text)
@@ -1855,39 +2141,39 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
                 f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
             )
 
-    expected_condition_variants: dict[str, str] = {
-        "runner.os != 'Windows'": "non-windows",
-        "runner.os == 'Windows'": "windows",
-    }
-    test_pytest_variants_by_condition: dict[str | None, set[str | None]] = {}
-    for step in _iter_step_blocks(jobs["test"]):
-        step_scripts = _iter_job_run_scripts([line for _, line in step])
-        step_commands = [cmd for script in step_scripts for cmd in _extract_uv_commands_from_script(script)]
-        pytest_commands = [cmd for cmd in step_commands if _uv_command_kind(cmd) == "pytest"]
-        if not pytest_commands:
-            continue
-        cond = _step_if_condition(step)
-        variants = test_pytest_variants_by_condition.setdefault(cond, set())
-        for cmd in pytest_commands:
-            variant = _pytest_variant_from_uv_command(cmd)
-            variants.add(variant)
-            if cond in expected_condition_variants:
-                expected_variant = expected_condition_variants[cond]
-                assert variant == expected_variant, (
-                    f"Expected platform-specific pytest variant {expected_variant!r} for CI job 'test' "
-                    f"step condition {cond!r}, found {variant!r} in command {cmd!r}"
+    covered_test_platforms: set[str] = set()
+    test_pytest_summary: dict[str, list[str]] = {}
+    for job_name, job_lines in jobs.items():
+        job_platforms = _job_platforms(job_name, job_lines)
+        for step in _iter_step_blocks(job_lines):
+            step_scripts = _iter_job_run_scripts([line for _, line in step])
+            step_commands = [cmd for script in step_scripts for cmd in _extract_uv_commands_from_script(script)]
+            pytest_commands = [cmd for cmd in step_commands if _uv_command_kind(cmd) == "pytest"]
+            if not pytest_commands:
+                continue
+            cond = _step_if_condition(step)
+            target_platforms = _step_target_platforms(cond, job_platforms)
+            assert target_platforms, (
+                f"CI job {job_name!r} platform-specific pytest step condition {cond!r} never executes on "
+                f"job platforms {sorted(job_platforms)}"
+            )
+            for cmd in pytest_commands:
+                variant = _pytest_variant_from_uv_command(cmd)
+                if job_name == "test":
+                    test_pytest_summary.setdefault(cond or "<unconditional>", []).append(variant or "<other>")
+                assert target_platforms == {variant}, (
+                    f"CI job {job_name!r} step (if: {cond or '<unconditional>'}) can execute on "
+                    f"{sorted(target_platforms)}, so platform-specific pytest command {cmd!r} "
+                    f"(variant={variant!r}) is not valid for all target platforms"
                 )
+                if job_name == "test":
+                    covered_test_platforms |= target_platforms
 
-    found_summary = {
-        cond or "<unconditional>": sorted(v or "<other>" for v in vals)
-        for cond, vals in test_pytest_variants_by_condition.items()
-    }
-    for cond, expected_variant in expected_condition_variants.items():
-        actual_variants = test_pytest_variants_by_condition.get(cond, set())
-        assert expected_variant in actual_variants, (
-            "Expected both platform-specific pytest steps in CI job 'test' "
-            f"({expected_condition_variants}), found: {found_summary}"
-        )
+    expected_test_platforms = {"non-windows", "windows"}
+    assert covered_test_platforms == expected_test_platforms, (
+        "Expected both platform-specific pytest steps in CI job 'test' "
+        f"({sorted(expected_test_platforms)}), found: {test_pytest_summary}"
+    )
 
     for job_name, cmd in ci_commands:
         missing = _missing_extras_from_uv_command(cmd, declared_extras)
@@ -2070,6 +2356,93 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
     with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
         _assert_ci_workflow_extras_coverage(test_global_option_extra_missing, declared)
 
+    test_extra_unconditional_auto_step = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra unconditional pytest\n"
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_unconditional_auto_step, declared)
+
+    test_extra_unconditional_windows_step = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra unconditional Windows-style pytest\n"
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_unconditional_windows_step, declared)
+
+    test_extra_event_conditioned_auto_step = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra PR-only pytest without OS guard\n"
+        "        if: github.event_name == 'pull_request'\n"
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_event_conditioned_auto_step, declared)
+
+    test_extra_or_both_os_step = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra both-OS pytest\n"
+        "        if: runner.os == 'Linux' || runner.os == 'Windows'\n"
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_or_both_os_step, declared)
+
+    test_extra_windows_and_pr_with_auto = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra Windows PR pytest with auto\n"
+        "        if: runner.os == 'Windows' && github.event_name == 'pull_request'\n"
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_windows_and_pr_with_auto, declared)
+
+    test_extra_linux_only_with_windows_flags = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra Linux pytest with Windows flags\n"
+        "        if: runner.os == 'Linux'\n"
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_extra_linux_only_with_windows_flags, declared)
+
+    test_extra_valid_compound_os_steps = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n"
+        "      - name: Extra Linux PR pytest\n"
+        "        if: runner.os == 'Linux' && github.event_name == 'pull_request'\n"
+        "        run: uv run --locked --all-extras pytest -n auto\n"
+        "      - name: Extra Windows PR pytest\n"
+        "        if: ${{ runner.os == 'Windows' && github.event_name == 'pull_request' }}\n"
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    )
+    _assert_ci_workflow_extras_coverage(test_extra_valid_compound_os_steps, declared)
+
+    arch_with_windows_flags = base_workflow.replace(
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n      - run: uv run --locked --all-extras pytest -n auto\n",
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n      - run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(arch_with_windows_flags, declared)
+
+    test_comment_trailing_backslash_before_partial_pytest = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+        "        run: |\n"
+        "          uv run --locked --all-extras pytest -n auto\n"
+        "          # comment ending with backslash \\\n"
+        "          uv run --locked --extra agent pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_ci_workflow_extras_coverage(test_comment_trailing_backslash_before_partial_pytest, declared)
+
 
 def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
     non_uv_commands = [
@@ -2180,6 +2553,30 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
         "uv run --locked --extra agent pytest -n auto",
         "uv --quiet run --locked --all-extras mypy src/napos",
     ]
+
+    comment_continuation_script = textwrap.dedent(
+        """\
+        # Bash comment ending in backslash \\
+        uv run --locked --extra agent pytest -n auto
+        echo ok # inline comment ending in backslash \\
+        uv run --locked --extra agent mypy src/napos
+        # PowerShell comment ending in backtick `
+        uv run --locked --extra agent pytest -n 4 --dist loadscope
+        echo "#" && \\
+          uv run --locked --all-extras pytest -n auto
+        echo ok \\
+          # continued into comment ending in backslash \\
+        uv sync --locked --extra agent
+        """
+    )
+    assert _extract_uv_commands_from_script(comment_continuation_script) == [
+        "uv run --locked --extra agent pytest -n auto",
+        "uv run --locked --extra agent mypy src/napos",
+        "uv run --locked --extra agent pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest -n auto",
+        "uv sync --locked --extra agent",
+    ]
+    assert _missing_extras_from_uv_command("uv run --locked --extra agent pytest -n auto", {"agent", "web"}) == ["web"]
 
 
 def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> None:
