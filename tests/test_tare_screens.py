@@ -647,6 +647,7 @@ def test_offline_scale_warning_and_no_scale_behaviour(app: QGuiApplication) -> N
     assert entry["scaleConnected"] is False
     assert entry["scaleOffline"] is False
     assert entry["scaleWarning"] == ""
+    no_scale.till.close()
 
     # Connected simulator: no offline warning.
     connected_sim = ScaleSimulator(connected=True)
@@ -657,6 +658,7 @@ def test_offline_scale_warning_and_no_scale_behaviour(app: QGuiApplication) -> N
     assert entry["scaleConnected"] is True
     assert entry["scaleOffline"] is False
     assert entry["scaleWarning"] == ""
+    with_connected.till.close()
 
     # Disconnected simulator: scaleOffline is True with fallback warning, manual entry still works.
     offline_sim = ScaleSimulator(connected=False)

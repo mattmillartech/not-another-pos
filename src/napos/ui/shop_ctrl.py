@@ -48,6 +48,7 @@ class ShopController(QObject):
         apply_cash_step: Callable[[], None],
         reconcile_close: Callable[[], None] = lambda: None,
         setup_ctrl: Callable[[], SetupController | None] = lambda: None,
+        active_sale: Callable[[], tuple[Any, Any]] | None = None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -61,8 +62,30 @@ class ShopController(QObject):
         self._apply_cash_step = apply_cash_step
         self._reconcile_close = reconcile_close
         self._setup_ctrl = setup_ctrl
+        self._active_sale = active_sale
         self.currency_picker_open = False
         self.currency_picker_page = 0
+
+    def _has_active_sale_amounts(self) -> bool:
+        if self._active_sale is None:
+            return False
+        sale, unsaved = self._active_sale()
+        if (
+            unsaved is not None
+            or bool(sale.payments)
+            or sale.pending is not None
+            or sale.total > 0
+            or sale.subtotal > 0
+            or sale.paid > 0
+            or (sale.discount is not None and bool(sale.discount.amount))
+        ):
+            return True
+        return any(
+            line.product.price > 0
+            or line.product.pack_price > 0
+            or (line.discount is not None and bool(line.discount.amount))
+            for line in sale.lines
+        )
 
     def _shop_preview_lines(self) -> tuple[str, ...]:
         when = datetime.fromtimestamp(self._host.now()).strftime("%Y-%m-%d %H:%M")
@@ -73,7 +96,25 @@ class ShopController(QObject):
         profile = self._host.till.shop_profile
         headers = profile.header_lines
         spec = currency_spec(profile.currency_code)
-        locked = self._host.till.currency_precision_locked
+        persisted_locked = self._host.till.currency_precision_locked
+        active_sale_locked = self._has_active_sale_amounts()
+        locked = persisted_locked or active_sale_locked
+        switch_blocked_reason = self._host.till.currency_switch_blocked_reason
+        all_blocked = bool(switch_blocked_reason)
+        if switch_blocked_reason:
+            lock_note = switch_blocked_reason
+            picker_lock_note = switch_blocked_reason
+        elif persisted_locked:
+            lock_note = "Decimal places are locked after products or monetary records exist. Start a new till database to switch between 0 and 2 decimals."
+            picker_lock_note = ""
+        elif active_sale_locked:
+            lock_note = (
+                "Decimal places are locked while an active sale has monetary amounts. Clear or finish the sale first."
+            )
+            picker_lock_note = lock_note
+        else:
+            lock_note = ""
+            picker_lock_note = ""
         columns = self._host.till.devices.columns
         preview_rows = [
             row for line in self._shop_preview_lines() for row in lay_out(line, columns, encoding=spec.escpos_codepage)
@@ -94,19 +135,21 @@ class ShopController(QObject):
                     "code": preset.code,
                     "label": f"{preset.code} {preset.symbol}",
                     "on": preset.code == spec.code,
-                    "enabled": not (locked and preset.decimals != spec.decimals),
+                    "enabled": preset.code == spec.code
+                    or (not all_blocked and not (locked and preset.decimals != spec.decimals)),
                 }
                 for code in QUICK_CURRENCIES
                 for preset in (CURRENCIES[code],)
             ],
             "currencyPrecisionLocked": locked,
-            "currencyLockNote": (
-                "Decimal places are locked after products or monetary records exist. Start a new till database to switch between 0 and 2 decimals."
-                if locked
-                else ""
-            ),
+            "currencyLockNote": lock_note,
             "currencyPicker": currency_picker_view(
-                spec.code, self.currency_picker_page, is_open=self.currency_picker_open, locked=locked
+                spec.code,
+                self.currency_picker_page,
+                is_open=self.currency_picker_open,
+                locked=locked,
+                all_blocked=all_blocked,
+                lock_note=picker_lock_note,
             ),
             "cashStep": profile.cash_step,
             "cashSteps": [{"step": s, "label": cash_step_label(s, spec)} for s in spec.cash_steps],
@@ -190,6 +233,10 @@ class ShopController(QObject):
         except ValueError:
             return
         if not (self._host.elevated() and self._host.screen() == "shop"):
+            return
+        current_spec = currency_spec(self._host.till.shop_profile.currency_code)
+        if spec.decimals != current_spec.decimals and self._has_active_sale_amounts():
+            self._host.emit("Not saved: Clear or finish the active sale before changing decimal places.")
             return
         step = self._host.till.shop_profile.cash_step
         if step not in spec.cash_steps:

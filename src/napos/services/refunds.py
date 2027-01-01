@@ -322,10 +322,25 @@ class RefundDesk:
             return None, problem
         return quotes[min(self.choice, len(quotes) - 1)], ""
 
-    def _gives(self, handover: Handover, quote: Quote | None) -> list[dict[str, str]]:
+    def _sale_currency(self, quote: Quote | None = None, saved_currency: str = "") -> str | None:
+        return (
+            saved_currency
+            or (quote.currency_code if quote is not None else "")
+            or (self.past.currency_code if self.past is not None else "")
+            or None
+        )
+
+    def _gives(
+        self,
+        handover: Handover,
+        quote: Quote | None,
+        *,
+        currency: str | None = None,
+    ) -> list[dict[str, str]]:
+        cur = currency or self._sale_currency(quote)
         gives = []
         if handover.cash:
-            gives.append({"label": "Cash", "amount": money(handover.cash)})
+            gives.append({"label": "Cash", "amount": money(handover.cash, cur)})
         for back in handover.other:
             if back.method == INVOICE:
                 label = "Take off the invoice"
@@ -336,25 +351,33 @@ class RefundDesk:
                 else:
                     label = "Store credit"
             elif back.method in CARDS:
-                label = f"Back on {back.method} (it paid {money(back.originally)})"
+                label = f"Back on {back.method} (it paid {money(back.originally, cur)})"
             elif back.method in WAYS:  # an invoice was paid with it
                 label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
             else:
                 label = f"Back on {self.till.method_name(back.method)}"
-            gives.append({"label": label, "amount": money(back.amount)})
+            gives.append({"label": label, "amount": money(back.amount, cur)})
         if handover.vouchers:
             key = next((p.key for p in quote.choice.methods if p.vouchers), "") if quote else ""
             name = self.till.method_name(key) if key else "voucher"
             # What one was worth when the sale was made, whatever it is worth now.
             tenders = self.past.tenders if self.past else []
             value = next((t.method.denomination for t in tenders if t.method.key == key), 0)
-            amount = money(handover.vouchers * value) if value else ""
+            amount = money(handover.vouchers * value, cur) if value else ""
             gives.append({"label": f"{handover.vouchers} \u00d7 {name}", "amount": amount})
         return gives
 
-    def _gives_shown(self, handover: Handover, quote: Quote | None, nothing: bool) -> list[dict[str, str]]:
+    def _gives_shown(
+        self,
+        handover: Handover,
+        quote: Quote | None,
+        nothing: bool,
+        *,
+        currency: str | None = None,
+    ) -> list[dict[str, str]]:
         """What goes back. Pieces from a pack can come back for nothing, which is said rather than left blank."""
-        gives = self._gives(handover, quote)
+        cur = currency or self._sale_currency(quote)
+        gives = self._gives(handover, quote, currency=cur)
         lines = self.past.lines if self.past else []
         packed = quote is not None and any(n and line.packed for n, line in zip(quote.quantities, lines, strict=False))
         if not gives and nothing and packed:
@@ -364,21 +387,23 @@ class RefundDesk:
                 for n, line in zip(quote.quantities, lines, strict=True)
             ):
                 label += " — remaining items revert to single-piece pricing"
-            gives = [{"label": label, "amount": money(0)}]
+            gives = [{"label": label, "amount": money(0, cur)}]
         return gives
 
-    def _choices(self, quotes: list[Quote]) -> list[str]:
+    def _choices(self, quotes: list[Quote], *, currency: str | None = None) -> list[str]:
         if len(quotes) < 2:
             return []
+        cur = currency or self._sale_currency(quotes[0])
 
         def paid_back(quote: Quote) -> int:
             return quote.handover.cash + sum(back.amount for back in quote.handover.other)
 
         extra = paid_back(quotes[1]) - paid_back(quotes[0])
-        return ["The usual way", f"One voucher fewer, {money(extra)} more money"]
+        return ["The usual way", f"One voucher fewer, {money(extra, cur)} more money"]
 
-    def _rows(self, amounts: tuple[int, ...]) -> list[dict[str, Any]]:
+    def _rows(self, amounts: tuple[int, ...], *, currency: str | None = None) -> list[dict[str, Any]]:
         assert self.past
+        cur = currency or self._sale_currency()
         rows = []
         first = self.line_page * LINES
         for row in range(first, min(first + LINES, len(self.past.lines))):
@@ -400,7 +425,7 @@ class RefundDesk:
                     "sold": f"{sold} sold{already}" + (" \u00b7 Custom" if custom else ""),
                     "note": self.past.notes[row] if row < len(self.past.notes) else "",
                     "back": quantity_text(self.back[row]),
-                    "amount": money(amounts[row]) if amounts else money(0),
+                    "amount": money(amounts[row], cur) if amounts else money(0, cur),
                     "left": line.quantity > line.returned,
                     "counted": product is not None
                     and product.stock is not None
@@ -447,8 +472,10 @@ class RefundDesk:
             done_lines: list[str] = []
             done_more = ""
             done_summary = ""
+            done_currency = self._sale_currency(self._made)
             if self.done_refund_id is not None:
                 saved_refund = self.till.refund_receipt(self.done_refund_id)
+                done_currency = self._sale_currency(self._made, saved_refund.currency_code)
                 returned_rows = [row for row, qty in enumerate(self.back) if qty]
                 formatted_lines: list[str] = []
                 for idx, line in enumerate(saved_refund.lines):
@@ -459,7 +486,9 @@ class RefundDesk:
                     )
                     restocked = idx < len(returned_rows) and returned_rows[idx] in self.restock
                     stock_note = " (back into stock)" if restocked else ""
-                    formatted_lines.append(f"{line.name} {qty_text} \u2014 {money(line.total_cents)}{stock_note}")
+                    formatted_lines.append(
+                        f"{line.name} {qty_text} \u2014 {money(line.total_cents, done_currency)}{stock_note}"
+                    )
                 done_lines = formatted_lines[:3]
                 extra = len(formatted_lines) - len(done_lines)
                 if extra > 0:
@@ -468,15 +497,15 @@ class RefundDesk:
                 if saved_refund.reason:
                     parts.append(f"Reason: {saved_refund.reason}")
                 if saved_refund.tax_total:
-                    parts.append(f"Tax returned: {money(saved_refund.tax_total)}")
+                    parts.append(f"Tax returned: {money(saved_refund.tax_total, done_currency)}")
                 done_summary = "  \u00b7  ".join(parts)
             return {
                 "mode": "done",
                 "title": title,
                 "refundId": self.done_refund_id,
                 "saleNumber": self.number,
-                "gives": self._gives_shown(self.done, self._made, not self.done.forfeited),
-                "forfeited": money(self.done.forfeited) if self.done.forfeited else "",
+                "gives": self._gives_shown(self.done, self._made, not self.done.forfeited, currency=done_currency),
+                "forfeited": money(self.done.forfeited, done_currency) if self.done.forfeited else "",
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
                 "doneLines": done_lines,
                 "doneMore": done_more,
@@ -489,11 +518,14 @@ class RefundDesk:
         else:
             quote = quotes[min(self.choice, len(quotes) - 1)] if quotes else None
             amounts = self.till.line_amounts(self.number, self.back) if quote else ()
+        sale_currency = self._sale_currency(quote)
         total = sum(line.net - line.returned_amount for line in self.past.lines)
         by_method: dict[str, int] = {}
         for tender in self.past.tenders:
             by_method[tender.method.key] = by_method.get(tender.method.key, 0) + tender.applied
-        paid = ", ".join(f"{self.till.method_name(method)} {money(applied)}" for method, applied in by_method.items())
+        paid = ", ".join(
+            f"{self.till.method_name(method)} {money(applied, sale_currency)}" for method, applied in by_method.items()
+        )
         typing = {}
         if self.typing is not None:
             left = self._amount(self.typing, self._left(self.typing))
@@ -516,21 +548,23 @@ class RefundDesk:
                 {
                     "id": rid,
                     "when": datetime.fromisoformat(at).astimezone().strftime("%b %d, %H:%M"),
-                    "total": money(total_cents),
+                    "total": money(total_cents, sale_currency),
                 }
                 for rid, at, total_cents in self.till.sale_refund_summaries(self.number)
             ],
             "paid": "Paid with " + paid if paid else "Nothing was paid",
             "saleNote": self.past.note,
-            "rows": self._rows(amounts),
+            "rows": self._rows(amounts, currency=sale_currency),
             "returned": returned[self.review_page * READ_BACK : (self.review_page + 1) * READ_BACK],
             "reviewPage": self.review_page,
             "reviewPages": max((len(returned) - 1) // READ_BACK + 1, 1),
             "page": self.line_page,
             "pages": (len(self.past.lines) - 1) // LINES + 1,
-            "gives": self._gives_shown(quote.handover, quote, not sum(amounts)) if quote else [],
-            "forfeited": money(quote.handover.forfeited) if quote and quote.handover.forfeited else "",
-            "choices": self._choices(quotes),
+            "gives": self._gives_shown(quote.handover, quote, not sum(amounts), currency=sale_currency)
+            if quote
+            else [],
+            "forfeited": money(quote.handover.forfeited, sale_currency) if quote and quote.handover.forfeited else "",
+            "choices": self._choices(quotes, currency=sale_currency),
             "choice": min(self.choice, max(len(quotes) - 1, 0)),
             "cardPaid": any(t.method.key in CARDS for t in self.past.tenders)
             or any(one.way != CASH for one in self.past.invoice_parts),
@@ -549,13 +583,13 @@ class RefundDesk:
             "storeCredit": self.store_credit,
             "storeCreditCode": self.store_credit_code,
             "storeCreditNote": (
-                f"Reloads existing card (balance {money(existing.balance)})"
+                f"Reloads existing card (balance {money(existing.balance, sale_currency)})"
                 if self.store_credit
                 and self.store_credit_code
                 and (existing := self.till.gift_card_summary(self.store_credit_code)) is not None
                 else ("New store credit card" if self.store_credit and self.store_credit_code else "")
             ),
-            "keep": money(total - sum(amounts)),
+            "keep": money(total - sum(amounts), sale_currency),
             "reasons": list(REASONS),
             "reason": self.reason,
             "ready": quote is not None and bool(self.reason),

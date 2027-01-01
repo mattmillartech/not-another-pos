@@ -300,8 +300,12 @@ def test_a_scan_reaches_no_field_panel_or_locked_screen(app: QGuiApplication) ->
 
 
 def test_a_till_without_a_scanner_is_not_told_that_one_is_unplugged(app: QGuiApplication) -> None:
-    assert Controller().view["scannerProblem"] == ""
-    assert Controller(scanner=KeyboardScanner()).view["scannerProblem"] == ""
+    c1 = Controller()
+    assert c1.view["scannerProblem"] == ""
+    c1.till.close()
+    c2 = Controller(scanner=KeyboardScanner())
+    assert c2.view["scannerProblem"] == ""
+    c2.till.close()
     scanner = BarcodeScannerSimulator(connected=False)
     controller = Controller(scanner=scanner)
     view = _mount(controller)
@@ -381,7 +385,9 @@ def test_only_the_demo_simulates_devices_and_it_says_so(app: QGuiApplication, tm
         printed(controller)
         return controller.view["saved"]
 
-    shown = sell(controller_for(None))
+    demo_ctrl = controller_for(None)
+    shown = sell(demo_ctrl)
+    demo_ctrl.till.close()
     assert "simulated" in shown["simulated"] and shown["canReprint"]
     till, _ = open_past_setup(tmp_path)
     try:
@@ -406,6 +412,7 @@ def test_demo_simulates_a_connected_scale_and_trial_does_not(app: QGuiApplicatio
     assert not weigh["blocked"]
     demo_controller.acceptEntry()
     assert basket(demo_controller) == [("cheese", 350)]
+    demo_controller.till.close()
 
     till, _ = open_past_setup(tmp_path)
     try:

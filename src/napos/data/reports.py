@@ -59,6 +59,7 @@ class CloseRecord:
     counted: int
     cash_corrections: int = 0  # corrections of its own sales, which its expected cash took in
     denominations: dict[int, int] | None = None
+    currency_code: str = ""
 
     @property
     def difference(self) -> int:
@@ -149,6 +150,9 @@ def _between(alias: str) -> str:
 class ReportStore:
     def __init__(self, store: Store) -> None:
         self.db = store.db
+        self._has_day_close_currency = bool(
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='day_close_currency'").fetchone()
+        )
 
     # ----- the days that were closed -----
 
@@ -194,10 +198,16 @@ class ReportStore:
     ) -> list[CloseRecord]:
         """Recorded day closes matching the filters, newest first."""
         where, params = self._close_where(seconds, variance_only)
+        currency_col = "coalesce(dc.currency, '')" if self._has_day_close_currency else "''"
+        currency_join = (
+            " LEFT JOIN day_close_currency dc ON dc.close_id = day_close.id" if self._has_day_close_currency else ""
+        )
         sql = (
-            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections, denominations"
-            f" FROM day_close{where} ORDER BY id DESC"
+            "SELECT day_close.id, day_close.at, day_close.closed_by, day_close.opening_float,"
+            " day_close.cash_sales, day_close.cash_refunds, day_close.top_ups, day_close.drops,"
+            " day_close.payouts, day_close.invoice_cash, day_close.expected, day_close.counted,"
+            f" day_close.cash_corrections, day_close.denominations, {currency_col}"
+            f" FROM day_close{currency_join}{where} ORDER BY day_close.id DESC"
         )
         query_params: list[int] = list(params)
         if limit is not None:
@@ -211,9 +221,16 @@ class ReportStore:
 
     def close_record(self, close_id: int) -> CloseRecord | None:
         """One recorded day close by id, or None if not found."""
+        currency_col = "coalesce(dc.currency, '')" if self._has_day_close_currency else "''"
+        currency_join = (
+            " LEFT JOIN day_close_currency dc ON dc.close_id = day_close.id" if self._has_day_close_currency else ""
+        )
         row = self.db.execute(
-            "SELECT id, at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
-            " payouts, invoice_cash, expected, counted, cash_corrections, denominations FROM day_close WHERE id = ?",
+            "SELECT day_close.id, day_close.at, day_close.closed_by, day_close.opening_float,"
+            " day_close.cash_sales, day_close.cash_refunds, day_close.top_ups, day_close.drops,"
+            " day_close.payouts, day_close.invoice_cash, day_close.expected, day_close.counted,"
+            f" day_close.cash_corrections, day_close.denominations, {currency_col}"
+            f" FROM day_close{currency_join} WHERE day_close.id = ?",
             (close_id,),
         ).fetchone()
         return self._close_record(row) if row else None
@@ -235,6 +252,7 @@ class ReportStore:
             counted,
             cash_corrections,
             denominations,
+            currency_code,
         ) = row
         return CloseRecord(
             int(close_id),  # type: ignore[call-overload]
@@ -251,6 +269,7 @@ class ReportStore:
             int(counted),  # type: ignore[call-overload]
             int(cash_corrections),  # type: ignore[call-overload]
             parse_denominations(str(denominations) if denominations is not None else None),
+            str(currency_code or ""),
         )
 
     def close_reach(self, close_id: int) -> Reach:

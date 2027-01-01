@@ -557,19 +557,25 @@ class ReportDesk:
     def _closes_view(self) -> dict[str, Any]:
         net_variance = self.closes_net_variance
         count = self.closes_count
-        return {
-            "rows": [
+        rows = []
+        for r in self.close_records:
+            cur = r.currency_code or None
+            diff_text = money(abs(r.difference), cur) + (
+                " over" if r.difference > 0 else " short" if r.difference < 0 else ""
+            )
+            rows.append(
                 {
                     "id": r.id,
                     "when": _moment(r.at),
                     "admin": r.closed_by,
-                    "expected": money(r.expected),
-                    "counted": money(r.counted),
-                    "difference": shown(r.difference, "variance"),
+                    "expected": money(r.expected, cur),
+                    "counted": money(r.counted, cur),
+                    "difference": diff_text,
                     "hasVariance": r.difference != 0,
                 }
-                for r in self.close_records
-            ],
+            )
+        return {
+            "rows": rows,
             "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
             "totalDifference": shown(net_variance, "variance"),
             "hasTotalVariance": net_variance != 0,

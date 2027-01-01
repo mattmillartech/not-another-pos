@@ -72,7 +72,7 @@ CURRENCIES: dict[str, CurrencySpec] = {
             cash_steps=(1, 5, 10),
             quick_cash=(500, 1000, 2000, 5000, 10000),
             gift_card_quick=(1000, 2500, 5000, 10000),
-            denominations=(10000, 5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 1),
+            denominations=(10000, 5000, 2000, 1000, 500, 200, 100, 50, 20, 10, 5, 2, 1),
             escpos_codepage="cp858",
             escpos_fallback="EUR ",
             escpos_note="Printer codepage: PC858 (prints \u20ac cleanly)",
@@ -245,7 +245,11 @@ def active_currency() -> CurrencySpec:
 
 
 def set_active_currency(currency: CurrencySpec | str) -> CurrencySpec:
-    """Set the active till currency used by default in money() and parse_decimal()."""
+    """Set the active till currency used by default in money() and parse_decimal().
+
+    Process-global by design; Till enforces a single-open-till-per-process invariant so
+    no second open Till can mutate the active currency under an existing instance.
+    """
     global _active_currency
     spec = currency_spec(currency)
     _active_currency = spec

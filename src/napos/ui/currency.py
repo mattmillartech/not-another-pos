@@ -36,7 +36,15 @@ def currency_summary(code: str) -> str:
     return f"{spec.code} ({spec.symbol}) \u00b7 {spec.name} \u00b7 {decimals}"
 
 
-def currency_picker_view(selected_code: str, page: int, *, is_open: bool, locked: bool) -> dict[str, Any]:
+def currency_picker_view(
+    selected_code: str,
+    page: int,
+    *,
+    is_open: bool,
+    locked: bool,
+    all_blocked: bool = False,
+    lock_note: str = "",
+) -> dict[str, Any]:
     """Build the paged currency preset picker view dict."""
     if not is_open:
         return {"open": False}
@@ -47,29 +55,31 @@ def currency_picker_view(selected_code: str, page: int, *, is_open: bool, locked
     clamped_page = max(0, min(page, pages - 1))
     choices = []
     for spec in specs[clamped_page * per_page : (clamped_page + 1) * per_page]:
-        precision_blocked = locked and spec.decimals != current_spec.decimals
+        is_current = spec.code == current_spec.code
+        blocked = (not is_current) and (all_blocked or (locked and spec.decimals != current_spec.decimals))
         decimals = "0 decimals" if spec.decimals == 0 else f"{spec.decimals} decimals"
         choices.append(
             {
                 "code": spec.code,
                 "label": f"{spec.code} ({spec.symbol})",
                 "note": f"{spec.name} \u00b7 {decimals}",
-                "on": spec.code == current_spec.code,
-                "enabled": not precision_blocked,
+                "on": is_current,
+                "enabled": not blocked,
             }
         )
+    resolved_note = lock_note or (
+        "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
+        "You can still switch currencies with the same decimal places, or start a new till database."
+        if locked
+        else ""
+    )
     return {
         "open": True,
         "choices": choices,
         "page": clamped_page,
         "pages": pages,
-        "locked": locked,
-        "lockNote": (
-            "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
-            "You can still switch currencies with the same decimal places, or start a new till database."
-            if locked
-            else ""
-        ),
+        "locked": locked or all_blocked,
+        "lockNote": resolved_note,
     }
 
 

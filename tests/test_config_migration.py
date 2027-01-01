@@ -804,17 +804,20 @@ def test_logo_sidecar_failures_reported_and_recovered_on_retry_and_restart(
     logo_old = _synthetic_png(24, 12)
     logo_new = _synthetic_png(48, 24)
     src_with_logo = _open_clean_trial(tmp_path / "src_logo", with_products=False)
-    src_no_logo = _open_clean_trial(tmp_path / "src_nologo", with_products=False)
     try:
         src_with_logo.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
         bundle_with_logo, path_with_logo = export_config(
             src_with_logo, actor="Owner", destination=tmp_path / "with_logo.napos-config.json"
         )
-        src_no_logo.set_branding(BrandingSettings(theme="meadow_earth", logo_png=b"", receipt_logo=False))
-        bundle_no_logo, _ = export_config(src_no_logo, actor="Owner")
         assert path_with_logo is not None
     finally:
         src_with_logo.close()
+
+    src_no_logo = _open_clean_trial(tmp_path / "src_nologo", with_products=False)
+    try:
+        src_no_logo.set_branding(BrandingSettings(theme="meadow_earth", logo_png=b"", receipt_logo=False))
+        bundle_no_logo, _ = export_config(src_no_logo, actor="Owner")
+    finally:
         src_no_logo.close()
 
     # Case 1: Denied write on fresh target (no existing logo.png) + UI reports non-Good pending status

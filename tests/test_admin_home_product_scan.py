@@ -544,6 +544,7 @@ def test_admin_home_product_scan_preserves_active_checkout_and_unsaved_edits(qt_
     assert "finish this sale first" in app.view["message"]
 
     # Unsaved day close denomination counts must remain intact across prompt choices.
+    app.till.close()
     app2 = Controller(scanner=scanner)
     _open_admin_home(app2)
     app2.go("close")

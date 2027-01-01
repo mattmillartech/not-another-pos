@@ -694,6 +694,7 @@ class Controller(QObject):
             apply_cash_step=self._apply_cash_step,
             reconcile_close=lambda: self._closing_ctrl.reconcile_after_currency_change(),
             setup_ctrl=lambda: self._setup_ctrl,
+            active_sale=lambda: (self.sale, self._unsaved),
             parent=self,
         )
         self._devices_ctrl = DevicesController(
@@ -7930,10 +7931,7 @@ class Controller(QObject):
             self._emit("Choose whole numbers first.")
             return
         self._keep_pack_entry()
-        try:
-            size = parse_decimal(self._pack_size, 0)
-        except ValueError:
-            size = 0
+        size = currency_ui.parse_typed_decimal(self._pack_size, 0) or 0
         price = currency_ui.parse_pack_price(self._pack_price)
         problem = pack_problem(self._pack_name, size, price)
         if not (self._pack_name or size or price):

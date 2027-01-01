@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
@@ -109,6 +111,10 @@ def writing() -> Iterator[None]:
         raise SaveFailed(_plain_save_error(error)) from error
 
 
+_active_till_lock = threading.Lock()
+_active_till: weakref.ref[Till] | None = None
+
+
 class Till:
     """What the screens act on, kept in an encrypted database.
 
@@ -124,6 +130,38 @@ class Till:
         lock: FolderLock | None = None,
         agent_dir: Path | None = None,
         backups: Backups | None = None,
+    ) -> None:
+        global _active_till
+        self._closed = False
+        with _active_till_lock:
+            existing = _active_till() if _active_till is not None else None
+            if existing is not None and not existing._closed:
+                raise RuntimeError(
+                    "only one open Till instance is allowed per process; close the existing till before opening another"
+                )
+            _active_till = weakref.ref(self)
+        try:
+            self._init_state(store, saves, drawer, recovery_key, lock, agent_dir, backups)
+        except BaseException:
+            self._release_active_till()
+            raise
+
+    def _release_active_till(self) -> None:
+        global _active_till
+        self._closed = True
+        with _active_till_lock:
+            if _active_till is not None and _active_till() is self:
+                _active_till = None
+
+    def _init_state(
+        self,
+        store: Store,
+        saves: bool,
+        drawer: CashDrawer | None,
+        recovery_key: str,
+        lock: FolderLock | None,
+        agent_dir: Path | None,
+        backups: Backups | None,
     ) -> None:
         self.store = store
         self.backups = backups  # None where nothing is saved
@@ -177,8 +215,11 @@ class Till:
                 if before_unlock:
                     before_unlock()
             finally:
-                if self._lock:
-                    self._lock.release()
+                try:
+                    if self._lock:
+                        self._lock.release()
+                finally:
+                    self._release_active_till()
 
     @contextmanager
     def open_readonly_store(self) -> Iterator[Store]:
@@ -734,6 +775,13 @@ class Till:
         """Whether decimal-place changes are locked because products or monetary records already exist."""
         return not self.needs_setup and self.store.has_sales_or_products()
 
+    @property
+    def currency_switch_blocked_reason(self) -> str:
+        """Reason why changing currency is currently blocked (open-day activity or non-zero opening float), or ''."""
+        if self.needs_setup:
+            return ""
+        return self.store.open_day_currency_switch_block()
+
     def set_shop_profile(self, profile: ShopProfile) -> None:
         profile.check()
         clean = profile.normalized()
@@ -744,6 +792,8 @@ class Till:
                 "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
                 "Start a new till database to change decimal places."
             )
+        if clean.currency_code != self.shop_profile.currency_code and (reason := self.currency_switch_blocked_reason):
+            raise ValueError(reason)
         with writing():
             self.store.put_shop_profile(clean)
         self.shop_profile = clean

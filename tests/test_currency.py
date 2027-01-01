@@ -639,6 +639,10 @@ def test_historical_sale_and_refund_receipts_preserve_transaction_currency_acros
         assert saved_sale1.currency_code == "USD"
         assert saved_refund1.currency_code == "USD"
 
+        # Reconcile and close the USD day at zero before switching to EUR.
+        till.store.save_drawer_event("drop-usd-1", "cash_drop", 650, "Alex", "end of day drop", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+
         # Switch shop currency from USD to EUR (same 2-decimal precision).
         till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
         assert active_currency().code == "EUR"
@@ -766,7 +770,9 @@ def test_precision_lock_blocks_switch_when_cash_movement_payout_or_day_close_exi
         assert till_cash.currency_precision_locked is True
         with pytest.raises(ValueError, match="locked"):
             till_cash.set_shop_profile(ShopProfile(name="Shop", currency_code="JPY", cash_step=1))
-        # Same-precision switch remains allowed.
+        # Drop the cash and close the day at zero so a same-precision switch is allowed.
+        till_cash.store.save_drawer_event("drop-1", "cash_drop", 5000, "Alex", "close out", "Alex")
+        till_cash.store.close_day("Admin", till_cash.store.day_totals(), 0, 0)
         till_cash.set_shop_profile(ShopProfile(name="Shop", currency_code="EUR", cash_step=1))
         assert till_cash.shop_profile.currency_code == "EUR"
     finally:
@@ -907,3 +913,343 @@ def test_sek_and_mxn_cash_rounding_steps_persist_and_validate(tmp_path: Path) ->
         assert mxn_reopened.shop_profile.cash_step == 50
     finally:
         mxn_reopened.close()
+
+
+# ----- Follow-up review regressions (findings 1-7) -----
+
+
+def test_precision_change_blocked_while_active_sale_has_monetary_amounts(tmp_path: Path) -> None:
+    """Finding 1: Precision switches are blocked while an unsaved active sale holds monetary amounts."""
+    till = open_trial(tmp_path / "active_sale_lock", [], demo.TAX, demo.people())
+    till.complete_setup("4821", shop=ShopProfile(name="Fresh Shop", currency_code="USD", cash_step=1))
+    controller = Controller(till)
+    try:
+        controller.start("Alex")
+        assert not till.currency_precision_locked
+
+        # Ring up an unsaved custom amount ($5.00).
+        controller.openCustomAmount()
+        _type_lock(controller, "4821")
+        for d in "5.00":
+            controller.key(d)
+        controller.acceptCustomAmount()
+        assert controller.view["total"] == "$5.00"
+
+        # Open Shop & receipts: precision switch to JPY must be blocked and reflected in the picker.
+        controller.go("shop")
+        if controller.view["lock"].get("title"):
+            _type_lock(controller, "4821")
+        shop_view = controller.view["shopSettings"]
+        assert shop_view["currencyPrecisionLocked"] is True
+        controller.openCurrencyPicker()
+        picker = controller.view["shopSettings"]["currencyPicker"]
+        assert picker["locked"] is True
+        assert "active sale" in picker["lockNote"].lower()
+        jpy_opt = next(opt for opt in picker["choices"] if opt["code"] == "JPY")
+        assert jpy_opt["enabled"] is False
+
+        controller.chooseCurrency("JPY")
+        assert till.shop_profile.currency_code == "USD"
+        assert "active sale" in controller.view["message"].lower()
+
+        # Clear the unsaved sale; precision switch to JPY is now allowed.
+        controller.go("sell")
+        controller.newSale()
+        assert controller.view["total"] == "$0.00"
+        controller.go("shop")
+        if controller.view["lock"].get("title"):
+            _type_lock(controller, "4821")
+        assert controller.view["shopSettings"]["currencyPrecisionLocked"] is False
+        controller.chooseCurrency("JPY")
+        assert till.shop_profile.currency_code == "JPY"
+        assert active_currency().code == "JPY"
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_precision_lock_includes_configured_clerk_payout_limits(tmp_path: Path) -> None:
+    """Finding 2: Non-zero shared or individual clerk payout limits lock currency precision."""
+    till = open_trial(tmp_path / "payout_limits_lock", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Limits Shop", currency_code="USD", cash_step=1))
+        assert till.currency_precision_locked is False
+
+        # Zero limits do not lock precision.
+        till.store.put_settings({"payouts.clerk_limit": "0", "payouts.clerk_daily": "0", "payouts.clerk_own": "{}"})
+        assert till.currency_precision_locked is False
+
+        # Shared per-payout limit locks precision.
+        till.store.put_setting("payouts.clerk_limit", "2500")
+        assert till.currency_precision_locked is True
+        with pytest.raises(ValueError, match="locked"):
+            till.set_shop_profile(ShopProfile(name="Limits Shop", currency_code="JPY", cash_step=1))
+
+        # Shared daily limit locks precision.
+        till.store.put_settings({"payouts.clerk_limit": "0", "payouts.clerk_daily": "5000"})
+        assert till.currency_precision_locked is True
+
+        # Per-clerk override limit locks precision.
+        till.store.put_settings(
+            {
+                "payouts.clerk_daily": "0",
+                "payouts.clerk_own": '{"Alex": [1000, 0]}',
+            }
+        )
+        assert till.currency_precision_locked is True
+
+        # Clearing per-clerk override to zero unlocks precision again.
+        till.store.put_setting("payouts.clerk_own", '{"Alex": [0, 0]}')
+        assert till.currency_precision_locked is False
+        till.set_shop_profile(ShopProfile(name="Limits Shop", currency_code="JPY", cash_step=1))
+        assert till.shop_profile.currency_code == "JPY"
+    finally:
+        till.close()
+
+
+def test_refund_desk_preserves_original_sale_currency_across_currency_switch(tmp_path: Path) -> None:
+    """Finding 3: Refund quote, review, confirmation, and completion keep the original sale's currency."""
+    from napos.domain.sale import ONE, Sale
+    from napos.services.refunds import RefundDesk
+
+    till = open_trial(tmp_path / "refund_currency", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 650, "Bakery")
+        till.put_product(loaf)
+
+        # Complete a USD sale, drop cash, close the day at 0, and switch shop currency to EUR.
+        sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale.add(loaf, 2 * ONE)
+        sale.pay_cash(1500)
+        sale_id = till.complete("chk-ref-usd-1", "Alex", sale)
+
+        till.store.save_drawer_event("drop-ref-1", "cash_drop", 1300, "Alex", "end of day", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # RefundDesk must quote, review, and complete the USD sale in USD, not EUR.
+        desk = RefundDesk(till)
+        assert desk.open(sale_id) == ""
+        sale_view = desk.view()
+        assert sale_view["mode"] == "sale"
+        assert sale_view["rows"][0]["amount"] == "$0.00"
+        assert "€" not in str(sale_view)
+
+        desk.set(0, ONE)
+        desk.set_reason("damaged")
+        assert desk.review() == ""
+        review_view = desk.view()
+        assert review_view["mode"] == "review"
+        assert "$13.00" in review_view["paid"]
+        assert review_view["keep"] == "$6.50"
+        assert "$6.50" in str(review_view["gives"])
+        assert "€" not in str(review_view)
+
+        quote = till.store.quotes(sale_id, [ONE])[0]
+        assert quote.currency_code == "USD"
+
+        assert desk.confirm("Alex") == ""
+        done_view = desk.view()
+        assert done_view["mode"] == "done"
+        assert "$6.50" in str(done_view["gives"])
+        assert "€" not in str(done_view)
+
+        refund_id = till.store.sale_refund_ids(sale_id)[0]
+        saved_refund = till.refund_receipt(refund_id)
+        assert saved_refund.currency_code == "USD"
+        receipt_text = "\n".join(controller._refund_receipt_for_saved(saved_refund))
+        assert "$6.50" in receipt_text
+        assert "€" not in receipt_text
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_same_precision_currency_switch_blocked_during_unreconciled_open_day(tmp_path: Path) -> None:
+    """Finding 4: Same-precision currency switches require a closed day with zero carried float."""
+    from napos.domain.sale import ONE, Sale
+
+    till = open_trial(tmp_path / "open_day_switch", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Bridge Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 500, "Bakery")
+        till.put_product(loaf)
+
+        # Record a USD sale -> open day has ledger activity.
+        sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale.add(loaf, ONE)
+        sale.pay_cash(500)
+        till.complete("chk-open-1", "Alex", sale)
+
+        assert till.currency_switch_blocked_reason != ""
+        with pytest.raises(ValueError, match="Close the day"):
+            till.set_shop_profile(ShopProfile(name="Bridge Shop", currency_code="EUR", cash_step=1))
+
+        # UI reflects the block in ShopScreen and CurrencyPicker.
+        controller.go("shop")
+        _type_lock(controller, "4821")
+        controller.openCurrencyPicker()
+        picker = controller.view["shopSettings"]["currencyPicker"]
+        eur_opt = next(opt for opt in picker["choices"] if opt["code"] == "EUR")
+        assert eur_opt["enabled"] is False
+        assert picker["lockNote"] != ""
+        controller.chooseCurrency("EUR")
+        assert till.shop_profile.currency_code == "USD"
+        assert "Close the day" in controller.view["message"]
+
+        # Closing the day with a non-zero carried float still blocks switching.
+        till.store.close_day("Admin", till.store.day_totals(), 500, 500)
+        assert till.currency_switch_blocked_reason != ""
+        with pytest.raises(ValueError, match="Close the day"):
+            till.set_shop_profile(ShopProfile(name="Bridge Shop", currency_code="EUR", cash_step=1))
+
+        # Dropping the float and closing at zero unblocks the same-precision switch.
+        till.store.save_drawer_event("drop-float-1", "cash_drop", 500, "Alex", "clear float", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        assert till.currency_switch_blocked_reason == ""
+        till.set_shop_profile(ShopProfile(name="Bridge Shop", currency_code="EUR", cash_step=1))
+        assert till.shop_profile.currency_code == "EUR"
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_historical_z_report_and_close_history_preserve_day_close_currency_and_migration_50(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Finding 5: Migration 50 backfills immutable day_close_currency; Z-reports and history keep close currency."""
+    from datetime import UTC, datetime
+
+    from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
+
+    from napos.data import database
+    from napos.data.database import MIGRATIONS, connect
+    from napos.data.reports import ReportStore
+    from napos.data.store import Store
+    from napos.domain.sale import ONE, Sale
+    from napos.services.day_close import DayCloseService
+    from napos.services.reports import CLOSES, ReportDesk
+
+    # Part A: Pre-migration-50 database backfills USD and enforces immutability on day_close_currency.
+    key = bytes(range(32))
+    legacy_path = tmp_path / "legacy_close.db"
+    version_49 = next(i for i, sql in enumerate(MIGRATIONS) if "CREATE TABLE day_close_currency" in sql)
+    with monkeypatch.context() as old:
+        old.setattr(database, "MIGRATIONS", MIGRATIONS[:version_49])
+        db = connect(legacy_path, key)
+        try:
+            legacy_store = Store(db)
+            legacy_store.close_day("Admin", legacy_store.day_totals(), 0, 0)
+        finally:
+            db.close()
+
+    upgraded = connect(legacy_path, key)
+    try:
+        rstore = ReportStore(Store(upgraded))
+        history = rstore.close_history()
+        assert len(history) == 1
+        assert history[0].currency_code == "USD"
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("UPDATE day_close_currency SET currency = 'EUR'")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute("DELETE FROM day_close_currency")
+        with pytest.raises(sqlcipher.IntegrityError):
+            upgraded.execute(
+                "INSERT OR REPLACE INTO day_close_currency (close_id, currency) VALUES (?, 'EUR')",
+                (history[0].id,),
+            )
+    finally:
+        upgraded.close()
+
+    # Part B: Closing a USD day then switching to EUR keeps USD on Z-report, close history, and print dispatch.
+    till = open_trial(tmp_path / "z_report_currency", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 800, "Bakery")
+        till.put_product(loaf)
+
+        sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale.add(loaf, ONE)
+        sale.pay_cash(800)
+        till.complete("chk-z-1", "Alex", sale)
+        till.store.save_drawer_event("drop-z-1", "cash_drop", 800, "Alex", "end of day", "Alex")
+
+        day_service = DayCloseService(till)
+        summary = day_service.summary()
+        closed = till.store.close_day("Admin", summary.totals, 0, 0)
+        assert closed.currency_code == "USD"
+
+        till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # Reports close history formats the USD close in USD.
+        reports = ReportDesk(till, lambda: datetime.now(UTC))
+        reports.choose_report(CLOSES)
+        closes_view = reports._closes_view()["rows"]
+        assert len(closes_view) == 1
+        assert closes_view[0]["expected"] == "$0.00"
+        assert closes_view[0]["counted"] == "$0.00"
+        assert "€" not in str(closes_view[0])
+
+        # Opening the historical Z-report via ClosingController formats in USD and tracks print currency.
+        controller.go("reports")
+        _type_lock(controller, "4821")
+        close_id = ReportStore(till.store).close_history()[0].id
+        controller._closing_ctrl.open_close_history(close_id)
+        done_view = controller.view["closeDone"]
+        assert done_view["expected"] == "$0.00"
+        assert "$8.00" in str(done_view["byMethod"])
+        assert "€" not in str(done_view)
+        assert controller._closing_ctrl.last_z_report_currency == "USD"
+
+        # Historical Z-report lines and ESC/POS bytes use the recorded USD currency (CP437 '$', not EUR).
+        z_lines = controller._closing_ctrl.last_z_report
+        z_text = "\n".join(z_lines)
+        assert "$8.00" in z_text
+        assert "€" not in z_text
+        z_bytes = escpos.receipt(z_lines, 32, currency=controller._closing_ctrl.last_z_report_currency)
+        assert z_bytes.startswith(escpos.RESET + escpos.TABLE_437)
+        assert b"$" in z_bytes
+    finally:
+        controller.close()
+        till.close()
+
+
+def test_single_open_till_per_process_protects_active_currency(tmp_path: Path) -> None:
+    """Finding 6: Constructing a second open Till raises RuntimeError without mutating active_currency()."""
+    till1 = open_trial(tmp_path / "till_one", [], demo.TAX, demo.people())
+    try:
+        till1.complete_setup("4821", shop=ShopProfile(name="Shop One", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        with pytest.raises(RuntimeError, match="only one open Till instance"):
+            open_trial(tmp_path / "till_two", [], demo.TAX, demo.people())
+
+        # Active currency for till1 must remain untouched.
+        assert active_currency().code == "EUR"
+    finally:
+        till1.close()
+
+    # Closing till1 allows opening till2 cleanly.
+    till2 = open_trial(tmp_path / "till_two_after", [], demo.TAX, demo.people())
+    try:
+        till2.complete_setup("4821", shop=ShopProfile(name="Shop Two", currency_code="JPY", cash_step=1))
+        assert active_currency().code == "JPY"
+    finally:
+        till2.close()
+
+
+def test_eur_denominations_include_two_cent_coin() -> None:
+    """Finding 7: EUR denominations include all 13 circulating coins/notes including the 2c coin."""
+    from napos.domain.money import denomination_text
+
+    eur = CURRENCIES["EUR"]
+    assert len(eur.denominations) == 13
+    assert 2 in eur.denominations
+    assert eur.denominations[-3:] == (5, 2, 1)
+    assert denomination_text(2, "EUR") == "2c"

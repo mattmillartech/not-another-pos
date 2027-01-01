@@ -558,6 +558,7 @@ def test_sell_screen_inline_keypads_centered_with_full_width_action_rows(
         controller.cancelCustomAmount()
     finally:
         view.close()
+        controller.till.close()
 
     # 5. Manual weight with Scale offline warning banner
     class FaultyScale:

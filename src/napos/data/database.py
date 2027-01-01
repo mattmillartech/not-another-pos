@@ -1154,6 +1154,25 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM refund_currency WHERE refund_id = NEW.refund_id)
     BEGIN SELECT RAISE(ABORT, 'refund currency is never replaced'); END;
     """,
+    # 50: immutable currency recorded per day_close so historical Z-reports and close history
+    # keep the currency in effect when each day was closed. Legacy rows inherit shop.currency
+    # at upgrade time, defaulting to USD.
+    """
+    CREATE TABLE day_close_currency (
+        close_id INTEGER PRIMARY KEY REFERENCES day_close(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO day_close_currency (close_id, currency)
+    SELECT id, coalesce(nullif((SELECT value FROM setting WHERE name = 'shop.currency'), ''), 'USD')
+    FROM day_close;
+    CREATE TRIGGER day_close_currency_no_update BEFORE UPDATE ON day_close_currency
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never changed'); END;
+    CREATE TRIGGER day_close_currency_no_delete BEFORE DELETE ON day_close_currency
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never deleted'); END;
+    CREATE TRIGGER day_close_currency_no_replace BEFORE INSERT ON day_close_currency
+    WHEN EXISTS (SELECT 1 FROM day_close_currency WHERE close_id = NEW.close_id)
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never replaced'); END;
+    """,
 )
 
 

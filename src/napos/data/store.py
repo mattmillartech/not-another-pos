@@ -225,6 +225,7 @@ class DayClose:
     expected: int
     counted: int
     denominations: dict[int, int] | None = None
+    currency_code: str = ""
 
     @property
     def difference(self) -> int:
@@ -272,6 +273,9 @@ class Store:
             stored_value=self.stored_value,
             customers=self.customers,
             invoices=self.invoices,
+        )
+        self._has_day_close_currency = bool(
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='day_close_currency'").fetchone()
         )
 
     # ----- catalogue and stock (delegated to CatalogStore) -----
@@ -464,7 +468,7 @@ class Store:
         ).normalized()
 
     def has_sales_or_products(self) -> bool:
-        """Whether any persisted monetary ledger or catalog data exists, locking decimal precision changes."""
+        """Whether any persisted monetary ledger, catalog, or payout-limit data exists, locking decimal precision changes."""
         row = self.db.execute(
             "SELECT EXISTS(SELECT 1 FROM sale LIMIT 1)"
             " OR EXISTS(SELECT 1 FROM product LIMIT 1)"
@@ -479,8 +483,49 @@ class Store:
             " OR EXISTS(SELECT 1 FROM pending_checkout LIMIT 1)"
             " OR EXISTS(SELECT 1 FROM discount_code WHERE amount <> 0 LIMIT 1)"
             " OR EXISTS(SELECT 1 FROM payment_method WHERE denomination > 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM setting"
+            " WHERE name IN ('payouts.clerk_limit', 'payouts.clerk_daily') AND CAST(value AS INTEGER) > 0 LIMIT 1)"
         ).fetchone()
-        return bool(row and row[0])
+        if row and row[0]:
+            return True
+        raw_own = self.setting("payouts.clerk_own")
+        if raw_own:
+            try:
+                own = json.loads(raw_own)
+            except (TypeError, ValueError):
+                own = None
+            if isinstance(own, dict):
+                for limits in own.values():
+                    if isinstance(limits, list | tuple) and any(
+                        isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in limits
+                    ):
+                        return True
+        return False
+
+    def open_day_currency_switch_block(self) -> str:
+        """Return a reason string when an open day or non-zero opening float blocks changing currency, else ''."""
+        if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
+            return "Settle the unfinished checkout before changing currency."
+        closed = self.db.execute(
+            "SELECT counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment,"
+            " last_payment_correction, last_stored_value_entry FROM day_close ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        opening, sale, refund, event, payout, invoice, correction, sv_entry = closed or (0, 0, 0, 0, 0, 0, 0, 0)
+        if int(opening) != 0:
+            return "Close the day with a zero drawer balance before changing currency."
+        row = self.db.execute(
+            "SELECT EXISTS(SELECT 1 FROM sale WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM refund WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM cash_drawer_event WHERE id > ? AND amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM invoice_payment WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_correction WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_entry WHERE id > ? LIMIT 1)",
+            (sale, refund, event, payout, invoice, correction, sv_entry),
+        ).fetchone()
+        if row and row[0]:
+            return "Close the day with a zero drawer balance before changing currency."
+        return ""
 
     # ----- branding & themes -----
 
@@ -972,7 +1017,8 @@ class Store:
             if self.day_totals() != confirmed:
                 raise ValueError("something was saved since the count; count again")
             at = self.clock()
-            self.db.execute(
+            close_currency = (self.setting("shop.currency") or "").strip().upper() or DEFAULT_CURRENCY
+            close_id = self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
                 " expected, counted, last_sale, last_refund, last_event, payouts, last_payout, invoice_cash,"
                 " last_invoice_payment, cash_corrections, last_payment_correction, denominations,"
@@ -983,6 +1029,11 @@ class Store:
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
                  confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction,
                  denoms_json, confirmed.last_stored_value_entry),
-            )  # fmt: skip
+            ).lastrowid  # fmt: skip
+            if self._has_day_close_currency:
+                self.db.execute(
+                    "INSERT INTO day_close_currency (close_id, currency) VALUES (?, ?)",
+                    (close_id, close_currency),
+                )
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
-        return DayClose(at, closed_by, expected, counted, normalized)
+        return DayClose(at, closed_by, expected, counted, normalized, close_currency)

@@ -92,6 +92,7 @@ class Quote:
     quantities: tuple[int, ...]
     choice: Choice
     handover: Handover
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ class PastSale:
     note: str = ""
     notes: list[str] = field(default_factory=list)
     decimals: list[bool] = field(default_factory=list)  # sold in amounts with decimals
+    currency_code: str = ""
 
     def weighed(self, position: int) -> bool:
         """Whether the line was sold by weight. A line sold by piece can have a unit too, such as a bunch."""
@@ -748,9 +750,18 @@ class SaleStore:
     # ----- refunds -----
 
     def _load_past_sale(self, number: int) -> _RefundContext:
-        sale = self.db.execute(f"SELECT {ROUNDING}, cash_step, note FROM sale WHERE id = ?", (number,)).fetchone()
+        if self._has_currency_tables:
+            sale = self.db.execute(
+                f"SELECT {ROUNDING}, sale.cash_step, sale.note, coalesce(sc.currency, '')"
+                " FROM sale LEFT JOIN sale_currency sc ON sc.sale_id = sale.id WHERE sale.id = ?",
+                (number,),
+            ).fetchone()
+        else:
+            row = self.db.execute(f"SELECT {ROUNDING}, cash_step, note FROM sale WHERE id = ?", (number,)).fetchone()
+            sale = (*row, "") if row else None
         if not sale:
             raise KeyError(number)
+        sale_currency = str(sale[3] or "").strip().upper()
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
             " tare_source, tax, cost, note, gift_card_code, price, discount_kind, pack_size, pack_price, decimals"
@@ -850,6 +861,7 @@ class SaleStore:
             note=sale[2],
             notes=[r[12] for r in rows],
             decimals=[bool(r[18]) for r in rows],
+            currency_code=sale_currency,
         )
         return _RefundContext(
             past,
@@ -927,6 +939,7 @@ class SaleStore:
                 tuple(quantities),
                 choice,
                 self._hand(context, choice, quantities, cash_instead_of_card, to_store_credit, code),
+                past.currency_code,
             )
             for choice in plan.choices
         ]
@@ -1156,6 +1169,8 @@ class SaleStore:
             except ValueError as error:  # it could be quoted before, so something has changed since
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
+                raise RefundChanged("this sale has changed; look at the refund again")
+            if confirmed.currency_code and past.currency_code and confirmed.currency_code != past.currency_code:
                 raise RefundChanged("this sale has changed; look at the refund again")
             handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit, code)
             if handover != confirmed.handover:
