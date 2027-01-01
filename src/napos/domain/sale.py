@@ -385,8 +385,8 @@ class Sale:
         return None
 
     @contextmanager
-    def _pin_pricing_instant(self) -> Iterator[datetime | None]:
-        """Capture one coherent promotion-clock instant across a pricing snapshot or first-tender freeze."""
+    def pin_pricing_instant(self) -> Iterator[datetime | None]:
+        """Capture one coherent promotion-clock instant across a pricing snapshot, first tender, or save."""
         if self.discount is not None or self.frozen or not self.promotions:
             yield None
             return
@@ -547,7 +547,7 @@ class Sale:
         )
 
     def _pricing(self) -> _PricingSnapshot:
-        with self._pin_pricing_instant() as when:
+        with self.pin_pricing_instant() as when:
             cached = self._cached_pricing(when)
             if cached is not None:
                 return cached
@@ -719,8 +719,9 @@ class Sale:
 
     @property
     def complete(self) -> bool:
-        paid_up = bool(self.payments) or self.total == 0  # a sale discounted to nothing needs no payment
-        return bool(self.lines) and paid_up and self.due == 0 and self.pending is None and not self.mismatch
+        with self.pin_pricing_instant():
+            paid_up = bool(self.payments) or self.total == 0  # a sale discounted to nothing needs no payment
+            return bool(self.lines) and paid_up and self.due == 0 and self.pending is None and not self.mismatch
 
     @property
     def mismatch(self) -> bool:
@@ -1023,7 +1024,7 @@ class Sale:
         The amount must be one that can be paid in coins. A balance too small for
         any coin rounds to nothing, and is settled by taking 0.
         """
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             owed = self.cash_due
             if self.due <= 0 or received % self.cash_step or received < 0 or (received == 0 and owed > 0):
@@ -1042,7 +1043,7 @@ class Sale:
         """A payment of just this amount, such as on a card. An invoice also needs a customer."""
         if method == INVOICE:
             raise ValueError("an invoice needs a customer")
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             payment = self._exact(method, amount)
             self._freeze_promotion()
@@ -1051,7 +1052,7 @@ class Sale:
 
     def start_card(self, method: str, amount: int) -> None:
         """Note a card payment before the amount goes into the terminal."""
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             payment = self._exact(method, amount)
             self._freeze_promotion()
@@ -1071,7 +1072,7 @@ class Sale:
         self, amount: int, customer: str, note: str = "", due_at: str = "", customer_id: int | None = None
     ) -> Payment:
         """Put `amount` on an invoice, for the customer to pay later. A sale has at most one."""
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             if not customer.strip():
                 raise ValueError("an invoice needs a customer")
@@ -1096,7 +1097,7 @@ class Sale:
 
     def pay_gift_card(self, code: str, amount: int, balance: int) -> Payment:
         """Redeem `amount` from a tracked gift card or store credit balance without forfeiting excess value."""
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             normalized = validate_code(code)
             applied = check_redemption(balance, amount, self.due)
@@ -1138,7 +1139,7 @@ class Sale:
         `admin`: an admin has allowed it, which change above `FREE_CHANGE` needs. That is cash out of the
         drawer for something that is not cash, unlike the change for a note.
         """
-        with self._pin_pricing_instant():
+        with self.pin_pricing_instant():
             self._can_take()
             payment = self.offer(method, received)
             if payment.change > FREE_CHANGE and not admin:

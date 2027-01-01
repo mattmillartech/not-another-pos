@@ -214,6 +214,7 @@ def build_saved_receipt(
         payments=payments,
         discounts=saved.discount,
         discount_label=saved.discount_label,
+        auto_discount=saved.sale_discount,
         tax_total=saved.tax_total,
         tax_exempt=saved.tax_exempt,
         tax_exempt_reason=saved.tax_exempt_reason,

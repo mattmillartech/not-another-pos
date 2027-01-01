@@ -13,6 +13,7 @@ from trial import open_past_setup
 from ui_helpers import admin
 from ui_helpers import tap as click_view
 
+from napos.domain.discount import AUTO
 from napos.domain.promotions import Promotion
 from napos.domain.sale import Product
 from napos.ui.controller import Controller
@@ -162,3 +163,105 @@ def test_held_basket_resumed_after_promotion_ends_shows_notice(promo_screen) -> 
     assert controller.cart["discountText"] == ""
     notice = controller.view["notice"]
     assert any("Promotion ended and was removed: Auto: Afternoon Special." in line for line in notice["lines"])
+
+
+def test_zero_due_auto_promo_completion_is_coherent_across_end_time_boundary(promo_screen) -> None:
+    controller, _, _ = promo_screen
+    instants = [
+        datetime(2026, 6, 10, 14, 59, 59, 999999),
+        datetime(2026, 6, 10, 15, 0, 0),
+    ]
+    index = [0]
+
+    def advancing_now() -> float:
+        current = instants[index[0]]
+        if index[0] < len(instants) - 1:
+            index[0] += 1
+        return current.timestamp()
+
+    controller.till.save_promotion(
+        Promotion(
+            id=0,
+            name="Free Hour",
+            active=True,
+            rule_type="percent",
+            discount_points=10000,
+            start_time="14:00",
+            end_time="15:00",
+        )
+    )
+    controller.now = lambda: instants[0].timestamp()
+    controller.start("Alex")
+    controller.tap("coffee")  # $5.00 -> $0.00 during 14:00-15:00
+    assert controller.cart["total"] == "$0.00"
+    controller.go("pay")
+    QTest.qWait(20)
+
+    # Now switch clock so the first read inside acceptCash sees 14:59:59.999999 and any later read sees 15:00:00.
+    controller.now = advancing_now
+    controller.acceptCash()
+    QTest.qWait(30)
+
+    assert controller.view["screen"] == "saved"
+    assert controller._saved["total"] == "$0.00"
+    live_receipt = "\n".join(controller._last_receipt)
+    assert f"{AUTO}Free Hour  -$5.00" in live_receipt
+    assert "Total  $0.00" in live_receipt
+
+    receipt_no = int(controller._saved["receipt"])
+    row = controller.till.store.db.execute(
+        "SELECT total, discount, discount_label FROM sale WHERE id = ?",
+        (receipt_no,),
+    ).fetchone()
+    assert row == (0, 500, f"{AUTO}Free Hour")
+    line_net = controller.till.store.db.execute(
+        "SELECT SUM(net) FROM sale_line WHERE sale_id = ?",
+        (receipt_no,),
+    ).fetchone()[0]
+    assert line_net == 0
+    pay_count = controller.till.store.db.execute(
+        "SELECT COUNT(*) FROM standing_payment WHERE sale_id = ?",
+        (receipt_no,),
+    ).fetchone()[0]
+    assert pay_count == 0
+
+
+def test_live_and_reprinted_receipts_separate_auto_promo_from_per_line_discount(promo_screen) -> None:
+    controller, _, _ = promo_screen
+    controller.till.put_product(Product(key="muffin", name="Muffin", price=500, category="Bakery"))
+    controller.till.save_promotion(
+        Promotion(
+            id=0,
+            name="Bakery 20%",
+            active=True,
+            rule_type="percent",
+            discount_points=2000,
+            target_kind="category",
+            target_value="Bakery",
+        )
+    )
+    controller.start("Alex")
+    controller.tap("coffee")  # $5.00 Drinks
+    controller.tap("muffin")  # $5.00 Bakery -> -$1.00 Auto: Bakery 20%
+    controller.sale.set_line_discount(0, "amount", 100, "Coffee $1 off")
+    controller._emit()
+    QTest.qWait(20)
+
+    assert controller.cart["total"] == "$8.00"
+    controller.go("pay")
+    controller.quickCash(800)
+    controller.acceptCash()
+    QTest.qWait(30)
+
+    assert controller.view["screen"] == "saved"
+    live_receipt = "\n".join(controller._last_receipt)
+    assert f"{AUTO}Bakery 20%  -$1.00" in live_receipt
+    assert f"{AUTO}Bakery 20%  -$2.00" not in live_receipt
+    assert "Discounts, taken off above  $2.00" in live_receipt
+
+    receipt_no = int(controller._saved["receipt"])
+    saved = controller.till.sale_receipt(receipt_no)
+    reprinted = "\n".join(controller._receipt_for_saved(saved))
+    assert f"{AUTO}Bakery 20%  -$1.00" in reprinted
+    assert f"{AUTO}Bakery 20%  -$2.00" not in reprinted
+    assert "Discounts, taken off above  $2.00" in reprinted

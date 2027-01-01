@@ -19,6 +19,7 @@ from napos.domain.sale import Line, Product, Sale
 from napos.domain.shop import ShopProfile
 from napos.domain.tax import TaxRate, TaxSettings
 from napos.services.refunds import RefundDesk
+from napos.ui.devices import build_saved_receipt
 
 
 def _product(
@@ -717,3 +718,129 @@ def test_schedule_equal_bounds_and_overnight_start_day_anchoring() -> None:
     assert dated_night.is_scheduled_at(datetime(2026, 6, 12, 1, 59))  # anchored to 2026-06-11 (<= end_date)
     assert not dated_night.is_scheduled_at(datetime(2026, 6, 12, 2, 0))  # equal end bound excluded
     assert not dated_night.is_scheduled_at(datetime(2026, 6, 12, 22, 0))  # anchored to 2026-06-12 (> end_date)
+
+
+def test_zero_due_scheduled_auto_promo_save_sale_is_coherent_across_end_time_boundary(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        coffee = _product("coffee", "Coffee", 500, category="Drinks")
+        till.put_product(coffee)
+        free_hour = till.save_promotion(
+            Promotion(
+                id=0,
+                name="Free Hour",
+                active=True,
+                rule_type="percent",
+                discount_points=10000,
+                start_time="14:00",
+                end_time="15:00",
+            )
+        )
+
+        # Case 1: save_sale starts at 14:59:59.999999 and the clock ticks to 15:00:00 on the next read.
+        # Because save_sale pins one pricing instant, sale.complete and all persisted rows share 14:59.
+        sale = Sale(
+            promotions=(free_hour,),
+            promo_clock=_sequence_clock(
+                datetime(2026, 6, 10, 14, 59, 59, 999999),
+                datetime(2026, 6, 10, 15, 0, 0),
+            ),
+        )
+        sale.add(coffee)
+        assert not sale.frozen
+        assert sale.payments == []
+
+        number = till.store.save_sale("chk-zero-coherent", "Alex", sale)
+        row = till.store.db.execute(
+            "SELECT total, discount, discount_label FROM sale WHERE id = ?",
+            (number,),
+        ).fetchone()
+        assert row == (0, 500, f"{AUTO}Free Hour")
+        line_net = till.store.db.execute(
+            "SELECT SUM(net) FROM sale_line WHERE sale_id = ?",
+            (number,),
+        ).fetchone()[0]
+        assert line_net == 0
+        pay_count = till.store.db.execute(
+            "SELECT COUNT(*) FROM standing_payment WHERE sale_id = ?",
+            (number,),
+        ).fetchone()[0]
+        assert pay_count == 0
+
+        # Case 2: sale.complete was checked at 14:59:59.999999, then clock crosses to 15:00:00 before save_sale.
+        # save_sale must reject the now-non-zero unpaid sale rather than persisting total=500 with 0 payments.
+        expired_sale = Sale(
+            promotions=(free_hour,),
+            promo_clock=_sequence_clock(
+                datetime(2026, 6, 10, 14, 59, 59, 999999),
+                datetime(2026, 6, 10, 15, 0, 0),
+            ),
+        )
+        expired_sale.add(coffee)
+        assert expired_sale.complete
+        with pytest.raises(ValueError, match="not paid"):
+            till.store.save_sale("chk-zero-expired", "Alex", expired_sale)
+        assert (
+            till.store.db.execute(
+                "SELECT COUNT(*) FROM sale WHERE checkout = ?",
+                ("chk-zero-expired",),
+            ).fetchone()[0]
+            == 0
+        )
+    finally:
+        till.close()
+
+
+def test_receipt_separates_auto_promo_discount_from_per_line_discount(tmp_path: Path) -> None:
+    till, _ = open_past_setup(tmp_path)
+    try:
+        coffee = _product("coffee", "Coffee", 500, category="Drinks")
+        muffin = _product("muffin", "Muffin", 500, category="Bakery")
+        till.put_product(coffee)
+        till.put_product(muffin)
+        bakery_20 = till.save_promotion(
+            Promotion(
+                id=0,
+                name="Bakery 20%",
+                active=True,
+                rule_type="percent",
+                discount_points=2000,
+                target_kind="category",
+                target_value="Bakery",
+            )
+        )
+
+        sale = Sale(promotions=(bakery_20,), promo_clock=lambda: datetime(2026, 6, 10, 15, 0))
+        sale.add(coffee)
+        sale.add(muffin)
+        # Apply a $1.00 per-line discount on Coffee; Muffin receives $1.00 from Auto: Bakery 20%.
+        sale.set_line_discount(0, "amount", 100, "Coffee $1 off")
+        assert sale.shelf_total == 1000
+        assert sale.subtotal == 900
+        assert sale.discount_total == 100
+        assert sale.total == 800
+        assert sale.auto_promo_label == f"{AUTO}Bakery 20%"
+
+        sale.pay_cash(800)
+        number = till.complete("chk-mixed-disc", "Alex", sale)
+
+        # SavedReceipt tracks both combined discount ($2.00) and whole-sale/auto discount ($1.00).
+        saved = till.sale_receipt(number)
+        assert saved.discount == 200
+        assert saved.sale_discount == 100
+        assert saved.discount_label == f"{AUTO}Bakery 20%"
+
+        # Reprinted receipt prints -$1.00 under Auto: Bakery 20% and $2.00 under Discounts, taken off above.
+        reprinted = "\n".join(
+            build_saved_receipt(till.shop_profile, saved, method_name=str, trial=False),
+        )
+        assert f"{AUTO}Bakery 20%  -$1.00" in reprinted
+        assert f"{AUTO}Bakery 20%  -$2.00" not in reprinted
+        assert "Discounts, taken off above  $2.00" in reprinted
+
+        # Direct format_receipt with auto_discount agrees with the sales report ($1.00).
+        reports = ReportStore(till.store)
+        paid = reports.payments(Reach())
+        assert paid.promotions == ((f"{AUTO}Bakery 20%", 1, 100),)
+    finally:
+        till.close()
