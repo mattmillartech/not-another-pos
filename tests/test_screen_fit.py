@@ -8,8 +8,8 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt, QUrl
+from PySide6.QtGui import QGuiApplication, QImage, QKeyEvent
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
@@ -326,6 +326,150 @@ def test_quiet_day_close_keeps_default_row_size(shop: Shop) -> None:
     shop.admin("close")
     shop.clear()
     assert shop.read("Opening float").size == 18
+
+
+def test_overflowing_close_summary_exposes_keyboard_scroll_and_stale_warning(shop: Shop) -> None:
+    app = shop.app
+    old = sold_on(shop)
+    day = DayCloseService(app.till)
+    day.save_count(0, 0)
+    day.finish("Admin", 0, False)
+
+    pay_every_way(shop)
+
+    # Pay high-value invoices across every way so "Besides that, invoices paid: ..." wraps to 3 lines.
+    bulk = Product("bulk-order", "Bulk order", 12_345_678, "Bakery")
+    service = InvoiceService(app.till, app.sale.cash_step)
+    for number, way in enumerate(WAYS):
+        inv_sale = Sale()
+        inv_sale.add(bulk)
+        inv_sale.pay_invoice(inv_sale.due, "Ash")
+        receipt = app.till.store.save_sale(f"close-overflow-inv-{number}", "Alex", inv_sale)
+        invoice = service.book.invoice(receipt)
+        assert service.mark_paid(f"ov-w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
+
+    gift_sale = Sale()
+    gift_sale.add_gift_card(2500, "GC-CLOSE-OVERFLOW-01")
+    gift_sale.pay_cash(2500)
+    app.till.store.save_sale("sale-close-overflow-gc", "Alex", gift_sale)
+    app.till.saved()
+
+    book = CorrectionStore(app.till.store)
+    today = sold_on(shop)
+    book.correct("ov-one", old, book.standing(old)[0], "Cash", "Wrong button", "Alex", "Admin")
+    book.correct("ov-two", today, book.standing(today)[0], "Cash", "Wrong button", "Alex", "Admin")
+    app.till.saved()
+
+    shop.admin("close")
+    shop.press("100")
+    app.saveCount()
+    app.go("sell")
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    close = shop.admin("close")
+    QTest.qWait(50)
+
+    assert close["methodPages"] > 1
+    assert close["cashCorrections"]
+    assert close["storedValue"]
+    assert close["stale"] is True
+
+    root = shop.view.rootObject()
+    assert root is not None
+    flickable = root.findChild(QQuickItem, "closeSummaryFlickable")
+    scroll_buttons = root.findChild(QQuickItem, "closeSummaryScrollButtons")
+    stale_warning = root.findChild(QQuickItem, "closeStaleWarning")
+    finish_reason = root.findChild(QQuickItem, "closeFinishReasonLabel")
+    status_message = root.findChild(QQuickItem, "closeStatusMessageLabel")
+    assert flickable is not None
+    assert scroll_buttons is not None
+    assert stale_warning is not None
+    assert finish_reason is not None
+    assert status_message is not None
+
+    # Summary genuinely overflows the 560px budget, revealing ScrollButtons and clipping staleWarning at contentY=0.
+    assert float(flickable.property("contentHeight")) > 560.0
+    assert float(flickable.height()) == 504.0
+    assert bool(flickable.property("interactive")) is True
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert scroll_buttons.isVisible()
+
+    # While staleWarning is clipped below the viewport, the separate warning messages must NOT be suppressed.
+    flick_rect = flickable.mapRectToScene(QRectF(0, 0, flickable.width(), flickable.height()))
+    stale_rect_top = stale_warning.mapRectToScene(QRectF(0, 0, stale_warning.width(), stale_warning.height()))
+    assert stale_rect_top.bottom() > flick_rect.bottom()
+    assert finish_reason.isVisible()
+    assert finish_reason.property("text") == "The drawer changed after this count. Count again."
+
+    # Attempting to finish while staleWarning is clipped also keeps the status message visible.
+    app.finishDay()
+    QTest.qWait(30)
+    assert status_message.isVisible()
+    assert str(status_message.property("text")).endswith("The drawer changed after this count. Count again.")
+
+    # ScrollButtons sit cleanly between the Flickable viewport and "Cash drawer actions" with no overlap.
+    scroll_rect = scroll_buttons.mapRectToScene(QRectF(0, 0, scroll_buttons.width(), scroll_buttons.height()))
+    actions = shop.read("Cash drawer actions")
+    assert flick_rect.bottom() <= scroll_rect.top()
+    assert scroll_rect.bottom() < actions.at.top()
+    finish_rect = finish_reason.mapRectToScene(QRectF(0, 0, finish_reason.width(), finish_reason.height()))
+    status_rect = status_message.mapRectToScene(QRectF(0, 0, status_message.width(), status_message.height()))
+    canvas = QRectF(0, 0, 1024, 768)
+    assert canvas.contains(scroll_rect)
+    assert canvas.contains(finish_rect)
+    assert canvas.contains(status_rect)
+    assert finish_rect.bottom() < 696.0
+
+    # Navigate via keyboard Tab to "Summary down" and activate it with Space.
+    clock = [5000]
+
+    def send_key(key: Qt.Key, text: str) -> None:
+        clock[0] += 150
+        ev = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text, False)
+        ev.setTimestamp(clock[0])
+        QCoreApplication.sendEvent(shop.view, ev)
+        QTest.qWait(20)
+
+    down_btn = shop.button("Summary down")
+    up_btn = shop.button("Summary up")
+    assert down_btn.isEnabled()
+    assert not up_btn.isEnabled()
+    assert bool(down_btn.property("activeFocusOnTab")) is True
+
+    for _ in range(40):
+        send_key(Qt.Key.Key_Tab, "\t")
+        if shop.view.activeFocusItem() is down_btn:
+            break
+    assert shop.view.activeFocusItem() is down_btn
+
+    send_key(Qt.Key.Key_Space, " ")
+    QTest.qWait(30)
+    assert float(flickable.property("contentY")) > 0.0
+    assert up_btn.isEnabled()
+    assert not down_btn.isEnabled()
+
+    # Stale warning is now fully visible inside the Flickable viewport, and duplicates are suppressed.
+    stale_rect_scrolled = stale_warning.mapRectToScene(QRectF(0, 0, stale_warning.width(), stale_warning.height()))
+    assert stale_rect_scrolled.top() >= flick_rect.top()
+    assert stale_rect_scrolled.bottom() <= flick_rect.bottom() + 1.0
+    assert not finish_reason.isVisible()
+    assert not status_message.isVisible()
+
+    # Navigate via keyboard Tab to "Summary up" and activate it with Return to scroll back to top.
+    for _ in range(40):
+        send_key(Qt.Key.Key_Tab, "\t")
+        if shop.view.activeFocusItem() is up_btn:
+            break
+    assert shop.view.activeFocusItem() is up_btn
+
+    send_key(Qt.Key.Key_Return, "\r")
+    QTest.qWait(30)
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert finish_reason.isVisible()
+    assert status_message.isVisible()
 
 
 def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:

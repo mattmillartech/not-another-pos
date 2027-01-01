@@ -13,6 +13,11 @@ Item {
         || ((screen.c.methodPages || 1) > 1 && (!!screen.c.invoicesPaid || !!screen.c.invoiceCash))
     readonly property int rowHeight: screen.compactRows ? 21 : 24
     readonly property int rowSize: screen.compactRows ? 17 : 18
+    readonly property bool summaryOverflows: closeSummaryColumn.implicitHeight > 560
+    readonly property bool staleWarningVisibleInViewport: staleWarning.visible
+        && staleWarning.height > 0
+        && staleWarning.y >= closeSummaryFlickable.contentY
+        && (staleWarning.y + staleWarning.height) <= (closeSummaryFlickable.contentY + closeSummaryFlickable.height + 1)
     property bool listing: false
     readonly property string backTarget: topBar.backText
     Header {
@@ -57,14 +62,21 @@ Item {
         x: 24
         y: 64
         width: 560
-        height: 560
+        height: screen.summaryOverflows ? 504 : 560
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         contentWidth: width
         contentHeight: closeSummaryColumn.implicitHeight
         interactive: contentHeight > height
-        onContentHeightChanged: if (contentHeight <= height && contentY !== 0) contentY = 0
+        onContentHeightChanged: {
+            var maxOffset = Math.max(0, contentHeight - height)
+            if (contentY > maxOffset) contentY = maxOffset
+        }
+        onHeightChanged: {
+            var maxOffset = Math.max(0, contentHeight - height)
+            if (contentY > maxOffset) contentY = maxOffset
+        }
 
         Column {
             id: closeSummaryColumn
@@ -148,6 +160,7 @@ Item {
             }
             Label {
                 id: staleWarning
+                objectName: "closeStaleWarning"
                 visible: !!screen.c.stale
                 width: 560
                 wrapMode: Text.WordWrap
@@ -157,6 +170,30 @@ Item {
                 text: "The drawer changed after this count. Count again."
             }
         }
+    }
+
+    Rectangle {
+        objectName: "closeSummaryScrollDivider"
+        visible: !screen.listing
+            && closeSummaryFlickable.contentHeight > closeSummaryFlickable.height
+            && closeSummaryFlickable.contentY + closeSummaryFlickable.height < closeSummaryFlickable.contentHeight - 1
+        x: closeSummaryFlickable.x
+        y: closeSummaryFlickable.y + closeSummaryFlickable.height
+        width: closeSummaryFlickable.width
+        height: 1
+        color: Theme.divider
+    }
+
+    ScrollButtons {
+        id: closeSummaryScrollButtons
+        objectName: "closeSummaryScrollButtons"
+        x: 24
+        y: 576
+        width: 560
+        height: 48
+        buttonWidth: 176
+        subject: "Summary"
+        viewport: closeSummaryFlickable
     }
 
     Column {
@@ -171,8 +208,8 @@ Item {
             Btn { width: 181; height: 56; text: "Cash Drop"; onTapped: screen.app.closing.openDrawer("cash_drop") }
             Btn { width: 182; height: 56; text: "Float Top-Up"; onTapped: screen.app.closing.openDrawer("float_top_up") }
         }
-        // Finishing a stale count answers with the warning that already stands above.
-        Label { width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
+        // Finishing a stale count answers with the warning when it is already visible above.
+        Label { objectName: "closeStatusMessageLabel"; width: 560; wrapMode: Text.WordWrap; font.pixelSize: Theme.fontMd; color: screen.st.messageGood ? Theme.primary : Theme.selected; font.bold: true; visible: !(screen.c.stale && screen.staleWarningVisibleInViewport && screen.st.message.endsWith(staleWarning.text)); text: screen.st.message }
     }
 
     // Entry column (default when not confirming)
@@ -339,12 +376,13 @@ Item {
             width: 392
             spacing: 8
             Label {
+                objectName: "closeFinishReasonLabel"
                 width: 392
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontBody
                 font.bold: true
                 color: Theme.danger
-                visible: !screen.c.canFinish && !!screen.c.finishReason && screen.c.finishReason !== staleWarning.text
+                visible: !screen.c.canFinish && !!screen.c.finishReason && !(screen.staleWarningVisibleInViewport && screen.c.finishReason === staleWarning.text)
                 text: screen.c.finishReason || ""
             }
             Label {
