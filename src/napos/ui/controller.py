@@ -2470,17 +2470,7 @@ class Controller(QObject):
         return sum(self._line_shown_subtotal(line) for line in self.sale.lines)
 
     def _discount_text(self) -> str:
-        sale = self.sale
-        with sale.pin_pricing_instant():
-            if not sale.discount_total:
-                return ""
-            shown_off = self._shown_subtotal() - (sale.total - sale.tax_added)
-            if not shown_off:
-                return ""
-            if sale.discount:
-                return f"{money(shown_off)} off"
-            promo = sale.applied_promotion
-            return f"{promo.label} (-{money(shown_off)})" if promo is not None else ""
+        return self._promotions_ctrl.discount_text(self.sale, self._shown_subtotal)
 
     def _typed_discount(self) -> Discount | None:
         """The discount as typed so far, if it is one."""
@@ -3315,23 +3305,7 @@ class Controller(QObject):
             if held.date() < today:
                 parts[0] = f"Held on an earlier day: {held:%b} {held.day}, {held:%H:%M}"
             sale = cart.sale
-            discounts = []
-            if cart.discount and sale.discount_total:
-                discounts.append(f"{money(sale.discount_total)} off the sale ({cart.discount.label})")
-            elif cart.auto_promo_label and cart.auto_promo_cents:
-                discounts.append(f"{cart.auto_promo_label} (-{money(cart.auto_promo_cents)})")
-            if cart.tax_exempt:
-                discounts.append(f"Tax-exempt ({cart.tax_exempt_reason})" if cart.tax_exempt_reason else "Tax-exempt")
-            elif any(line.tax_exempt for line in cart.lines):
-                exempt_count = sum(1 for line in cart.lines if line.tax_exempt)
-                discounts.append(
-                    f"{exempt_count} line tax-exempt" if exempt_count == 1 else f"{exempt_count} lines tax-exempt"
-                )
-            marked = [line for line in cart.lines if line.discount_kind]
-            if len(marked) == 1:
-                discounts.append(f"{marked[0].product.name}: {self._line_discount_text(marked[0])}")
-            elif marked:
-                discounts.append(f"{len(marked)} lines discounted")
+            discounts = self._promotions_ctrl.parked_discounts(cart, sale, self._line_discount_text)
             warnings = []
             if cart.resumed:
                 warnings.append("Not finished when the till closed")

@@ -12,7 +12,7 @@ from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.money import money
 from ..domain.promotions import next_schedule_boundary
-from ..domain.sale import ParkedCart, Sale
+from ..domain.sale import Line, ParkedCart, Sale
 from ..services.promotions import PromotionDesk
 from ..services.till import SaveFailed
 from .state import Good, ShellHost
@@ -103,6 +103,42 @@ class PromotionController(QObject):
             self._host.emit(notice)
             return
         self.sync_boundary_timer()
+
+    @staticmethod
+    def discount_text(sale: Sale, shown_subtotal: Callable[[], int]) -> str:
+        """Format the active manual or automatic cart discount under a single pinned pricing instant."""
+        with sale.pin_pricing_instant():
+            if not sale.discount_total:
+                return ""
+            shown_off = shown_subtotal() - (sale.total - sale.tax_added)
+            if not shown_off:
+                return ""
+            if sale.discount:
+                return f"{money(shown_off)} off"
+            promo = sale.applied_promotion
+            return f"{promo.label} (-{money(shown_off)})" if promo is not None else ""
+
+    @staticmethod
+    def parked_discounts(cart: ParkedCart, sale: Sale, line_discount_text: Callable[[Line], str]) -> list[str]:
+        """Return discount and tax-exemption summary fragments for a held basket row."""
+        discounts: list[str] = []
+        if cart.discount and sale.discount_total:
+            discounts.append(f"{money(sale.discount_total)} off the sale ({cart.discount.label})")
+        elif cart.auto_promo_label and cart.auto_promo_cents:
+            discounts.append(f"{cart.auto_promo_label} (-{money(cart.auto_promo_cents)})")
+        if cart.tax_exempt:
+            discounts.append(f"Tax-exempt ({cart.tax_exempt_reason})" if cart.tax_exempt_reason else "Tax-exempt")
+        elif any(line.tax_exempt for line in cart.lines):
+            exempt_count = sum(1 for line in cart.lines if line.tax_exempt)
+            discounts.append(
+                f"{exempt_count} line tax-exempt" if exempt_count == 1 else f"{exempt_count} lines tax-exempt"
+            )
+        marked = [line for line in cart.lines if line.discount_kind]
+        if len(marked) == 1:
+            discounts.append(f"{marked[0].product.name}: {line_discount_text(marked[0])}")
+        elif marked:
+            discounts.append(f"{len(marked)} lines discounted")
+        return discounts
 
     @staticmethod
     def resume_note(cart: ParkedCart, sale: Sale) -> str:
