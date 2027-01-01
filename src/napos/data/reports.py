@@ -192,6 +192,22 @@ class ReportStore:
         ).fetchone()
         return int(row[0]), int(row[1])
 
+    def close_currencies(
+        self,
+        seconds: tuple[int, int] | None = None,
+        variance_only: bool = False,
+    ) -> tuple[str, ...]:
+        """Distinct recorded currency codes across day closes matching the filters (empty string for legacy rows)."""
+        if not self._has_day_close_currency:
+            return ()
+        where, params = self._close_where(seconds, variance_only)
+        rows = self.db.execute(
+            "SELECT DISTINCT coalesce(dc.currency, '') FROM day_close"
+            f" LEFT JOIN day_close_currency dc ON dc.close_id = day_close.id{where}",
+            params,
+        ).fetchall()
+        return tuple(sorted({str(row[0]) for row in rows}))
+
     def close_history(
         self,
         seconds: tuple[int, int] | None = None,

@@ -75,6 +75,7 @@ class ConfigController(QObject):
         default_folder: Callable[[], Path],
         bg_executor: Callable[[], DaemonPool],
         on_applied: Callable[[], None],
+        reconcile_close: Callable[[], None] = lambda: None,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -82,6 +83,7 @@ class ConfigController(QObject):
         self._default_folder = default_folder
         self._bg_executor = bg_executor
         self._on_applied = on_applied
+        self._reconcile_close = reconcile_close
         self._mode: str = "home"  # "home" | "export" | "import_pick" | "preview"
         self._picker: FolderPicker | None = None
         self._picker_files: dict[str, Any] = {}
@@ -465,6 +467,7 @@ class ConfigController(QObject):
                     "Target configuration changed since preview. "
                     "Review the updated preview and tap Apply configuration again to confirm."
                 )
+            before_currency = self._host.till.shop_profile.currency_code
             try:
                 result = import_config(
                     self._host.till,
@@ -475,6 +478,8 @@ class ConfigController(QObject):
             except (AdminRequiredError, ConfigValidationError, SaveFailed, ValueError) as error:
                 return str(error)
             self._on_applied()
+            if self._host.till.shop_profile.currency_code != before_currency:
+                self._reconcile_close()
             self._reset_state()
             if result.logo_mirror_pending:
                 if result.applied_changes == 0:

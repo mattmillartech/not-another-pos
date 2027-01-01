@@ -2091,3 +2091,232 @@ def test_export_hardlink_fallback_rejects_staged_substitution_before_internal_ls
         assert link_original_aside.exists()
     finally:
         till.close()
+
+
+def test_config_bundle_currency_round_trips_and_legacy_v1_compat(tmp_path: Path) -> None:
+    """Export/load/preview/import preserve JPY, EUR, MXN(50), and SEK(100) currencies and stay compatible with legacy v1 bundles."""
+    from napos.domain.money import active_currency, set_active_currency
+
+    cases = [
+        ("JPY", 1, 0, 5000, "Off (¥1)", "¥5,000"),
+        ("EUR", 5, 2, 2500, "Nearest 5c", "€25.00"),
+        ("MXN", 50, 2, 15000, "Nearest 50¢", "MX$150.00"),
+        ("SEK", 100, 2, 20000, "Nearest 1 kr", "200.00 kr"),
+    ]
+    for idx, (code, step, expected_precision, payout_limit, expected_step_text, expected_limit_text) in enumerate(
+        cases
+    ):
+        src = _open_clean_trial(tmp_path / f"src_{code}_{idx}", with_products=False)
+        try:
+            src.set_shop_profile(ShopProfile(name=f"Shop {code}", currency_code=code, cash_step=step))
+            src.set_clerk_payout_limit(payout_limit)
+            export_path = tmp_path / f"bundle_{code}.napos-config.json"
+            bundle, written = export_config(src, actor="Owner", destination=export_path)
+            assert written == export_path
+            assert bundle.shop.currency_code == code
+            assert bundle.shop.cash_step == step
+            assert bundle.currency_precision == expected_precision
+
+            raw_json = json.loads(export_path.read_text(encoding="utf-8"))
+            assert raw_json["config"]["shop"]["currency_code"] == code
+            assert raw_json["config"]["shop"]["currency_precision"] == expected_precision
+            assert raw_json["config"]["shop"]["cash_step"] == step
+        finally:
+            src.close()
+
+        loaded = load_config_bundle(export_path)
+        assert loaded.shop.currency_code == code
+        assert loaded.shop.cash_step == step
+        assert loaded.currency_precision == expected_precision
+
+        dst = _open_clean_trial(tmp_path / f"dst_{code}_{idx}", with_products=False)
+        try:
+            assert dst.shop_profile.currency_code == "USD"
+            assert active_currency().code == "USD"
+            preview = preview_config_import(dst, loaded, actor="Owner")
+            assert preview.can_apply
+            by_field = {item.field: item for item in preview.changes}
+            assert "shop.currency" in by_field
+            assert by_field["shop.currency"].current_value == "USD ($)"
+            assert by_field["shop.currency"].incoming_value.startswith(f"{code} (")
+            if step != 1:
+                assert by_field["cash.step"].incoming_value == expected_step_text
+            assert by_field["payouts.clerk_limit"].incoming_value == expected_limit_text
+
+            import_config(dst, loaded, actor="Owner", expected_target_fingerprint=preview.target_fingerprint)
+            assert dst.shop_profile.currency_code == code
+            assert dst.shop_profile.cash_step == step
+            assert active_currency().code == code
+        finally:
+            dst.close()
+
+        # Verify restart persistence on the imported till.
+        reopened = _open_clean_trial(tmp_path / f"dst_{code}_{idx}", with_products=False)
+        try:
+            assert reopened.shop_profile.currency_code == code
+            assert reopened.shop_profile.cash_step == step
+            assert active_currency().code == code
+        finally:
+            reopened.close()
+
+    # Legacy v1 bundle omitting currency_code loads as USD with 2 decimals.
+    legacy_raw = json.loads((tmp_path / "bundle_EUR.napos-config.json").read_text(encoding="utf-8"))
+    del legacy_raw["config"]["shop"]["currency_code"]
+    legacy_raw["config"]["shop"]["cash_step"] = 5
+    legacy_raw["config"]["shop"]["currency_precision"] = 2
+    legacy_bundle = parse_config_bundle(json.dumps(legacy_raw))
+    assert legacy_bundle.shop.currency_code == "USD"
+    assert legacy_bundle.currency_precision == 2
+
+    # Invalid currency_code, mismatched precision, and invalid cash_step for the currency are rejected.
+    bad_code = json.loads(json.dumps(legacy_raw))
+    bad_code["config"]["shop"]["currency_code"] = "ZZZ"
+    with pytest.raises(ConfigValidationError, match="Unsupported currency_code"):
+        parse_config_bundle(json.dumps(bad_code))
+
+    bad_jpy_precision = json.loads((tmp_path / "bundle_JPY.napos-config.json").read_text(encoding="utf-8"))
+    bad_jpy_precision["config"]["shop"]["currency_precision"] = 2
+    with pytest.raises(ConfigValidationError, match="Incompatible currency_precision"):
+        parse_config_bundle(json.dumps(bad_jpy_precision))
+
+    bad_usd_step = json.loads(json.dumps(legacy_raw))
+    bad_usd_step["config"]["shop"]["currency_code"] = "USD"
+    bad_usd_step["config"]["shop"]["cash_step"] = 50
+    with pytest.raises(ConfigValidationError, match="Unsupported cash_step"):
+        parse_config_bundle(json.dumps(bad_usd_step))
+
+    bad_sek_step = json.loads((tmp_path / "bundle_SEK.napos-config.json").read_text(encoding="utf-8"))
+    bad_sek_step["config"]["shop"]["cash_step"] = 5
+    with pytest.raises(ConfigValidationError, match="Unsupported cash_step"):
+        parse_config_bundle(json.dumps(bad_sek_step))
+
+    set_active_currency("USD")
+
+
+def test_config_import_enforces_currency_precision_lock_and_open_day_guards(tmp_path: Path) -> None:
+    """Config import blocks 0<->2 decimal switches when precision-locked and blocks same-precision switches during open-day/parked-cart state."""
+    from napos.domain.money import active_currency, set_active_currency
+    from napos.domain.sale import ONE, Product
+
+    # Prepare a USD bundle and an EUR bundle.
+    usd_src = _open_clean_trial(tmp_path / "usd_src", with_products=False)
+    try:
+        usd_src.set_shop_profile(ShopProfile(name="USD Shop", currency_code="USD", cash_step=1))
+        usd_bundle, _ = export_config(usd_src, actor="Owner")
+    finally:
+        usd_src.close()
+
+    eur_src = _open_clean_trial(tmp_path / "eur_src", with_products=False)
+    try:
+        eur_src.set_shop_profile(ShopProfile(name="EUR Shop", currency_code="EUR", cash_step=5))
+        eur_bundle, _ = export_config(eur_src, actor="Owner")
+    finally:
+        eur_src.close()
+
+    # 1) Precision-locked JPY target till must block importing a USD bundle.
+    jpy_target = _open_clean_trial(tmp_path / "jpy_target", with_products=False)
+    try:
+        jpy_target.set_shop_profile(ShopProfile(name="Tokyo Cafe", currency_code="JPY", cash_step=1))
+        jpy_target.put_product(Product("matcha", "Matcha", 500, "Drinks"))
+        assert jpy_target.currency_precision_locked is True
+
+        preview = preview_config_import(jpy_target, usd_bundle, actor="Owner")
+        assert not preview.can_apply
+        assert any("0-decimal and 2-decimal" in err for err in preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="0-decimal and 2-decimal"):
+            import_config(jpy_target, usd_bundle, actor="Owner")
+
+        assert jpy_target.shop_profile.currency_code == "JPY"
+        assert jpy_target.store.shop_profile().currency_code == "JPY"
+        assert active_currency().code == "JPY"
+        assert jpy_target.products["matcha"].price == 500
+    finally:
+        jpy_target.close()
+
+    # 2) Same-precision USD -> EUR import must be blocked when a parked cart or open-day sale exists.
+    usd_target = _open_clean_trial(tmp_path / "usd_target", with_products=False)
+    try:
+        coffee = Product("coffee", "Coffee", 450, "Drinks")
+        usd_target.put_product(coffee)
+
+        # Held parked cart blocks USD -> EUR import.
+        sale = Sale(cash_step=1, tax=usd_target.tax, methods=usd_target.methods)
+        sale.add(coffee, ONE)
+        parked = usd_target.park("Alex", sale, "chk-parked-1")
+
+        parked_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert not parked_preview.can_apply
+        assert any("parked" in err.casefold() for err in parked_preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="parked"):
+            import_config(usd_target, eur_bundle, actor="Owner")
+        assert usd_target.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+
+        # Clear parked cart, complete a sale (open-day activity) -> still blocked.
+        usd_target.discard_parked(parked.id)
+        sale.pay_exact("Credit", 450)
+        usd_target.complete("chk-open-1", "Alex", sale)
+
+        open_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert not open_preview.can_apply
+        assert any("Close the day" in err for err in open_preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="Close the day"):
+            import_config(usd_target, eur_bundle, actor="Owner")
+        assert usd_target.shop_profile.currency_code == "USD"
+
+        # Close day with zero drawer balance -> same-precision USD -> EUR import now succeeds.
+        usd_target.store.close_day("Owner", usd_target.store.day_totals(), 0, 0)
+        ready_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert ready_preview.can_apply
+        import_config(
+            usd_target, eur_bundle, actor="Owner", expected_target_fingerprint=ready_preview.target_fingerprint
+        )
+        assert usd_target.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+    finally:
+        usd_target.close()
+        set_active_currency("USD")
+
+
+def test_config_controller_import_reconciles_close_denominations_on_currency_change(tmp_path: Path) -> None:
+    """Applying a config bundle with a new currency via ConfigController reconciles close denominations and active currency."""
+    from napos.domain.money import active_currency, set_active_currency
+    from napos.services.day_close import denominations_for
+
+    eur_src = _open_clean_trial(tmp_path / "eur_ui_src", with_products=False)
+    try:
+        eur_src.set_shop_profile(ShopProfile(name="Euro Bistro", currency_code="EUR", cash_step=5))
+        bundle_path = tmp_path / "euro-bistro.napos-config.json"
+        export_config(eur_src, actor="Owner", destination=bundle_path)
+    finally:
+        eur_src.close()
+
+    till = _open_clean_trial(tmp_path / "usd_ui_target", with_products=False)
+    controller = Controller(till)
+    try:
+        assert till.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+        assert list(controller._closing_ctrl.close_denominations.keys()) == list(denominations_for("USD"))
+        controller._closing_ctrl.close_denominations[25] = 4  # USD quarter count
+
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config.startImport()
+        controller.config.selectImportFile(str(bundle_path))
+        wait_for_background(controller)
+        assert controller.config.view["mode"] == "preview"
+        assert controller.config.view["preview"]["canApply"] is True
+
+        controller.config.applyImport()
+        assert till.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+        assert list(controller._closing_ctrl.close_denominations.keys()) == list(denominations_for("EUR"))
+        assert all(qty == 0 for qty in controller._closing_ctrl.close_denominations.values())
+        assert controller._closing_ctrl.day_close.counted is None
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
+        set_active_currency("USD")

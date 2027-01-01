@@ -503,9 +503,11 @@ class Store:
         return False
 
     def open_day_currency_switch_block(self) -> str:
-        """Return a reason string when open-day activity, float, stored-value balances, or unpaid invoices block changing currency, else ''."""
+        """Return a reason string when open-day activity, float, held carts, stored-value balances, or unpaid invoices block changing currency, else ''."""
         if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
             return "Settle the unfinished checkout before changing currency."
+        if self.db.execute("SELECT 1 FROM parked_cart LIMIT 1").fetchone():
+            return "Clear or complete parked carts before changing currency."
         closed = self.db.execute(
             "SELECT counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment,"
             " last_payment_correction, last_stored_value_entry FROM day_close ORDER BY id DESC LIMIT 1"

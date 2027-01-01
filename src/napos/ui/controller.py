@@ -673,6 +673,7 @@ class Controller(QObject):
             default_folder=lambda: self._importer.default_folder,
             bg_executor=lambda: self._bg_executor,
             on_applied=self._on_config_applied,
+            reconcile_close=lambda: self._closing_ctrl.reconcile_after_currency_change(),
             parent=self,
         )
         self._tax_ctrl = TaxController(

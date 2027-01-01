@@ -1781,3 +1781,75 @@ def test_refund_list_and_search_results_use_recorded_sale_currency_after_switch(
         assert "€" not in detail_view["paid"]
     finally:
         till.close()
+
+
+def test_parked_cart_blocks_currency_switch_until_cleared(tmp_path: Path) -> None:
+    """A held parked cart blocks currency switching until completed or discarded."""
+    from napos.domain.sale import ONE, Sale
+
+    till = open_trial(tmp_path / "parked_cart_block", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Corner Shop", currency_code="USD", cash_step=1))
+        mug = Product("mug", "Ceramic Mug", 1200, "Goods")
+        till.put_product(mug)
+
+        assert till.currency_switch_blocked_reason == ""
+
+        sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        sale.add(mug, ONE)
+        parked = till.park("Alex", sale, "chk-parked-cur-1")
+
+        assert "parked" in till.currency_switch_blocked_reason.casefold()
+        with pytest.raises(ValueError, match="parked"):
+            till.set_shop_profile(ShopProfile(name="Corner Shop", currency_code="EUR", cash_step=1))
+        assert till.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+
+        till.discard_parked(parked.id)
+        assert till.currency_switch_blocked_reason == ""
+        till.set_shop_profile(ShopProfile(name="Corner Shop", currency_code="EUR", cash_step=1))
+        assert till.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+    finally:
+        till.close()
+        set_active_currency("USD")
+
+
+def test_report_closes_footer_handles_mixed_currency_closes(tmp_path: Path) -> None:
+    """ReportCloses does not sum raw minor units across mixed-currency closes in its footer totalDifference."""
+    from napos.domain.reports import CLOSES
+    from napos.services.reports import ReportDesk
+
+    till = open_trial(tmp_path / "mixed_closes_footer", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Cafe", currency_code="USD", cash_step=1))
+
+        # Day 1 in USD: $1.00 short variance with 0 counted so currency switch is allowed.
+        till.store.close_day("Admin", till.store.day_totals(), 100, 0)
+
+        # Switch USD -> EUR and record an EUR close with €2.50 short variance (€5.00 cash sale, €2.50 counted).
+        from napos.domain.sale import ONE, Sale
+
+        till.set_shop_profile(ShopProfile(name="Harbor Cafe", currency_code="EUR", cash_step=1))
+        cookie = Product("cookie", "Cookie", 500, "Bakery")
+        till.put_product(cookie)
+        eur_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        eur_sale.add(cookie, ONE)
+        eur_sale.pay_cash(500)
+        till.complete("chk-eur-close-1", "Alex", eur_sale)
+        till.store.close_day("Admin", till.store.day_totals(), 500, 250)
+
+        from datetime import datetime
+
+        reports = ReportDesk(till, lambda: datetime(2027, 1, 1, 12, 0))
+        reports.choose_report(CLOSES)
+        view = reports.view()
+        assert view["mode"] == "closes"
+        diffs = [row["difference"] for row in view["rows"]]
+        assert "€2.50 short" in diffs
+        assert "$1.00 short" in diffs
+        assert view["totalDifference"] == "Mixed currencies"
+        assert view["hasTotalVariance"] is False
+    finally:
+        till.close()
+        set_active_currency("USD")
