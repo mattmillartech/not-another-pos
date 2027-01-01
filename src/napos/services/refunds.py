@@ -507,6 +507,14 @@ class RefundDesk:
                 "gives": self._gives_shown(self.done, self._made, not self.done.forfeited, currency=done_currency),
                 "forfeited": money(self.done.forfeited, done_currency) if self.done.forfeited else "",
                 "openByKey": bool(self.done.cash) and not self.till.has_drawer,
+                "storeCreditEligible": (
+                    store_credit_eligible(self._made.choice, invoice_paid=bool(self.past.invoice_paid))
+                    if self._made is not None
+                    else any(
+                        not t.method.held and (t.method.key != INVOICE or bool(self.past.invoice_paid))
+                        for t in self.past.tenders
+                    )
+                ),
                 "doneLines": done_lines,
                 "doneMore": done_more,
                 "doneSummary": done_summary,

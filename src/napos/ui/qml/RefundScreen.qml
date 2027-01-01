@@ -9,6 +9,7 @@ Item {
     property string mode: r.mode || ""
     property var given: r.gives || []
     property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
+    readonly property bool doneBrief: given.length > 3  // done screen has no store-credit controls; keep 3-tender details full
     property int fits: mode === "sale" ? (r.storeCreditEligible && r.saleNote ? 5 : 7) : 20  // a note takes two rows
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
@@ -18,9 +19,11 @@ Item {
     readonly property int slipsPerPage: 5
     readonly property int slipPages: Math.max(1, Math.ceil(pastRefunds.length / slipsPerPage))
     readonly property int saleNumber: r.sale || 0
-    onModeChanged: { choosingSlip = false; slipPage = 0; summaryFlickable.contentY = 0 }
+    readonly property int doneRefundId: r.refundId || 0
+    onModeChanged: { choosingSlip = false; slipPage = 0; summaryPane.resetScroll(); doneScroll.resetScroll() }
     onVisibleChanged: { choosingSlip = false; slipPage = 0 }
-    onSaleNumberChanged: { choosingSlip = false; slipPage = 0; summaryFlickable.contentY = 0 }
+    onSaleNumberChanged: { choosingSlip = false; slipPage = 0; summaryPane.resetScroll(); doneScroll.resetScroll() }
+    onDoneRefundIdChanged: doneScroll.resetScroll()
     onPastRefundsChanged: if (slipPage >= slipPages) slipPage = 0
     readonly property string backTarget: topBar.backText
     Header {
@@ -316,7 +319,7 @@ Item {
     }
 
     // ----- what goes back to the customer -----
-    Rectangle {
+    TouchScrollArea {
         id: summaryPane
         x: 624; y: 64
         width: 392
@@ -324,28 +327,29 @@ Item {
         radius: Theme.radiusMd
         color: Theme.surface
         border.color: Theme.borderSubtle
-        clip: true
+        border.width: 1
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
+        flickableObjectName: "refundSummaryFlickable"
+        thumbObjectName: "refundSummaryScrollThumb"
+        showLocalControls: true
+        controlsDivider: true
+        controlHeight: 48
+        controlHorizontalPadding: 8
+        controlTopMargin: 8
+        controlBottomPadding: 8
+        viewportLeftPadding: 10
+        viewportRightPadding: overflowing ? 14 : 10
+        viewportTopPadding: 8
+        viewportBottomPadding: 8
+        thumbWidth: 6
+        thumbRightMargin: 3
+        thumbTrackPadding: 8
+        contentHeight: summaryCol.implicitHeight
 
-        Flickable {
-            id: summaryFlickable
-            objectName: "refundSummaryFlickable"
-            anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            anchors.topMargin: 10
-            anchors.bottomMargin: 10
-            contentWidth: width
-            contentHeight: summaryCol.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            interactive: contentHeight > height
-
-            Column {
-                id: summaryCol
-                width: summaryFlickable.width
-                spacing: 6
+        Column {
+            id: summaryCol
+            width: summaryPane.viewport.width
+            spacing: 5
 
                 Label { width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.textMuted; text: screen.r.paid || "" }
                 Label { visible: !!screen.r.saleNote; width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.r.saleNote ? "Note: " + screen.r.saleNote : "" }
@@ -425,17 +429,6 @@ Item {
                     Label { width: summaryCol.width; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
                 }
             }
-        }
-        Rectangle {
-            visible: summaryFlickable.contentHeight > summaryFlickable.height
-            anchors.right: parent.right
-            anchors.rightMargin: 3
-            y: 10 + summaryFlickable.visibleArea.yPosition * summaryFlickable.height
-            width: 4
-            height: Math.max(24, summaryFlickable.visibleArea.heightRatio * summaryFlickable.height)
-            radius: 2
-            color: Theme.borderSubtle
-        }
     }
     Grid {
         x: 624; y: 564; columns: 2; spacing: 8
@@ -448,100 +441,149 @@ Item {
     Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: screen.app.refunds.refundReview() }
 
     // ----- saved -----
-    Column {
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 72; spacing: 12
+    Item {
+        anchors.fill: parent
         visible: screen.mode === "done"
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: (screen.app.currency && screen.app.currency.zero) || "" }
-        Repeater {
-            model: screen.mode === "done" ? screen.given : []
-            Grid {
-                id: delegateItem4
-                required property var modelData
-                anchors.horizontalCenter: parent.horizontalCenter
-                columns: screen.brief ? 2 : 1
-                columnSpacing: 16
-                horizontalItemAlignment: Grid.AlignHCenter
-                verticalItemAlignment: Grid.AlignVCenter
-                Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
-                Label { text: delegateItem4.modelData.label }
-            }
-        }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Open the drawer with its key." }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 720
-            height: refundPrinterBanner.height + 20
-            visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
-            radius: Theme.radiusMd
-            color: screen.r.printerAlert ? Theme.warningSurface : Theme.successSurface
-            border.color: screen.r.printerAlert ? Theme.warningBorder : Theme.successBorder
+        TouchScrollArea {
+            id: doneScroll
+            flickableObjectName: "refundDoneFlickable"
+            thumbObjectName: "refundDoneScrollThumb"
+            anchors.top: parent.top
+            anchors.topMargin: 56
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: doneFooter.top
+            showLocalControls: true
+            controlsDivider: true
+            controlHeight: 48
+            controlHorizontalPadding: 152
+            controlTopMargin: 8
+            controlBottomPadding: 8
+            thumbWidth: 6
+            thumbRightMargin: 6
+            thumbTrackPadding: 8
+            contentHeight: doneCol.implicitHeight
+
             Column {
-                id: refundPrinterBanner
-                x: 16; y: 10; width: 688; spacing: 4
-                Label {
-                    visible: !!screen.r.printerAlert
-                    width: 688
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
-                    color: Theme.warningText
-                    text: screen.r.printerAlert || ""
-                }
-                Label {
-                    visible: !!screen.r.reprintStatus
-                    width: 688
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
-                    color: Theme.successText
-                    text: screen.r.reprintStatus || ""
-                }
-            }
-        }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 720
-            height: refundSummaryLines.height + 20
-            visible: !screen.brief && !!(screen.r.doneLines && screen.r.doneLines.length > 0)
-            radius: Theme.radiusMd
-            color: Theme.surface
-            border.color: Theme.borderSubtle
-            Column {
-                id: refundSummaryLines
-                x: 16; y: 10; width: 688; spacing: 6
+                id: doneCol
+                width: doneScroll.viewport.width
+                topPadding: 16
+                bottomPadding: 16
+                spacing: 12
+                Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: (screen.app.currency && screen.app.currency.zero) || "" }
                 Repeater {
-                    model: screen.r.doneLines || []
-                    Label { required property var modelData; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
+                    model: screen.mode === "done" ? screen.given : []
+                    Grid {
+                        id: delegateItem4
+                        required property var modelData
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        columns: screen.doneBrief ? 2 : 1
+                        columnSpacing: 16
+                        horizontalItemAlignment: Grid.AlignHCenter
+                        verticalItemAlignment: Grid.AlignVCenter
+                        Label { font.pixelSize: screen.doneBrief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
+                        Label { text: delegateItem4.modelData.label }
+                    }
                 }
-                Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.textPrimary; text: screen.r.doneMore || "" }
-                Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.r.doneSummary || "" }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Open the drawer with its key." }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 720
+                    height: refundPrinterBanner.height + 20
+                    visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
+                    radius: Theme.radiusMd
+                    color: screen.r.printerAlert ? Theme.warningSurface : Theme.successSurface
+                    border.color: screen.r.printerAlert ? Theme.warningBorder : Theme.successBorder
+                    Column {
+                        id: refundPrinterBanner
+                        x: 16; y: 10; width: 688; spacing: 4
+                        Label {
+                            visible: !!screen.r.printerAlert
+                            width: 688
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                            color: Theme.warningText
+                            text: screen.r.printerAlert || ""
+                        }
+                        Label {
+                            visible: !!screen.r.reprintStatus
+                            width: 688
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                            color: Theme.successText
+                            text: screen.r.reprintStatus || ""
+                        }
+                    }
+                }
+                Rectangle {
+                    objectName: "refundDoneSummaryCard"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 720
+                    height: refundSummaryLines.height + 20
+                    visible: !!(screen.r.doneLines && screen.r.doneLines.length > 0)
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Column {
+                        id: refundSummaryLines
+                        x: 16; y: 10; width: 688; spacing: 6
+                        Repeater {
+                            model: screen.r.doneLines || []
+                            Label { required property var modelData; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
+                        }
+                        Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.textPrimary; text: screen.r.doneMore || "" }
+                        Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.r.doneSummary || "" }
+                    }
+                }
+                Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
             }
         }
-        Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 16
-            Btn {
-                visible: !!screen.r.canReprint
-                width: 300
-                height: 76
-                size: 20
-                enabled: !screen.r.printing
-                text: screen.r.printing ? "Printing" : "Reprint refund receipt"
-                onTapped: screen.app.refunds.refundReprintSlip(screen.r.refundId || 0)
+        Rectangle {
+            id: doneFooter
+            objectName: "refundDoneFooter"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 100
+            color: Theme.canvasBg
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.divider
+                visible: doneScroll.overflowing
+                    && doneScroll.viewport.contentY + doneScroll.viewport.height < doneScroll.viewport.contentHeight - 1
             }
-            Btn {
-                width: screen.r.canReprint ? 300 : 328
-                height: 76
-                primary: true
-                size: 22
-                text: "Done"
-                onTapped: screen.app.refunds.refundBack()
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 12
+                spacing: 16
+                Btn {
+                    visible: !!screen.r.canReprint
+                    width: 300
+                    height: 76
+                    size: 20
+                    enabled: !screen.r.printing
+                    text: screen.r.printing ? "Printing" : "Reprint refund receipt"
+                    onTapped: screen.app.refunds.refundReprintSlip(screen.r.refundId || 0)
+                }
+                Btn {
+                    width: screen.r.canReprint ? 300 : 328
+                    height: 76
+                    primary: true
+                    size: 22
+                    text: "Done"
+                    onTapped: screen.app.refunds.refundBack()
+                }
             }
         }
     }
