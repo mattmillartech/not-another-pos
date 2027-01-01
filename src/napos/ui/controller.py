@@ -262,6 +262,9 @@ class _ShellBridge:
     def elevated(self) -> bool:
         return self._controller._elevated
 
+    def refund_allowed(self) -> bool:
+        return self._controller._elevated or self._controller._clerk_refunds
+
     def admin_actor(self) -> str:
         return self._controller._admin_actor
 
@@ -816,9 +819,11 @@ class Controller(QObject):
         self._tax_exempt_ref = ""
         self._tax_exempt_approver = ""
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""  # which limit is being typed: "per", "day", "own_per" or "own_day"
         self._payout_panel = False
         self._clerk_payouts = False
+        self._clerk_refunds = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
@@ -1652,7 +1657,7 @@ class Controller(QObject):
             not self._elevated or self._screen != "admin" or self._picture_for != self._admin
         ):
             self._set_admin_panel(AdminPanel.DETAIL)
-        if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
+        if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit_for_sale(self.sale)):
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
@@ -1937,7 +1942,7 @@ class Controller(QObject):
             lock.instead()
             return
         if self._screen == "locked" or (
-            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts
+            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts and not self._clerk_refunds
         ):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
@@ -2296,6 +2301,7 @@ class Controller(QObject):
         self._branding_preview_theme = None
         self._logo_picker_open = False
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
         self._set_admin_panel(AdminPanel.DETAIL)
@@ -2500,7 +2506,7 @@ class Controller(QObject):
         label = self._discount_label()
         if label is not None and admin_discount_label(label):
             return None, "Ask the admin to change this discount.", "Admin required"
-        limit = self.till.staff_discount_limit
+        limit = self.till.staff_discount_limit_for(self._clerk)
         typed = self._typed_cents()
         if typed is None or typed <= 0:
             return None, "", ""
@@ -2547,7 +2553,7 @@ class Controller(QObject):
                 return None, False
             kind, value = typed
             candidate.set_line_discount(index, kind, value, self._approver)
-        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit)
+        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit_for_sale(candidate))
 
     def _discount_view(self) -> dict[str, Any]:
         if self._sell_panel != SellPanel.DISCOUNT or not self._discounting:
@@ -2555,7 +2561,7 @@ class Controller(QObject):
         sale = self.sale
         label = self._discount_label()
         removable = label is not None and (self._discounting == "admin" or not admin_discount_label(label))
-        can_use_staff = bool(self.till.staff_discount_limit)
+        can_use_staff = bool(self.till.staff_discount_limit_for(self._clerk))
         if self._discounting == "staff":
             with_staff, error, reason = self._staff_discount() if not sale.frozen else (None, "", "")
             index = self._discount_line
@@ -2569,7 +2575,7 @@ class Controller(QObject):
             return {
                 "mode": "staff",
                 "title": f"Discount {line.product.name}" if line else "Discount on this sale",
-                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit_for(self._clerk))} per item.",
                 "error": error,
                 "reason": reason,
                 "canUseStaff": can_use_staff,
@@ -2908,6 +2914,7 @@ class Controller(QObject):
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
             "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
+            "offerRefunds": bool(self._clerk and self.till.clerk_can_refund(self._clerk)),
             "activePanel": self._sell_panel.value,
             "parkedOpen": parked_open,
             "parkedCount": len(self.till.parked),
@@ -3003,7 +3010,8 @@ class Controller(QObject):
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
+            "editingOwnDiscount": self._editing_own_discount,
+            "clerkLimits": self._staff_ctrl.limits_view() if self._screen == "staff" and self._elevated else {},
             "editingPayoutLimit": self._editing_payout_limit,
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
@@ -3031,7 +3039,9 @@ class Controller(QObject):
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
-            "refund": self._refunds_ctrl.build_view() if self._screen == "refund" and self._elevated else {},
+            "refund": self._refunds_ctrl.build_view()
+            if self._screen == "refund" and (self._elevated or self._clerk_refunds)
+            else {},
             "correction": self._corrections_ctrl.build_view()
             if self._screen == "correction" and self._elevated
             else {},
@@ -4260,6 +4270,7 @@ class Controller(QObject):
         self._ask = None
         self._new_code = None
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._admin_export_picker, self._admin_export_kind = None, ""
@@ -4294,7 +4305,13 @@ class Controller(QObject):
             and (self._clerk_payouts or self._screen == "sell")
             and bool(self._clerk and self.till.clerk_limits(self._clerk)[0])
         )
-        if screen not in ADMIN_SCREENS or self._clerk_payouts:
+        self._clerk_refunds = (
+            screen == "refund"
+            and not self._elevated
+            and (self._clerk_refunds or self._screen == "sell")
+            and bool(self._clerk and self.till.clerk_can_refund(self._clerk))
+        )
+        if screen not in ADMIN_SCREENS or self._clerk_payouts or self._clerk_refunds:
             self._elevated = False  # leaving the admin screens locks them
             self._admin_actor = ""
         elif not self._elevated:
@@ -4450,7 +4467,7 @@ class Controller(QObject):
             self._emit()
 
     def _start_discount(self, index: int | None) -> None:
-        self._discounting = "staff" if self.till.staff_discount_limit else "code"
+        self._discounting = "staff" if self.till.staff_discount_limit_for(self._clerk) else "code"
         self._discount_line = index
         self._entry, self._by_amount, self._discount_kind = "", False, "percent"
 
@@ -4465,7 +4482,7 @@ class Controller(QObject):
         if (
             self._sell_panel == SellPanel.DISCOUNT
             and self._discounting == "code"
-            and self.till.staff_discount_limit
+            and self.till.staff_discount_limit_for(self._clerk)
             and self._can_edit()
         ):
             self._discounting, self._entry = "staff", ""
@@ -6340,7 +6357,7 @@ class Controller(QObject):
         """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
         return (
             self._screen == "refund"
-            and self._elevated
+            and (self._elevated or self._clerk_refunds)
             and self._desk.number is None
             and self._lock is None
             and self._naming is None
@@ -6352,7 +6369,7 @@ class Controller(QObject):
         """Whether the open refund can provide feedback without changing the sale."""
         return (
             self._screen == "refund"
-            and self._elevated
+            and (self._elevated or self._clerk_refunds)
             and self._desk.number is not None
             and not self._desk.reviewing
             and self._desk.done is None
@@ -6368,7 +6385,7 @@ class Controller(QObject):
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        if self._elevated:
+        if self._elevated or (self._screen == "sell" and self._clerk and self.till.clerk_can_refund(self._clerk)):
             self.go("refund")
             self._refunds_ctrl.refundOpen(number)
             return
@@ -8131,12 +8148,22 @@ class Controller(QObject):
     def editStaffDiscountLimit(self) -> None:
         if self._elevated and self._screen == "staff":
             self._editing_payout_limit = ""
+            self._editing_own_discount = False
+            self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
+            self._emit()
+
+    @Slot()
+    def editOwnStaffDiscountLimit(self) -> None:
+        if self._elevated and self._screen == "staff" and self._limited_clerk():
+            self._editing_payout_limit = ""
+            self._editing_own_discount = True
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
     @Slot()
     def cancelStaffDiscountLimit(self) -> None:
         self._editing_staff_limit, self._entry = False, ""
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._emit()
 
@@ -8151,7 +8178,12 @@ class Controller(QObject):
         try:
             if self.sale.frozen and not self._recorded:
                 raise ValueError("Finish or reverse the unfinished checkout first.")
-            self.till.set_staff_discount_limit(value)
+            if self._editing_own_discount:
+                if not (name := self._limited_clerk()):
+                    return
+                self.till.set_own_staff_discount_limit(name, value)
+            else:
+                self.till.set_staff_discount_limit(value)
         except (SaveFailed, ValueError) as error:
             self._emit(f"Not saved: {error}")
             return
@@ -8217,24 +8249,6 @@ class Controller(QObject):
         name = str(self._staff_ctrl.build_view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
-
-    def _clerk_limits_view(self) -> dict[str, Any]:
-        def per_text(cents: int) -> str:
-            return money(cents) if cents else "Off"
-
-        def day_text(cents: int) -> str:
-            return money(cents) if cents else "No limit"
-
-        name = self._limited_clerk()
-        per, daily = self.till.clerk_limits(name) if name else (0, 0)
-        return {
-            "per": per_text(self.till.clerk_payout_limit),
-            "day": day_text(self.till.clerk_daily_limit),
-            "name": name,
-            "ownPer": per_text(per),
-            "ownDay": day_text(daily),
-            "own": bool(name and self.till.own_clerk_limits(name)),
-        }
 
     # ----- discount codes -----
 

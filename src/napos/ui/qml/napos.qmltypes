@@ -919,6 +919,7 @@ Module {
         Method { name: "editCorrectionReason" }
         Method { name: "saveCorrection" }
         Method { name: "editStaffDiscountLimit" }
+        Method { name: "editOwnStaffDiscountLimit" }
         Method { name: "cancelStaffDiscountLimit" }
         Method { name: "saveStaffDiscountLimit" }
         Method { name: "openClerkPayouts" }
@@ -2403,6 +2404,8 @@ Module {
         }
         Method { name: "add" }
         Method { name: "rename" }
+        Method { name: "shareOwnStaffDiscountLimit" }
+        Method { name: "toggleClerkRefund" }
         Method { name: "toggleActive" }
     }
     Component {
