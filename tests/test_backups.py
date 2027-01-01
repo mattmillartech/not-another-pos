@@ -12,10 +12,11 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, NamedTuple, cast
+from typing import Any, NamedTuple, Self, cast
 
 import pytest
 from PySide6.QtCore import QCoreApplication
@@ -1570,10 +1571,10 @@ def test_no_hardlink_rollback_stages_as_partial_and_promotes_after_sync(
 
     monkeypatch.setattr(os, "link", no_hardlinks)
 
-    # 1. Verify rollback copy is staged under .partial-* during fsync and only promoted to .rollback-* after.
+    # 1. Verify rollback copy is staged under .partial-* during fsync and only promoted exclusively to .rollback-* after.
     sell(till, 2)
     real_fsync = os.fsync
-    real_replace = permissions.PinnedDirectory.replace
+    real_promote = permissions.PinnedDirectory._promote_exclusive
     saw_partial_before_rollback_promote = False
     promoted_rollback_names: list[tuple[str, str]] = []
 
@@ -1587,14 +1588,14 @@ def test_no_hardlink_rollback_stages_as_partial_and_promotes_after_sync(
         if len(partials) == 2 and not rollbacks:
             saw_partial_before_rollback_promote = True
 
-    def spy_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
         if ".rollback-" in dst_name:
             assert ".partial-" in src_name
             promoted_rollback_names.append((src_name, dst_name))
-        real_replace(self, src_name, dst_name)
+        real_promote(self, src_name, dst_name)
 
     monkeypatch.setattr(os, "fsync", spy_fsync)
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", spy_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
 
     backups.snapshot(till.backups.database, key, folder, START)
 
@@ -1608,7 +1609,7 @@ def test_no_hardlink_rollback_stages_as_partial_and_promotes_after_sync(
     sell(till, 3)
     prev_v2_bytes = destination.read_bytes()
     monkeypatch.setattr(os, "fsync", real_fsync)
-    monkeypatch.setattr(permissions.PinnedDirectory, "replace", real_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", real_promote)
     real_copyfileobj = shutil.copyfileobj
     copy_calls = 0
 
@@ -2295,8 +2296,10 @@ def test_publish_verified_rechecks_destination_before_replace(
     key = read_key(till.backups.till_folder / "till.key")
 
     sell(till, 1)
+    previous_bytes = b""
     if mode != "appeared_new_destination":
         backups.snapshot(till.backups.database, key, folder, START)
+        previous_bytes = (folder / backups.name_for(START)).read_bytes()
     destination = folder / backups.name_for(START)
 
     sell(till, 2)
@@ -2378,12 +2381,373 @@ def test_publish_verified_rechecks_destination_before_replace(
 
     assert intervened
     assert not replace_called_for_dst
-    if mode == "disappeared_existing":
-        assert not destination.exists()
-    else:
-        assert destination.read_bytes() == intervening_bytes
     assert list(folder.glob("*.partial-*")) == []
+    if mode == "appeared_new_destination":
+        assert destination.read_bytes() == intervening_bytes
+        assert list(folder.glob("*.rollback-*")) == []
+    else:
+        # Original destination was no longer confirmed intact, so the staged rollback must be preserved.
+        rollbacks = list(folder.glob("*.rollback-*"))
+        assert len(rollbacks) == 1
+        assert rollbacks[0].read_bytes() == previous_bytes
+        assert check_copy(rollbacks[0], key)[1] == 1
+        if mode == "disappeared_existing":
+            assert not destination.exists()
+            database.recover_rollbacks(folder, re.escape(destination.name), key)
+            assert destination.exists()
+            assert destination.read_bytes() == previous_bytes
+            assert check_copy(destination, key)[1] == 1
+            assert list(folder.glob("*.rollback-*")) == []
+        else:
+            assert destination.read_bytes() == intervening_bytes
+
+
+def test_hardlink_staging_preserves_rollback_when_destination_disappears_during_sync(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    real_sync = permissions.PinnedDirectory.sync
+    removed_during_sync = False
+
+    def unlink_dst_during_staging_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal removed_during_sync
+        real_sync(self)
+        if not removed_during_sync and list(self.folder.glob(f"{destination.name}.rollback-*")):
+            destination.unlink()
+            removed_during_sync = True
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", unlink_dst_during_staging_sync)
+
+    with pytest.raises(OSError):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert removed_during_sync
+    assert not destination.exists()
+    rollbacks = list(folder.glob(f"{destination.name}.rollback-*"))
+    assert len(rollbacks) == 1
+    assert rollbacks[0].read_bytes() == previous_bytes
+    assert check_copy(rollbacks[0], key)[1] == 1
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", real_sync)
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+    assert destination.exists()
+    assert destination.read_bytes() == previous_bytes
+    assert check_copy(destination, key)[1] == 1
     assert list(folder.glob("*.rollback-*")) == []
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "mtime_finalized_on_writer_close",
+        "swapped_at_writer_close_boundary",
+        "modified_after_readonly_readback_before_replace",
+    ],
+)
+def test_deliver_windows_writer_close_timestamp_finalization_boundary(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    monkeypatch.setattr(permissions.PinnedDirectory, "keeps_open_across_replace", property(lambda _self: False))
+
+    real_fdopen = os.fdopen
+    real_verified_readback = permissions.PinnedDirectory.verified_readback
+    real_publish = permissions.PinnedDirectory.publish_verified
+    writer_closed = False
+    readback_saw_closed_writer = False
+    boundary_triggered = False
+
+    class _CloseBoundaryFile:
+        def __init__(self, wrapped: Any, partial_path: Path) -> None:
+            self._wrapped = wrapped
+            self._partial_path = partial_path
+
+        def __getattr__(self, attr: str) -> Any:
+            return getattr(self._wrapped, attr)
+
+        def __enter__(self) -> Self:
+            self._wrapped.__enter__()
+            return self
+
+        def __exit__(self, exc_type: object, exc: object, tb: object) -> Any:
+            nonlocal writer_closed, boundary_triggered
+            result = self._wrapped.__exit__(exc_type, exc, tb)
+            writer_closed = True
+            if self._partial_path.exists() and not boundary_triggered:
+                if mode == "mtime_finalized_on_writer_close":
+                    st = os.lstat(self._partial_path)
+                    os.utime(self._partial_path, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+                    boundary_triggered = True
+                elif mode == "swapped_at_writer_close_boundary":
+                    replacement = folder / "swapped-partial.tmp"
+                    replacement.write_bytes(self._partial_path.read_bytes())
+                    replacement.replace(self._partial_path)
+                    boundary_triggered = True
+            return result
+
+    def wrapped_fdopen(fd: int, file_mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = real_fdopen(fd, file_mode, *args, **kwargs)
+        if file_mode == "r+b":
+            partials = list(folder.glob(f"{destination.name}.partial-*"))
+            if len(partials) == 1:
+                return _CloseBoundaryFile(fh, partials[0])
+        return fh
+
+    @contextmanager
+    def spy_verified_readback(
+        self: permissions.PinnedDirectory, name: str
+    ) -> Iterator[tuple[Path, permissions.FileIdentity]]:
+        nonlocal readback_saw_closed_writer
+        if name.startswith(f"{destination.name}.partial-"):
+            readback_saw_closed_writer = writer_closed
+        with real_verified_readback(self, name) as result:
+            yield result
+
+    def mutate_before_publish(
+        self: permissions.PinnedDirectory,
+        src_name: str,
+        dst_name: str,
+        expected: permissions.FileIdentity,
+        *,
+        expected_metadata: permissions.FileMetadata | None = None,
+    ) -> None:
+        nonlocal boundary_triggered
+        if mode == "modified_after_readonly_readback_before_replace" and not boundary_triggered:
+            target = self.folder / src_name
+            with target.open("r+b") as handle:
+                handle.seek(0)
+                handle.truncate(16)
+                handle.write(b"post-close-tampr")
+                handle.flush()
+            boundary_triggered = True
+        real_publish(self, src_name, dst_name, expected, expected_metadata=expected_metadata)
+
+    monkeypatch.setattr(os, "fdopen", wrapped_fdopen)
+    monkeypatch.setattr(permissions.PinnedDirectory, "verified_readback", spy_verified_readback)
+    monkeypatch.setattr(permissions.PinnedDirectory, "publish_verified", mutate_before_publish)
+
+    if mode == "mtime_finalized_on_writer_close":
+        backups.snapshot(till.backups.database, key, folder, START)
+        assert writer_closed
+        assert boundary_triggered
+        assert readback_saw_closed_writer
+        assert check_copy(destination, key)[1] == 2
+        assert list(folder.glob("*.partial-*")) == []
+        assert list(folder.glob("*.rollback-*")) == []
+    else:
+        with pytest.raises(OSError):
+            backups.snapshot(till.backups.database, key, folder, START)
+        assert writer_closed
+        assert boundary_triggered
+        assert readback_saw_closed_writer
+        assert destination.read_bytes() == previous_bytes
+        assert check_copy(destination, key)[1] == 1
+        assert list(folder.glob("*.partial-*")) == []
+        assert list(folder.glob("*.rollback-*")) == []
+
+
+@pytest.mark.parametrize(
+    "mode",
+    [
+        "hardlink_in_place_tamper_before_restore",
+        "copy_fallback_in_place_tamper_preserving_size_and_mtime_before_restore",
+        "hardlink_legitimate_restore_succeeds_despite_link_and_rename_ctime_change",
+        "post_replace_in_place_tamper_during_restore",
+    ],
+)
+def test_rollback_failed_publish_revalidates_rollback_metadata(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    if mode == "copy_fallback_in_place_tamper_preserving_size_and_mtime_before_restore" and sys.platform == "win32":
+        pytest.skip("Windows st_ctime_ns is creation time rather than POSIX inode change time")
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+
+    if mode == "copy_fallback_in_place_tamper_preserving_size_and_mtime_before_restore":
+
+        def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+            self._hardlinks_unsupported = True
+            return False
+
+        monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+
+    sell(till, 2)
+    real_replace = permissions.PinnedDirectory.replace
+    triggered_publish_fail = False
+    tampered_rollback = False
+    replace_calls = 0
+
+    def intercept_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal triggered_publish_fail, tampered_rollback, replace_calls
+        if dst_name == destination.name:
+            replace_calls += 1
+            if replace_calls == 1:
+                real_replace(self, src_name, dst_name)
+                # Force post-replace verification failure so _rollback_failed_publish runs.
+                corrupt = self.folder / "corrupt-published.tmp"
+                corrupt.write_bytes(b"corrupt published destination")
+                corrupt.replace(destination)
+                triggered_publish_fail = True
+                rollbacks = list(self.folder.glob(f"{destination.name}.rollback-*"))
+                assert len(rollbacks) == 1
+                rb = rollbacks[0]
+                if mode == "hardlink_in_place_tamper_before_restore":
+                    before = os.lstat(rb)
+                    with rb.open("r+b") as handle:
+                        handle.seek(0)
+                        handle.truncate(16)
+                        handle.write(b"tampered-rb-data")
+                        handle.flush()
+                    after = os.lstat(rb)
+                    assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+                    tampered_rollback = True
+                elif mode == "copy_fallback_in_place_tamper_preserving_size_and_mtime_before_restore":
+                    before = os.lstat(rb)
+                    raw = bytearray(rb.read_bytes())
+                    raw[0] ^= 0xFF
+                    with rb.open("r+b") as handle:
+                        handle.seek(0)
+                        handle.write(raw)
+                        handle.flush()
+                    os.utime(rb, ns=(before.st_atime_ns, before.st_mtime_ns))
+                    after = os.lstat(rb)
+                    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+                        before.st_dev,
+                        before.st_ino,
+                        before.st_size,
+                        before.st_mtime_ns,
+                    )
+                    assert after.st_ctime_ns != before.st_ctime_ns
+                    tampered_rollback = True
+                return
+            if replace_calls == 2 and mode == "post_replace_in_place_tamper_during_restore":
+                real_replace(self, src_name, dst_name)
+                before = os.lstat(destination)
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.truncate(16)
+                    handle.write(b"tampered-restord")
+                    handle.flush()
+                after = os.lstat(destination)
+                assert (after.st_dev, after.st_ino) == (before.st_dev, before.st_ino)
+                tampered_rollback = True
+                return
+        real_replace(self, src_name, dst_name)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", intercept_replace)
+
+    with pytest.raises(permissions.FileIdentityMismatchError):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    assert triggered_publish_fail
+    if mode == "hardlink_legitimate_restore_succeeds_despite_link_and_rename_ctime_change":
+        assert replace_calls == 2
+        assert destination.exists()
+        assert destination.read_bytes() == previous_bytes
+        assert check_copy(destination, key)[1] == 1
+        assert list(folder.glob("*.rollback-*")) == []
+    else:
+        assert tampered_rollback
+        assert not destination.exists()
+
+
+def test_copy_fallback_promotion_preserves_existing_rollback_on_name_collision(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+
+    # Plant an existing unresolved rollback entry whose random token will collide on the first attempt.
+    existing_rollback = folder / f"{destination.name}.rollback-deadbeef"
+    existing_sentinel = b"existing unresolved rollback must never be overwritten"
+    existing_rollback.write_bytes(existing_sentinel)
+
+    def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+        self._hardlinks_unsupported = True
+        return False
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+    # Keep the planted rollback intact across snapshot's initial recovery pass so publish_verified faces the collision.
+    monkeypatch.setattr(database, "recover_rollbacks", lambda *_args, **_kwargs: None)
+
+    tokens = iter(["deadbeef", "cafebabe"])
+    real_token_hex = permissions.secrets.token_hex
+    real_promote_staging = permissions.PinnedDirectory._promote_staging_to_rollback
+    promoted_names: list[str] = []
+    real_promote = permissions.PinnedDirectory._promote_exclusive
+    in_promote_staging = False
+
+    def colliding_token_hex(nbytes: int | None = None) -> str:
+        if in_promote_staging:
+            try:
+                return next(tokens)
+            except StopIteration:
+                pass
+        return real_token_hex(nbytes)
+
+    def wrap_promote_staging(self: permissions.PinnedDirectory, staging_name: str, dst_name: str) -> str:
+        nonlocal in_promote_staging
+        in_promote_staging = True
+        try:
+            return real_promote_staging(self, staging_name, dst_name)
+        finally:
+            in_promote_staging = False
+
+    def spy_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        promoted_names.append(dst_name)
+        real_promote(self, src_name, dst_name)
+
+    monkeypatch.setattr(permissions.secrets, "token_hex", colliding_token_hex)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_staging_to_rollback", wrap_promote_staging)
+    monkeypatch.setattr(permissions.PinnedDirectory, "_promote_exclusive", spy_promote)
+
+    sell(till, 2)
+    backups.snapshot(till.backups.database, key, folder, START)
+
+    assert f"{destination.name}.rollback-deadbeef" in promoted_names
+    assert f"{destination.name}.rollback-cafebabe" in promoted_names
+    assert existing_rollback.exists()
+    assert existing_rollback.read_bytes() == existing_sentinel
+    assert check_copy(destination, key)[1] == 2
+    assert list(folder.glob("*.partial-*")) == []
+    assert [p.name for p in folder.glob("*.rollback-*")] == [existing_rollback.name]
 
 
 def test_recover_rollbacks_cleanup_detects_in_place_rewrite_preserving_size_and_mtime(

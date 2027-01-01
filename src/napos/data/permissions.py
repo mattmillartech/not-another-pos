@@ -565,6 +565,22 @@ _HARDLINK_UNSUPPORTED_ERRNOS = (
     errno.EACCES,
 )
 _HARDLINK_UNSUPPORTED_WINERRORS = (1, 50, 1142)
+_RENAME_NOREPLACE = 1
+_MAX_ROLLBACK_NAME_ATTEMPTS = 16
+
+
+@lru_cache(maxsize=1)
+def _linux_renameat2() -> Any | None:
+    if not sys.platform.startswith("linux"):
+        return None
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = libc.renameat2
+    except (OSError, AttributeError):
+        return None
+    fn.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    fn.restype = ctypes.c_int
+    return fn
 
 
 def _supports_posix_dir_fd() -> bool:
@@ -589,6 +605,8 @@ class PinnedDirectory:
         self._win_final: str | None = None
         self._hardlinks_unsupported = False
         self._last_staged_hardlink_ctime_ns: int | None = None
+        self._last_staged_rollback_metadata: FileMetadata | None = None
+        self._last_staged_rollback_is_hardlink = False
 
         if is_link(folder):
             raise ValueError(f"The backup folder cannot be a link: {folder}")
@@ -896,11 +914,97 @@ class PinnedDirectory:
                 self.unlink(probe_name, missing_ok=True, verify=False)
         return 0 if linked else entry.st_size
 
+    def _destination_intact(
+        self,
+        dst_name: str,
+        expected_id: FileIdentity | None,
+        expected_metadata: FileMetadata | None,
+        *,
+        check_ctime: bool = True,
+    ) -> bool:
+        """Return True only when `dst_name` is confirmed intact with `expected_id` and `expected_metadata`."""
+        if expected_id is None:
+            return False
+        try:
+            self._verify_file_metadata(dst_name, expected_id, expected_metadata, check_ctime=check_ctime)
+        except (OSError, ValueError):
+            return False
+        return True
+
+    def _promote_exclusive(self, src_name: str, dst_name: str) -> None:
+        """Rename `src_name` to `dst_name` inside the pinned directory without overwriting an existing entry."""
+        _validate_entry_name(src_name)
+        _validate_entry_name(dst_name)
+        self.verify()
+        if self._fd is not None:
+            renameat2 = _linux_renameat2()
+            if renameat2 is not None:
+                rc = int(renameat2(self._fd, os.fsencode(src_name), self._fd, os.fsencode(dst_name), _RENAME_NOREPLACE))
+                if rc == 0:
+                    return
+                err = ctypes.get_errno()
+                if err == errno.EEXIST:
+                    raise FileExistsError(err, os.strerror(err), str(self.folder / dst_name))
+                if err not in (
+                    errno.ENOSYS,
+                    errno.EINVAL,
+                    errno.ENOTSUP,
+                    getattr(errno, "EOPNOTSUPP", errno.ENOTSUP),
+                ):
+                    raise OSError(err, os.strerror(err), str(self.folder / dst_name))
+            try:
+                self.lstat(dst_name)
+            except FileNotFoundError:
+                pass
+            else:
+                raise FileExistsError(errno.EEXIST, f"{self.folder / dst_name} already exists")
+            os.replace(src_name, dst_name, src_dir_fd=self._fd, dst_dir_fd=self._fd)
+            return
+        if os.name == "nt":
+            # On Windows, os.rename uses MoveFileW without MOVEFILE_REPLACE_EXISTING and fails with FileExistsError.
+            os.rename(self.folder / src_name, self.folder / dst_name)
+            return
+        try:
+            self.lstat(dst_name)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(errno.EEXIST, f"{self.folder / dst_name} already exists")
+        (self.folder / src_name).replace(self.folder / dst_name)
+
+    def _promote_staging_to_rollback(self, staging_name: str, dst_name: str) -> str:
+        """Promote `staging_name` to a fresh unused `.rollback-*` name without overwriting existing rollbacks."""
+        for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
+            candidate = f"{dst_name}.rollback-{secrets.token_hex(4)}"
+            try:
+                self._promote_exclusive(staging_name, candidate)
+            except FileExistsError:
+                continue
+            return candidate
+        raise FileExistsError(errno.EEXIST, f"could not allocate unique rollback name for {self.folder / dst_name}")
+
     def _stage_rollback_copy(self, dst_name: str, dst_id: FileIdentity) -> tuple[str, FileIdentity]:
         """Preserve existing regular file `dst_name` into a sibling rollback entry before replacement."""
         self._last_staged_hardlink_ctime_ns = None
-        rollback_name = f"{dst_name}.rollback-{secrets.token_hex(4)}"
-        if self._try_hardlink(dst_name, rollback_name):
+        self._last_staged_rollback_metadata = None
+        self._last_staged_rollback_is_hardlink = False
+        rollback_name: str | None = None
+        linked = False
+        for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
+            candidate = f"{dst_name}.rollback-{secrets.token_hex(4)}"
+            try:
+                linked = self._try_hardlink(dst_name, candidate)
+            except FileExistsError:
+                continue
+            if linked:
+                rollback_name = candidate
+            break
+        else:
+            raise FileExistsError(errno.EEXIST, f"could not allocate unique rollback name for {self.folder / dst_name}")
+
+        if linked and rollback_name is not None:
+            dst_check_metadata: FileMetadata | None = None
+            dst_check_ctime = False
             try:
                 self.verify_file(rollback_name, dst_id)
                 post_link_info = self._verify_file_metadata(dst_name, dst_id, None, check_ctime=False)
@@ -909,17 +1013,34 @@ class PinnedDirectory:
                     mtime_ns=post_link_info.st_mtime_ns,
                     ctime_ns=post_link_info.st_ctime_ns,
                 )
+                dst_check_metadata = post_link_metadata
+                dst_check_ctime = True
                 self.sync()
-                self.verify_file(rollback_name, dst_id)
+                rb_info = self._verify_file_metadata(rollback_name, dst_id, post_link_metadata, check_ctime=True)
                 self._verify_file_metadata(dst_name, dst_id, post_link_metadata, check_ctime=True)
                 self._last_staged_hardlink_ctime_ns = post_link_info.st_ctime_ns
+                self._last_staged_rollback_metadata = FileMetadata(
+                    size=rb_info.st_size,
+                    mtime_ns=rb_info.st_mtime_ns,
+                    ctime_ns=rb_info.st_ctime_ns,
+                )
+                self._last_staged_rollback_is_hardlink = True
                 return rollback_name, dst_id
             except BaseException:
                 self._last_staged_hardlink_ctime_ns = None
-                with suppress(ValueError):
-                    if self._cleanup_staged_rollback(rollback_name, dst_id):
-                        with suppress(OSError):
-                            self.sync()
+                self._last_staged_rollback_metadata = None
+                self._last_staged_rollback_is_hardlink = False
+                if self._destination_intact(dst_name, dst_id, dst_check_metadata, check_ctime=dst_check_ctime):
+                    with suppress(ValueError):
+                        if self._cleanup_staged_rollback(rollback_name, dst_id):
+                            with suppress(OSError):
+                                self.sync()
+                else:
+                    logging.getLogger(__name__).warning(
+                        "original destination %s is not confirmed intact during rollback staging; preserving %s",
+                        self.folder / dst_name,
+                        self.folder / rollback_name,
+                    )
                 raise
 
         staging_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
@@ -969,7 +1090,7 @@ class PinnedDirectory:
                 os.fsync(rb_file.fileno())
                 self.verify_file(staging_name, rb_id)
                 if self.keeps_open_across_replace:
-                    self.replace(staging_name, rollback_name)
+                    rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                     promoted = True
                     self.verify_file(rollback_name, rb_id)
             if not self.keeps_open_across_replace:
@@ -977,17 +1098,35 @@ class PinnedDirectory:
                     with suppress(OSError, NotImplementedError):
                         os.utime(self.folder / staging_name, ns=src_times_ns)
                     self.verify_file(staging_name, rb_id)
-                self.replace(staging_name, rollback_name)
+                rollback_name = self._promote_staging_to_rollback(staging_name, dst_name)
                 promoted = True
                 self.verify_file(rollback_name, rb_id)
+            assert rollback_name is not None
             self.sync()
+            rb_info = self._verify_file_metadata(rollback_name, rb_id, None, check_ctime=False)
+            self._last_staged_rollback_metadata = FileMetadata(
+                size=rb_info.st_size,
+                mtime_ns=rb_info.st_mtime_ns,
+                ctime_ns=rb_info.st_ctime_ns,
+            )
+            self._last_staged_rollback_is_hardlink = False
             return rollback_name, rb_id
         except BaseException:
+            self._last_staged_rollback_metadata = None
+            self._last_staged_rollback_is_hardlink = False
             with suppress(ValueError):
                 if not promoted:
                     self._cleanup_staged_rollback(staging_name, rb_id)
-                else:
-                    self._cleanup_staged_rollback(rollback_name, rb_id)
+                elif rollback_name is not None and self._destination_intact(dst_name, dst_id, None, check_ctime=False):
+                    if self._cleanup_staged_rollback(rollback_name, rb_id):
+                        with suppress(OSError):
+                            self.sync()
+                elif rollback_name is not None:
+                    logging.getLogger(__name__).warning(
+                        "original destination %s is not confirmed intact during rollback staging; preserving %s",
+                        self.folder / dst_name,
+                        self.folder / rollback_name,
+                    )
             raise
 
     def _rollback_failed_publish(
@@ -996,15 +1135,25 @@ class PinnedDirectory:
         rollback_name: str | None,
         rollback_id: FileIdentity | None,
         cause: BaseException,
+        *,
+        rollback_metadata: FileMetadata | None = None,
+        rollback_is_hardlink: bool = False,
     ) -> None:
         """Undo a failed publication so no unverified final-named copy remains and any previous good copy is restored."""
         log = logging.getLogger(__name__)
         if rollback_name is not None and rollback_id is not None:
             try:
-                self.verify_file(rollback_name, rollback_id)
+                # Replacing dst_name unlinked the original hard link, updating the shared inode's
+                # st_ctime_ns on POSIX; independent copy-fallback rollbacks keep stable st_ctime_ns.
+                self._verify_file_metadata(
+                    rollback_name,
+                    rollback_id,
+                    rollback_metadata,
+                    check_ctime=not rollback_is_hardlink,
+                )
             except (OSError, ValueError) as verify_error:
                 log.warning(
-                    "rollback copy %s failed pre-replace identity check (%s): %s; removing unverified destination %s",
+                    "rollback copy %s failed pre-replace verification (%s): %s; removing unverified destination %s",
                     self.folder / rollback_name,
                     cause,
                     verify_error,
@@ -1025,7 +1174,13 @@ class PinnedDirectory:
             try:
                 self.replace(rollback_name, dst_name)
                 replaced = True
-                self.verify_file(dst_name, rollback_id)
+                # Renaming rollback_name to dst_name updates st_ctime_ns on POSIX; size and mtime_ns stay stable.
+                self._verify_file_metadata(
+                    dst_name,
+                    rollback_id,
+                    rollback_metadata,
+                    check_ctime=False,
+                )
                 verified = True
             except FileIdentityMismatchError as rollback_error:
                 if replaced and not verified:
@@ -1145,12 +1300,15 @@ class PinnedDirectory:
             raise OSError(f"cannot publish backup transactionally in {self.folder}")
 
         replaced = False
+        prev_id: FileIdentity | None = None
+        prev_metadata: FileMetadata | None = None
         rollback_name: str | None = None
         rollback_id: FileIdentity | None = None
+        rollback_metadata: FileMetadata | None = None
+        rollback_is_hardlink = False
         try:
             self._verify_file_metadata(src_name, expected, expected_metadata, check_ctime=True)
             prev_id = self._probe_existing_regular_file(dst_name)
-            prev_metadata: FileMetadata | None = None
             if prev_id is not None:
                 prev_info = self._verify_file_metadata(dst_name, prev_id, None, check_ctime=False)
                 prev_metadata = FileMetadata(
@@ -1159,6 +1317,8 @@ class PinnedDirectory:
                     ctime_ns=prev_info.st_ctime_ns,
                 )
                 rollback_name, rollback_id = self._stage_rollback_copy(dst_name, prev_id)
+                rollback_metadata = self._last_staged_rollback_metadata
+                rollback_is_hardlink = self._last_staged_rollback_is_hardlink
                 if self._last_staged_hardlink_ctime_ns is not None:
                     prev_metadata = FileMetadata(
                         size=prev_metadata.size,
@@ -1180,7 +1340,14 @@ class PinnedDirectory:
             try:
                 published_info = self._verify_file_metadata(dst_name, expected, expected_metadata, check_ctime=False)
             except BaseException as verify_error:
-                self._rollback_failed_publish(dst_name, rollback_name, rollback_id, verify_error)
+                self._rollback_failed_publish(
+                    dst_name,
+                    rollback_name,
+                    rollback_id,
+                    verify_error,
+                    rollback_metadata=rollback_metadata,
+                    rollback_is_hardlink=rollback_is_hardlink,
+                )
                 raise
             published_metadata = FileMetadata(
                 size=published_info.st_size,
@@ -1213,10 +1380,17 @@ class PinnedDirectory:
             if not replaced:
                 self.unlink(src_name, missing_ok=True, verify=False)
                 if rollback_name is not None:
-                    with suppress(ValueError):
-                        if self._cleanup_staged_rollback(rollback_name, rollback_id):
-                            with suppress(OSError):
-                                self.sync()
+                    if self._destination_intact(dst_name, prev_id, prev_metadata, check_ctime=True):
+                        with suppress(ValueError):
+                            if self._cleanup_staged_rollback(rollback_name, rollback_id):
+                                with suppress(OSError):
+                                    self.sync()
+                    else:
+                        logging.getLogger(__name__).warning(
+                            "original destination %s is no longer confirmed intact before replacement; preserving staged rollback %s",
+                            self.folder / dst_name,
+                            self.folder / rollback_name,
+                        )
 
     def replace(self, src_name: str, dst_name: str) -> None:
         """Atomically rename `src_name` over `dst_name` within the pinned directory."""

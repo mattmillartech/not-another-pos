@@ -2164,8 +2164,9 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
     - On Linux, `copy` stays open across readback (`/proc/self/fd/{fd}` verified against `partial_id`)
       and transactional publication (`publish_verified`), preventing inode reuse while verifying the
       published entry matches the exact verified inode.
-    - On Windows, `copy` stays open (forbidding concurrent writes, deletes, or renames) through
-      `verify_file` and `check_copy`, then closes immediately before `publish_verified`.
+    - On Windows, `copy` is flushed, fsynced, and closed first so any writer-close LastWriteTime
+      finalization completes, then reopened read-only via `verified_readback` (`FILE_SHARE_READ`
+      only) for `check_copy` and metadata capture immediately before `publish_verified`.
     - `publish_verified` preserves any pre-existing verified regular file at `destination` before
       replacing; if post-replace identity verification fails, it restores the previous good backup
       (or removes any unverified final-named entry when none existed) before raising.
@@ -2189,20 +2190,20 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                     shutil.copyfileobj(incoming, copy)
                 copy.flush()
                 os.fsync(copy.fileno())
-                readback_path = pinned.readback_path(copy.fileno(), partial_name, partial_id)
-                pre_info = pinned.lstat(partial_name)
-                if check_copy(readback_path, key) != expected:
-                    raise RuntimeError("the backup does not read back")
-                pinned.verify_file(partial_name, partial_id)
-                post_info = pinned.lstat(partial_name)
-                if _stat_signature(post_info) != _stat_signature(pre_info):
-                    raise OSError(f"{destination.parent / partial_name} changed during verification")
-                partial_metadata = FileMetadata(
-                    size=post_info.st_size,
-                    mtime_ns=post_info.st_mtime_ns,
-                    ctime_ns=post_info.st_ctime_ns,
-                )
                 if pinned.keeps_open_across_replace:
+                    readback_path = pinned.readback_path(copy.fileno(), partial_name, partial_id)
+                    pre_info = pinned.lstat(partial_name)
+                    if check_copy(readback_path, key) != expected:
+                        raise RuntimeError("the backup does not read back")
+                    pinned.verify_file(partial_name, partial_id)
+                    post_info = pinned.lstat(partial_name)
+                    if _stat_signature(post_info) != _stat_signature(pre_info):
+                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    partial_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
                     created = False
                     pinned.publish_verified(
                         partial_name,
@@ -2211,6 +2212,24 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                         expected_metadata=partial_metadata,
                     )
             if not pinned.keeps_open_across_replace:
+                # On Windows, closing the writer handle may finalize LastWriteTime on NTFS/FAT/SMB.
+                # Reopen read-only (FILE_SHARE_READ only) to verify contents and capture post-close
+                # metadata; closing the read-only handle does not modify LastWriteTime.
+                with pinned.verified_readback(partial_name) as (readback_path, readback_id):
+                    if readback_id != partial_id:
+                        raise FileIdentityMismatchError(f"{destination.parent / partial_name} changed while writing")
+                    pre_info = pinned.lstat(partial_name)
+                    if check_copy(readback_path, key) != expected:
+                        raise RuntimeError("the backup does not read back")
+                    pinned.verify_file(partial_name, partial_id)
+                    post_info = pinned.lstat(partial_name)
+                    if _stat_signature(post_info) != _stat_signature(pre_info):
+                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    partial_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
                 created = False
                 pinned.publish_verified(
                     partial_name,
