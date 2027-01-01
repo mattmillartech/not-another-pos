@@ -531,6 +531,10 @@ class FileIdentityMismatchError(OSError):
     """Raised when a probed file is confirmed not to match the expected regular file identity."""
 
 
+class LocalReadbackSpaceError(OSError):
+    """Raised when local temporary storage runs out of space while creating a bound readback snapshot."""
+
+
 @dataclass(frozen=True)
 class FileIdentity:
     """Platform-native stable identity for an opened regular file."""
@@ -608,6 +612,7 @@ class PinnedDirectory:
         self._last_staged_hardlink_ctime_ns: int | None = None
         self._last_staged_rollback_metadata: FileMetadata | None = None
         self._last_staged_rollback_is_hardlink = False
+        self._last_readback_metadata: FileMetadata | None = None
 
         if is_link(folder):
             raise ValueError(f"The backup folder cannot be a link: {folder}")
@@ -721,6 +726,11 @@ class PinnedDirectory:
         """Whether this platform provides pinned-directory guarantees required for transactional publication."""
         return self._fd is not None or (self._win_handle is not None and self._kernel32 is not None)
 
+    @property
+    def last_readback_metadata(self) -> FileMetadata | None:
+        """Source `FileMetadata` captured for the active bound readback snapshot, if any."""
+        return self._last_readback_metadata
+
     def open_new_file(self, name: str) -> tuple[int, FileIdentity]:
         """Create and open a brand-new private regular file inside the pinned directory."""
         _validate_entry_name(name)
@@ -788,55 +798,85 @@ class PinnedDirectory:
         exclusively from the pinned open file descriptor.
         """
         self.verify_file(name, expected)
-        if self._fd is not None and expected.posix is not None:
-            pre_stat = os.fstat(fd)
-            if not stat.S_ISREG(pre_stat.st_mode) or (pre_stat.st_dev, pre_stat.st_ino) != expected.posix:
-                raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
-            with tempfile.TemporaryDirectory(prefix="napos-readback-") as tmpdir:
-                snapshot = Path(tmpdir) / name
-                out_fd = os.open(
-                    snapshot,
-                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
-                    0o600,
-                )
+        prev_metadata = self._last_readback_metadata
+        self._last_readback_metadata = None
+        try:
+            if self._fd is not None and expected.posix is not None:
+                pre_stat = os.fstat(fd)
+                if not stat.S_ISREG(pre_stat.st_mode) or (pre_stat.st_dev, pre_stat.st_ino) != expected.posix:
+                    raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
                 try:
-                    out_file = os.fdopen(out_fd, "wb")
-                except BaseException:
-                    os.close(out_fd)
+                    tmpdir_cm = tempfile.TemporaryDirectory(prefix="napos-readback-")
+                    tmpdir = tmpdir_cm.__enter__()
+                except OSError as error:
+                    if error.errno == errno.ENOSPC:
+                        raise LocalReadbackSpaceError(
+                            errno.ENOSPC,
+                            f"no room in local temporary storage to verify {self.folder / name}",
+                        ) from error
                     raise
-                bytes_copied = 0
-                pread = getattr(os, "pread", None)
-                with out_file:
-                    if callable(pread):
-                        offset = 0
-                        while True:
-                            chunk = pread(fd, 1024 * 1024, offset)
-                            if not chunk:
-                                break
-                            out_file.write(chunk)
-                            bytes_copied += len(chunk)
-                            offset += len(chunk)
-                    else:
-                        os.lseek(fd, 0, os.SEEK_SET)
-                        while True:
-                            chunk = os.read(fd, 1024 * 1024)
-                            if not chunk:
-                                break
-                            out_file.write(chunk)
-                            bytes_copied += len(chunk)
-                    out_file.flush()
-                post_stat = os.fstat(fd)
-                if (
-                    not stat.S_ISREG(post_stat.st_mode)
-                    or (post_stat.st_dev, post_stat.st_ino) != expected.posix
-                    or (post_stat.st_size, post_stat.st_mtime_ns, post_stat.st_ctime_ns)
-                    != (pre_stat.st_size, pre_stat.st_mtime_ns, pre_stat.st_ctime_ns)
-                    or bytes_copied != post_stat.st_size
-                ):
-                    raise OSError(f"{self.folder / name} changed during readback")
-                yield snapshot
-            return
-        yield self.folder / name
+                try:
+                    snapshot = Path(tmpdir) / name
+                    try:
+                        out_fd = os.open(
+                            snapshot,
+                            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_CLOEXEC", 0),
+                            0o600,
+                        )
+                        try:
+                            out_file = os.fdopen(out_fd, "wb")
+                        except BaseException:
+                            os.close(out_fd)
+                            raise
+                        bytes_copied = 0
+                        pread = getattr(os, "pread", None)
+                        with out_file:
+                            if callable(pread):
+                                offset = 0
+                                while True:
+                                    chunk = pread(fd, 1024 * 1024, offset)
+                                    if not chunk:
+                                        break
+                                    out_file.write(chunk)
+                                    bytes_copied += len(chunk)
+                                    offset += len(chunk)
+                            else:
+                                os.lseek(fd, 0, os.SEEK_SET)
+                                while True:
+                                    chunk = os.read(fd, 1024 * 1024)
+                                    if not chunk:
+                                        break
+                                    out_file.write(chunk)
+                                    bytes_copied += len(chunk)
+                            out_file.flush()
+                    except OSError as error:
+                        if error.errno == errno.ENOSPC:
+                            raise LocalReadbackSpaceError(
+                                errno.ENOSPC,
+                                f"no room in local temporary storage to verify {self.folder / name}",
+                            ) from error
+                        raise
+                    post_stat = os.fstat(fd)
+                    if (
+                        not stat.S_ISREG(post_stat.st_mode)
+                        or (post_stat.st_dev, post_stat.st_ino) != expected.posix
+                        or (post_stat.st_size, post_stat.st_mtime_ns, post_stat.st_ctime_ns)
+                        != (pre_stat.st_size, pre_stat.st_mtime_ns, pre_stat.st_ctime_ns)
+                        or bytes_copied != post_stat.st_size
+                    ):
+                        raise OSError(f"{self.folder / name} changed during readback")
+                    self._last_readback_metadata = FileMetadata(
+                        size=post_stat.st_size,
+                        mtime_ns=post_stat.st_mtime_ns,
+                        ctime_ns=post_stat.st_ctime_ns,
+                    )
+                    yield snapshot
+                finally:
+                    tmpdir_cm.__exit__(None, None, None)
+                return
+            yield self.folder / name
+        finally:
+            self._last_readback_metadata = prev_metadata
 
     def verify_file(self, name: str, expected: FileIdentity) -> None:
         """Confirm `name` in the pinned directory is still the exact regular file `expected`, failing closed."""
@@ -1018,25 +1058,30 @@ class PinnedDirectory:
             f"atomic no-replace promotion is not supported in {self.folder}",
         )
 
+    def _promote_if_missing(self, src_name: str, dst_name: str) -> None:
+        """Promote `src_name` to absent `dst_name`, using atomic no-replace when supported or dir_fd lstat+replace on POSIX ENOTSUP mounts."""
+        try:
+            self._promote_exclusive(src_name, dst_name)
+        except OSError as error:
+            if error.errno != errno.ENOTSUP or self._fd is None:
+                raise
+            # Compatible path for POSIX filesystems supporting neither RENAME_NOREPLACE nor
+            # hard links (for example Linux exFAT or FUSE-mounted FAT USB drives): verify absence
+            # inside `dir_fd` immediately before renaming.
+            try:
+                self.lstat(dst_name)
+            except FileNotFoundError:
+                self.replace(src_name, dst_name)
+            else:
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(self.folder / dst_name)) from None
+
     def _promote_staging_to_rollback(self, staging_name: str, dst_name: str) -> str:
         """Promote `staging_name` to a fresh unused `.rollback-*` name without overwriting existing rollbacks."""
         for _ in range(_MAX_ROLLBACK_NAME_ATTEMPTS):
             candidate = f"{dst_name}.rollback-{secrets.token_hex(4)}"
             try:
-                self._promote_exclusive(staging_name, candidate)
+                self._promote_if_missing(staging_name, candidate)
             except FileExistsError:
-                continue
-            except OSError as error:
-                if error.errno != errno.ENOTSUP or self._fd is None:
-                    raise
-                # Compatible path for POSIX filesystems supporting neither RENAME_NOREPLACE nor
-                # hard links (for example Linux exFAT or FUSE-mounted FAT USB drives): `candidate`
-                # is a fresh random sibling name, so verify absence before renaming inside `dir_fd`.
-                try:
-                    self.lstat(candidate)
-                except FileNotFoundError:
-                    self.replace(staging_name, candidate)
-                    return candidate
                 continue
             return candidate
         raise FileExistsError(errno.EEXIST, f"could not allocate unique rollback name for {self.folder / dst_name}")
@@ -1297,7 +1342,7 @@ class PinnedDirectory:
             verified = False
             try:
                 if dst_missing:
-                    self._promote_exclusive(rollback_name, dst_name)
+                    self._promote_if_missing(rollback_name, dst_name)
                 else:
                     if expected_id is not None:
                         self.verify_file(dst_name, expected_id)

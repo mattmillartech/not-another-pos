@@ -25,7 +25,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 from trial import open_past_setup
 from ui_helpers import admin
 
-from napos.data import database, permissions
+from napos.data import database, lock, permissions
 from napos.data.database import check_copy
 from napos.data.keys import read_key
 from napos.domain.sale import Sale
@@ -4990,3 +4990,281 @@ def test_no_renameat2_no_hardlinks_backup_replacement_succeeds_and_preserves_exi
     assert existing_rollback.read_bytes() == existing_sentinel
     assert list(folder.glob("*.partial-*")) == []
     assert [p.name for p in folder.glob("*.rollback-*")] == [existing_rollback.name]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX local temporary readback snapshot ENOSPC handling")
+@pytest.mark.parametrize("stage", ["tmpdir", "snapshot_write", "check_copy_disk_full"])
+def test_bound_readback_local_enospc_does_not_evict_destination_backups(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    """If local temporary storage runs out of space while creating or reading a POSIX bound
+    readback snapshot, `backup()` must not invoke `make_room()` or evict historical backups on
+    the destination drive, and `backups.problem()` must not report the backup drive as full."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    sell(till, 2)
+    backups.snapshot(till.backups.database, key, folder, START + 60)
+    sell(till, 3)
+    backups.snapshot(till.backups.database, key, folder, START + 120)
+
+    before_files = {p.name: p.read_bytes() for p in sorted(folder.glob("napos-*.db"))}
+    assert len(before_files) == 3
+
+    make_room_calls: list[int] = []
+    real_make_room = backups._make_room
+
+    def spy_make_room(made: Path, size: int) -> bool:
+        make_room_calls.append(size)
+        return real_make_room(made, size)
+
+    monkeypatch.setattr(backups, "_make_room", spy_make_room)
+
+    if stage == "tmpdir":
+        real_tempdir = permissions.tempfile.TemporaryDirectory
+
+        def enospc_tempdir(*args: Any, **kwargs: Any) -> Any:
+            if kwargs.get("prefix") == "napos-readback-":
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_tempdir(*args, **kwargs)
+
+        monkeypatch.setattr(permissions.tempfile, "TemporaryDirectory", enospc_tempdir)
+    elif stage == "snapshot_write":
+        real_os_open = permissions.os.open
+
+        def enospc_snapshot_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+            if isinstance(path, Path) and path.parent.name.startswith("napos-readback-"):
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_os_open(path, flags, *args, **kwargs)
+
+        monkeypatch.setattr(permissions.os, "open", enospc_snapshot_open)
+    else:
+        real_check_copy = database.check_copy
+
+        def disk_full_readback_check(path: Path, check_key: bytes) -> tuple[int, int]:
+            if path.parent.name.startswith("napos-readback-"):
+                raise sqlcipher.OperationalError("database or disk is full")
+            return real_check_copy(path, check_key)
+
+        monkeypatch.setattr(database, "check_copy", disk_full_readback_check)
+
+    sell(till, 4)
+    with pytest.raises(permissions.LocalReadbackSpaceError) as exc_info:
+        backups.snapshot(till.backups.database, key, folder, START + 180)
+
+    assert not database.is_full(exc_info.value)
+    assert backups.problem(exc_info.value) != "The backup drive is full."
+    assert make_room_calls == []
+    after_files = {p.name: p.read_bytes() for p in sorted(folder.glob("napos-*.db"))}
+    assert after_files == before_files
+    assert list(folder.glob("*.partial-*")) == []
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX bound_readback source metadata binding")
+@pytest.mark.parametrize("mode", ["verify_target_valid", "recover_candidate", "cleanup_obsolete"])
+def test_recovery_binds_bound_readback_snapshot_metadata_against_pre_baseline_rewrite(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """An in-place rewrite occurring after `bound_readback()` captures its snapshot bytes and
+    before the recovery caller checks path metadata must not validate old bytes against new
+    metadata."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    v1_path = tmp_path / "v1.db"
+    database.backup(till.backups.database, v1_path, key)
+    v1_bytes = v1_path.read_bytes()
+    assert check_copy(v1_path, key)[1] == 1
+
+    sell(till, 2)
+    v2_path = tmp_path / "v2.db"
+    database.backup(till.backups.database, v2_path, key)
+    v2_bytes = v2_path.read_bytes()
+    assert check_copy(v2_path, key)[1] == 2
+
+    corrupt_bytes = bytearray(v1_bytes)
+    corrupt_bytes[-1] ^= 0xFF
+    corrupt_payload = bytes(corrupt_bytes) + b"\x00" * 17
+
+    target = folder / backups.name_for(START)
+    rb = folder / f"{target.name}.rollback-11111111"
+
+    if mode == "verify_target_valid":
+        target.write_bytes(v1_bytes)
+        rb.write_bytes(v1_bytes)
+        os.utime(rb, ns=(target.stat().st_atime_ns, target.stat().st_mtime_ns - 1_000_000_000))
+        rewrite_name = target.name
+        rewrite_payload = corrupt_payload
+    elif mode == "recover_candidate":
+        rb.write_bytes(v1_bytes)
+        rewrite_name = rb.name
+        rewrite_payload = corrupt_payload
+    else:
+        target.write_bytes(v2_bytes)
+        rb.write_bytes(v1_bytes)
+        os.utime(rb, ns=(target.stat().st_atime_ns, target.stat().st_mtime_ns - 1_000_000_000))
+        rewrite_name = rb.name
+        rewrite_payload = v2_bytes + b"\x00" * 17
+
+    rewritten = False
+    real_bound_readback = permissions.PinnedDirectory.bound_readback
+
+    @contextmanager
+    def rewrite_after_snapshot(
+        self: permissions.PinnedDirectory, fd: int, name: str, expected: permissions.FileIdentity
+    ) -> Iterator[Path]:
+        nonlocal rewritten
+        with real_bound_readback(self, fd, name, expected) as snapshot:
+            if name == rewrite_name and not rewritten:
+                rewritten = True
+                # In-place rewrite preserving (st_dev, st_ino) right after snapshot capture
+                # and before the caller's baseline / check_copy runs.
+                with (self.folder / name).open("r+b") as handle:
+                    handle.seek(0)
+                    handle.write(rewrite_payload)
+                    handle.truncate()
+                    handle.flush()
+            yield snapshot
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "bound_readback", rewrite_after_snapshot)
+    database.recover_rollbacks(folder, re.escape(target.name), key)
+
+    assert rewritten
+    if mode == "verify_target_valid":
+        # Target must be treated as INCONCLUSIVE (not VALID), so the rollback is preserved.
+        assert rb.exists()
+        assert rb.read_bytes() == v1_bytes
+        assert target.exists()
+        assert target.read_bytes() == corrupt_payload
+    elif mode == "recover_candidate":
+        # Rewritten candidate must not be restored to missing target and must be preserved.
+        assert not target.exists()
+        assert rb.exists()
+        assert rb.read_bytes() == corrupt_payload
+    else:
+        # Obsolete cleanup must not unlink the candidate rewritten after snapshot capture.
+        assert target.exists()
+        assert check_copy(target, key)[1] == 2
+        assert rb.exists()
+        assert rb.read_bytes() == rewrite_payload
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX no-RENAME_NOREPLACE / no-hardlinks FAT USB recovery path")
+@pytest.mark.parametrize("concurrent_collision", [False, True])
+def test_missing_target_recovery_succeeds_on_no_renameat2_no_hardlinks_mount_and_preserves_collision(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, concurrent_collision: bool
+) -> None:
+    """Missing-target rollback recovery must remain available on POSIX mounts lacking both
+    `RENAME_NOREPLACE` and hard links (e.g. Linux exFAT / FUSE FAT), while still preserving
+    both destination and rollback if a concurrent destination appears before promotion."""
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    v1_path = tmp_path / "v1.db"
+    database.backup(till.backups.database, v1_path, key)
+    v1_bytes = v1_path.read_bytes()
+
+    sell(till, 2)
+    v2_path = tmp_path / "v2.db"
+    database.backup(till.backups.database, v2_path, key)
+    v2_bytes = v2_path.read_bytes()
+
+    target = folder / backups.name_for(START)
+    rb = folder / f"{target.name}.rollback-22222222"
+    rb.write_bytes(v1_bytes)
+
+    # Simulate Linux exFAT / FUSE FAT: no renameat2(RENAME_NOREPLACE) and no hard links.
+    monkeypatch.setattr(permissions, "_linux_renameat2", lambda: None)
+
+    def no_hardlinks(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> bool:
+        self._hardlinks_unsupported = True
+        return False
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "_try_hardlink", no_hardlinks)
+
+    if concurrent_collision:
+        real_promote_if_missing = permissions.PinnedDirectory._promote_if_missing
+
+        def create_target_before_promote(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+            if dst_name == target.name and not target.exists():
+                target.write_bytes(v2_bytes)
+            real_promote_if_missing(self, src_name, dst_name)
+
+        monkeypatch.setattr(permissions.PinnedDirectory, "_promote_if_missing", create_target_before_promote)
+
+    database.recover_rollbacks(folder, re.escape(target.name), key)
+
+    if concurrent_collision:
+        assert target.exists()
+        assert check_copy(target, key)[1] == 2
+        assert rb.exists()
+        assert check_copy(rb, key)[1] == 1
+    else:
+        assert target.exists()
+        assert check_copy(target, key)[1] == 1
+        assert not rb.exists()
+
+
+@pytest.mark.parametrize("failure_mode", ["damaged_log", "till_in_use"])
+def test_closed_till_source_validation_runs_before_destination_recovery_and_cleanup(
+    till: Till, tmp_path: Path, failure_mode: str
+) -> None:
+    """When `database.backup()` refuses a closed till during source validation (`DamagedLog`
+    or `TillInUse`), it must not modify destination `.rollback-*` or `.partial-*` files first."""
+    assert till.backups is not None
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    good_backup = tmp_path / "good.db"
+    database.backup(till.backups.database, good_backup, key)
+    good_bytes = good_backup.read_bytes()
+
+    closed_dir = tmp_path / "closed_till"
+    closed_dir.mkdir()
+    closed_db = closed_dir / "till.db"
+
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    dest_folder = usb / "dest"
+    dest_folder.mkdir()
+    destination = dest_folder / "manual.db"
+    rb = dest_folder / f"{destination.name}.rollback-deadbeef"
+    partial = dest_folder / f"{destination.name}.partial-cafebabe"
+    partial_sentinel = b"preexisting-partial-must-remain-untouched"
+    rb.write_bytes(good_bytes)
+    partial.write_bytes(partial_sentinel)
+
+    if failure_mode == "damaged_log":
+        damaged = bytearray(good_bytes)
+        damaged[3 * 4096 + 100] ^= 0xFF
+        closed_db.write_bytes(bytes(damaged))
+        closed_db.with_name(f"{closed_db.name}-wal").write_bytes(b"\x00" * 4096)
+        with pytest.raises(database.DamagedLog, match="Nothing was changed"):
+            database.backup(closed_db, destination, key, replace=True)
+    else:
+        closed_db.write_bytes(good_bytes)
+        holder = lock.FolderLock(closed_dir)
+        try:
+            with pytest.raises(lock.TillInUse):
+                database.backup(closed_db, destination, key, replace=True)
+        finally:
+            holder.release()
+
+    assert not destination.exists()
+    assert rb.exists()
+    assert rb.read_bytes() == good_bytes
+    assert partial.exists()
+    assert partial.read_bytes() == partial_sentinel

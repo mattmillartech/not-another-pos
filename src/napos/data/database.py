@@ -28,6 +28,7 @@ from .permissions import (
     FileIdentity,
     FileIdentityMismatchError,
     FileMetadata,
+    LocalReadbackSpaceError,
     PinnedDirectory,
     active_pinned_directory,
     pin_directory,
@@ -1536,6 +1537,15 @@ def _stat_signature(info: os.stat_result) -> tuple[int, int, int]:
     return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
+def _readback_baseline(pinned: PinnedDirectory, entry_name: str, file_id: FileIdentity) -> FileMetadata:
+    """Return metadata bound to the active readback snapshot, verifying `entry_name` still matches it."""
+    snapshot_metadata = pinned.last_readback_metadata
+    info = pinned._verify_file_metadata(entry_name, file_id, snapshot_metadata, check_ctime=True)
+    if snapshot_metadata is not None:
+        return snapshot_metadata
+    return FileMetadata(size=info.st_size, mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+
 def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> _BackupCheckResult:
     """Verify `entry_name` via `pinned`, distinguishing valid, missing, definitively corrupt, and inconclusive."""
     try:
@@ -1550,18 +1560,11 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
     try:
         with pinned.verified_readback(entry_name) as (readback_path, file_id):
-            pinned.verify_file(entry_name, file_id)
-            pre_info = pinned.lstat(entry_name)
+            baseline = _readback_baseline(pinned, entry_name, file_id)
             try:
                 _, sales = check_copy(readback_path, key)
             except RuntimeError as error:
-                pinned.verify_file(entry_name, file_id)
-                post_info = pinned.lstat(entry_name)
-                if _stat_signature(post_info) != _stat_signature(pre_info):
-                    return _BackupCheckResult(
-                        _BackupCheckStatus.INCONCLUSIVE,
-                        error=OSError(f"{pinned.folder / entry_name} changed during verification"),
-                    )
+                post_info = pinned._verify_file_metadata(entry_name, file_id, baseline, check_ctime=True)
                 return _BackupCheckResult(
                     _BackupCheckStatus.CORRUPT,
                     file_id=file_id,
@@ -1570,13 +1573,7 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
                     size=post_info.st_size,
                     error=error,
                 )
-            pinned.verify_file(entry_name, file_id)
-            post_info = pinned.lstat(entry_name)
-            if _stat_signature(post_info) != _stat_signature(pre_info):
-                return _BackupCheckResult(
-                    _BackupCheckStatus.INCONCLUSIVE,
-                    error=OSError(f"{pinned.folder / entry_name} changed during verification"),
-                )
+            post_info = pinned._verify_file_metadata(entry_name, file_id, baseline, check_ctime=True)
             return _BackupCheckResult(
                 _BackupCheckStatus.VALID,
                 file_id=file_id,
@@ -1785,7 +1782,7 @@ def _publish_restored_rollback(
         if not _destination_state_unchanged(pinned, target, target_check, folder, log):
             return None
         if target_check.status is _BackupCheckStatus.MISSING:
-            pinned._promote_exclusive(candidate, target)
+            pinned._promote_if_missing(candidate, target)
         else:
             pinned.replace(candidate, target)
         replaced = True
@@ -1877,15 +1874,11 @@ def _cleanup_obsolete_rollbacks(
         stop_cleanup = False
         try:
             with pinned.verified_readback(candidate) as (readback_path, file_id):
-                pinned.verify_file(candidate, file_id)
-                pre_info = pinned.lstat(candidate)
+                baseline = _readback_baseline(pinned, candidate, file_id)
                 try:
                     _, sales = check_copy(readback_path, key)
                 except RuntimeError:
-                    pinned.verify_file(candidate, file_id)
-                    post_info = pinned.lstat(candidate)
-                    if _stat_signature(post_info) != _stat_signature(pre_info):
-                        raise OSError(f"{folder / candidate} changed during verification") from None
+                    post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
                     candidate_metadata = FileMetadata(
                         size=post_info.st_size,
                         mtime_ns=post_info.st_mtime_ns,
@@ -1907,10 +1900,7 @@ def _cleanup_obsolete_rollbacks(
                     else:
                         unlink_after_close = (file_id, candidate_metadata, "a damaged")
                 else:
-                    pinned.verify_file(candidate, file_id)
-                    post_info = pinned.lstat(candidate)
-                    if _stat_signature(post_info) != _stat_signature(pre_info):
-                        raise OSError(f"{folder / candidate} changed during verification")
+                    post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
                     candidate_mtime = post_info.st_mtime_ns
                     newer_by_mtime = candidate_mtime > target_mtime_ns
                     newer_by_sales = target_sales is not None and sales > target_sales
@@ -2051,15 +2041,11 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 restored_sales: int | None = None
                 try:
                     with pinned.verified_readback(candidate) as (readback_path, file_id):
-                        pinned.verify_file(candidate, file_id)
-                        pre_info = pinned.lstat(candidate)
+                        baseline = _readback_baseline(pinned, candidate, file_id)
                         try:
                             _, sales = check_copy(readback_path, key)
                         except RuntimeError:
-                            pinned.verify_file(candidate, file_id)
-                            post_info = pinned.lstat(candidate)
-                            if _stat_signature(post_info) != _stat_signature(pre_info):
-                                raise OSError(f"{folder / candidate} changed during verification") from None
+                            post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
                             candidate_metadata = FileMetadata(
                                 size=post_info.st_size,
                                 mtime_ns=post_info.st_mtime_ns,
@@ -2081,10 +2067,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                             else:
                                 deferred_corrupt = (file_id, candidate_metadata)
                         else:
-                            pinned.verify_file(candidate, file_id)
-                            cand_info = pinned.lstat(candidate)
-                            if _stat_signature(cand_info) != _stat_signature(pre_info):
-                                raise OSError(f"{folder / candidate} changed during verification")
+                            cand_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
                             cand_metadata = FileMetadata(
                                 size=cand_info.st_size,
                                 mtime_ns=cand_info.st_mtime_ns,
@@ -2225,10 +2208,25 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
 
 
 def is_full(error: BaseException) -> bool:
-    """Whether a write failed for want of room, as the system or as the database says it."""
+    """Whether a write failed for want of room on the destination, as the system or as the database says it."""
+    if isinstance(error, LocalReadbackSpaceError):
+        return False
     if isinstance(error, OSError):
         return error.errno == errno.ENOSPC
     return isinstance(error, sqlcipher.OperationalError) and "database or disk is full" in str(error)
+
+
+def _check_readback_copy(readback_path: Path, key: bytes, label: Path) -> tuple[int, int]:
+    """Run `check_copy` on a readback path, marking local temp-storage full errors as `LocalReadbackSpaceError`."""
+    try:
+        return check_copy(readback_path, key)
+    except (OSError, sqlcipher.OperationalError) as error:
+        if is_full(error):
+            raise LocalReadbackSpaceError(
+                errno.ENOSPC,
+                f"no room in local temporary storage to verify {label}",
+            ) from error
+        raise
 
 
 def _private_file(path: Path) -> None:
@@ -2308,12 +2306,12 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 if pinned.keeps_open_across_replace:
                     pre_info = pinned.lstat(partial_name)
                     with pinned.bound_readback(copy.fileno(), partial_name, partial_id) as readback_path:
-                        if check_copy(readback_path, key) != expected:
+                        baseline = _readback_baseline(pinned, partial_name, partial_id)
+                        if (baseline.size, baseline.mtime_ns, baseline.ctime_ns) != _stat_signature(pre_info):
+                            raise OSError(f"{destination.parent / partial_name} changed during verification")
+                        if _check_readback_copy(readback_path, key, destination.parent / partial_name) != expected:
                             raise RuntimeError("the backup does not read back")
-                    pinned.verify_file(partial_name, partial_id)
-                    post_info = pinned.lstat(partial_name)
-                    if _stat_signature(post_info) != _stat_signature(pre_info):
-                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    post_info = pinned._verify_file_metadata(partial_name, partial_id, baseline, check_ctime=True)
                     partial_metadata = FileMetadata(
                         size=post_info.st_size,
                         mtime_ns=post_info.st_mtime_ns,
@@ -2333,13 +2331,10 @@ def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, in
                 with pinned.verified_readback(partial_name) as (readback_path, readback_id):
                     if readback_id != partial_id:
                         raise FileIdentityMismatchError(f"{destination.parent / partial_name} changed while writing")
-                    pre_info = pinned.lstat(partial_name)
-                    if check_copy(readback_path, key) != expected:
+                    baseline = _readback_baseline(pinned, partial_name, partial_id)
+                    if _check_readback_copy(readback_path, key, destination.parent / partial_name) != expected:
                         raise RuntimeError("the backup does not read back")
-                    pinned.verify_file(partial_name, partial_id)
-                    post_info = pinned.lstat(partial_name)
-                    if _stat_signature(post_info) != _stat_signature(pre_info):
-                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    post_info = pinned._verify_file_metadata(partial_name, partial_id, baseline, check_ctime=True)
                     partial_metadata = FileMetadata(
                         size=post_info.st_size,
                         mtime_ns=post_info.st_mtime_ns,
@@ -2397,10 +2392,6 @@ def backup(
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
-    recover_rollbacks(destination.parent, re.escape(destination.name), key)
-    if destination.exists() and not replace:
-        raise FileExistsError(destination)
-    clear_partials(destination.parent, re.escape(destination.name))
     # Beside the database, as before an upgrade, the export is the copy: a second one would only need the room.
     beside = destination.parent.resolve() == Path(source).parent.resolve()
     exported = destination.name if beside else f"{Path(source).name}.export"
@@ -2408,6 +2399,10 @@ def backup(
     try:
         try:
             with checked:  # a closed till stays held until the reader is closed
+                recover_rollbacks(destination.parent, re.escape(destination.name), key)
+                if destination.exists() and not replace:
+                    raise FileExistsError(destination)
+                clear_partials(destination.parent, re.escape(destination.name))
                 version, sales = _export(source, local, key)
             made = check_copy(local, key)
         except (OSError, sqlcipher.OperationalError) as error:
