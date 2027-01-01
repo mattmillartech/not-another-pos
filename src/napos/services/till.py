@@ -43,7 +43,7 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
-from ..domain.discount import Discount
+from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import money
 from ..domain.refunds import CARDS, Method
@@ -1060,7 +1060,22 @@ class Till:
                 raise ValueError(f"There is already someone named {existing}.")
         with writing():
             self.store.rename_person(old_name, cleaned)
-        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
+
+        def relabelled(cart: ParkedCart) -> ParkedCart:
+            lines = tuple(
+                replace(line, discount_label=STAFF + cleaned) if line.discount_label == STAFF + old_name else line
+                for line in cart.lines
+            )
+            discount = (
+                replace(cart.discount, label=STAFF + cleaned)
+                if cart.discount and cart.discount.label == STAFF + old_name
+                else cart.discount
+            )
+            return replace(
+                cart, clerk=cleaned if cart.clerk == old_name else cart.clerk, lines=lines, discount=discount
+            )
+
+        self.parked = [relabelled(cart) for cart in self.parked]
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)
