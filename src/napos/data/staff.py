@@ -7,7 +7,7 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 
 from ..domain.access import Person
-from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, Discount
+from ..domain.discount import CODE, DEFAULT_STAFF_LIMIT, PERCENT_POINTS, STAFF, Discount
 from .database import Connection, transaction
 
 
@@ -92,12 +92,20 @@ class StaffStore:
                 self.db.execute(f"UPDATE {table} SET clerk = ? WHERE clerk = ?", (new_name, old_name))
             # Follow the person without rewriting the immutable authorisation record.
             self.db.execute("UPDATE payout_limit_owner SET name = ? WHERE name = ?", (new_name, old_name))
-            # Their own payout limits move with them.
-            row = self.db.execute("SELECT value FROM setting WHERE name = 'payouts.clerk_own'").fetchone()
-            own = json.loads(str(row[0]) if row and row[0] else "{}")
-            if old_name in own:
-                own[new_name] = own.pop(old_name)
-                self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", ("payouts.clerk_own", json.dumps(own)))
+            # Their own payout and discount limits move with them.
+            for setting in ("payouts.clerk_own", "staff_discount.own"):
+                row = self.db.execute("SELECT value FROM setting WHERE name = ?", (setting,)).fetchone()
+                own = json.loads(str(row[0]) if row and row[0] else "{}")
+                if old_name in own:
+                    own[new_name] = own.pop(old_name)
+                    self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (setting, json.dumps(own)))
+            row = self.db.execute("SELECT value FROM setting WHERE name = 'refunds.clerk_allow'").fetchone()
+            allowed = json.loads(str(row[0]) if row and row[0] else "[]")
+            if old_name in allowed:
+                allowed = [new_name if one == old_name else one for one in allowed]
+                self.db.execute(
+                    "INSERT OR REPLACE INTO setting VALUES (?, ?)", ("refunds.clerk_allow", json.dumps(allowed))
+                )
 
     # ----- setup state -----
 
@@ -142,6 +150,18 @@ class StaffStore:
                 " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
                 (str(limit),),
             )
+
+    def staff_discount_limit_for_labels(self, labels: Iterable[str]) -> int:
+        """The widest staff limit among everyone's and the clerks named in discount labels.
+
+        A staff discount is attributed to the clerk who gave it, so their own
+        higher allowance still covers it when another clerk finishes the sale.
+        """
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'staff_discount.own'").fetchone()
+        own = json.loads(str(row[0])) if row and row[0] else {}
+        limits = [self.staff_discount_limit()]
+        limits += [int(own[label[len(STAFF) :]]) for label in labels if label[len(STAFF) :] in own]
+        return max(limits)
 
     def custom_amount_passcode(self) -> bool:
         """Whether custom amounts need the admin passcode. They do until the owner switches it off."""
