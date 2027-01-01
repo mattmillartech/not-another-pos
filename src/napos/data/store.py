@@ -875,16 +875,39 @@ class Store:
             " FROM payment_correction WHERE id > ? AND sale_id > ?",
             (CASH_KEY, CASH_KEY, correction, sale),
         ).fetchone()[0]
-        cash_back = self.db.execute(
-            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
-        ).fetchone()[0]
-        # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
-        others = self.db.execute(
-            "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
-            " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
-            " ORDER BY min(rowid)",
-            (refund, CASH_KEY),
-        ).fetchall()
+        active_code = self.shop_profile().currency_code
+        has_refund_currency = (
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refund_currency'").fetchone()
+            is not None
+        )
+        if has_refund_currency:
+            cash_back = self.db.execute(
+                "SELECT coalesce(sum(r.money_paid), 0) FROM refund r"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = r.id"
+                " WHERE r.id > ? AND coalesce(rc.currency, ?) = ?",
+                (refund, active_code, active_code),
+            ).fetchone()[0]
+            # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+            others = self.db.execute(
+                "SELECT CASE WHEN m.held THEN m.method ELSE m.given_by END AS way, sum(m.amount)"
+                " FROM refund_method m"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = m.refund_id"
+                " WHERE m.refund_id > ? AND (m.held OR m.given_by <> ?)"
+                " AND coalesce(rc.currency, ?) = ?"
+                " GROUP BY way HAVING sum(m.amount) > 0 ORDER BY min(m.rowid)",
+                (refund, CASH_KEY, active_code, active_code),
+            ).fetchall()
+        else:
+            cash_back = self.db.execute(
+                "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
+            ).fetchone()[0]
+            # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+            others = self.db.execute(
+                "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
+                " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
+                " ORDER BY min(rowid)",
+                (refund, CASH_KEY),
+            ).fetchall()
         refunds = [(CASH_KEY, cash_back)] if cash_back else []
         top_ups, drops, events = self.db.execute(
             "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
@@ -897,9 +920,17 @@ class Store:
         sale_tax = self.db.execute("SELECT coalesce(sum(tax), 0) FROM sale_line WHERE sale_id > ?", (sale,)).fetchone()[
             0
         ]
-        refund_tax = self.db.execute(
-            "SELECT coalesce(sum(tax), 0) FROM refund_line WHERE refund_id > ?", (refund,)
-        ).fetchone()[0]
+        if has_refund_currency:
+            refund_tax = self.db.execute(
+                "SELECT coalesce(sum(l.tax), 0) FROM refund_line l"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = l.refund_id"
+                " WHERE l.refund_id > ? AND coalesce(rc.currency, ?) = ?",
+                (refund, active_code, active_code),
+            ).fetchone()[0]
+        else:
+            refund_tax = self.db.execute(
+                "SELECT coalesce(sum(tax), 0) FROM refund_line WHERE refund_id > ?", (refund,)
+            ).fetchone()[0]
 
         def last(table: str, before: int) -> int:
             return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])

@@ -1019,18 +1019,17 @@ def test_refund_desk_preserves_original_sale_currency_across_currency_switch(tmp
         loaf = Product("loaf", "Bread Loaf", 650, "Bakery")
         till.put_product(loaf)
 
-        # Complete a USD sale, drop cash, close the day at 0, and switch shop currency to EUR.
+        # Complete a USD card sale, close the day at 0, and switch shop currency to EUR.
         sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
         sale.add(loaf, 2 * ONE)
-        sale.pay_cash(1500)
+        sale.pay_exact("Credit", 1300)
         sale_id = till.complete("chk-ref-usd-1", "Alex", sale)
 
-        till.store.save_drawer_event("drop-ref-1", "cash_drop", 1300, "Alex", "end of day", "Alex")
         till.store.close_day("Admin", till.store.day_totals(), 0, 0)
         till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
         assert active_currency().code == "EUR"
 
-        # RefundDesk must quote, review, and complete the USD sale in USD, not EUR.
+        # RefundDesk must quote, review, and complete the USD card sale in USD, not EUR.
         desk = RefundDesk(till)
         assert desk.open(sale_id) == ""
         sale_view = desk.view()
@@ -1056,6 +1055,14 @@ def test_refund_desk_preserves_original_sale_currency_across_currency_switch(tmp
         assert done_view["mode"] == "done"
         assert "$6.50" in str(done_view["gives"])
         assert "€" not in str(done_view)
+
+        # Refunding a historical USD card sale must not pollute the EUR day's totals.
+        from napos.services.day_close import DayCloseService
+
+        eur_day = till.day_totals()
+        assert DayCloseService(till).summary().expected == 0
+        assert eur_day.cash_refunds == 0
+        assert eur_day.refunds_by_method == ()
 
         refund_id = till.store.sale_refund_ids(sale_id)[0]
         saved_refund = till.refund_receipt(refund_id)
@@ -1253,3 +1260,137 @@ def test_eur_denominations_include_two_cent_coin() -> None:
     assert 2 in eur.denominations
     assert eur.denominations[-3:] == (5, 2, 1)
     assert denomination_text(2, "EUR") == "2c"
+
+
+def test_historical_cash_refund_blocked_and_day_totals_isolated_across_currency_switch(tmp_path: Path) -> None:
+    """Historical foreign-currency cash refunds are blocked and day_totals() never mixes refund currencies."""
+    from napos.domain.refunds import RefundBlocked
+    from napos.domain.sale import ONE, Sale
+    from napos.services.refunds import RefundDesk
+
+    till = open_trial(tmp_path / "refund_drawer_isolation", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Drawer Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 650, "Bakery")
+        till.put_product(loaf)
+
+        # Record a USD cash sale and a USD card sale, drop cash, close at 0, and switch to EUR.
+        cash_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        cash_sale.add(loaf, ONE)
+        cash_sale.pay_cash(1000)
+        usd_cash_sale_id = till.complete("chk-usd-cash", "Alex", cash_sale)
+
+        card_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        card_sale.add(loaf, ONE)
+        card_sale.pay_exact("Credit", 650)
+        usd_card_sale_id = till.complete("chk-usd-card", "Alex", card_sale)
+
+        # Capture a pre-switch cash quote to verify save_refund() also blocks stale cross-currency quotes.
+        stale_cash_quote = till.store.quotes(usd_cash_sale_id, [ONE])[0]
+
+        till.store.save_drawer_event("drop-usd-1", "cash_drop", 650, "Alex", "end of day", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Drawer Shop", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # 1. Quoting or saving a cash refund for the historical USD cash sale is blocked.
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*refunded in cash.*EUR"):
+            till.store.quotes(usd_cash_sale_id, [ONE])
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*refunded in cash.*EUR"):
+            till.store.save_refund("ref-usd-cash-blocked", usd_cash_sale_id, "Alex", "damaged", stale_cash_quote)
+
+        # RefundDesk surfaces the block as a problem and prevents review/confirm.
+        desk = RefundDesk(till)
+        assert desk.open(usd_cash_sale_id) == ""
+        desk.set(0, ONE)
+        desk.set_reason("damaged")
+        view = desk.view()
+        assert "USD" in view["problem"] and "EUR" in view["problem"]
+        assert view["ready"] is False
+
+        # 2. Converting a historical USD card refund to cash ("Card money as cash") is also blocked.
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*refunded in cash.*EUR"):
+            till.store.quotes(usd_card_sale_id, [ONE], cash_instead_of_card=True)
+
+        # 3. Record a EUR cash sale (€10.00) and refund the historical USD card sale back to card.
+        eur_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        eur_sale.add(Product("cake", "Cake", 1000, "Bakery"), ONE)
+        eur_sale.pay_cash(1000)
+        till.complete("chk-eur-cash", "Alex", eur_sale)
+
+        usd_card_quote = till.store.quotes(usd_card_sale_id, [ONE])[0]
+        till.store.save_refund("ref-usd-card-ok", usd_card_sale_id, "Alex", "damaged", usd_card_quote)
+
+        from napos.services.day_close import DayCloseService
+
+        day = till.store.day_totals()
+        assert DayCloseService(till).summary().expected == 1000
+        assert day.cash_refunds == 0
+        assert day.refunds_by_method == ()
+
+        # 4. Defense-in-depth: even if a foreign-currency cash refund row exists in the DB after the last close,
+        # Store.day_totals() excludes it from EUR drawer expected cash, refunds_by_method, and tax_net.
+        with till.store.db:
+            foreign_ref_id = till.store.db.execute(
+                "INSERT INTO refund (request, sale_id, at, clerk, reason, money, money_paid, handover)"
+                " VALUES ('direct-usd-cash', ?, '2027-01-01T12:00:00+00:00', 'Alex', 'test', 650, 650, '{}')",
+                (usd_cash_sale_id,),
+            ).lastrowid
+            till.store.db.execute(
+                "INSERT INTO refund_currency (refund_id, currency) VALUES (?, 'USD')",
+                (foreign_ref_id,),
+            )
+            till.store.db.execute(
+                "INSERT INTO refund_line (refund_id, position, quantity, amount, tax, restocked, cost_back)"
+                " VALUES (?, 0, 1000, 650, 50, 0, NULL)",
+                (foreign_ref_id,),
+            )
+        day_after_foreign = till.store.day_totals()
+        till._day_stale = True
+        assert DayCloseService(till).summary().expected == 1000
+        assert day_after_foreign.cash_refunds == 0
+        assert day_after_foreign.refunds_by_method == ()
+        assert day_after_foreign.tax_net == day.tax_net
+    finally:
+        till.close()
+
+
+def test_historical_sale_amount_search_matches_supported_currency_symbols_after_switch(tmp_path: Path) -> None:
+    """Historical sale amount search normalizes supported currency symbols after switching currencies."""
+    from napos.domain.sale import ONE, Sale
+
+    till = open_trial(tmp_path / "historical_amount_search", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Euro Shop", currency_code="EUR", cash_step=1))
+        tart = Product("tart", "Apple Tart", 650, "Bakery")
+        pie = Product("pie", "Berry Pie", 1250, "Bakery")
+        till.put_product(tart)
+        till.put_product(pie)
+
+        # Complete a EUR sale (€6.50), close the day at 0, and switch to GBP (£).
+        eur_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        eur_sale.add(tart, ONE)
+        eur_sale.pay_exact("Credit", 650)
+        eur_sale_id = till.complete("chk-eur-search", "Alex", eur_sale)
+
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Euro Shop", currency_code="GBP", cash_step=1))
+        assert active_currency().code == "GBP"
+
+        # Complete a GBP sale (£12.50).
+        gbp_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        gbp_sale.add(pie, ONE)
+        gbp_sale.pay_exact("Credit", 1250)
+        gbp_sale_id = till.complete("chk-gbp-search", "Alex", gbp_sale)
+
+        # Searching with the historical EUR symbol (€6.50) while active currency is GBP finds the EUR sale.
+        for query in ("€6.50", "€ 6.50", "$6.50", "6.50 kr", "CHF 6.50", "CA$6.50", "MX$6.50", "6.50"):
+            assert till.sale_count(query=query) == 1, f"expected 1 match for {query!r}"
+            rows = till.recent_sales(10, 0, query=query)
+            assert [row[0] for row in rows] == [eur_sale_id], f"unexpected rows for {query!r}"
+
+        # Searching with the active GBP symbol (£12.50) finds the GBP sale.
+        assert till.sale_count(query="£12.50") == 1
+        assert [row[0] for row in till.recent_sales(10, 0, query="£12.50")] == [gbp_sale_id]
+    finally:
+        till.close()

@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..domain.discount import Discount, code_in
 from ..domain.invoices import WAYS
-from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY, active_currency, line_total, money, round_cash
+from ..domain.money import CASH_STEPS, CURRENCIES, DEFAULT_CURRENCY, active_currency, line_total, money, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import (
     CARDS,
@@ -20,6 +20,7 @@ from ..domain.refunds import (
     Method,
     MethodReturn,
     Plan,
+    RefundBlocked,
     Refunded,
     SoldLine,
     Tender,
@@ -34,6 +35,26 @@ from .database import Connection, like_pattern, transaction
 from .invoices import STANDING, InvoiceStore
 from .staff import StaffStore
 from .stored_value import StoredValueStore
+
+_CURRENCY_SYMBOLS: tuple[str, ...] = tuple(sorted({spec.symbol for spec in CURRENCIES.values()}, key=len, reverse=True))
+
+
+def _strip_currency_symbols(text: str) -> str:
+    """Strip a leading or trailing supported currency symbol for numeric sale-total search."""
+    result = text.strip()
+    sign = ""
+    if result.startswith("-"):
+        sign = "-"
+        result = result[1:].strip()
+    for symbol in _CURRENCY_SYMBOLS:
+        if result.startswith(symbol):
+            result = result[len(symbol) :].strip()
+            break
+        if result.endswith(symbol):
+            result = result[: -len(symbol)].strip()
+            break
+    return f"{sign}{result}".replace(",", "").strip()
+
 
 # The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
 LINE_COLUMNS = (
@@ -214,6 +235,7 @@ class _RefundContext:
     paid_before: int  # cash handed over, after rounding
     payment_codes: dict[int, str] = field(default_factory=dict)  # payment position -> gift card code
     line_codes: dict[int, str] = field(default_factory=dict)  # line position -> the card it loaded
+    shop_currency: str = DEFAULT_CURRENCY
 
 
 class SaleStore:
@@ -494,7 +516,7 @@ class SaleStore:
                 )
                 params.extend(method_keys)
             spec = active_currency()
-            amount_text = cleaned.replace(spec.symbol, "").replace("$", "").replace(",", "").strip()
+            amount_text = _strip_currency_symbols(cleaned)
             if amount_text and any(ch.isdigit() for ch in amount_text):
                 if spec.decimals == 0:
                     or_parts.append("CAST(s.total AS TEXT) LIKE ? ESCAPE '\\'")
@@ -752,16 +774,23 @@ class SaleStore:
     def _load_past_sale(self, number: int) -> _RefundContext:
         if self._has_currency_tables:
             sale = self.db.execute(
-                f"SELECT {ROUNDING}, sale.cash_step, sale.note, coalesce(sc.currency, '')"
+                f"SELECT {ROUNDING}, sale.cash_step, sale.note, coalesce(sc.currency, ''),"
+                " coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?)"
                 " FROM sale LEFT JOIN sale_currency sc ON sc.sale_id = sale.id WHERE sale.id = ?",
-                (number,),
+                (DEFAULT_CURRENCY, number),
             ).fetchone()
         else:
-            row = self.db.execute(f"SELECT {ROUNDING}, cash_step, note FROM sale WHERE id = ?", (number,)).fetchone()
-            sale = (*row, "") if row else None
+            row = self.db.execute(
+                f"SELECT {ROUNDING}, cash_step, note,"
+                " coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?)"
+                " FROM sale WHERE id = ?",
+                (DEFAULT_CURRENCY, number),
+            ).fetchone()
+            sale = (row[0], row[1], row[2], "", row[3]) if row else None
         if not sale:
             raise KeyError(number)
         sale_currency = str(sale[3] or "").strip().upper()
+        shop_currency = str(sale[4] or DEFAULT_CURRENCY).strip().upper() or DEFAULT_CURRENCY
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
             " tare_source, tax, cost, note, gift_card_code, price, discount_kind, pack_size, pack_price, decimals"
@@ -874,6 +903,7 @@ class SaleStore:
             paid_before,
             payment_codes,
             {position: str(r[13]) for position, r in enumerate(rows) if r[13]},
+            shop_currency,
         )
 
     def past_sale(self, number: int) -> PastSale:
@@ -919,6 +949,17 @@ class SaleStore:
                         " so it cannot be refunded."
                     )
 
+    @staticmethod
+    def _check_cash_refund_currency(context: _RefundContext, handover: Handover) -> None:
+        """Block cash refunds when the original sale's currency differs from the active drawer currency."""
+        past = context.past
+        current_currency = context.shop_currency
+        if handover.cash > 0 and past.currency_code and past.currency_code != current_currency:
+            raise RefundBlocked(
+                f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
+                f" while the till is in {current_currency}."
+            )
+
     def quotes(
         self,
         number: int,
@@ -934,7 +975,7 @@ class SaleStore:
         plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
         code = validate_code(store_credit_code) if to_store_credit and store_credit_code.strip() else ""
         self._check_gift_lines(context, quantities)
-        return [
+        built = [
             Quote(
                 tuple(quantities),
                 choice,
@@ -943,6 +984,16 @@ class SaleStore:
             )
             for choice in plan.choices
         ]
+        current_currency = context.shop_currency
+        if past.currency_code and past.currency_code != current_currency:
+            compatible = [quote for quote in built if quote.handover.cash == 0]
+            if not compatible:
+                raise RefundBlocked(
+                    f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
+                    f" while the till is in {current_currency}."
+                )
+            return compatible
+        return built
 
     @staticmethod
     def _given_by(method: str, cash_instead_of_card: bool) -> str:
@@ -1175,6 +1226,7 @@ class SaleStore:
             handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit, code)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
+            self._check_cash_refund_currency(context, handover)
             for back in handover.other:
                 if back.method == GIFT_CARD and back.amount > 0 and not back.gift_card_code:
                     raise ValueError("A store credit code is required.")

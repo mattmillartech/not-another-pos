@@ -367,24 +367,27 @@ def test_full_round_trip_trial_to_fresh_production_with_migrated_catalog(tmp_pat
 
 def test_fresh_empty_target_applies_tax_from_bundle(tmp_path: Path) -> None:
     """When a fresh target has no products, sales, or tax rates, bundle tax settings apply."""
+    desired_tax = TaxSettings(
+        enabled=True,
+        included=True,
+        rates=(TaxRate("std", "Standard", 800),),
+        default="std",
+    )
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
     try:
-        desired_tax = TaxSettings(
-            enabled=True,
-            included=True,
-            rates=(TaxRate("std", "Standard", 800),),
-            default="std",
-        )
         src.set_tax(desired_tax)
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
+
+    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
+    try:
         preview = preview_config_import(dst, bundle, actor="Owner")
         assert any(item.field == "tax" for item in preview.changes)
         result = import_config(dst, bundle, actor="Owner")
         assert result.applied_changes >= 1
         assert dst.tax == desired_tax
     finally:
-        src.close()
         dst.close()
 
 
@@ -522,13 +525,16 @@ def test_corrupt_png_oversized_and_database_file_rejected(tmp_path: Path) -> Non
 def test_atomic_rollback_on_mid_transaction_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """If any write fails mid-import, the entire transaction rolls back leaving target unchanged."""
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
     try:
         src.set_shop_profile(ShopProfile(name="Updated Shop", cash_step=10))
         src.set_branding(BrandingSettings(theme="harbour_slate", logo_png=_synthetic_png(), receipt_logo=True))
         src.set_invoice_default_terms("net_30")
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
 
+    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
+    try:
         before_shop = dst.store.shop_profile()
         before_branding = dst.store.branding()
         before_terms = dst.store.invoice_default_terms()
@@ -549,7 +555,6 @@ def test_atomic_rollback_on_mid_transaction_failure(tmp_path: Path, monkeypatch:
         assert dst.branding == before_branding
         assert not (tmp_path / "dst" / "branding" / "logo.png").exists()
     finally:
-        src.close()
         dst.close()
 
 
@@ -645,15 +650,18 @@ def test_demo_till_supports_config_preview_and_import() -> None:
 def test_stale_async_callbacks_ignored_on_cancel_reorder_and_session_transition(tmp_path: Path) -> None:
     """Canceled, reordered, or cross-session async callbacks must not mutate busy/preview/mode."""
     src_a = _open_clean_trial(tmp_path / "src_a", with_products=False)
-    src_b = _open_clean_trial(tmp_path / "src_b", with_products=False)
     try:
         src_a.set_shop_profile(ShopProfile(name="Shop Alpha", cash_step=5))
         _, path_a = export_config(src_a, actor="Owner", destination=tmp_path / "bundle_a.napos-config.json")
+    finally:
+        src_a.close()
+
+    src_b = _open_clean_trial(tmp_path / "src_b", with_products=False)
+    try:
         src_b.set_shop_profile(ShopProfile(name="Shop Beta", cash_step=10))
         _, path_b = export_config(src_b, actor="Owner", destination=tmp_path / "bundle_b.napos-config.json")
         assert path_a is not None and path_b is not None
     finally:
-        src_a.close()
         src_b.close()
 
     till, _ = open_past_setup(tmp_path / "target")
@@ -1079,14 +1087,17 @@ def test_crash_boundaries_preserve_transactions_and_db_logo_consistency(
     logo_old = _synthetic_png(24, 12)
     logo_new = _synthetic_png(48, 24)
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst_dir = tmp_path / "dst"
-    dst = _open_clean_trial(dst_dir, with_products=True)
     try:
         src.set_shop_profile(ShopProfile(name="North Star Goods", cash_step=10))
         src.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
         src.set_invoice_default_terms("net_30")
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
 
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=True)
+    try:
         # Seed pre-existing branding logo, catalog/prices/tax, sale, refund, stock movement, and audit rows on target
         dst.set_branding(BrandingSettings(theme="default", logo_png=logo_old, receipt_logo=True))
         logo_file = dst_dir / "branding" / "logo.png"
@@ -1204,7 +1215,6 @@ def test_crash_boundaries_preserve_transactions_and_db_logo_consistency(
         ).fetchone()[0]
         assert audit_imports == 1
     finally:
-        src.close()
         dst.close()
 
 
@@ -1231,72 +1241,70 @@ def test_no_secret_or_host_path_leakage_in_export_preview_and_errors(tmp_path: P
         bundle, exported_path = export_config(till, actor="Owner", destination=tmp_path)
         assert exported_path is not None
         exported_text = exported_path.read_text(encoding="utf-8")
-
-        # Preview output against a clean target must also be free of secrets/host paths
-        target_till = _open_clean_trial(tmp_path / "clean_target", with_products=False)
-        try:
-            preview = preview_config_import(target_till, bundle, actor="Owner")
-            preview_text = json.dumps(
-                {
-                    "changes": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.changes
-                    ],
-                    "preserved": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.preserved
-                    ],
-                    "hardware": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.hardware_review
-                    ],
-                    "warnings": list(preview.warnings),
-                    "errors": list(preview.blocking_errors),
-                }
-            )
-        finally:
-            target_till.close()
-
-        secret_needles = [
-            str(tmp_path),
-            str(till_dir),
-            str(backup_dir),
-            "host_backup_vault",
-            "synthetic_secret_till",
-            fake_cert_marker,
-            "SYNTHETIC-MTLS-KEY-SECRET",
-            "SYNTHETIC-ACCESS-GRANT",
-            "till.key",
-            "access.json",
-            "argon2",
-            "code:999",
-        ]
-        if key_hex:
-            secret_needles.append(key_hex)
-        if owner_hash:
-            secret_needles.append(owner_hash)
-
-        for needle in secret_needles:
-            assert needle not in exported_text
-            assert needle not in preview_text
-
-        # Error messages from missing read/export paths must not leak host-specific absolute OS paths
-        missing_bundle = tmp_path / "nonexistent_dir_secret_name" / "missing.napos-config.json"
-        with pytest.raises(ConfigValidationError) as read_exc:
-            load_config_bundle(missing_bundle)
-        assert str(tmp_path) not in str(read_exc.value)
-        assert "nonexistent_dir_secret_name" not in str(read_exc.value)
-
-        missing_export = tmp_path / "nonexistent_export_host_dir" / "out.napos-config.json"
-        with pytest.raises(FileNotFoundError) as write_exc:
-            write_config_bundle(bundle, missing_export)
-        assert str(tmp_path) not in str(write_exc.value)
-        assert "nonexistent_export_host_dir" not in str(write_exc.value)
-
-        existing_export = tmp_path / "already_here.napos-config.json"
-        existing_export.write_text("{}", encoding="utf-8")
-        with pytest.raises(FileExistsError) as exists_exc:
-            write_config_bundle(bundle, existing_export)
-        assert str(tmp_path) not in str(exists_exc.value)
     finally:
         till.close()
+
+    # Preview output against a clean target must also be free of secrets/host paths
+    target_till = _open_clean_trial(tmp_path / "clean_target", with_products=False)
+    try:
+        preview = preview_config_import(target_till, bundle, actor="Owner")
+        preview_text = json.dumps(
+            {
+                "changes": [(i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.changes],
+                "preserved": [
+                    (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.preserved
+                ],
+                "hardware": [
+                    (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.hardware_review
+                ],
+                "warnings": list(preview.warnings),
+                "errors": list(preview.blocking_errors),
+            }
+        )
+    finally:
+        target_till.close()
+
+    secret_needles = [
+        str(tmp_path),
+        str(till_dir),
+        str(backup_dir),
+        "host_backup_vault",
+        "synthetic_secret_till",
+        fake_cert_marker,
+        "SYNTHETIC-MTLS-KEY-SECRET",
+        "SYNTHETIC-ACCESS-GRANT",
+        "till.key",
+        "access.json",
+        "argon2",
+        "code:999",
+    ]
+    if key_hex:
+        secret_needles.append(key_hex)
+    if owner_hash:
+        secret_needles.append(owner_hash)
+
+    for needle in secret_needles:
+        assert needle not in exported_text
+        assert needle not in preview_text
+
+    # Error messages from missing read/export paths must not leak host-specific absolute OS paths
+    missing_bundle = tmp_path / "nonexistent_dir_secret_name" / "missing.napos-config.json"
+    with pytest.raises(ConfigValidationError) as read_exc:
+        load_config_bundle(missing_bundle)
+    assert str(tmp_path) not in str(read_exc.value)
+    assert "nonexistent_dir_secret_name" not in str(read_exc.value)
+
+    missing_export = tmp_path / "nonexistent_export_host_dir" / "out.napos-config.json"
+    with pytest.raises(FileNotFoundError) as write_exc:
+        write_config_bundle(bundle, missing_export)
+    assert str(tmp_path) not in str(write_exc.value)
+    assert "nonexistent_export_host_dir" not in str(write_exc.value)
+
+    existing_export = tmp_path / "already_here.napos-config.json"
+    existing_export.write_text("{}", encoding="utf-8")
+    with pytest.raises(FileExistsError) as exists_exc:
+        write_config_bundle(bundle, existing_export)
+    assert str(tmp_path) not in str(exists_exc.value)
 
 
 @pytest.mark.parametrize(
@@ -1392,12 +1400,16 @@ def test_portable_logo_mirror_path_is_cross_platform(tmp_path: Path) -> None:
     """Portable embedded PNG logo imports cleanly and mirrors to relative `branding/logo.png`."""
     logo_png = _synthetic_png(36, 18)
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst_dir = tmp_path / "dst"
-    dst = _open_clean_trial(dst_dir, with_products=False)
     try:
         src.set_branding(BrandingSettings(theme="harbour_slate", logo_png=logo_png, receipt_logo=True))
         _, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "portable.napos-config.json")
         assert bundle_path is not None
+    finally:
+        src.close()
+
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=False)
+    try:
         loaded = load_config_bundle(bundle_path)
         result = import_config(dst, loaded, actor="Owner")
         assert result.logo_mirrored is True
@@ -1406,7 +1418,6 @@ def test_portable_logo_mirror_path_is_cross_platform(tmp_path: Path) -> None:
         assert dst.branding_logo_path.relative_to(dst_dir).as_posix() == "branding/logo.png"
         assert dst.branding_logo_path.read_bytes() == logo_png
     finally:
-        src.close()
         dst.close()
 
 
