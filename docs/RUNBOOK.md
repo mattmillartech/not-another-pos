@@ -168,7 +168,7 @@ Use **Admin → Settings → Config export & import** to move merchant-specific 
 
 - **Transactions, ledgers, and operational state**: sales, receipts/receipt numbers, refunds, payments, payment corrections/reversals, stock movements, cash drawer events, parked carts, pending checkouts, day closes, live drawer counts (`day_close.count`), payouts, invoices, stored-value cards/entries, and `catalog_audit` history.
 - **Migrated business directories & catalog**: products, prices, stock counts, product pictures (migrated separately via Admin → Import CSV), customers, payees, and payout rates.
-- **Credentials, secrets, keys, and permissions**: staff accounts and Argon2id passcode hashes (`person`), per-clerk payout overrides (`payouts.clerk_own`), discount codes (`discount_code`), lockout counters (`codes.tries`), `till.key` / recovery keys, TLS/mTLS certificates, `access.json`, `administrator.txt`, host backup paths/timestamps/IDs (`backup.*`), and setup flags (`setup.done`, `setup.recovery_confirmed`).
+- **Credentials, secrets, keys, and permissions**: staff accounts and Argon2id passcode hashes (`person`), per-clerk payout overrides (`payouts.clerk_own`), per-clerk staff discount limits (`staff_discount.own`), per-clerk refund allowances (`refunds.clerk_allow`), discount codes (`discount_code`), lockout counters (`codes.tries`), `till.key` / recovery keys, TLS/mTLS certificates, `access.json`, `administrator.txt`, host backup paths/timestamps/IDs (`backup.*`), and setup flags (`setup.done`, `setup.recovery_confirmed`).
 
 #### Ownership, conflict, and safety policy
 

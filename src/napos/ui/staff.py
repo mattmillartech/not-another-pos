@@ -8,9 +8,16 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
+from ..domain.money import money
 from ..services.staff import StaffDesk
 from ..services.till import SaveFailed
 from .state import Good, ShellHost
+
+
+def _percent(points: int) -> str:
+    whole, part = divmod(points, 100)
+    return f"{whole}.{part:02d}".rstrip("0").rstrip(".") + "%"
+
 
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -100,6 +107,45 @@ class StaffController(QObject):
             self._rename_owner(old, self._desk.picked)
 
         self._staff_types("New name", one.name, do_rename)
+
+    def _limited_clerk(self) -> str:
+        """The picked clerk, if allowances apply to them (an admin has none)."""
+        one = self._desk.one
+        return one.name if one is not None and not one.admin else ""
+
+    def limits_view(self) -> dict[str, Any]:
+        """Payout limits and allowances for the Staff screen."""
+        till = self._host.till
+        name = self._limited_clerk()
+        per, daily = till.clerk_limits(name) if name else (0, 0)
+        return {
+            "per": money(till.clerk_payout_limit) if till.clerk_payout_limit else "Off",
+            "day": money(till.clerk_daily_limit) if till.clerk_daily_limit else "No limit",
+            "name": name,
+            "ownPer": money(per) if per else "Off",
+            "ownDay": money(daily) if daily else "No limit",
+            "own": bool(name and till.own_clerk_limits(name)),
+            "discountOwn": bool(name and till.own_staff_discount_limit(name) is not None),
+            "discountLimit": _percent(till.staff_discount_limit_for(name)) if name else "",
+            "refundAllowed": bool(name and till.clerk_can_refund(name)),
+        }
+
+    @Slot()
+    def shareOwnStaffDiscountLimit(self) -> None:
+        if not (self._host.elevated() and self._host.screen() == "staff"):
+            return
+        if name := self._limited_clerk():
+            problem = self._change_staff(lambda: self._host.till.set_own_staff_discount_limit(name, None))
+            self._host.emit(problem or Good(f"{name} now uses everyone's staff discount limit."))
+
+    @Slot()
+    def toggleClerkRefund(self) -> None:
+        if not (self._host.elevated() and self._host.screen() == "staff"):
+            return
+        if name := self._limited_clerk():
+            allowed = not self._host.till.clerk_can_refund(name)
+            problem = self._change_staff(lambda: self._host.till.set_clerk_can_refund(name, allowed))
+            self._host.emit(problem or Good(f"{name} can {'now' if allowed else 'no longer'} do refunds."))
 
     @Slot()
     def toggleActive(self) -> None:

@@ -351,7 +351,7 @@ class Till:
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
         sale = cart.sale
-        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit_for_sale(sale))
         if staff_discounts_cleared:
             cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
         return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
@@ -726,6 +726,42 @@ class Till:
             own[name] = list(limits)
         with writing():
             self.store.put_setting("payouts.clerk_own", json.dumps(own))
+
+    def own_staff_discount_limit(self, name: str) -> int | None:
+        """This clerk's own staff discount limit in percent points, or None for everyone's."""
+        own = json.loads(self.store.setting("staff_discount.own") or "{}").get(name)
+        return int(own) if own is not None else None
+
+    def staff_discount_limit_for(self, name: str) -> int:
+        """The staff discount limit that applies to this clerk."""
+        own = self.own_staff_discount_limit(name)
+        return own if own is not None else self.staff_discount_limit
+
+    def set_own_staff_discount_limit(self, name: str, limit: int | None) -> None:
+        """Give one clerk their own staff discount limit, or with None everyone's."""
+        if limit is not None and not 0 <= limit <= 10000:
+            raise ValueError("the staff discount limit must be from 0 to 100 percent")
+        own = json.loads(self.store.setting("staff_discount.own") or "{}")
+        if limit is None:
+            own.pop(name, None)
+        else:
+            own[name] = limit
+        with writing():
+            self.store.put_setting("staff_discount.own", json.dumps(own))
+
+    def staff_discount_limit_for_sale(self, sale: Sale) -> int:
+        """The widest staff limit covering the clerks named in a sale's discount labels."""
+        return self.store.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
+
+    def clerk_can_refund(self, name: str) -> bool:
+        """Whether this clerk may open Sales & refunds and refund without an admin."""
+        return name in json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+
+    def set_clerk_can_refund(self, name: str, allowed: bool) -> None:
+        names = json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+        names = [one for one in names if one != name] + ([name] if allowed else [])
+        with writing():
+            self.store.put_setting("refunds.clerk_allow", json.dumps(names))
 
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
