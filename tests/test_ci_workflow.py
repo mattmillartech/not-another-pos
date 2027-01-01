@@ -1892,36 +1892,159 @@ def _runner_platform(runner: str) -> str | None:
     return None
 
 
-def _job_platforms(job_name: str, job_lines: list[str]) -> set[str]:
-    """Return the set of platforms (`'windows'`, `'non-windows'`) on which a job can execute."""
-    if job_name == "test":
-        return {"windows", "non-windows"}
+def _parse_yaml_inline_scalar(raw_value: str) -> str:
+    """Parse a single-line YAML plain or quoted scalar value."""
+    value = raw_value.strip()
+    if not value:
+        return ""
+    if value[0] in {"'", '"'}:
+        end = _find_yaml_quote_end(value, value[0], start=1)
+        if end is not None:
+            return _unescape_yaml_quoted(value[1:end], value[0])
+    plain, _ = _split_yaml_plain_comment(value)
+    return plain
 
+
+def _extract_matrix_key_values(header_lines: list[str], matrix_key: str) -> list[str]:
+    """Extract runner values for `matrix.<matrix_key>` from a job's `strategy.matrix` block."""
+    values: list[str] = []
+    idx = 0
+    n = len(header_lines)
+    while idx < n:
+        line = header_lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        if re.match(r"^matrix:\s*(?:#.*)?$", stripped):
+            matrix_indent = len(line) - len(line.lstrip(" "))
+            idx += 1
+            while idx < n:
+                mline = header_lines[idx]
+                mstripped = mline.strip()
+                if not mstripped or mstripped.startswith("#"):
+                    idx += 1
+                    continue
+                mindent = len(mline) - len(mline.lstrip(" "))
+                if mindent <= matrix_indent:
+                    break
+
+                key_match = re.match(rf"^{re.escape(matrix_key)}:\s*(?P<rest>.*)$", mstripped)
+                if key_match:
+                    rest = _strip_yaml_comment(key_match.group("rest"))
+                    idx += 1
+                    if rest.startswith("[") and rest.endswith("]"):
+                        inner = rest[1:-1]
+                        values.extend(_parse_yaml_inline_scalar(item) for item in inner.split(",") if item.strip())
+                    elif rest:
+                        parsed = _parse_yaml_inline_scalar(rest)
+                        if parsed:
+                            values.append(parsed)
+                    else:
+                        while idx < n:
+                            item_line = header_lines[idx]
+                            item_stripped = item_line.strip()
+                            if not item_stripped or item_stripped.startswith("#"):
+                                idx += 1
+                                continue
+                            item_indent = len(item_line) - len(item_line.lstrip(" "))
+                            if item_indent <= mindent:
+                                break
+                            seq_match = re.match(r"^-\s+(?P<val>.+?)\s*$", item_stripped)
+                            if seq_match:
+                                parsed = _parse_yaml_inline_scalar(seq_match.group("val"))
+                                if parsed:
+                                    values.append(parsed)
+                            idx += 1
+                    continue
+
+                if re.match(r"^include:\s*(?:#.*)?$", mstripped):
+                    include_indent = mindent
+                    idx += 1
+                    while idx < n:
+                        inc_line = header_lines[idx]
+                        inc_stripped = inc_line.strip()
+                        if not inc_stripped or inc_stripped.startswith("#"):
+                            idx += 1
+                            continue
+                        inc_indent = len(inc_line) - len(inc_line.lstrip(" "))
+                        if inc_indent <= include_indent:
+                            break
+                        inc_match = re.match(
+                            rf"^(?:-\s+)?{re.escape(matrix_key)}:\s*(?P<val>.+?)\s*$",
+                            inc_stripped,
+                        )
+                        if inc_match:
+                            parsed = _parse_yaml_inline_scalar(inc_match.group("val"))
+                            if parsed:
+                                values.append(parsed)
+                        idx += 1
+                    continue
+
+                if re.match(r"^exclude:\s*(?:#.*)?$", mstripped):
+                    exclude_indent = mindent
+                    idx += 1
+                    while idx < n:
+                        exc_line = header_lines[idx]
+                        exc_stripped = exc_line.strip()
+                        if not exc_stripped or exc_stripped.startswith("#"):
+                            idx += 1
+                            continue
+                        exc_indent = len(exc_line) - len(exc_line.lstrip(" "))
+                        if exc_indent <= exclude_indent:
+                            break
+                        idx += 1
+                    continue
+
+                idx += 1
+            break
+        idx += 1
+    return values
+
+
+def _job_platforms(job_lines: list[str]) -> set[str]:
+    """Return the set of platforms (`'windows'`, `'non-windows'`) on which a job can execute."""
+    header_lines: list[str] = []
     runs_on: str | None = None
-    matrix_os_values: list[str] = []
     for raw_line in job_lines:
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#"):
             continue
         if re.match(r"^steps:\s*(?:#.*)?$", stripped):
             break
+        header_lines.append(raw_line)
         runs_match = re.match(r"^runs-on:\s*(?P<value>.+?)\s*$", stripped)
         if runs_match:
             runs_on = _strip_yaml_comment(runs_match.group("value"))
-            continue
-        os_list_match = re.match(r"^os:\s*\[(?P<items>[^\]]+)\]", stripped)
-        if os_list_match:
-            matrix_os_values = [item.strip() for item in os_list_match.group("items").split(",") if item.strip()]
 
-    if runs_on and "${{" not in runs_on:
-        platform = _runner_platform(runs_on)
-        if platform is not None:
-            return {platform}
+    if not runs_on:
+        return set()
 
-    if matrix_os_values:
-        resolved = {_runner_platform(item) for item in matrix_os_values}
-        if resolved and None not in resolved:
+    if "${{" not in runs_on:
+        if runs_on.startswith("[") and runs_on.endswith("]"):
+            items = [_parse_yaml_inline_scalar(item) for item in runs_on[1:-1].split(",") if item.strip()]
+            resolved = {_runner_platform(item) for item in items}
+            known = {p for p in resolved if p is not None}
+            if known:
+                return known
+        else:
+            platform = _runner_platform(runs_on)
+            if platform is not None:
+                return {platform}
+        return {"windows", "non-windows"}
+
+    matrix_ref = re.fullmatch(
+        r"\$\{\{\s*matrix\.(?P<key>[A-Za-z_][A-Za-z0-9_-]*)\s*\}\}",
+        runs_on.strip().strip("\"'"),
+    )
+    if matrix_ref:
+        matrix_values = _extract_matrix_key_values(header_lines, matrix_ref.group("key"))
+        if not matrix_values:
+            return set()
+        resolved = {_runner_platform(item) for item in matrix_values}
+        if None not in resolved:
             return {p for p in resolved if p is not None}
+        return {"windows", "non-windows"}
 
     return {"windows", "non-windows"}
 
@@ -2049,6 +2172,10 @@ def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
 
     if text.startswith("!"):
         inner = _strip_outer_parens(text[1:])
+        if inner.lower() == "true":
+            return set()
+        if inner.lower() in {"false", "0", "''", '""', "null"}:
+            return set(job_platforms)
         if re.fullmatch(
             r"(?:runner\.os\s*==\s*['\"]windows['\"]|['\"]windows['\"]\s*==\s*runner\.os)",
             inner,
@@ -2063,7 +2190,7 @@ def _eval_condition_platforms(expr: str, job_platforms: set[str]) -> set[str]:
             return job_platforms & {"windows"}
         return set(job_platforms)
 
-    if text.lower() == "false":
+    if text.lower() in {"false", "0", "''", '""', "null"}:
         return set()
 
     if re.fullmatch(
@@ -2122,7 +2249,7 @@ def _step_target_platforms(cond: str | None, job_platforms: set[str]) -> set[str
 
 
 def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set[str]) -> None:
-    """Assert required `uv` command types and full extras coverage across CI jobs."""
+    """Assert required reachable `uv` command types and full extras coverage across CI jobs."""
     jobs = _parse_workflow_jobs(workflow_text)
     ci_commands = _extract_workflow_uv_commands(workflow_text)
 
@@ -2132,27 +2259,36 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
         "fedora": {"sync": 1, "pytest": 1},
     }
 
-    for job_name, expected_counts in expected_command_counts.items():
-        assert job_name in jobs, f"Expected job {job_name!r} in CI workflow, found: {sorted(jobs)}"
-        actual_counts = Counter(_uv_command_kind(cmd) for cmd_job, cmd in ci_commands if cmd_job == job_name)
-        for kind, expected_min in expected_counts.items():
-            assert actual_counts[kind] >= expected_min, (
-                f"Expected at least {expected_min} `uv` {kind!r} command(s) in CI job {job_name!r}, "
-                f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
-            )
-
+    expected_test_platforms = {"non-windows", "windows"}
+    reachable_counts_by_job: dict[str, Counter[str]] = {}
     covered_test_platforms: set[str] = set()
     test_pytest_summary: dict[str, list[str]] = {}
+
     for job_name, job_lines in jobs.items():
-        job_platforms = _job_platforms(job_name, job_lines)
+        job_platforms = _job_platforms(job_lines)
+        if job_name == "test":
+            assert job_platforms == expected_test_platforms, (
+                "Expected CI job 'test' runner matrix to cover both platforms "
+                f"({sorted(expected_test_platforms)}), derived: {sorted(job_platforms)}"
+            )
+
+        reachable_counts: Counter[str] = Counter()
         for step in _iter_step_blocks(job_lines):
             step_scripts = _iter_job_run_scripts([line for _, line in step])
             step_commands = [cmd for script in step_scripts for cmd in _extract_uv_commands_from_script(script)]
-            pytest_commands = [cmd for cmd in step_commands if _uv_command_kind(cmd) == "pytest"]
-            if not pytest_commands:
+            if not step_commands:
                 continue
             cond = _step_if_condition(step)
             target_platforms = _step_target_platforms(cond, job_platforms)
+            if target_platforms:
+                for cmd in step_commands:
+                    kind = _uv_command_kind(cmd)
+                    if kind is not None:
+                        reachable_counts[kind] += 1
+
+            pytest_commands = [cmd for cmd in step_commands if _uv_command_kind(cmd) == "pytest"]
+            if not pytest_commands:
+                continue
             assert target_platforms, (
                 f"CI job {job_name!r} platform-specific pytest step condition {cond!r} never executes on "
                 f"job platforms {sorted(job_platforms)}"
@@ -2169,7 +2305,17 @@ def _assert_ci_workflow_extras_coverage(workflow_text: str, declared_extras: set
                 if job_name == "test":
                     covered_test_platforms |= target_platforms
 
-    expected_test_platforms = {"non-windows", "windows"}
+        reachable_counts_by_job[job_name] = reachable_counts
+
+    for job_name, expected_counts in expected_command_counts.items():
+        assert job_name in jobs, f"Expected job {job_name!r} in CI workflow, found: {sorted(jobs)}"
+        actual_counts = reachable_counts_by_job[job_name]
+        for kind, expected_min in expected_counts.items():
+            assert actual_counts[kind] >= expected_min, (
+                f"Expected at least {expected_min} reachable `uv` {kind!r} command(s) in CI job {job_name!r}, "
+                f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
+            )
+
     assert covered_test_platforms == expected_test_platforms, (
         "Expected both platform-specific pytest steps in CI job 'test' "
         f"({sorted(expected_test_platforms)}), found: {test_pytest_summary}"
@@ -2217,6 +2363,9 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
         """\
         jobs:
           test:
+            strategy:
+              matrix:
+                os: [ubuntu-24.04, windows-2025]
             runs-on: ${{ matrix.os }}
             steps:
               - run: uv sync --locked --all-extras
@@ -2240,6 +2389,71 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
         """
     )
     _assert_ci_workflow_extras_coverage(base_workflow, declared)
+
+    test_matrix_without_windows = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [ubuntu-24.04]\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_without_windows)["test"]) == {"non-windows"}
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_matrix_without_windows, declared)
+
+    test_matrix_without_linux = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os: [windows-2025]\n",
+    )
+    assert _job_platforms(_parse_workflow_jobs(test_matrix_without_linux)["test"]) == {"windows"}
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_matrix_without_linux, declared)
+
+    test_without_matrix = base_workflow.replace(
+        "    strategy:\n      matrix:\n        os: [ubuntu-24.04, windows-2025]\n    runs-on: ${{ matrix.os }}\n",
+        "    runs-on: ubuntu-24.04\n",
+    )
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_without_matrix, declared)
+
+    test_block_sequence_matrix = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os:\n          - ubuntu-24.04\n          - windows-2025\n",
+    )
+    _assert_ci_workflow_extras_coverage(test_block_sequence_matrix, declared)
+
+    test_block_sequence_matrix_without_windows = base_workflow.replace(
+        "        os: [ubuntu-24.04, windows-2025]\n",
+        "        os:\n          - ubuntu-24.04\n",
+    )
+    with pytest.raises(AssertionError, match="runner matrix"):
+        _assert_ci_workflow_extras_coverage(test_block_sequence_matrix_without_windows, declared)
+
+    test_sync_if_false = base_workflow.replace(
+        "      - run: uv sync --locked --all-extras\n",
+        "      - if: false\n        run: uv sync --locked --all-extras\n",
+        1,
+    )
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_ci_workflow_extras_coverage(test_sync_if_false, declared)
+
+    test_mypy_if_false = base_workflow.replace(
+        "      - run: uv run --locked --all-extras mypy src/napos\n",
+        "      - if: ${{ false }}\n        run: uv run --locked --all-extras mypy src/napos\n",
+    )
+    with pytest.raises(AssertionError, match="mypy"):
+        _assert_ci_workflow_extras_coverage(test_mypy_if_false, declared)
+
+    arch_sync_if_not_true = base_workflow.replace(
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n",
+        "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - if: !true\n        run: uv sync --locked --all-extras\n",
+    )
+    with pytest.raises(AssertionError, match="arch"):
+        _assert_ci_workflow_extras_coverage(arch_sync_if_not_true, declared)
+
+    fedora_sync_unreachable_windows = base_workflow.replace(
+        "  fedora:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n",
+        "  fedora:\n    runs-on: ubuntu-24.04\n    steps:\n      - if: runner.os == 'Windows'\n        run: uv sync --locked --all-extras\n",
+    )
+    with pytest.raises(AssertionError, match="fedora"):
+        _assert_ci_workflow_extras_coverage(fedora_sync_unreachable_windows, declared)
 
     arch_without_pytest = base_workflow.replace(
         "  arch:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: uv sync --locked --all-extras\n      - run: uv run --locked --all-extras pytest -n auto\n",
@@ -2585,7 +2799,10 @@ def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> Non
         """\
         jobs:
           test:
-            runs-on: ubuntu-24.04
+            strategy:
+              matrix:
+                os: [ubuntu-24.04, windows-2025]
+            runs-on: ${{ matrix.os }}
             steps:
               - run: uv sync --locked --all-extras
               - run: uv run --locked --all-extras mypy src/napos
@@ -2634,7 +2851,10 @@ def test_workflow_uv_scanner_folds_plain_and_quoted_multiline_scalars() -> None:
         """\
         jobs:
           test:
-            runs-on: ubuntu-24.04
+            strategy:
+              matrix:
+                os: [ubuntu-24.04, windows-2025]
+            runs-on: ${{ matrix.os }}
             steps:
               - run: uv sync --locked --all-extras
                   --no-extra web
@@ -2960,26 +3180,218 @@ def test_agents_md_extras_guard_requires_expected_kinds_and_platform_variants() 
         _assert_agents_md_extras_coverage(sync_moved_out_of_local_ci_block, declared)
 
 
+def _parse_pre_commit_hooks(pre_commit_text: str) -> list[dict[str, str]]:
+    """Parse hook definitions (`id`, `entry`, etc.) from `.pre-commit-config.yaml`."""
+    lines = pre_commit_text.splitlines()
+    hooks: list[dict[str, str]] = []
+    idx = 0
+    n = len(lines)
+
+    while idx < n:
+        line = lines[idx]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            idx += 1
+            continue
+        if not re.match(r"^hooks:\s*(?:#.*)?$", stripped):
+            idx += 1
+            continue
+
+        hooks_indent = len(line) - len(line.lstrip(" "))
+        idx += 1
+        hook_indent: int | None = None
+        current_hook: dict[str, str] | None = None
+
+        while idx < n:
+            hline = lines[idx]
+            hstripped = hline.strip()
+            if not hstripped or hstripped.startswith("#"):
+                idx += 1
+                continue
+            hindent = len(hline) - len(hline.lstrip(" "))
+            if hindent <= hooks_indent:
+                break
+
+            item_match = re.match(r"^\s*-\s+(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", hline)
+            if item_match and (hook_indent is None or hindent == hook_indent):
+                if current_hook is not None:
+                    hooks.append(current_hook)
+                hook_indent = hindent
+                key = item_match.group("key")
+                key_indent = item_match.start("key")
+                raw_val = item_match.group("value").strip()
+                idx += 1
+                if raw_val and raw_val[0] in {"'", '"'}:
+                    parsed_val, idx = _parse_yaml_quoted_scalar(raw_val, lines, idx, key_indent)
+                else:
+                    parsed_val = _parse_yaml_inline_scalar(raw_val)
+                current_hook = {key: parsed_val}
+                continue
+
+            if current_hook is not None and hook_indent is not None and hindent > hook_indent:
+                field_match = re.match(r"^\s*(?P<key>[A-Za-z0-9_-]+):\s*(?P<value>.*)$", hline)
+                if field_match:
+                    key = field_match.group("key")
+                    key_indent = field_match.start("key")
+                    raw_val = field_match.group("value").strip()
+                    idx += 1
+                    if raw_val and raw_val[0] in {"'", '"'}:
+                        parsed_val, idx = _parse_yaml_quoted_scalar(raw_val, lines, idx, key_indent)
+                    else:
+                        parsed_val = _parse_yaml_inline_scalar(raw_val)
+                    current_hook[key] = parsed_val
+                    continue
+
+            idx += 1
+
+        if current_hook is not None:
+            hooks.append(current_hook)
+
+    return hooks
+
+
+def _assert_pre_commit_extras_coverage(pre_commit_text: str, declared_extras: set[str]) -> None:
+    """Assert that the `mypy` pre-commit hook invokes `uv ... mypy` with all declared extras."""
+    hooks = _parse_pre_commit_hooks(pre_commit_text)
+    mypy_hooks = [hook for hook in hooks if hook.get("id") == "mypy"]
+    assert mypy_hooks, f"Expected a `mypy` hook (id: mypy) in .pre-commit-config.yaml, found hooks: {hooks}"
+
+    for hook in mypy_hooks:
+        entry = hook.get("entry", "").strip()
+        assert entry and _uv_command_kind(entry) == "mypy", (
+            f".pre-commit-config.yaml `mypy` hook must invoke `uv ... mypy`, got entry: {entry!r}"
+        )
+        missing = _missing_extras_from_uv_command(entry, declared_extras)
+        assert not missing, (
+            f".pre-commit-config.yaml `mypy` hook entry {entry!r} is missing declared optional extras: {missing} "
+            "(pass `--all-extras` or every declared `--extra`)"
+        )
+
+    for hook in hooks:
+        entry = hook.get("entry", "").strip()
+        if entry and _is_uv_sync_mypy_or_pytest_command(entry):
+            missing = _missing_extras_from_uv_command(entry, declared_extras)
+            assert not missing, (
+                f".pre-commit-config.yaml hook {hook.get('id')!r} entry {entry!r} is missing declared optional "
+                f"extras: {missing} (pass `--all-extras` or every declared `--extra`)"
+            )
+
+
+def test_pre_commit_extras_guard_binds_to_mypy_hook_id() -> None:
+    declared = {"agent", "web"}
+    base_pre_commit = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - id: mypy
+                name: mypy
+                entry: uv run --locked --all-extras mypy src/napos scripts
+                language: system
+              - id: actionlint
+                name: Lint GitHub Actions workflows
+                entry: uv run --locked actionlint
+                language: system
+        """
+    )
+    _assert_pre_commit_extras_coverage(base_pre_commit, declared)
+
+    mypy_without_uv_masked_by_sync = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - id: mypy
+                name: mypy
+                entry: mypy src/napos scripts
+                language: system
+              - id: sync-env
+                name: Sync uv environment
+                entry: uv sync --locked --all-extras
+                language: system
+        """
+    )
+    with pytest.raises(AssertionError, match=r"`mypy` hook must invoke `uv \.\.\. mypy`"):
+        _assert_pre_commit_extras_coverage(mypy_without_uv_masked_by_sync, declared)
+
+    mypy_missing_extra_masked_by_sync = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - id: mypy
+                name: mypy
+                entry: uv run --locked --extra agent mypy src/napos scripts
+                language: system
+              - id: sync-env
+                name: Sync uv environment
+                entry: uv sync --locked --all-extras
+                language: system
+        """
+    )
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_pre_commit_extras_coverage(mypy_missing_extra_masked_by_sync, declared)
+
+    mypy_running_sync_instead = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - id: mypy
+                name: mypy
+                entry: uv sync --locked --all-extras
+                language: system
+        """
+    )
+    with pytest.raises(AssertionError, match=r"`mypy` hook must invoke `uv \.\.\. mypy`"):
+        _assert_pre_commit_extras_coverage(mypy_running_sync_instead, declared)
+
+    missing_mypy_hook_with_sync = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - id: sync-env
+                name: Sync uv environment
+                entry: uv sync --locked --all-extras
+                language: system
+        """
+    )
+    with pytest.raises(AssertionError, match=r"Expected a `mypy` hook"):
+        _assert_pre_commit_extras_coverage(missing_mypy_hook_with_sync, declared)
+
+    extra_pytest_hook_missing_extra = base_pre_commit + textwrap.indent(
+        textwrap.dedent(
+            """\
+            - id: pytest-quick
+              name: pytest
+              entry: uv run --locked --extra agent pytest -q
+              language: system
+            """
+        ),
+        "      ",
+    )
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_pre_commit_extras_coverage(extra_pytest_hook_missing_extra, declared)
+
+    reordered_quoted_entry = textwrap.dedent(
+        """\
+        repos:
+          - repo: local
+            hooks:
+              - entry: "uv run --locked --all-extras mypy src/napos scripts"
+                id: mypy
+                language: system
+        """
+    )
+    _assert_pre_commit_extras_coverage(reordered_quoted_entry, declared)
+
+
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
     declared_extras = _declared_optional_extras()
 
     _assert_ci_workflow_extras_coverage(CI_WORKFLOW.read_text(encoding="utf-8"), declared_extras)
-
-    pre_commit_lines = PRE_COMMIT_CONFIG.read_text(encoding="utf-8").splitlines()
-    pre_commit_commands = [
-        _strip_yaml_comment(match.group("cmd"))
-        for line in pre_commit_lines
-        if (match := re.match(r"^\s*entry:\s*(?P<cmd>.+?)\s*$", line))
-        and _is_uv_sync_mypy_or_pytest_command(_strip_yaml_comment(match.group("cmd")))
-    ]
-    assert pre_commit_commands, "Expected at least one `mypy` or `pytest` hook entry in .pre-commit-config.yaml"
-    for cmd in pre_commit_commands:
-        missing = _missing_extras_from_uv_command(cmd, declared_extras)
-        assert not missing, (
-            f".pre-commit-config.yaml entry {cmd!r} is missing declared optional extras: {missing} "
-            "(pass `--all-extras` or every declared `--extra`)"
-        )
-
+    _assert_pre_commit_extras_coverage(PRE_COMMIT_CONFIG.read_text(encoding="utf-8"), declared_extras)
     _assert_agents_md_extras_coverage(AGENTS_MD.read_text(encoding="utf-8"), declared_extras)
 
 
