@@ -950,14 +950,25 @@ class SaleStore:
                     )
 
     @staticmethod
-    def _check_cash_refund_currency(context: _RefundContext, handover: Handover) -> None:
-        """Block cash refunds when the original sale's currency differs from the active drawer currency."""
+    def _has_stored_value_credit(handover: Handover) -> bool:
+        return any(back.method == GIFT_CARD and back.amount > 0 for back in handover.other)
+
+    @staticmethod
+    def _check_refund_currency(context: _RefundContext, handover: Handover) -> None:
+        """Block cash or stored-value refund credits when the sale currency differs from the active shop currency."""
         past = context.past
         current_currency = context.shop_currency
-        if handover.cash > 0 and past.currency_code and past.currency_code != current_currency:
+        if not past.currency_code or past.currency_code == current_currency:
+            return
+        if handover.cash > 0:
             raise RefundBlocked(
                 f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
                 f" while the till is in {current_currency}."
+            )
+        if SaleStore._has_stored_value_credit(handover):
+            raise RefundBlocked(
+                f"This sale was paid in {past.currency_code}, so it cannot be refunded to store credit"
+                f" or a gift card while the till is in {current_currency}."
             )
 
     def quotes(
@@ -986,8 +997,24 @@ class SaleStore:
         ]
         current_currency = context.shop_currency
         if past.currency_code and past.currency_code != current_currency:
-            compatible = [quote for quote in built if quote.handover.cash == 0]
+            compatible = [
+                quote
+                for quote in built
+                if quote.handover.cash == 0 and not self._has_stored_value_credit(quote.handover)
+            ]
             if not compatible:
+                has_cash = any(quote.handover.cash > 0 for quote in built)
+                has_stored_value = any(self._has_stored_value_credit(quote.handover) for quote in built)
+                if has_stored_value and not has_cash:
+                    raise RefundBlocked(
+                        f"This sale was paid in {past.currency_code}, so it cannot be refunded to store credit"
+                        f" or a gift card while the till is in {current_currency}."
+                    )
+                if has_stored_value and has_cash:
+                    raise RefundBlocked(
+                        f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash,"
+                        f" store credit, or a gift card while the till is in {current_currency}."
+                    )
                 raise RefundBlocked(
                     f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
                     f" while the till is in {current_currency}."
@@ -1226,7 +1253,7 @@ class SaleStore:
             handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit, code)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
-            self._check_cash_refund_currency(context, handover)
+            self._check_refund_currency(context, handover)
             for back in handover.other:
                 if back.method == GIFT_CARD and back.amount > 0 and not back.gift_card_code:
                     raise ValueError("A store credit code is required.")

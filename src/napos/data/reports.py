@@ -153,6 +153,9 @@ class ReportStore:
         self._has_day_close_currency = bool(
             self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='day_close_currency'").fetchone()
         )
+        self._has_refund_currency = bool(
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='refund_currency'").fetchone()
+        )
 
     # ----- the days that were closed -----
 
@@ -334,8 +337,15 @@ class ReportStore:
         ]  # fmt: skip
         return found
 
-    def payments(self, reach: Reach) -> Payments:
+    def payments(self, reach: Reach, *, currency_code: str = "") -> Payments:
         """The money taken and given back, by the way it moved: a card refunded in cash is cash."""
+        refund_join = ""
+        refund_currency_where = ""
+        refund_currency_values: tuple[str, ...] = ()
+        if currency_code and self._has_refund_currency:
+            refund_join = " LEFT JOIN refund_currency rc ON rc.refund_id = r.id"
+            refund_currency_where = " AND coalesce(rc.currency, ?) = ?"
+            refund_currency_values = (currency_code, currency_code)
         where, values = reach.rows("sale", "s")
         sales, sale_rounding = self.db.execute(
             f"SELECT coalesce(sum(s.total), 0), coalesce(sum(s.rounding), 0) FROM sale s WHERE {where}", values
@@ -350,10 +360,11 @@ class ReportStore:
         back_where, back_values = reach.rows("refund", "r")
         gift_cards_sold -= int(
             self.db.execute(
-                "SELECT coalesce(sum(b.amount), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id"
+                f"SELECT coalesce(sum(b.amount), 0) FROM refund r{refund_join}"
+                " JOIN refund_line b ON b.refund_id = r.id"
                 " JOIN sale_line l ON l.sale_id = r.sale_id AND l.position = b.position"
-                f" WHERE {back_where} AND l.gift_card_code <> ''",
-                back_values,
+                f" WHERE {back_where}{refund_currency_where} AND l.gift_card_code <> ''",
+                (*back_values, *refund_currency_values),
             ).fetchone()[0]
         )
         took = {}
@@ -370,25 +381,28 @@ class ReportStore:
             took[CASH] = (count, amount - change_given)
         where, values = reach.rows("refund", "r")
         cash, money = self.db.execute(
-            f"SELECT coalesce(sum(r.money_paid), 0), coalesce(sum(r.money), 0) FROM refund r WHERE {where}", values
+            f"SELECT coalesce(sum(r.money_paid), 0), coalesce(sum(r.money), 0) FROM refund r{refund_join}"
+            f" WHERE {where}{refund_currency_where}",
+            (*values, *refund_currency_values),
         ).fetchone()
         gave = {CASH: cash}
         # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
         for method, amount in self.db.execute(
             "SELECT CASE WHEN m.held THEN m.method ELSE m.given_by END AS way, sum(m.amount)"
-            " FROM refund r JOIN refund_method m ON m.refund_id = r.id"
-            f" WHERE {where} AND (m.held OR m.given_by <> ?) GROUP BY way",
-            (*values, CASH),
+            f" FROM refund r{refund_join} JOIN refund_method m ON m.refund_id = r.id"
+            f" WHERE {where}{refund_currency_where} AND (m.held OR m.given_by <> ?) GROUP BY way",
+            (*values, *refund_currency_values, CASH),
         ):
             gave[method] = gave.get(method, 0) + amount
         held, forfeited = self.db.execute(
-            "SELECT coalesce(sum(m.amount), 0), coalesce(sum(m.forfeited), 0) FROM refund r"
-            f" JOIN refund_method m ON m.refund_id = r.id WHERE {where} AND m.held",
-            values,
+            f"SELECT coalesce(sum(m.amount), 0), coalesce(sum(m.forfeited), 0) FROM refund r{refund_join}"
+            f" JOIN refund_method m ON m.refund_id = r.id WHERE {where}{refund_currency_where} AND m.held",
+            (*values, *refund_currency_values),
         ).fetchone()
         goods_back = self.db.execute(
-            f"SELECT coalesce(sum(b.amount), 0) FROM refund r JOIN refund_line b ON b.refund_id = r.id WHERE {where}",
-            values,
+            f"SELECT coalesce(sum(b.amount), 0) FROM refund r{refund_join}"
+            f" JOIN refund_line b ON b.refund_id = r.id WHERE {where}{refund_currency_where}",
+            (*values, *refund_currency_values),
         ).fetchone()[0]
         where, values = reach.times("v")
         reversals, undone = self.db.execute(

@@ -573,11 +573,15 @@ class RefundDesk:
             + " money as cash: "
             + ("yes" if self.cash_instead else "no"),
             "storeCreditEligible": (
-                store_credit_eligible(quote.choice, invoice_paid=bool(self.past.invoice_paid))
-                if quote is not None
-                else any(
-                    not t.method.held and (t.method.key != INVOICE or bool(self.past.invoice_paid))
-                    for t in self.past.tenders
+                0
+                if self.past.currency_code and self.past.currency_code != self.till.shop_profile.currency_code
+                else (
+                    store_credit_eligible(quote.choice, invoice_paid=bool(self.past.invoice_paid))
+                    if quote is not None
+                    else any(
+                        not t.method.held and (t.method.key != INVOICE or bool(self.past.invoice_paid))
+                        for t in self.past.tenders
+                    )
                 )
             ),
             "storeCredit": self.store_credit,

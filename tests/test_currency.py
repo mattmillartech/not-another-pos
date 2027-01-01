@@ -1537,3 +1537,188 @@ def test_currency_switch_blocked_while_unpaid_invoices_remain(tmp_path: Path) ->
     finally:
         controller.close()
         till.close()
+
+
+def test_foreign_currency_stored_value_refunds_blocked_in_quote_and_save_paths(tmp_path: Path) -> None:
+    """Foreign-currency refunds must not issue store credit or credit existing gift cards across currency switches."""
+    from napos.domain.refunds import RefundBlocked
+    from napos.domain.sale import ONE, Sale
+    from napos.services.refunds import RefundDesk
+
+    till = open_trial(tmp_path / "foreign_sv_refund_guard", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 1000, "Bakery")
+        till.put_product(loaf)
+
+        # 1) Historical USD cash sale.
+        cash_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        cash_sale.add(loaf, ONE)
+        cash_sale.pay_cash(1000)
+        cash_sale_id = till.complete("chk-sv-cash-1", "Alex", cash_sale)
+
+        # 2) Historical USD credit-card sale.
+        card_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        card_sale.add(loaf, ONE)
+        card_sale.pay_exact("Credit", 1000)
+        card_sale_id = till.complete("chk-sv-card-1", "Alex", card_sale)
+
+        # 3) Historical USD gift-card sale (card balance cleared to 0 by spending it).
+        till.store.stored_value.issue(request="sv-hist-1", code="GC-HIST-1001", amount=1000, clerk="Alex")
+        gc_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        gc_sale.add(loaf, ONE)
+        gc_sale.pay_gift_card("GC-HIST-1001", 1000, 1000)
+        gc_sale_id = till.complete("chk-sv-gc-1", "Alex", gc_sale)
+        assert till.store.stored_value.balance("GC-HIST-1001") == 0
+
+        # Pre-compute quotes in USD so save_refund() defense-in-depth is exercised directly after switching.
+        pre_quote_new_sc = till.store.quotes(
+            cash_sale_id, [ONE], to_store_credit=True, store_credit_code="SC-NEW-9901"
+        )[0]
+        pre_quote_existing_eur_sc = till.store.quotes(
+            card_sale_id, [ONE], to_store_credit=True, store_credit_code="GC-EUR-1001"
+        )[0]
+        pre_quote_existing_gc = till.store.quotes(gc_sale_id, [ONE])[0]
+
+        # Clear drawer, close day at 0, and switch shop currency to EUR.
+        till.store.save_drawer_event("drop-sv-guard-1", "cash_drop", 1000, "Alex", "end of day", "Alex")
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # Issue an active EUR gift card to verify existing cards cannot be credited from a USD refund.
+        till.store.stored_value.issue(request="sv-eur-1", code="GC-EUR-1001", amount=500, clerk="Alex")
+        assert till.store.stored_value.balance("GC-EUR-1001") == 500
+
+        # Quote path rejects new store credit, reloading an existing card, and returning to the original gift card.
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.quotes(cash_sale_id, [ONE], to_store_credit=True, store_credit_code="SC-NEW-9901")
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.quotes(card_sale_id, [ONE], to_store_credit=True, store_credit_code="GC-EUR-1001")
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.quotes(gc_sale_id, [ONE])
+
+        # Save path rejects all three even when handed valid pre-switch quotes, leaving stored value untouched.
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.save_refund(
+                "ref-sv-new-sc",
+                cash_sale_id,
+                "Alex",
+                "damaged",
+                pre_quote_new_sc,
+                to_store_credit=True,
+                store_credit_code="SC-NEW-9901",
+            )
+        assert till.gift_card_summary("SC-NEW-9901") is None
+
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.save_refund(
+                "ref-sv-existing-eur",
+                card_sale_id,
+                "Alex",
+                "damaged",
+                pre_quote_existing_eur_sc,
+                to_store_credit=True,
+                store_credit_code="GC-EUR-1001",
+            )
+        assert till.store.stored_value.balance("GC-EUR-1001") == 500
+
+        with pytest.raises(RefundBlocked, match=r"paid in USD.*store credit.*EUR"):
+            till.store.save_refund("ref-sv-existing-gc", gc_sale_id, "Alex", "damaged", pre_quote_existing_gc)
+        assert till.store.stored_value.balance("GC-HIST-1001") == 0
+
+        # RefundDesk hides store-credit eligibility and reports a problem if toggled or returning a gift-card sale.
+        desk = RefundDesk(till)
+        assert desk.open(card_sale_id) == ""
+        desk.set(0, ONE)
+        assert not desk.view()["storeCreditEligible"]
+        desk.toggle_store_credit()
+        toggled_view = desk.view()
+        assert toggled_view["ready"] is False
+        assert "USD" in toggled_view["problem"] and "EUR" in toggled_view["problem"]
+
+        assert desk.open(gc_sale_id) == ""
+        desk.set(0, ONE)
+        gc_view = desk.view()
+        assert gc_view["ready"] is False
+        assert "USD" in gc_view["problem"] and "EUR" in gc_view["problem"]
+    finally:
+        till.close()
+
+
+def test_closed_day_reconstruction_matches_original_close_with_foreign_currency_refund(tmp_path: Path) -> None:
+    """Reconstructing a closed EUR day excludes foreign-currency card refunds just like the original close."""
+    import copy
+
+    from napos.data.reports import ReportStore
+    from napos.domain.sale import ONE, Sale
+    from napos.services.refunds import RefundDesk
+
+    till = open_trial(tmp_path / "z_report_reconstruct_currency", [], demo.TAX, demo.people())
+    controller = Controller(till)
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Harbor Shop", currency_code="USD", cash_step=1))
+        loaf = Product("loaf", "Bread Loaf", 650, "Bakery")
+        till.put_product(loaf)
+
+        # Day 1 (USD): $13.00 credit-card sale, closed at 0, then switch to EUR.
+        usd_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        usd_sale.add(loaf, 2 * ONE)
+        usd_sale.pay_exact("Credit", 1300)
+        usd_sale_id = till.complete("chk-rec-usd-1", "Alex", usd_sale)
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Harbor Shop", currency_code="EUR", cash_step=1))
+
+        # Day 2 (EUR): €6.50 cash sale + historical $6.50 USD card refund + €6.50 cash drop.
+        eur_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        eur_sale.add(loaf, ONE)
+        eur_sale.pay_cash(650)
+        till.complete("chk-rec-eur-1", "Alex", eur_sale)
+
+        desk = RefundDesk(till)
+        assert desk.open(usd_sale_id) == ""
+        desk.set(0, ONE)
+        desk.set_reason("damaged")
+        assert desk.review() == ""
+        assert desk.confirm("Alex") == ""
+
+        till.store.save_drawer_event("drop-rec-eur-1", "cash_drop", 650, "Alex", "end of day", "Alex")
+
+        # Close Day 2 through the real CloseController flow and capture the original close view & Z-report.
+        controller.go("close")
+        _type_lock(controller, "4821")
+        controller.key("0")
+        controller.saveCount()
+        controller.finishDay()
+        assert controller.view["screen"] == "close_done"
+
+        original_done = copy.deepcopy(controller.view["closeDone"])
+        original_z = list(controller._closing_ctrl.last_z_report)
+        assert original_done["totalSales"] == "€6.50"
+        assert original_done["totalRefunds"] == "€0.00"
+        assert [row["method"] for row in original_done["byMethod"]] == ["Cash"]
+        assert not any("Credit" in line for line in original_z)
+
+        # Reconstruct Day 2 from Close History and verify identical breakdown and totals.
+        rstore = ReportStore(till.store)
+        close_id_2 = rstore.close_history()[0].id
+        reach = rstore.close_reach(close_id_2)
+        payments = rstore.payments(reach, currency_code="EUR")
+        assert all(way.back == 0 for way in payments.ways)
+        assert payments.refunds == 0
+        assert payments.settled == 0
+
+        assert controller._closing_ctrl.open_close_history(close_id_2) == ""
+        assert controller.view["screen"] == "close_done"
+        reconstructed_done = copy.deepcopy(controller.view["closeDone"])
+        reconstructed_z = list(controller._closing_ctrl.last_z_report)
+
+        assert reconstructed_done["byMethod"] == original_done["byMethod"]
+        assert reconstructed_done["totalSales"] == original_done["totalSales"]
+        assert reconstructed_done["totalRefunds"] == original_done["totalRefunds"]
+        assert reconstructed_done["expected"] == original_done["expected"]
+        assert reconstructed_done["counted"] == original_done["counted"]
+        assert [line for line in reconstructed_z if line.strip() != "REPRINT"] == original_z
+    finally:
+        controller.close()
+        till.close()

@@ -714,15 +714,15 @@ class CloseController(QObject):
         record = reports.book.close_record(close_id)
         if record is None:
             return "That day close could not be found."
+        close_currency = record.currency_code or self._host.till.shop_profile.currency_code
         reach = reports.book.close_reach(close_id)
-        payments = reports.book.payments(reach)
+        payments = reports.book.payments(reach, currency_code=close_currency)
         by_method = [
             (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
         total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
-        close_currency = record.currency_code or self._host.till.shop_profile.currency_code
         invoices_paid = ", ".join(f"{way} {money(paid, close_currency)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,
