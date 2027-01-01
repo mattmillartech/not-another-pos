@@ -283,3 +283,89 @@ def test_admin_remove_pack_two_tap_confirmation_and_reset_paths(app: QGuiApplica
     finally:
         ui.close(clear_source=True)
         till.close()
+
+
+def test_admin_remove_pack_resets_on_search_filters_and_modals(app: QGuiApplication, qt_messages: list[str]) -> None:
+    till = demo_till()
+    till.put_product(Product("bun", "Bun", 50, "Food", pack_name="box", pack_size=6, pack_price=250))
+    ui = ScreenHarness(till=till, messages=qt_messages)
+    try:
+        ui.admin("admin")
+        ui.app.pick("bun")
+        ui.app.editSelling()
+        QTest.qWait(30)
+
+        # 1. Opening Search and cancelling clears armed state; next tap re-arms without deleting.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.app.openAdminSearch()
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        ui.app.nameCancel()
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["editingSelling"] is True
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+        ui.tap("Remove pack")
+        assert till.products["bun"].pack_size == 6
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+
+        # 2. Opening Search and submitting clears armed state; next tap re-arms without deleting.
+        ui.app.openAdminSearch()
+        ui.write("Bun")
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["editingSelling"] is True
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+        ui.tap("Remove pack")
+        assert till.products["bun"].pack_size == 6
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+
+        # 3. Clearing admin filters clears armed state.
+        ui.app.clearAdminFilters()
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 4. Opening category filter picker (cancel and choose) clears armed state.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.app.picker.openPicker("filter_category")
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        ui.app.picker.closePicker()
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["editingSelling"] is True
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.app.picker.openPicker("filter_category")
+        QTest.qWait(30)
+        ui.app.picker.choose("Food")
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["editingSelling"] is True
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        # 5. Toggling low-stock filter and paging the product list clear armed state.
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.app.toggleAdminLowStock()
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+
+        ui.app.clearAdminFilters()
+        QTest.qWait(30)
+        ui.tap("Remove pack")
+        assert ui.app.view["admin"]["confirmRemovePack"] is True
+        ui.app.turnAdmin(1)
+        QTest.qWait(30)
+        assert ui.app.view["admin"]["confirmRemovePack"] is False
+        _assert_resting_danger(ui.button("Remove pack"))
+        assert till.products["bun"].pack_size == 6
+    finally:
+        ui.close(clear_source=True)
+        till.close()

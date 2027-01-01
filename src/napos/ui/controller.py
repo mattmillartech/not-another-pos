@@ -1645,7 +1645,8 @@ class Controller(QObject):
     def _emit(self, message: str = "", *, cart_only: bool = False, pack_exit: tuple[str, str] | None = None) -> None:
         self._pack_exit = pack_exit
         self._confirm_discard_pack = pack_exit is not None
-        if self._screen != "admin" or self._admin_panel != AdminPanel.SELLING or not self._elevated:
+        modal_open = bool(self._naming or self._lock or self._drawer_action or self._receipt_preview)
+        if self._screen != "admin" or self._admin_panel != AdminPanel.SELLING or not self._elevated or modal_open:
             self._confirm_remove_pack = False
         if self._admin_panel == AdminPanel.PICTURES and (
             not self._elevated or self._screen != "admin" or self._picture_for != self._admin
@@ -7017,7 +7018,7 @@ class Controller(QObject):
         if not self._elevated or self._screen != "admin":
             return
         last = self._admin_pages(len(self._admin_products())) - 1
-        self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
+        self._admin_page, self._confirm_remove_pack = max(0, min(min(self._admin_page, last) + by, last)), False
         self._emit()
 
     @Slot()
@@ -7035,14 +7036,13 @@ class Controller(QObject):
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
             self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
-            self._admin_page, self._admin_notice = 0, ""
+            self._admin_page, self._admin_notice, self._confirm_remove_pack = 0, "", False
             self._emit()
 
     @Slot()
     def toggleAdminLowStock(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_low_stock = not self._admin_low_stock
-            self._admin_page = 0
+            self._admin_low_stock, self._admin_page, self._confirm_remove_pack = not self._admin_low_stock, 0, False
             self._emit()
 
     # ----- bulk edit in Admin Products -----
@@ -7893,7 +7893,6 @@ class Controller(QObject):
     def editPackName(self) -> None:
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING) or self.products[self._admin].decimals:
             return
-        self._confirm_remove_pack = False
 
         def take(name: str) -> str:
             self._pack_name = " ".join(name.split())
