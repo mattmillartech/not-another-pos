@@ -812,6 +812,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "removeLogo" }
+        Method { name: "toggleHeaderLogo" }
         Method { name: "toggleReceiptLogo" }
         Method { name: "addAdminHomeScanToSale" }
         Method { name: "findAdminHomeScanInProducts" }

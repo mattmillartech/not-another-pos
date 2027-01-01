@@ -219,6 +219,7 @@ class BrandingSettings:
     theme: str = DEFAULT_THEME_KEY
     logo_png: bytes = b""
     receipt_logo: bool = False
+    header_logo: bool = False
 
     @property
     def has_logo(self) -> bool:
@@ -229,13 +230,14 @@ class BrandingSettings:
         return logo_token(self.logo_png)
 
     def normalized(self) -> BrandingSettings:
-        """Return a copy with unknown theme keys defaulted and receipt_logo cleared when no logo exists."""
+        """Return a copy with unknown theme keys defaulted and logo toggles cleared when no logo exists."""
         theme = canonical_theme_key(self.theme)
         logo = bytes(self.logo_png) if self.logo_png else b""
         return BrandingSettings(
             theme=theme,
             logo_png=logo,
             receipt_logo=bool(self.receipt_logo) and bool(logo),
+            header_logo=bool(self.header_logo) and bool(logo),
         )
 
     def check(self) -> None:

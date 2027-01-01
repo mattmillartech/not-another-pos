@@ -7,13 +7,32 @@ Item {
     readonly property bool modalOpen: !!componentRoot.v.notice.title || componentRoot.v.ask !== ""
     property var v: componentRoot.app.sell
     property var w: componentRoot.app.weighing  // follows the scale without redrawing the rest
-    Header { app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk; bannerCenter: (componentRoot.v.offerPayouts || componentRoot.v.offerRefunds) ? 396 : 452; bannerRight: (componentRoot.v.offerPayouts || componentRoot.v.offerRefunds) ? 472 : 584 }
-    Btn { x: 480; y: 4; width: 104; height: 48; size: 17; visible: !!componentRoot.v.offerPayouts; text: "Payouts"; onTapped: componentRoot.app.go("payouts") }
-    Btn { x: 368; y: 4; width: 104; height: 48; size: 17; visible: !!componentRoot.v.offerRefunds; text: "Refunds"; onTapped: componentRoot.app.go("refund") }
-    Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: componentRoot.v.parkedOpen; text: componentRoot.v.parkedCount > 0 ? "Parked (" + componentRoot.v.parkedCount + ")" : "Parked"; onTapped: componentRoot.app.toggleParked() }
-    Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: componentRoot.app.closing.openDrawer("no_sale") }
-    Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: componentRoot.app.go("start") }
-    Btn { x: 928; y: 4; width: 88; height: 48; size: 17; text: componentRoot.v.agentPending ? "Admin (" + componentRoot.v.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin_home") }
+    // Optional actions pack against the permanent toolbar, not a reserved blank slot.
+    Header {
+        app: componentRoot.app
+        title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk
+        logoSource: componentRoot.v.headerLogoSource || ""
+        clerkName: componentRoot.v.clerk || ""
+        logoAccessibleName: componentRoot.v.shop || ""
+        bannerLeft: 232
+        bannerRight: saleToolbar.x - saleToolbar.spacing
+        bannerCenter: bannerRight
+    }
+    Row {
+        id: saleToolbar
+        anchors.right: parent.right
+        anchors.rightMargin: 8
+        y: 4
+        spacing: 8
+        readonly property bool compact: !!componentRoot.v.offerPayouts && !!componentRoot.v.offerRefunds
+        readonly property int optionalWidth: compact ? 88 : 104
+        Btn { width: saleToolbar.optionalWidth; height: 48; size: 17; visible: !!componentRoot.v.offerRefunds; text: "Refunds"; onTapped: componentRoot.app.go("refund") }
+        Btn { width: saleToolbar.optionalWidth; height: 48; size: 17; visible: !!componentRoot.v.offerPayouts; text: "Payouts"; onTapped: componentRoot.app.go("payouts") }
+        Btn { width: saleToolbar.compact ? 96 : 112; height: 48; size: 17; primary: componentRoot.v.parkedOpen; text: componentRoot.v.parkedCount > 0 ? "Parked (" + componentRoot.v.parkedCount + ")" : "Parked"; onTapped: componentRoot.app.toggleParked() }
+        Btn { width: saleToolbar.compact ? 76 : 84; height: 48; size: 17; text: "Drawer"; onTapped: componentRoot.app.closing.openDrawer("no_sale") }
+        Btn { width: saleToolbar.compact ? 104 : 116; height: 48; size: 17; text: "Switch clerk"; onTapped: componentRoot.app.go("start") }
+        Btn { width: saleToolbar.compact ? 80 : 88; height: 48; size: 17; text: componentRoot.v.agentPending ? "Admin (" + componentRoot.v.agentPending + ")" : "Admin"; onTapped: componentRoot.app.go("admin_home") }
+    }
 
     Column {
         x: 8

@@ -2320,3 +2320,49 @@ def test_config_controller_import_reconciles_close_denominations_on_currency_cha
         controller.close()
         till.close()
         set_active_currency("USD")
+
+
+def test_config_bundle_header_logo_round_trip_and_legacy_default(tmp_path: Path) -> None:
+    """header_logo round-trips independently of receipt_logo, and legacy bundles without it default to False."""
+    logo_png = _synthetic_png(48, 24)
+    src = _open_clean_trial(tmp_path / "src", with_products=False)
+    try:
+        src.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_png, receipt_logo=False, header_logo=True))
+        bundle, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "header-logo.napos-config.json")
+        assert bundle_path is not None
+        raw = json.loads(bundle_path.read_text(encoding="utf-8"))
+        assert raw["config"]["branding"]["header_logo"] is True
+        assert raw["config"]["branding"]["receipt_logo"] is False
+    finally:
+        src.close()
+
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=False)
+    try:
+        loaded = load_config_bundle(bundle_path)
+        preview = preview_config_import(dst, loaded, actor="Owner")
+        header_diff = [item for item in preview.changes if item.field == "branding.header_logo"]
+        assert len(header_diff) == 1
+        assert header_diff[0].current_value == "No"
+        assert header_diff[0].incoming_value == "Yes"
+
+        import_config(dst, loaded, actor="Owner", expected_target_fingerprint=preview.target_fingerprint)
+        assert dst.branding == BrandingSettings(
+            theme="berry_hut", logo_png=logo_png, receipt_logo=False, header_logo=True
+        )
+
+        # Legacy v1 bundle missing `config.branding.header_logo` parses cleanly and defaults to False
+        legacy_payload = json.loads(serialize_config_bundle(bundle))
+        del legacy_payload["config"]["branding"]["header_logo"]
+        legacy_bundle = parse_config_bundle(json.dumps(legacy_payload))
+        assert legacy_bundle.branding.has_logo is True
+        assert legacy_bundle.branding.header_logo is False
+        assert legacy_bundle.branding.receipt_logo is False
+
+        # Non-boolean header_logo is rejected
+        bad_payload = json.loads(serialize_config_bundle(bundle))
+        bad_payload["config"]["branding"]["header_logo"] = "yes"
+        with pytest.raises(ConfigValidationError, match="header_logo"):
+            parse_config_bundle(json.dumps(bad_payload))
+    finally:
+        dst.close()

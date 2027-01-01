@@ -906,6 +906,15 @@ def preview_config_import(
         _fmt_bool(cur_brand.receipt_logo),
         _fmt_bool(inc_brand.receipt_logo),
     )
+    compare(
+        "Theme & branding",
+        "branding.header_logo",
+        "Clerk header logo",
+        cur_brand.header_logo,
+        inc_brand.header_logo,
+        _fmt_bool(cur_brand.header_logo),
+        _fmt_bool(inc_brand.header_logo),
+    )
 
     # 3. Preferences
     cur_weigh = store.weigh_settings()

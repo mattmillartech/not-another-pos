@@ -200,6 +200,14 @@ class ConfigController(QObject):
                 "page": page,
                 "pages": pages,
             }
+        logo_uses = [
+            label
+            for enabled, label in ((branding.header_logo, "clerk header"), (branding.receipt_logo, "receipts"))
+            if enabled
+        ]
+        logo_status = (
+            ("Logo saved" + (f" ({', '.join(logo_uses)})" if logo_uses else "")) if branding.has_logo else "No logo"
+        )
         return {
             "mode": self._mode,
             "busy": self._busy,
@@ -211,9 +219,7 @@ class ConfigController(QObject):
             "summary": {
                 "shopName": shop.name or "(not set)",
                 "themeName": resolve_theme(branding.theme).name,
-                "logoStatus": "Logo saved" + (" (on receipts)" if branding.receipt_logo else "")
-                if branding.has_logo
-                else "No logo",
+                "logoStatus": logo_status,
                 "paperWidth": f"{devices.columns} cols ({'80 mm' if devices.columns >= 48 else '58 mm'})",
                 "cashStep": "Off (1c)" if shop.cash_step == 1 else f"Nearest {shop.cash_step}c",
                 "taxStatus": ("On (" + ("included" if tax.included else "added") + ")") if tax.enabled else "Off",

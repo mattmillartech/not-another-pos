@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRectF, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QImage, QKeyEvent
+from PySide6.QtCore import QBuffer, QCoreApplication, QEvent, QIODevice, QPoint, QRect, QRectF, Qt, QUrl
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QPainter
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
@@ -19,10 +20,12 @@ from napos.__main__ import till_for
 from napos.agent.server import Connector
 from napos.data.corrections import CorrectionStore
 from napos.devices.hardware import Hardware
+from napos.domain.branding import BrandingSettings
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product, Sale
+from napos.domain.shop import ShopProfile
 from napos.services.day_close import DayCloseService
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
@@ -104,6 +107,128 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
         shop.tap(f"\u2039 {up}")
     shop.tap("\u2039 Admin")
     assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
+
+
+def _make_synthetic_header_logo(width: int, height: int, *, transparent: bool) -> bytes:
+    """Create a generic geometric synthetic PNG logo in memory for layout tests."""
+    fmt = QImage.Format.Format_ARGB32 if transparent else QImage.Format.Format_RGB32
+    image = QImage(width, height, fmt)
+    image.fill(Qt.GlobalColor.transparent if transparent else Qt.GlobalColor.white)
+    painter = QPainter(image)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#1f3b57"))
+    painter.drawRoundedRect(QRect(4, 4, max(8, width // 3), max(8, height - 8)), 6, 6)
+    painter.setBrush(QColor("#14633f"))
+    painter.drawEllipse(QRect(width // 2, 4, max(8, min(width // 3, height - 8)), max(8, min(width // 3, height - 8))))
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "PNG")
+    return bytes(buf.data().data())
+
+
+@pytest.mark.parametrize("refunds", [False, True])
+@pytest.mark.parametrize("payouts", [False, True])
+def test_sale_header_merchant_logo_and_toolbar_fit_at_1024x768(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path, refunds: bool, payouts: bool
+) -> None:
+    """Clerk SellScreen header logo, clerk identity, banner/warning, and toolbar never overlap at 1024x768."""
+    assert qt_app
+    till, _ = open_past_setup(tmp_path / "till")
+    long_clerk = "Bartholomew Featherstonehaugh"
+    till.add_clerk(long_clerk)
+    till.set_shop_profile(ShopProfile(name="Worshipful Company of Harbourside Bakers & Roasters"))
+    till.set_clerk_can_refund(long_clerk, refunds)
+    till.set_clerk_payout_limit(5000 if payouts else 0)
+
+    shop = Shop(till=till, messages=qt_messages)
+    try:
+        shop.app.start(long_clerk)
+        assert shop.app.sell["offerRefunds"] == refunds
+        assert shop.app.sell["offerPayouts"] == payouts
+
+        names = (["Refunds"] if refunds else []) + (["Payouts"] if payouts else [])
+        names += ["Parked", "Drawer", "Switch clerk", "Admin"]
+        buttons = [shop.button(name) for name in names]
+        rects = [item.mapRectToScene(QRectF(0, 0, item.width(), item.height())) for item in buttons]
+        assert rects[-1].right() == 1016
+        for left, right in pairwise(rects):
+            assert right.left() - left.right() == 8, (names, rects)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        logo_cases: list[tuple[str, bytes, bool]] = [
+            ("wide", _make_synthetic_header_logo(360, 90, transparent=False), True),
+            ("tall", _make_synthetic_header_logo(90, 240, transparent=True), True),
+            ("transparent", _make_synthetic_header_logo(260, 110, transparent=True), True),
+            ("fallback_text", _make_synthetic_header_logo(260, 110, transparent=True), False),
+        ]
+
+        for label, logo_bytes, enable_logo in logo_cases:
+            till.set_branding(
+                BrandingSettings(theme="berry_hut", logo_png=logo_bytes, receipt_logo=False, header_logo=enable_logo)
+            )
+            for saves in (True, False):
+                till.saves = saves
+                shop.app._emit()
+                QTest.qWait(50)
+
+                header_words = [words for words in shop.words() if words.at.top() < 56]
+                banner = shop.read("TRIAL: saved on this computer" if saves else "DEMO: nothing is saved")
+                warning = shop.read("NO BACKUP SET UP")
+                banner_left = min(banner.at.left(), warning.at.left())
+                for words in (banner, warning):
+                    assert words.at.right() <= rects[0].left() - 8, (label, saves, words, rects)
+                    assert words.size >= 14, (label, saves, words)
+                    assert not words.cut, (label, saves, words)
+
+                for number, one in enumerate(header_words):
+                    assert one.at.left() >= 0 and one.at.right() <= 1024 and one.at.bottom() <= 56, (label, one)
+                    assert not any(one.at.intersects(other.at) for other in header_words[number + 1 :]), (
+                        label,
+                        one,
+                        header_words,
+                    )
+
+                brand_row = root.findChild(QQuickItem, "headerBrandRow")
+                logo_frame = root.findChild(QQuickItem, "headerBrandLogoFrame")
+                logo_img = root.findChild(QQuickItem, "headerBrandLogo")
+                clerk_item = root.findChild(QQuickItem, "headerClerkName")
+                title_item = root.findChild(QQuickItem, "headerTitleText")
+                assert brand_row is not None and logo_frame is not None and logo_img is not None
+                assert clerk_item is not None and title_item is not None
+
+                if enable_logo:
+                    assert brand_row.isVisible(), label
+                    assert not title_item.isVisible(), label
+                    frame_rect = logo_frame.mapRectToScene(QRectF(0, 0, logo_frame.width(), logo_frame.height()))
+                    clerk_rect = clerk_item.mapRectToScene(QRectF(0, 0, clerk_item.width(), clerk_item.height()))
+                    assert frame_rect.left() >= 0 and frame_rect.top() >= 0 and frame_rect.bottom() <= 56
+                    assert clerk_rect.left() >= frame_rect.right()
+                    assert clerk_rect.right() <= banner_left - 8, (label, clerk_rect, banner_left)
+                    assert not frame_rect.intersects(banner.at) and not frame_rect.intersects(warning.at)
+                    assert not clerk_rect.intersects(banner.at) and not clerk_rect.intersects(warning.at)
+
+                    # Aspect ratio preserved cleanly inside logo_img
+                    imp_w = float(logo_img.property("implicitWidth"))
+                    imp_h = float(logo_img.property("implicitHeight"))
+                    painted_w = float(logo_img.property("paintedWidth"))
+                    painted_h = float(logo_img.property("paintedHeight"))
+                    assert painted_w > 0 and painted_h > 0
+                    assert abs((painted_w / painted_h) - (imp_w / imp_h)) < 0.08, (
+                        label,
+                        imp_w,
+                        imp_h,
+                        painted_w,
+                        painted_h,
+                    )
+                else:
+                    assert not brand_row.isVisible(), label
+                    assert title_item.isVisible(), label
+                    title_rect = title_item.mapRectToScene(QRectF(0, 0, title_item.width(), title_item.height()))
+                    assert title_rect.right() <= banner_left - 8, (label, title_rect, banner_left)
+    finally:
+        shop.close()
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:

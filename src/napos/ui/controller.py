@@ -29,7 +29,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.receipt_logo import monochrome_preview_png
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.branding import DEFAULT_THEME_KEY, THEME_PRESETS, BrandingSettings, resolve_theme, valid_theme_key
+from ..domain.branding import DEFAULT_THEME_KEY, BrandingSettings, resolve_theme, valid_theme_key
 from ..domain.catalog_csv import MAX_COUNT, MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -84,6 +84,7 @@ from ..services.till import Resumed, SaveFailed, Till, open_demo
 from . import currency as currency_ui
 from .agent_ctrl import AgentController
 from .backing_up import BackupController
+from .branding_view import build_branding_view
 from .closing import CloseController, DrawerAction
 from .configuring import ConfigController
 from .correcting import CorrectionController
@@ -113,7 +114,6 @@ from .pictures import (
     PICTURES_PER_PAGE,
     find_logos,
     find_pictures,
-    logo_picker_url,
     logo_picture_url,
     picker_picture_url,
     product_picture_url,
@@ -2917,6 +2917,11 @@ class Controller(QObject):
         return {
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
+            "headerLogoSource": (
+                logo_picture_url(self.till.branding.logo_png)
+                if (self.till.branding.header_logo and self.till.branding.has_logo)
+                else ""
+            ),
             "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
             "offerRefunds": bool(self._clerk and self.till.clerk_can_refund(self._clerk)),
             "activePanel": self._sell_panel.value,
@@ -5905,56 +5910,21 @@ class Controller(QObject):
         return receipt_logo_preview_url(branding.logo_png, self.till.devices.columns)
 
     def _branding_view(self) -> dict[str, Any]:
-        branding = self.till.branding
-        active_key = self._active_theme_key()
-        previewing = self._branding_preview_theme is not None and self._branding_preview_theme != branding.theme
-        start = self._logo_picker_page * PICTURES_PER_PAGE
-        pages = max(1, (len(self._logo_picker_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
-        columns = self.till.devices.columns
-        headers = self.till.shop_profile.header_lines
-        header_preview = [self.till.shop_profile.name or demo.SHOP, *headers]
-        return {
-            "savedTheme": branding.theme,
-            "activeTheme": active_key,
-            "savedThemeName": resolve_theme(branding.theme).name,
-            "activeThemeName": resolve_theme(active_key).name,
-            "previewing": previewing,
-            "isDefault": branding.theme == DEFAULT_THEME_KEY and not previewing,
-            "presets": [
-                {
-                    "key": preset.key,
-                    "name": preset.name,
-                    "description": preset.description,
-                    "swatches": list(preset.swatches),
-                    "saved": preset.key == branding.theme,
-                    "active": preset.key == active_key,
-                }
-                for preset in THEME_PRESETS
-            ],
-            "hasLogo": branding.has_logo,
-            "logoSource": logo_picture_url(branding.logo_png),
-            "receiptLogo": branding.receipt_logo,
-            "receiptLogoSource": (receipt_logo_preview_url(branding.logo_png, columns) if branding.has_logo else ""),
-            "receiptColumns": columns,
-            "headerPreview": "\n".join(line for line in header_preview if line),
-            "pickerOpen": self._logo_picker_open,
-            "picker": {
-                "busy": self._logo_picker_busy,
-                "error": self._logo_picker_error,
-                "page": self._logo_picker_page,
-                "pages": pages,
-                "choices": [
-                    {
-                        "name": name,
-                        "source": logo_picker_url(self._logo_picker_batch_id, index, data),
-                        "index": index,
-                    }
-                    for index, (name, data) in enumerate(
-                        self._logo_picker_choices[start : start + PICTURES_PER_PAGE], start
-                    )
-                ],
-            },
-        }
+        return build_branding_view(
+            branding=self.till.branding,
+            active_key=self._active_theme_key(),
+            preview_theme=self._branding_preview_theme,
+            columns=self.till.devices.columns,
+            shop_name=self.till.shop_profile.name,
+            header_lines=self.till.shop_profile.header_lines,
+            clerk_name=self._seller or next(iter(self.till.clerks()), "Alex"),
+            picker_open=self._logo_picker_open,
+            picker_busy=self._logo_picker_busy,
+            picker_error=self._logo_picker_error,
+            picker_page=self._logo_picker_page,
+            picker_batch_id=self._logo_picker_batch_id,
+            picker_choices=self._logo_picker_choices,
+        )
 
     def _save_branding(self, settings: BrandingSettings, *, ok_message: str = "") -> bool:
         try:
@@ -6085,20 +6055,32 @@ class Controller(QObject):
     def removeLogo(self) -> None:
         if not (self._elevated and self._screen == "branding") or not self.till.branding.has_logo:
             return
-        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False)
+        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False, header_logo=False)
         self._save_branding(updated, ok_message="Merchant logo removed.")
 
-    @Slot()
-    def toggleReceiptLogo(self) -> None:
+    def _toggle_logo_flag(self, *, header: bool) -> None:
         if not (self._elevated and self._screen == "branding"):
             return
         if not self.till.branding.has_logo:
             self._emit("Add a merchant logo first.")
             return
-        want = not self.till.branding.receipt_logo
-        updated = replace(self.till.branding, receipt_logo=want)
-        note = "Receipt header logo enabled." if want else "Receipt header logo disabled."
-        self._save_branding(updated, ok_message=note)
+        if header:
+            want = not self.till.branding.header_logo
+            updated = replace(self.till.branding, header_logo=want)
+            label = "Clerk header logo"
+        else:
+            want = not self.till.branding.receipt_logo
+            updated = replace(self.till.branding, receipt_logo=want)
+            label = "Receipt header logo"
+        self._save_branding(updated, ok_message=f"{label} {'enabled' if want else 'disabled'}.")
+
+    @Slot()
+    def toggleHeaderLogo(self) -> None:
+        self._toggle_logo_flag(header=True)
+
+    @Slot()
+    def toggleReceiptLogo(self) -> None:
+        self._toggle_logo_flag(header=False)
 
     # ----- scanner, receipt printer -----
 

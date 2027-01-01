@@ -544,6 +544,7 @@ class Store:
             for name, value in (
                 ("branding.theme", clean.theme),
                 ("branding.receipt_logo", "1" if clean.receipt_logo else "0"),
+                ("branding.header_logo", "1" if clean.header_logo else "0"),
                 ("branding.logo_png", encoded_logo),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
@@ -563,6 +564,7 @@ class Store:
             theme=values.get("branding.theme", DEFAULT_THEME_KEY),
             logo_png=logo_png,
             receipt_logo=values.get("branding.receipt_logo") == "1",
+            header_logo=values.get("branding.header_logo") == "1",
         ).normalized()
 
     # ----- weighing settings -----
