@@ -132,6 +132,11 @@ class Lock:
     token: int = 0  # identifies the active background job so stale callbacks are ignored
 
 
+NO_AUTO_UPPER_PURPOSES = frozenset(
+    {"search", "admin_search", "pick_search", "barcode", "unit", "pack_name", "network_printer"}
+)
+
+
 @dataclass
 class Naming:
     """A name being typed on the screen keyboard."""
@@ -150,6 +155,10 @@ class Naming:
     @property
     def cursor(self) -> int:
         return max(0, len(self.text) - self.after)
+
+    @property
+    def auto_upper(self) -> bool:
+        return not self.cursor and self.purpose not in NO_AUTO_UPPER_PURPOSES
 
     def move_to(self, position: int) -> None:
         self.after = len(self.text) - min(max(position, 0), len(self.text))
