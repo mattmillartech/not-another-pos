@@ -2168,6 +2168,49 @@ Module {
         Method { name: "refundSearch" }
         Method { name: "refundResetFilters" }
         Method {
+            name: "refundSetDateRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetTimeRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetItemQuery"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetClerkFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetCustomerFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetPaymentMethod"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetAmountRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetAmountExact"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundClearFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundEditFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
             name: "refundTurn"
             Parameter { name: "a1"; type: "int" }
         }

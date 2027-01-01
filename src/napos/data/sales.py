@@ -21,6 +21,7 @@ from ..domain.refunds import (
     MethodReturn,
     Plan,
     Refunded,
+    SaleFilter,
     SoldLine,
     Tender,
     plan_refund,
@@ -155,6 +156,15 @@ class InvoiceWay:
     way: str
     left: int  # of what it settled, not given back yet
     paid: int  # what was taken, after cash rounding
+
+
+@dataclass(frozen=True)
+class SaleListContext:
+    """Bounded summary context for one row on the Sales & refunds list."""
+
+    items: tuple[tuple[str, int, str, int], ...] = ()  # (name, quantity, unit, gross_weight)
+    methods: tuple[str, ...] = ()
+    customer: str = ""
 
 
 @dataclass(frozen=True)
@@ -448,12 +458,67 @@ class SaleStore:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> tuple[str, list[object]]:
         clauses: list[str] = []
         params: list[object] = []
         if bounds is not None:
             clauses.append("CAST(strftime('%s', s.at) AS INTEGER) >= ? AND CAST(strftime('%s', s.at) AS INTEGER) < ?")
             params.extend(bounds)
+        if filters is not None:
+            if filters.start_ts is not None:
+                clauses.append("CAST(strftime('%s', s.at) AS INTEGER) >= ?")
+                params.append(filters.start_ts)
+            if filters.end_ts is not None:
+                clauses.append("CAST(strftime('%s', s.at) AS INTEGER) < ?")
+                params.append(filters.end_ts)
+            if filters.time_from:
+                clauses.append("strftime('%H:%M', s.at, 'localtime') >= ?")
+                params.append(filters.time_from)
+            if filters.time_to:
+                clauses.append("strftime('%H:%M', s.at, 'localtime') <= ?")
+                params.append(filters.time_to)
+            item_clean = filters.item_query.strip()
+            if item_clean:
+                item_pattern = like_pattern(item_clean)
+                clauses.append(
+                    "EXISTS ("
+                    "SELECT 1 FROM sale_line l LEFT JOIN product p ON p.key = l.product_key"
+                    " WHERE l.sale_id = s.id AND ("
+                    "l.name LIKE ? ESCAPE '\\'"
+                    " OR l.product_key LIKE ? ESCAPE '\\'"
+                    " OR l.gift_card_code LIKE ? ESCAPE '\\'"
+                    " OR (p.code IS NOT NULL AND p.code LIKE ? ESCAPE '\\')"
+                    " OR (p.barcode IS NOT NULL AND p.barcode LIKE ? ESCAPE '\\')"
+                    "))"
+                )
+                params.extend([item_pattern, item_pattern, item_pattern, item_pattern, item_pattern])
+            clerk_clean = filters.clerk.strip()
+            if clerk_clean:
+                clauses.append("s.clerk = ? COLLATE NOCASE")
+                params.append(clerk_clean)
+            customer_clean = filters.customer.strip()
+            if customer_clean:
+                cust_pattern = like_pattern(customer_clean)
+                cust_clause, cust_params = customer_like_predicate(customer_clean, alias="c")
+                clauses.append(
+                    "("
+                    "s.customer_name LIKE ? ESCAPE '\\'"
+                    f" OR EXISTS (SELECT 1 FROM customer c WHERE c.id = s.customer_id AND {cust_clause})"
+                    " OR EXISTS (SELECT 1 FROM invoice v WHERE v.sale_id = s.id AND v.customer LIKE ? ESCAPE '\\')"
+                    ")"
+                )
+                params.extend([cust_pattern, *cust_params, cust_pattern])
+            method_clean = filters.payment_method.strip()
+            if method_clean:
+                clauses.append("EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method = ?)")
+                params.append(method_clean)
+            if filters.amount_min is not None:
+                clauses.append("s.total >= ?")
+                params.append(filters.amount_min)
+            if filters.amount_max is not None:
+                clauses.append("s.total <= ?")
+                params.append(filters.amount_max)
         cleaned = query.strip()
         if cleaned:
             pattern = like_pattern(cleaned)
@@ -488,8 +553,9 @@ class SaleStore:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> int:
-        where, params = self._sales_where(bounds, query, method_keys)
+        where, params = self._sales_where(bounds, query, method_keys, filters)
         return int(self.db.execute(f"SELECT count(*) FROM sale s{where}", params).fetchone()[0])
 
     def took_cash(self, number: int) -> bool:
@@ -508,9 +574,10 @@ class SaleStore:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> list[tuple[int, str, str, int, int, bool]]:
         """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
-        where, params = self._sales_where(bounds, query, method_keys)
+        where, params = self._sales_where(bounds, query, method_keys, filters)
         rows = self.db.execute(
             "SELECT s.id, s.at, s.clerk, s.total,"
             " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
@@ -522,6 +589,59 @@ class SaleStore:
             (int(n), at, clerk, int(total), int(refunds), bool(corrected))
             for n, at, clerk, total, refunds, corrected in rows
         ]
+
+    def sale_list_context(self, sale_ids: Sequence[int]) -> dict[int, SaleListContext]:
+        """Bounded item, standing payment method, and customer summary for a single page of sales."""
+        ids = tuple(dict.fromkeys(int(n) for n in sale_ids))
+        if not ids:
+            return {}
+        marks = ", ".join("?" for _ in ids)
+        items_by_sale: dict[int, list[tuple[str, int, str, int]]] = {sid: [] for sid in ids}
+        for sale_id, name, quantity, unit, gross_weight in self.db.execute(
+            f"SELECT sale_id, name, quantity, unit, gross_weight FROM sale_line"
+            f" WHERE sale_id IN ({marks}) ORDER BY sale_id, position",
+            ids,
+        ).fetchall():
+            items_by_sale[int(sale_id)].append((str(name), int(quantity), str(unit), int(gross_weight)))
+        methods_by_sale: dict[int, list[str]] = {sid: [] for sid in ids}
+        for sale_id, method in self.db.execute(
+            f"SELECT sale_id, method FROM standing_payment WHERE sale_id IN ({marks}) ORDER BY sale_id, position",
+            ids,
+        ).fetchall():
+            sid = int(sale_id)
+            m = str(method)
+            if m and m not in methods_by_sale[sid]:
+                methods_by_sale[sid].append(m)
+        customers_by_sale: dict[int, str] = {}
+        for sale_id, customer in self.db.execute(
+            "SELECT s.id, coalesce(nullif(s.customer_name, ''),"
+            " (SELECT v.customer FROM invoice v WHERE v.sale_id = s.id LIMIT 1), '')"
+            f" FROM sale s WHERE s.id IN ({marks})",
+            ids,
+        ).fetchall():
+            customers_by_sale[int(sale_id)] = str(customer)
+        return {
+            sid: SaleListContext(
+                items=tuple(items_by_sale[sid]),
+                methods=tuple(methods_by_sale[sid]),
+                customer=customers_by_sale.get(sid, ""),
+            )
+            for sid in ids
+        }
+
+    def historical_sale_clerks(self) -> tuple[str, ...]:
+        """Distinct historical clerk attributions recorded on saved sales, sorted case-insensitively."""
+        rows = self.db.execute(
+            "SELECT DISTINCT clerk FROM sale WHERE clerk <> '' ORDER BY clerk COLLATE NOCASE"
+        ).fetchall()
+        return tuple(str(row[0]) for row in rows)
+
+    def historical_sale_methods(self) -> tuple[str, ...]:
+        """Distinct standing payment method keys recorded on saved sales."""
+        rows = self.db.execute(
+            "SELECT DISTINCT method FROM standing_payment WHERE method <> '' ORDER BY method COLLATE NOCASE"
+        ).fetchall()
+        return tuple(str(row[0]) for row in rows)
 
     # ----- receipts -----
 
