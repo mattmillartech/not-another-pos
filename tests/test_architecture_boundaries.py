@@ -26,7 +26,7 @@ LAYER_ALLOWED_DEPENDENCIES: dict[str, frozenset[str]] = {
     "napos.data": frozenset({"napos.data", "napos.domain", "sqlcipher3"}),
     "napos.agent": frozenset({"napos.agent", "anyio", "mcp", "pydantic"}),
     "napos.diagnostics": frozenset({"napos.diagnostics", "napos.data"}),
-    "napos.support": frozenset({"napos.support", "napos.data", "napos.diagnostics", "napos.services", "sqlcipher3"}),
+    "napos.support": frozenset({"napos.support", "napos.data", "napos.diagnostics", "sqlcipher3"}),
     "napos.services": frozenset(
         {
             "napos.services",

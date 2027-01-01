@@ -113,7 +113,7 @@ def test_doctor_healthy_trial_dir_is_readonly_and_skips_bootstrap(
     assert "[OK  ] sqlcipher:" in out
     assert "[OK  ] disk_space:" in out
     assert "[OK  ] lock: unlocked (till.lock not present)" in out
-    assert "[OK  ] database.header: encrypted" in out
+    assert "[OK  ] database.header: non-plaintext 16-byte header (not decrypted or verified" in out
     assert "[OK  ] files.till.key: present (32 B)" in out
     assert "[OK  ] files.till.restoring: absent" in out
     assert "Summary: HEALTHY" in out
@@ -308,7 +308,7 @@ def test_support_bundle_enforces_allowlist_redacts_logs_skips_symlinks_and_restr
 
         doctor_txt = archive.read("doctor.txt").decode("utf-8")
         assert "napos doctor:" in doctor_txt
-        assert "[OK  ] database.header: encrypted" in doctor_txt
+        assert "[OK  ] database.header: non-plaintext 16-byte header (not decrypted or verified" in doctor_txt
 
         crash_txt = archive.read("logs/crash.log").decode("utf-8")
         assert "ERR_NATIVE_CRASH" in crash_txt
@@ -392,3 +392,159 @@ def test_doctor_and_support_bundle_run_headlessly_in_subprocess(tmp_path: Path) 
     assert bundle_path.is_file()
     with zipfile.ZipFile(bundle_path, "r") as archive:
         assert sorted(archive.namelist()) == ["doctor.txt", "logs/napos.log"]
+
+
+def test_support_constants_match_till_service() -> None:
+    from napos.services import till as till_service
+
+    assert support.DATABASE == till_service.DATABASE
+    assert support.KEY == till_service.KEY
+    assert support.RESTORING == till_service.RESTORING
+
+
+def test_doctor_flags_missing_db_with_valid_key_or_nonempty_wal_and_empty_db_with_wal(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Missing till.db with valid-sized 32-byte till.key
+    key_only = tmp_path / "key-only"
+    key_only.mkdir()
+    (key_only / "till.key").write_bytes(os.urandom(32))
+    before = _snapshot_tree(key_only)
+    code = start.main(["--doctor", str(key_only)])
+    assert code == 1
+    assert _snapshot_tree(key_only) == before
+    out = capsys.readouterr().out
+    assert "[FAIL] database.consistency: till.db is missing beside till.key" in out
+    assert "Restore till.db from a backup, or remove till.key" in out
+    assert "Summary: UNHEALTHY" in out
+
+    # Missing till.db with non-empty till.db-wal
+    wal_only = tmp_path / "wal-only"
+    wal_only.mkdir()
+    (wal_only / "till.db-wal").write_bytes(b"\x01\x02\x03\x04")
+    before = _snapshot_tree(wal_only)
+    code = start.main(["--doctor", str(wal_only)])
+    assert code == 1
+    assert _snapshot_tree(wal_only) == before
+    out = capsys.readouterr().out
+    assert "[FAIL] database.consistency: till.db is missing while till.db-wal is non-empty" in out
+    assert "first move till.db-wal and till.db-shm to another folder" in out
+    assert "Summary: UNHEALTHY" in out
+
+    # Empty 0-byte till.db with till.db-wal present
+    empty_db_wal = tmp_path / "empty-db-wal"
+    empty_db_wal.mkdir()
+    (empty_db_wal / "till.db").write_bytes(b"")
+    (empty_db_wal / "till.db-wal").write_bytes(b"")
+    before = _snapshot_tree(empty_db_wal)
+    code = start.main(["--doctor", str(empty_db_wal)])
+    assert code == 1
+    assert _snapshot_tree(empty_db_wal) == before
+    out = capsys.readouterr().out
+    assert "[FAIL] database.consistency: till.db is empty (0 bytes) while till.db-wal is present" in out
+    assert "first move till.db-wal and till.db-shm to another folder" in out
+    assert "Summary: UNHEALTHY" in out
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="POSIX non-root inaccessible directory test")
+@pytest.mark.parametrize("mode", [0o000, 0o400])
+def test_doctor_handles_inaccessible_directory_without_permission_error(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: int,
+) -> None:
+    trial_dir = tmp_path / f"locked-{mode:04o}"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+
+    trial_dir.chmod(mode)
+    try:
+        code = start.main(["--doctor", str(trial_dir)])
+    finally:
+        trial_dir.chmod(0o700)
+
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] permissions.trial_dir:" in out
+    assert "(not accessible)" in out
+    assert "Summary: UNHEALTHY" in out
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_fragment"),
+    [
+        (b"\x00" * 4096, "all-zero 16-byte header"),
+        (b"\xff" * 4096, "repeated-byte 16-byte header"),
+        ((b"not a database!!\n" * 256)[:4096], "printable-text 16-byte header"),
+        (bytes(range(256)) + b"\x80\x90" * 10, "too small"),
+        (bytes(range(256)) * 3 + b"\x80\x90", "not a multiple of 512-byte page size"),
+    ],
+)
+def test_doctor_flags_invalid_db_headers_and_sizes(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    payload: bytes,
+    expected_fragment: str,
+) -> None:
+    trial_dir = tmp_path / "invalid-header"
+    trial_dir.mkdir()
+    (trial_dir / "till.key").write_bytes(os.urandom(32))
+    (trial_dir / "till.db").write_bytes(payload)
+
+    code = start.main(["--doctor", str(trial_dir)])
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "[FAIL] database.header:" in out
+    assert expected_fragment in out
+    assert "Summary: UNHEALTHY" in out
+
+
+def test_doctor_and_support_bundle_survive_missing_pyside6_and_sqlcipher(tmp_path: Path) -> None:
+    trial_dir = tmp_path / "dep-failure-trial"
+    till, _ = open_past_setup(trial_dir)
+    till.close()
+    logs_dir = trial_dir / "logs"
+    logs_dir.mkdir(exist_ok=True)
+    (logs_dir / "napos.log").write_text("2026-01-01T00:00:00.000Z INFO napos ok\n", encoding="utf-8")
+
+    bundle_path = tmp_path / "dep-failure-bundle.zip"
+    blocker_script = (
+        "import sys\n"
+        "class _Blocker:\n"
+        "    def find_spec(self, fullname, path=None, target=None):\n"
+        "        root = fullname.split('.', 1)[0]\n"
+        "        if root in ('PySide6', 'sqlcipher3'):\n"
+        "            raise ImportError(f'blocked {fullname}')\n"
+        "        return None\n"
+        "sys.meta_path.insert(0, _Blocker())\n"
+        "from napos.__main__ import main\n"
+        "raise SystemExit(main(sys.argv[1:]))\n"
+    )
+
+    doctor_proc = subprocess.run(
+        [sys.executable, "-c", blocker_script, "--doctor", str(trial_dir)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert doctor_proc.returncode == 1, doctor_proc.stderr
+    assert doctor_proc.stderr == ""
+    assert "[FAIL] qt: PySide6/Qt unavailable" in doctor_proc.stdout
+    assert "[FAIL] sqlcipher: SQLCipher unavailable" in doctor_proc.stdout
+    assert "[OK  ] database.header: non-plaintext 16-byte header" in doctor_proc.stdout
+    assert "Summary: UNHEALTHY" in doctor_proc.stdout
+
+    bundle_proc = subprocess.run(
+        [sys.executable, "-c", blocker_script, "--support-bundle", str(trial_dir), "--output", str(bundle_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert bundle_proc.returncode == 0, bundle_proc.stderr
+    assert bundle_path.is_file()
+    with zipfile.ZipFile(bundle_path, "r") as archive:
+        assert sorted(archive.namelist()) == ["doctor.txt", "logs/napos.log"]
+        doctor_txt = archive.read("doctor.txt").decode("utf-8")
+        assert "[FAIL] qt: PySide6/Qt unavailable" in doctor_txt
+        assert "[FAIL] sqlcipher: SQLCipher unavailable" in doctor_txt

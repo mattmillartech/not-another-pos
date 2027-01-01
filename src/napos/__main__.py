@@ -27,31 +27,29 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TextIO
 
-from PySide6.QtCore import QCoreApplication, QSocketNotifier, QUrl
-from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import QApplication, QInputDialog, QLineEdit, QMessageBox
-
 if TYPE_CHECKING:
     from types import FrameType
 
+    from PySide6.QtGui import QGuiApplication as QGuiApplicationType
     from PySide6.QtQuick import QQuickView
 
+    from .devices.hardware import Hardware
+    from .services.till import Till
+    from .ui.controller import Controller
     from .web.server import Portal
 
-from . import demo
 from .data.lock import TillInUse
-from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
-from .devices.hardware import Hardware
 from .diagnostics import bootstrap_diagnostics, fallback_log_dir, sanitize_text
-from .domain.money import money
-from .domain.scale import ScaleSimulator
-from .services.health import check_health
-from .services.restore import Finished, RestoreError, Unfinished, restore, resume_pending, rotate_key, verify_backup
-from .services.till import Till, open_trial
 from .support import create_support_bundle, format_doctor_report, run_doctor
-from .ui.controller import Controller, demo_till
-from .ui.paying_out import add_sample_payouts, demo_payouts
-from .ui.window import make_customer_view, make_view, present_clerk_window, use_bundled_font
+
+# Lazily populated on non-diagnostic code paths so --doctor and --support-bundle
+# can still report missing or broken PySide6 / SQLCipher runtimes.
+QGuiApplication: Any = None
+QApplication: Any = None
+QMessageBox: Any = None
+use_bundled_font: Any = None
+make_view: Any = None
+make_customer_view: Any = None
 
 RunMode = Literal["demo", "trial"]
 CommandMode = Literal["demo", "trial", "verify", "rotate", "health", "resume", "doctor", "support-bundle"]
@@ -78,8 +76,10 @@ def _format_signal_names(raw: bytes) -> str:
 
 
 @contextmanager
-def _qt_signal_shutdown(app: QGuiApplication, log: logging.Logger) -> Iterator[None]:
+def _qt_signal_shutdown(app: QGuiApplicationType, log: logging.Logger) -> Iterator[None]:
     """Bridge OS termination signals into the Qt event loop via a wakeup socket."""
+    from PySide6.QtCore import QCoreApplication, QSocketNotifier
+
     if not isinstance(app, QCoreApplication) or threading.current_thread() is not threading.main_thread():
         yield
         return
@@ -276,6 +276,9 @@ def open_till(options: LaunchOptions) -> Till | None:
         raise ValueError("Maintenance cannot open a selling till.")
     if options.trial_dir is None:
         return None
+    from . import demo
+    from .services.till import open_trial
+
     return open_trial(options.trial_dir, demo.PRODUCTS, demo.TAX, demo.people(), agent_dir=options.agent_dir)
 
 
@@ -304,10 +307,25 @@ def show_problem(message: str) -> None:
     """Say in a window why the till did not start: started from an icon, it has no terminal to say it in."""
     if sys.stderr is not None:
         print(message, file=sys.stderr, flush=True)
-    app = QApplication(sys.argv[:1])
+    app_cls = QApplication
+    if app_cls is None:
+        from PySide6.QtWidgets import QApplication as _QApplication
+
+        app_cls = _QApplication
+    msg_box = QMessageBox
+    if msg_box is None:
+        from PySide6.QtWidgets import QMessageBox as _QMessageBox
+
+        msg_box = _QMessageBox
+    font_fn = use_bundled_font
+    if font_fn is None:
+        from .ui.window import use_bundled_font as _use_bundled_font
+
+        font_fn = _use_bundled_font
+    app = app_cls(sys.argv[:1])
     with suppress(RuntimeError):
-        use_bundled_font()
-    QMessageBox.critical(None, "Not Another POS", message)
+        font_fn()
+    msg_box.critical(None, "Not Another POS", message)
     del app
 
 
@@ -317,22 +335,31 @@ def controller_for(till: Till | None, hardware: Hardware | None = None) -> Contr
     A trial uses this computer's printer, drawer and scale, as set up under Admin >
     Settings, and none until then. The scanner is real in both.
     """
+    from .devices import CashDrawerSimulator, KeyboardScanner, ReceiptPrinterSimulator
+    from .devices.hardware import Hardware as HardwareImpl
+    from .domain.scale import ScaleSimulator
+    from .ui.controller import Controller as ControllerImpl
+    from .ui.controller import demo_till
+    from .ui.paying_out import demo_payouts
+
     if till is None:
         scale = ScaleSimulator(live=True)
         scale.set_reading(350, unit="kg", stable=True)
         demo_shop = demo_till(CashDrawerSimulator())
         demo_payouts(demo_shop)
-        return Controller(
+        return ControllerImpl(
             demo_shop,
             printer=ReceiptPrinterSimulator(),
             scanner=KeyboardScanner(),
             scale=scale,
         )
-    return Controller(till, scanner=KeyboardScanner(), hardware=hardware or Hardware())
+    return ControllerImpl(till, scanner=KeyboardScanner(), hardware=hardware or HardwareImpl())
 
 
 def ask_recovery_key() -> str:
     """Read the recovery key from the keyboard without showing it, or from a pipe. Never from the arguments."""
+    from .services.restore import RestoreError
+
     prompt = "Recovery key of the till that made the backup: "
     if sys.stdin is None or sys.stdin.closed:
         raise RestoreError("No recovery key input available.")
@@ -346,6 +373,9 @@ def ask_recovery_key() -> str:
 
 def put_back(source: Path | None, folder: Path) -> int:
     """Restore a backup, and say what is in it so that it can be set beside what was taken."""
+    from .domain.money import money
+    from .services.restore import Finished, RestoreError, Unfinished, restore, resume_pending
+
     try:
         done = resume_pending(folder) if source is None else restore(source, folder, ask_recovery_key)
     except (Unfinished, Finished) as error:  # something was changed, and it says what
@@ -408,6 +438,8 @@ def main(argv: list[str] | None = None) -> int:
         return put_back(None, options.trial_dir)
     if options.mode == "health":
         assert options.trial_dir is not None
+        from .services.health import check_health
+
         status, counts = check_health(options.trial_dir)
         print(json.dumps({"status": status, "log_counts": counts}))
         return int(status != "ok")
@@ -420,8 +452,14 @@ def main(argv: list[str] | None = None) -> int:
         if sys.platform.startswith("linux") and not (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")):
             print("Key rotation requires a private graphical desktop.", file=sys.stderr)
             return 1
-        desktop = QApplication.instance() or QApplication(sys.argv[:1])
-        if not isinstance(desktop, QApplication) or desktop.platformName() in ("offscreen", "minimal"):
+        from PySide6.QtWidgets import QApplication as _QApplication
+        from PySide6.QtWidgets import QInputDialog, QLineEdit
+
+        from .services.restore import Finished, RestoreError, Unfinished, rotate_key
+
+        app_cls = QApplication or _QApplication
+        desktop = app_cls.instance() or app_cls(sys.argv[:1])
+        if not isinstance(desktop, app_cls) or desktop.platformName() in ("offscreen", "minimal"):
             print("Key rotation requires a private graphical desktop.", file=sys.stderr)
             return 1
 
@@ -448,6 +486,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if options.mode == "verify":
         assert options.verify is not None
+        from .services.restore import RestoreError, verify_backup
+
         try:
             sales = verify_backup(options.verify, ask_recovery_key)
         except (RestoreError, OSError, KeyboardInterrupt):
@@ -486,10 +526,32 @@ def main(argv: list[str] | None = None) -> int:
         try:
             diagnostics.attach_file_logging(trial_dir=options.trial_dir, enable_faulthandler=True)
             if options.sample_payouts and till is not None:
+                from .ui.paying_out import add_sample_payouts
+
                 print(add_sample_payouts(till))
                 return 0
+            from PySide6.QtCore import QUrl
+
+            from .ui.window import present_clerk_window
+
+            gui_app_cls = QGuiApplication
+            if gui_app_cls is None:
+                from PySide6.QtGui import QGuiApplication as _QGuiApplication
+
+                gui_app_cls = _QGuiApplication
+            make_view_fn = make_view
+            if make_view_fn is None:
+                from .ui.window import make_view as _make_view
+
+                make_view_fn = _make_view
+            make_customer_view_fn = make_customer_view
+            if make_customer_view_fn is None:
+                from .ui.window import make_customer_view as _make_customer_view
+
+                make_customer_view_fn = _make_customer_view
+
             diagnostics.install_qt_handler()
-            app = QGuiApplication(sys.argv[:1])
+            app = gui_app_cls(sys.argv[:1])
             controller = controller_for(till)
             if options.web_admin is not None:
                 try:
@@ -503,12 +565,12 @@ def main(argv: list[str] | None = None) -> int:
                 except (ImportError, OSError, ValueError):
                     log.error("Web administration unavailable. Check port 8443, the web extra and certificates.")
             app.aboutToQuit.connect(controller.close)
-            view = make_view(controller, mode=run_mode)
+            view = make_view_fn(controller, mode=run_mode)
             # Fullscreen covers the clerk output, including a panel stacked above ordinary
             # fullscreen windows. It does not stop or reconfigure that panel.
             present_clerk_window(view, fullscreen=options.fullscreen)
             try:  # the till sells with or without it
-                customer = make_customer_view(controller, view)
+                customer = make_customer_view_fn(controller, view)
             except RuntimeError:
                 log.exception("the customer screen could not be opened")
             if customer is not None:
@@ -516,7 +578,7 @@ def main(argv: list[str] | None = None) -> int:
                 view.requestActivate()
                 view.visibleChanged.connect(lambda shown: None if shown else app.quit())  # it must not outlive the till
             with _qt_signal_shutdown(app, log):
-                return app.exec()
+                return int(app.exec())
         except Exception:
             log.exception("till failed during startup or execution")
             raise

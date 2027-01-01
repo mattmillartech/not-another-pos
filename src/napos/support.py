@@ -23,9 +23,13 @@ from typing import Literal
 from .data.lock import LOCK
 from .data.permissions import is_link, owned_by_another_windows_user, try_to_restrict, windows_owner_sid
 from .diagnostics import LOG_DIR_NAME, sanitize_text
-from .services.till import DATABASE, KEY, RESTORING
+
+DATABASE = "till.db"
+KEY = "till.key"
+RESTORING = "till.restoring"
 
 SQLITE_PLAINTEXT_HEADER = b"SQLite format 3\x00"
+MIN_SQLITE_PAGE_BYTES = 512
 EXPECTED_KEY_BYTES = 32
 LOW_DISK_BYTES = 50 * 1024 * 1024  # 50 MiB
 RESTORING_PART = f"{RESTORING}.part"
@@ -119,6 +123,41 @@ def _runtime_checks() -> list[DoctorCheck]:
     return checks
 
 
+@dataclass(frozen=True)
+class _PathProbe:
+    """Result of probing a path without following symlinks or raising OSError."""
+
+    exists: bool
+    is_link: bool
+    stat_result: os.stat_result | None
+    error: OSError | None
+
+    @property
+    def is_dir(self) -> bool:
+        return self.stat_result is not None and stat.S_ISDIR(self.stat_result.st_mode)
+
+    @property
+    def is_file(self) -> bool:
+        return self.stat_result is not None and stat.S_ISREG(self.stat_result.st_mode)
+
+
+def _probe_path(path: Path) -> _PathProbe:
+    """Safely inspect path metadata without following symlinks or raising OSError."""
+    try:
+        link = is_link(path)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR):
+            return _PathProbe(exists=False, is_link=False, stat_result=None, error=None)
+        return _PathProbe(exists=False, is_link=False, stat_result=None, error=error)
+    try:
+        st = os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return _PathProbe(exists=False, is_link=link, stat_result=None, error=None)
+    except OSError as error:
+        return _PathProbe(exists=False, is_link=link, stat_result=None, error=error)
+    return _PathProbe(exists=True, is_link=link, stat_result=st, error=None)
+
+
 def _inspect_permissions(
     label: str,
     path: Path,
@@ -127,15 +166,15 @@ def _inspect_permissions(
     private_file: bool = False,
 ) -> DoctorCheck:
     """Inspect permissions and ownership of a path without modifying it."""
-    if is_link(path):
+    probe = _probe_path(path)
+    if probe.error is not None:
+        return DoctorCheck(f"permissions.{label}", "FAIL", f"inaccessible: {probe.error}")
+    if probe.is_link:
         return DoctorCheck(f"permissions.{label}", "FAIL", "symlink or junction (refused)")
-    if not path.exists():
+    if not probe.exists or probe.stat_result is None:
         return DoctorCheck(f"permissions.{label}", "INFO", "missing")
 
-    try:
-        st = os.lstat(path)
-    except OSError as error:
-        return DoctorCheck(f"permissions.{label}", "FAIL", f"stat failed: {error}")
+    st = probe.stat_result
 
     readable = os.access(path, os.R_OK)
     writable = os.access(path, os.W_OK)
@@ -174,18 +213,18 @@ def _inspect_permissions(
 
 def _inspect_db_header(db_path: Path) -> DoctorCheck:
     """Inspect the first 16 bytes of till.db read-only without opening SQLite or reading till.key."""
-    if is_link(db_path):
-        return DoctorCheck("database.header", "FAIL", "till.db is a symlink or junction (not read)")
-    if not db_path.exists():
-        return DoctorCheck("database.header", "INFO", "till.db not present")
-    if not db_path.is_file():
-        return DoctorCheck("database.header", "FAIL", "till.db is not a regular file")
-    try:
-        size = db_path.stat().st_size
-    except OSError as error:
-        return DoctorCheck("database.header", "FAIL", f"could not stat till.db: {error}")
+    probe = _probe_path(db_path)
+    if probe.error is not None:
+        return DoctorCheck("database.header", "FAIL", f"could not stat {DATABASE}: {probe.error}")
+    if probe.is_link:
+        return DoctorCheck("database.header", "FAIL", f"{DATABASE} is a symlink or junction (not read)")
+    if not probe.exists or probe.stat_result is None:
+        return DoctorCheck("database.header", "INFO", f"{DATABASE} not present")
+    if not probe.is_file:
+        return DoctorCheck("database.header", "FAIL", f"{DATABASE} is not a regular file")
+    size = probe.stat_result.st_size
     if size == 0:
-        return DoctorCheck("database.header", "FAIL", "till.db is empty (0 bytes)")
+        return DoctorCheck("database.header", "FAIL", f"{DATABASE} is empty (0 bytes)")
 
     try:
         flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
@@ -195,23 +234,53 @@ def _inspect_db_header(db_path: Path) -> DoctorCheck:
         finally:
             os.close(fd)
     except OSError as error:
-        return DoctorCheck("database.header", "FAIL", f"could not read till.db header: {error}")
+        return DoctorCheck("database.header", "FAIL", f"could not read {DATABASE} header: {error}")
 
     if len(header) < 16:
-        return DoctorCheck("database.header", "FAIL", f"till.db truncated ({len(header)} bytes)")
+        return DoctorCheck("database.header", "FAIL", f"{DATABASE} truncated ({len(header)} bytes)")
     if header == SQLITE_PLAINTEXT_HEADER:
         return DoctorCheck("database.header", "FAIL", "plain SQLite header detected (unencrypted)")
-    return DoctorCheck("database.header", "OK", "encrypted (non-plaintext 16-byte header)")
+    if header == b"\x00" * 16:
+        return DoctorCheck("database.header", "FAIL", "all-zero 16-byte header (corrupt or zero-filled file)")
+    if len(set(header)) == 1:
+        return DoctorCheck(
+            "database.header",
+            "FAIL",
+            f"repeated-byte 16-byte header (0x{header[0]:02x} * 16; not a valid SQLCipher salt)",
+        )
+    if all(32 <= byte <= 126 or byte in (9, 10, 13) for byte in header):
+        return DoctorCheck("database.header", "FAIL", "printable-text 16-byte header (not a SQLCipher database)")
+    if size < MIN_SQLITE_PAGE_BYTES:
+        return DoctorCheck(
+            "database.header",
+            "FAIL",
+            f"{DATABASE} too small ({size} bytes; minimum SQLite/SQLCipher page size is {MIN_SQLITE_PAGE_BYTES} bytes)",
+        )
+    if size % MIN_SQLITE_PAGE_BYTES != 0:
+        return DoctorCheck(
+            "database.header",
+            "FAIL",
+            f"{DATABASE} size ({size} bytes) is not a multiple of {MIN_SQLITE_PAGE_BYTES}-byte page size "
+            "(truncated or non-database file)",
+        )
+    return DoctorCheck(
+        "database.header",
+        "OK",
+        "non-plaintext 16-byte header (not decrypted or verified; run napos --health DIR for full verification)",
+    )
 
 
 def _probe_lock_readonly(trial_dir: Path) -> DoctorCheck:
     """Probe till.lock read-only if it already exists, never creating files or .ask markers."""
     lock_path = trial_dir / LOCK
-    if is_link(lock_path):
+    probe = _probe_path(lock_path)
+    if probe.error is not None:
+        return DoctorCheck("lock", "WARN", f"could not inspect {LOCK}: {probe.error}")
+    if probe.is_link:
         return DoctorCheck("lock", "FAIL", f"{LOCK} is a symlink or junction (not probed)")
-    if not lock_path.exists():
+    if not probe.exists:
         return DoctorCheck("lock", "OK", f"unlocked ({LOCK} not present)")
-    if not lock_path.is_file():
+    if not probe.is_file:
         return DoctorCheck("lock", "FAIL", f"{LOCK} is not a regular file")
 
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
@@ -298,32 +367,50 @@ else:
         raise AssertionError("Windows lock probe called on POSIX")
 
 
+def _describe_probe(probe: _PathProbe) -> str:
+    """Return a read-only presence and size summary for a probed path."""
+    if probe.error is not None:
+        return f"inaccessible ({probe.error})"
+    if probe.is_link:
+        return "symlink/junction"
+    if not probe.exists or probe.stat_result is None:
+        return "missing"
+    if probe.is_dir:
+        return "directory"
+    return f"present ({_format_bytes(probe.stat_result.st_size)})"
+
+
 def _describe_file(path: Path) -> str:
     """Return a read-only presence and size summary for a file or directory."""
-    if is_link(path):
-        return "symlink/junction"
-    if not path.exists():
-        return "missing"
-    try:
-        st = os.lstat(path)
-    except OSError as error:
-        return f"unreadable ({error})"
-    if stat.S_ISDIR(st.st_mode):
-        return "directory"
-    return f"present ({_format_bytes(st.st_size)})"
+    return _describe_probe(_probe_path(path))
+
+
+def _file_inventory_check(name: str, probe: _PathProbe) -> DoctorCheck:
+    """Report a file's presence/size while flagging symlinks or inaccessible paths."""
+    if probe.error is not None:
+        return DoctorCheck(name, "FAIL", f"inaccessible: {probe.error}")
+    if probe.is_link:
+        return DoctorCheck(name, "FAIL", "symlink/junction (refused)")
+    return DoctorCheck(name, "INFO", _describe_probe(probe))
 
 
 def run_doctor(trial_dir: Path) -> DoctorReport:
     """Run read-only runtime and trial folder health checks without mutating trial_dir."""
     checks: list[DoctorCheck] = _runtime_checks()
 
-    if is_link(trial_dir):
-        checks.append(DoctorCheck("trial_dir", "WARN", f"{trial_dir} is a symlink or junction"))
+    try:
+        if is_link(trial_dir):
+            checks.append(DoctorCheck("trial_dir", "WARN", f"{trial_dir} is a symlink or junction"))
+        dir_exists = trial_dir.exists()
+        dir_is_dir = trial_dir.is_dir() if dir_exists else False
+    except OSError as error:
+        checks.append(DoctorCheck("trial_dir", "FAIL", f"{trial_dir} is inaccessible: {error}"))
+        return DoctorReport(trial_dir=trial_dir, checks=tuple(checks))
 
-    if not trial_dir.exists():
+    if not dir_exists:
         checks.append(DoctorCheck("trial_dir", "FAIL", f"{trial_dir} does not exist"))
         return DoctorReport(trial_dir=trial_dir, checks=tuple(checks))
-    if not trial_dir.is_dir():
+    if not dir_is_dir:
         checks.append(DoctorCheck("trial_dir", "FAIL", f"{trial_dir} is not a directory"))
         return DoctorReport(trial_dir=trial_dir, checks=tuple(checks))
 
@@ -362,70 +449,117 @@ def run_doctor(trial_dir: Path) -> DoctorReport:
     # Lock status (read-only)
     checks.append(_probe_lock_readonly(trial_dir))
 
-    # Database header and key/DB consistency (never reading till.key bytes)
+    # Database header and key/DB/WAL startup consistency (never reading till.key bytes)
     checks.append(_inspect_db_header(db_path))
 
-    db_present = not is_link(db_path) and db_path.exists()
-    key_is_link = is_link(key_path)
-    key_present = not key_is_link and key_path.exists()
-    if key_is_link:
+    db_probe = _probe_path(db_path)
+    wal_probe = _probe_path(wal_path)
+    shm_probe = _probe_path(shm_path)
+    key_probe = _probe_path(key_path)
+    restoring_probe = _probe_path(restoring_path)
+    restoring_part_probe = _probe_path(restoring_part_path)
+    logs_probe = _probe_path(logs_dir)
+
+    db_present = db_probe.exists and not db_probe.is_link and db_probe.error is None
+    db_missing = not db_probe.exists and not db_probe.is_link and db_probe.error is None
+    db_size = db_probe.stat_result.st_size if db_probe.stat_result is not None else 0
+    wal_present = wal_probe.exists and not wal_probe.is_link and wal_probe.error is None
+    wal_size = wal_probe.stat_result.st_size if wal_probe.stat_result is not None else 0
+    key_present = key_probe.exists and not key_probe.is_link and key_probe.error is None
+
+    if key_probe.error is not None:
+        checks.append(DoctorCheck("files.till.key", "FAIL", f"inaccessible: {key_probe.error}"))
+    elif key_probe.is_link:
         checks.append(DoctorCheck("files.till.key", "FAIL", "symlink/junction (refused)"))
-    elif key_present:
-        try:
-            key_size = os.lstat(key_path).st_size
-            if key_size != EXPECTED_KEY_BYTES:
-                checks.append(
-                    DoctorCheck(
-                        "files.till.key",
-                        "FAIL",
-                        f"unexpected size ({key_size} bytes; expected {EXPECTED_KEY_BYTES} bytes)",
-                    )
+    elif key_present and key_probe.stat_result is not None:
+        key_size = key_probe.stat_result.st_size
+        if key_size != EXPECTED_KEY_BYTES:
+            checks.append(
+                DoctorCheck(
+                    "files.till.key",
+                    "FAIL",
+                    f"unexpected size ({key_size} bytes; expected {EXPECTED_KEY_BYTES} bytes)",
                 )
-            else:
-                checks.append(DoctorCheck("files.till.key", "OK", f"present ({_format_bytes(key_size)})"))
-        except OSError as error:
-            checks.append(DoctorCheck("files.till.key", "FAIL", f"stat failed: {error}"))
+            )
+        else:
+            checks.append(DoctorCheck("files.till.key", "OK", f"present ({_format_bytes(key_size)})"))
     elif db_present:
         checks.append(
             DoctorCheck(
                 "files.till.key",
                 "FAIL",
-                "missing beside till.db (restore till.key from recovery key)",
+                f"missing beside {DATABASE} (restore {KEY} from recovery key)",
             )
         )
     else:
         checks.append(DoctorCheck("files.till.key", "INFO", "missing (uninitialized folder)"))
 
-    checks.append(DoctorCheck("files.till.db", "INFO", _describe_file(db_path)))
-    checks.append(DoctorCheck("files.till.db-wal", "INFO", _describe_file(wal_path)))
-    checks.append(DoctorCheck("files.till.db-shm", "INFO", _describe_file(shm_path)))
+    wal_aside = f"first move {DATABASE}-wal and {DATABASE}-shm to another folder, and keep them: they may hold sales"
+    if db_present and db_probe.is_file and db_size == 0 and wal_present:
+        checks.append(
+            DoctorCheck(
+                "database.consistency",
+                "FAIL",
+                f"{DATABASE} is empty (0 bytes) while {DATABASE}-wal is present; startup refuses to open to protect "
+                f"sales. Restore {DATABASE} from a backup, but {wal_aside}.",
+            )
+        )
+    if db_missing and wal_present and wal_size > 0:
+        checks.append(
+            DoctorCheck(
+                "database.consistency",
+                "FAIL",
+                f"{DATABASE} is missing while {DATABASE}-wal is non-empty ({_format_bytes(wal_size)}); startup "
+                f"refuses to open to protect sales. Restore {DATABASE} from a backup, but {wal_aside}.",
+            )
+        )
+    if db_missing and key_present:
+        checks.append(
+            DoctorCheck(
+                "database.consistency",
+                "FAIL",
+                f"{DATABASE} is missing beside {KEY}; startup refuses to start a new ledger beside an existing key. "
+                f"Restore {DATABASE} from a backup, or remove {KEY} only to start a new trial.",
+            )
+        )
 
-    if restoring_path.exists() or is_link(restoring_path):
+    checks.append(_file_inventory_check("files.till.db", db_probe))
+    checks.append(_file_inventory_check("files.till.db-wal", wal_probe))
+    checks.append(_file_inventory_check("files.till.db-shm", shm_probe))
+
+    if restoring_probe.error is not None:
+        checks.append(DoctorCheck("files.till.restoring", "FAIL", f"inaccessible: {restoring_probe.error}"))
+    elif restoring_probe.exists or restoring_probe.is_link:
         checks.append(
             DoctorCheck(
                 "files.till.restoring",
                 "FAIL",
-                f"present ({_describe_file(restoring_path)}); unfinished restore blocks startup",
+                f"present ({_describe_probe(restoring_probe)}); unfinished restore blocks startup "
+                "(run napos --resume DIR and keep all files in place)",
             )
         )
     else:
         checks.append(DoctorCheck("files.till.restoring", "OK", "absent"))
 
-    if restoring_part_path.exists() or is_link(restoring_part_path):
+    if restoring_part_probe.error is not None:
+        checks.append(DoctorCheck("files.till.restoring.part", "WARN", f"inaccessible: {restoring_part_probe.error}"))
+    elif restoring_part_probe.exists or restoring_part_probe.is_link:
         checks.append(
             DoctorCheck(
                 "files.till.restoring.part",
                 "WARN",
-                f"present ({_describe_file(restoring_part_path)}); interrupted restore staging folder",
+                f"present ({_describe_probe(restoring_part_probe)}); interrupted restore staging folder",
             )
         )
 
     # Logs directory inventory (read-only)
-    if is_link(logs_dir):
+    if logs_probe.error is not None:
+        checks.append(DoctorCheck("files.logs", "FAIL", f"inaccessible: {logs_probe.error}"))
+    elif logs_probe.is_link:
         checks.append(DoctorCheck("files.logs", "FAIL", "logs/ is a symlink or junction (skipped)"))
-    elif not logs_dir.exists():
+    elif not logs_probe.exists:
         checks.append(DoctorCheck("files.logs", "INFO", "missing"))
-    elif not logs_dir.is_dir():
+    elif not logs_probe.is_dir:
         checks.append(DoctorCheck("files.logs", "FAIL", "logs is not a directory"))
     else:
         try:
@@ -493,17 +627,29 @@ def create_support_bundle(trial_dir: Path, output_path: Path) -> SupportBundleRe
     log_payloads: list[tuple[str, str]] = []
     skipped: list[str] = []
 
-    if is_link(logs_dir):
+    logs_probe = _probe_path(logs_dir)
+    if logs_probe.error is not None:
+        skipped.append(f"{LOG_DIR_NAME} (inaccessible: {logs_probe.error})")
+    elif logs_probe.is_link:
         skipped.append(f"{LOG_DIR_NAME} (symlink/junction)")
-    elif logs_dir.is_dir():
-        for entry in sorted(logs_dir.iterdir(), key=lambda p: p.name):
-            if is_link(entry):
+    elif logs_probe.is_dir:
+        try:
+            log_entries = sorted(logs_dir.iterdir(), key=lambda p: p.name)
+        except OSError as error:
+            skipped.append(f"{LOG_DIR_NAME} (unreadable: {error})")
+            log_entries = []
+        for entry in log_entries:
+            entry_probe = _probe_path(entry)
+            if entry_probe.error is not None:
+                skipped.append(f"{LOG_DIR_NAME}/{entry.name} (inaccessible: {entry_probe.error})")
+                continue
+            if entry_probe.is_link:
                 skipped.append(f"{LOG_DIR_NAME}/{entry.name} (symlink/junction)")
                 continue
             if not ALLOWED_LOG_NAME_RE.match(entry.name):
                 skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not allowlisted)")
                 continue
-            if not entry.is_file():
+            if not entry_probe.is_file:
                 skipped.append(f"{LOG_DIR_NAME}/{entry.name} (not a regular file)")
                 continue
             try:
