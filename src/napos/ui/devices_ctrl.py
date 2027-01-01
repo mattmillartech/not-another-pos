@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
-from contextlib import suppress
 from dataclasses import replace
 from time import monotonic
 from typing import Any
@@ -18,7 +17,7 @@ from ..devices.drawer import PrinterDrawer
 from ..devices.hardware import Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
-from .devices import TEST_SLIP, after, devices_view, scan_summary
+from .devices import TEST_SLIP, after, devices_view, run_test_print, scan_summary
 from .state import Good, ShellHost
 
 QML_IMPORT_NAME = "Napos"
@@ -233,44 +232,22 @@ class DevicesController(QObject):
 
     @Slot()
     def testPrinter(self) -> None:
-        printer = self._printer()
-        if (
-            not (self._host.elevated() and self._host.screen() == "devices")
-            or printer is None
-            or self._get_test_print() is not None
-        ):
-            return
+        def clear_probe() -> None:
+            self.probe_token = None
 
-        self.probe_token = None
-        drawer = self._drawer()
-        request = object()
-        self._set_test_print(request)
-
-        def work() -> None:
-            self._send_receipt(printer, gate, TEST_SLIP)
-            if isinstance(printer, EscposPrinter):
-                deadline = monotonic() + PRINTER_WAIT
-
-                def run_probe() -> None:
-                    readiness = printer.refresh_status(deadline=deadline)
-                    if drawer is not None:
-                        drawer.update_readiness(readiness)
-
-                # Print was already accepted; leave readiness unconfirmed if post-print probe fails.
-                with suppress(DeviceError):
-                    gate.call(run_probe, deadline=deadline)
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._get_test_print() is not request:
-                return
-            self._set_test_print(None)
-            if drawer is not None and isinstance(printer, EscposPrinter) and printer.readiness is not None:
-                drawer.update_readiness(printer.readiness)
-            if error is None:
-                self._host.emit(Good("Sent to the printer. Check the paper."))
-            else:
-                self._host.emit(str(error) if isinstance(error, DeviceError) else "The test slip did not print.")
-
-        gate = self._printer_gate()
-        self._host.emit()
-        self._host.run_off_thread(work, done)
+        run_test_print(
+            self._host,
+            screen="devices",
+            printer=self._printer(),
+            get_test_print=self._get_test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            lines_factory=lambda: TEST_SLIP,
+            ok_message="Sent to the printer. Check the paper.",
+            fail_message="The test slip did not print.",
+            on_start=clear_probe,
+            drawer=self._drawer(),
+            refresh_readiness=True,
+            wait=PRINTER_WAIT,
+        )
