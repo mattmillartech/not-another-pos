@@ -1135,6 +1135,122 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
         released.set()
 
 
+@pytest.mark.parametrize("wait_for_entry", [False, True])
+def test_closing_with_delayed_first_worker_negative_control(
+    screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wait_for_entry: bool
+) -> None:
+    """Negative control for the pre-runner cancellation race on close().
+
+    Under a delayed first backup worker:
+    - Without waiting for `entered` (old sequence), `close()` cancels the queued periodic job before
+      its worker enters `backups.backup`, leaving `len(started) == 1`.
+    - Waiting for `entered` (corrected sequence) ensures the first copy is in progress before `close()`,
+      so `close()` waits for it to finish and then takes the second copy with the new sale.
+    """
+    screens.choose(tmp_path)
+    folder = Path(screens.view["backups"]["folder"])
+    released, entered, started = held_back(monkeypatch)
+    slow = backups.backup
+
+    screens.clock += backups.SNAPSHOT_EVERY
+    first_at_name = backups.name_for(screens.clock)
+    second_at_name = backups.name_for(screens.clock + 60)
+
+    first_finished = threading.Event()
+    second_started_after_first_finished: list[bool] = []
+
+    def observed_backup(source: Any, destination: Path, key: bytes, **options: Any) -> None:
+        if destination.name == first_at_name:
+            slow(source, destination, key, **options)
+            first_finished.set()
+        else:
+            second_started_after_first_finished.append(first_finished.is_set())
+            slow(source, destination, key, **options)
+
+    monkeypatch.setattr(backups, "backup", observed_backup)
+
+    first_worker_queued = threading.Event()
+    allow_first_worker = threading.Event()
+    close_submitted = threading.Event()
+    close_waited_before_release: list[bool] = []
+    release_thread: threading.Thread | None = None
+
+    executor = screens.app._backup_executor
+    real_submit = executor.submit
+    submissions = 0
+
+    def delayed_submit(fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        nonlocal submissions, release_thread
+        submissions += 1
+        if submissions == 1:
+
+            def delayed_first() -> Any:
+                first_worker_queued.set()
+                assert allow_first_worker.wait(timeout=5)
+                return fn(*args, **kwargs)
+
+            return real_submit(delayed_first)
+
+        future = real_submit(fn, *args, **kwargs)
+        if submissions == 2:
+            close_submitted.set()
+            if not wait_for_entry:
+                # Old sequence: close() already set _closed and cancelled pending bg jobs
+                # before the delayed first worker could enter runner(). Release it now.
+                allow_first_worker.set()
+                released.set()
+            else:
+                # Corrected sequence: prove close()'s future blocks while the first copy is
+                # held on `released`, then release the first copy so both copies complete.
+                def release_after_close_waits() -> None:
+                    try:
+                        future.result(timeout=PUMP)
+                        close_waited_before_release.append(False)
+                    except TimeoutError:
+                        close_waited_before_release.append(
+                            not future.done() and not first_finished.is_set() and len(started) == 1
+                        )
+                    finally:
+                        released.set()
+
+                release_thread = threading.Thread(target=release_after_close_waits, daemon=True)
+                release_thread.start()
+        return future
+
+    monkeypatch.setattr(executor, "submit", delayed_submit)
+
+    try:
+        screens.app.backups.tick()
+        assert first_worker_queued.wait(timeout=5)
+        assert not entered.is_set()
+        if wait_for_entry:
+            assert not entered.wait(timeout=PUMP)
+            allow_first_worker.set()
+            assert entered.wait(timeout=5)
+        sell(screens.app.till, 1)
+        screens.clock += 60
+        screens.app.close()
+    finally:
+        allow_first_worker.set()
+        released.set()
+        if release_thread is not None:
+            release_thread.join(timeout=5)
+
+    assert close_submitted.is_set()
+    if not wait_for_entry:
+        assert len(started) == 1
+        assert started == [second_at_name]
+        assert not first_finished.is_set()
+        assert second_started_after_first_finished == [False]
+    else:
+        assert close_waited_before_release == [True]
+        assert first_finished.is_set()
+        assert second_started_after_first_finished == [True]
+        assert started == [first_at_name, second_at_name]
+        assert len(copies(folder)) == 3
+        assert sales_in(folder / second_at_name, screens.app.till) == 1
+
+
 def test_a_stuck_drive_does_not_keep_the_till_from_closing(
     screens: Screens, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
