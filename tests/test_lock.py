@@ -468,6 +468,24 @@ def test_windows_probe_and_verify_file_identity_invariants(tmp_path: Path) -> No
         _make_win_pinned(k_zero).verify_file("backup.db", permissions.FileIdentity(windows=(1, 0, 0)))
     assert k_zero.closed == [101]
 
+    # verified_readback on Windows opens with FILE_SHARE_READ only and closes handle on exit.
+    k_readback = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
+    with _make_win_pinned(k_readback).verified_readback("backup.db") as (path, file_id):
+        assert path == folder / "backup.db"
+        assert file_id == permissions.FileIdentity(windows=(1, 0, 102))
+        assert k_readback.shares[1] == permissions._FILE_SHARE_READ
+        assert 102 not in k_readback.closed
+    assert set(k_readback.closed) == {101, 102}
+
+    # unlink_verified refuses to unlink when identity mismatches.
+    target = folder / "backup.db"
+    target.write_bytes(b"keep")
+    k_unlink_mismatch = _FakeKernel32(file_final=r"\\?\C:\shop\till\backup.db")
+    with pytest.raises(OSError, match="changed while writing"):
+        _make_win_pinned(k_unlink_mismatch).unlink_verified("backup.db", permissions.FileIdentity(windows=(1, 0, 999)))
+    assert target.exists()
+    assert set(k_unlink_mismatch.closed) == {101, 102}
+
 
 def test_open_regular_file_windows_ignores_partial_msvcrt_stub(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "msvcrt", SimpleNamespace(get_osfhandle=lambda _fd: 42))

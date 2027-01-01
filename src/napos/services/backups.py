@@ -12,6 +12,7 @@ import logging
 import re
 import secrets
 import shutil
+import stat
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
@@ -132,10 +133,15 @@ def _make_room(made: Path, size: int) -> bool:
     old: list[tuple[Path, int]] = []
     for path in _removable(made.parent, made.name):
         try:
-            entry_stat = pinned.lstat(path.name) if pinned is not None else path.stat()
-            old.append((path, entry_stat.st_size))
+            entry_stat = pinned.lstat(path.name) if pinned is not None else path.lstat()
         except OSError as error:
             log.warning("an old backup could not be measured: %s", error)
+            continue
+        if not stat.S_ISREG(entry_stat.st_mode) or entry_stat.st_nlink > 1:
+            # A symlink/non-regular file or a hard-linked copy (e.g. sharing an inode with a preserved
+            # rollback entry) frees no space when unlinked alone, so neither count nor evict it.
+            continue
+        old.append((path, entry_stat.st_size))
     reclaimable = sum(bytes_ for _, bytes_ in old)
     removed = False
     # A drive may be slow to report what was freed, so what has been removed counts as room too.
@@ -151,6 +157,13 @@ def _make_room(made: Path, size: int) -> bool:
         if room + reclaimable < size:
             break
         reclaimable -= bytes_
+        try:
+            current_stat = pinned.lstat(path.name) if pinned is not None else path.lstat()
+        except OSError as error:
+            log.warning("an old backup could not be measured: %s", error)
+            continue
+        if not stat.S_ISREG(current_stat.st_mode) or current_stat.st_nlink > 1:
+            continue
         try:
             if pinned is not None:
                 pinned.unlink(path.name)

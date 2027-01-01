@@ -10,7 +10,6 @@ import re
 import secrets
 import shutil
 import sqlite3
-import stat
 import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -1534,8 +1533,10 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
         return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
     except OSError as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+    verified_id: FileIdentity | None = None
     try:
         with pinned.verified_readback(entry_name) as (readback_path, file_id):
+            verified_id = file_id
             _, sales = check_copy(readback_path, key)
             pinned.verify_file(entry_name, file_id)
             mtime_ns = pinned.lstat(entry_name).st_mtime_ns
@@ -1550,9 +1551,78 @@ def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) 
             return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=verify_error)
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
     except RuntimeError as error:
-        return _BackupCheckResult(_BackupCheckStatus.CORRUPT, error=error)
+        return _BackupCheckResult(_BackupCheckStatus.CORRUPT, file_id=verified_id, error=error)
     except (OSError, WrongKey, sqlcipher.Error) as error:
         return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+
+
+def _unlink_verified_rollback(
+    pinned: PinnedDirectory,
+    folder: Path,
+    candidate: str,
+    expected_id: FileIdentity | None,
+    log: logging.Logger,
+    label: str,
+) -> bool:
+    """Unlink `candidate` only if its verified `FileIdentity` is established and still matches."""
+    if expected_id is None:
+        log.warning(
+            "%s rollback copy %s has no established identity; preserving it",
+            label,
+            folder / candidate,
+        )
+        return False
+    try:
+        return pinned.unlink_verified(candidate, expected_id, missing_ok=True)
+    except OSError as error:
+        log.warning("%s rollback copy %s could not be removed: %s", label, folder / candidate, error)
+        return False
+
+
+def _publish_restored_rollback(
+    pinned: PinnedDirectory,
+    candidate: str,
+    target: str,
+    expected_id: FileIdentity,
+    folder: Path,
+    log: logging.Logger,
+) -> bool:
+    """Publish verified rollback `candidate` to `target`, removing any unverified entry on post-replace mismatch."""
+    if not pinned.supports_transactional_publish:
+        log.warning(
+            "rollback copy %s cannot be restored transactionally; preserving it",
+            folder / candidate,
+        )
+        return False
+    replaced = False
+    try:
+        pinned.verify_file(candidate, expected_id)
+        pinned.replace(candidate, target)
+        replaced = True
+        pinned.verify_file(target, expected_id)
+        pinned.sync()
+        return True
+    except (OSError, ValueError) as error:
+        if replaced:
+            log.warning(
+                "restored rollback %s failed post-replace identity check (%s); removing unverified entry",
+                folder / target,
+                error,
+            )
+            try:
+                pinned.unlink(target, missing_ok=True)
+                pinned.sync()
+            except (OSError, ValueError) as cleanup_error:
+                log.warning(
+                    "could not remove unverified restored entry %s: %s",
+                    folder / target,
+                    cleanup_error,
+                )
+        else:
+            log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+        if isinstance(error, ValueError):
+            raise
+        return False
 
 
 def _cleanup_obsolete_rollbacks(
@@ -1564,39 +1634,63 @@ def _cleanup_obsolete_rollbacks(
     target_sales: int | None,
     log: logging.Logger,
 ) -> None:
-    """Remove obsolete or definitively corrupt rollback copies while preserving unresolved or newer candidates."""
+    """Remove obsolete or definitively corrupt rollback copies while preserving unresolved, replaced, or newer candidates."""
     changed = False
-    for candidate_mtime_ns, candidate in candidates:
-        candidate_check = _verify_pinned_backup(pinned, candidate, key)
-        if candidate_check.status is _BackupCheckStatus.MISSING:
+    for _candidate_mtime_ns, candidate in candidates:
+        try:
+            pinned.verify()
+            pinned.lstat(candidate)
+        except FileNotFoundError:
             continue
-        if candidate_check.status is _BackupCheckStatus.INCONCLUSIVE:
+        except OSError as error:
             log.warning(
                 "rollback copy %s could not be verified (%s); preserving it",
                 folder / candidate,
-                candidate_check.error,
+                error,
             )
             continue
-        if candidate_check.status is _BackupCheckStatus.VALID:
-            candidate_mtime = candidate_check.mtime_ns if candidate_check.mtime_ns is not None else candidate_mtime_ns
-            newer_by_mtime = candidate_mtime > target_mtime_ns
-            newer_by_sales = (
-                candidate_check.sales is not None and target_sales is not None and candidate_check.sales > target_sales
-            )
-            if newer_by_mtime or newer_by_sales:
-                log.warning(
-                    "rollback copy %s is newer than verified destination; preserving it",
-                    folder / candidate,
-                )
-                continue
-        # Either definitively CORRUPT, or VALID and older than / same age as the verified destination.
+
+        unlink_after_close: tuple[FileIdentity, str] | None = None
         try:
-            info = pinned.lstat(candidate)
-            if stat.S_ISREG(info.st_mode):
-                pinned.unlink(candidate, missing_ok=True)
+            with pinned.verified_readback(candidate) as (readback_path, file_id):
+                try:
+                    _, sales = check_copy(readback_path, key)
+                except RuntimeError:
+                    if pinned.keeps_open_across_replace:
+                        if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
+                            changed = True
+                    else:
+                        unlink_after_close = (file_id, "a damaged")
+                else:
+                    pinned.verify_file(candidate, file_id)
+                    candidate_mtime = pinned.lstat(candidate).st_mtime_ns
+                    newer_by_mtime = candidate_mtime > target_mtime_ns
+                    newer_by_sales = target_sales is not None and sales > target_sales
+                    if newer_by_mtime or newer_by_sales:
+                        log.warning(
+                            "rollback copy %s is newer than verified destination; preserving it",
+                            folder / candidate,
+                        )
+                        continue
+                    if pinned.keeps_open_across_replace:
+                        if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "an obsolete"):
+                            changed = True
+                    else:
+                        unlink_after_close = (file_id, "an obsolete")
+        except FileNotFoundError:
+            continue
+        except (OSError, WrongKey, sqlcipher.Error) as error:
+            log.warning(
+                "rollback copy %s could not be verified (%s); preserving it",
+                folder / candidate,
+                error,
+            )
+            continue
+
+        if unlink_after_close is not None:
+            verified_id, label = unlink_after_close
+            if _unlink_verified_rollback(pinned, folder, candidate, verified_id, log, label):
                 changed = True
-        except OSError as error:
-            log.warning("an obsolete rollback copy could not be removed: %s", error)
     if changed:
         pinned.sync()
 
@@ -1651,42 +1745,72 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
             # target_check.status is MISSING or CORRUPT: safe to restore a verified rollback copy.
             restored = False
             for index, (candidate_mtime_ns, candidate) in enumerate(timed):
-                candidate_check = _verify_pinned_backup(pinned, candidate, key)
-                if candidate_check.status is _BackupCheckStatus.MISSING:
+                try:
+                    pinned.verify()
+                    pinned.lstat(candidate)
+                except FileNotFoundError:
                     continue
-                if candidate_check.status is _BackupCheckStatus.INCONCLUSIVE:
+                except OSError as error:
                     log.warning(
                         "rollback copy %s could not be verified (%s); preserving it",
                         folder / candidate,
-                        candidate_check.error,
+                        error,
                     )
                     continue
-                if candidate_check.status is _BackupCheckStatus.CORRUPT:
-                    # Definitively damaged rollback copy (decrypted with key, failed integrity check); do not restore.
-                    try:
-                        info = pinned.lstat(candidate)
-                        if stat.S_ISREG(info.st_mode):
-                            pinned.unlink(candidate, missing_ok=True)
-                    except OSError as error:
-                        log.warning("a damaged rollback copy could not be removed: %s", error)
-                    continue
-                rb_id = candidate_check.file_id
-                assert rb_id is not None
+
+                deferred_restore: tuple[FileIdentity, int, int] | None = None
+                deferred_corrupt_id: FileIdentity | None = None
+                stop_recovery = False
+                restored_mtime_ns = candidate_mtime_ns
+                restored_sales: int | None = None
                 try:
-                    pinned.replace(candidate, target)
-                    pinned.verify_file(target, rb_id)
-                    pinned.sync()
-                    restored = True
-                except OSError as error:
-                    log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+                    with pinned.verified_readback(candidate) as (readback_path, file_id):
+                        try:
+                            _, sales = check_copy(readback_path, key)
+                        except RuntimeError:
+                            # Definitively damaged rollback copy (decrypted with key, failed integrity check);
+                            # do not restore, and remove only if verified identity still matches.
+                            if pinned.keeps_open_across_replace:
+                                if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
+                                    pinned.sync()
+                            else:
+                                deferred_corrupt_id = file_id
+                        else:
+                            pinned.verify_file(candidate, file_id)
+                            restored_mtime_ns = pinned.lstat(candidate).st_mtime_ns
+                            restored_sales = sales
+                            if pinned.keeps_open_across_replace:
+                                restored = _publish_restored_rollback(pinned, candidate, target, file_id, folder, log)
+                                if not restored:
+                                    stop_recovery = True
+                            else:
+                                deferred_restore = (file_id, restored_mtime_ns, sales)
+                except FileNotFoundError:
+                    continue
+                except (OSError, WrongKey, sqlcipher.Error) as error:
+                    log.warning(
+                        "rollback copy %s could not be verified (%s); preserving it",
+                        folder / candidate,
+                        error,
+                    )
+                    continue
+
+                if deferred_corrupt_id is not None:
+                    if _unlink_verified_rollback(pinned, folder, candidate, deferred_corrupt_id, log, "a damaged"):
+                        pinned.sync()
+                    continue
+                if deferred_restore is not None:
+                    rb_id, restored_mtime_ns, restored_sales = deferred_restore
+                    restored = _publish_restored_rollback(pinned, candidate, target, rb_id, folder, log)
+                    if not restored:
+                        stop_recovery = True
+                if stop_recovery:
                     break
-                restored_mtime_ns = (
-                    candidate_check.mtime_ns if candidate_check.mtime_ns is not None else candidate_mtime_ns
-                )
-                _cleanup_obsolete_rollbacks(
-                    pinned, folder, key, timed[index + 1 :], restored_mtime_ns, candidate_check.sales, log
-                )
-                break
+                if restored:
+                    _cleanup_obsolete_rollbacks(
+                        pinned, folder, key, timed[index + 1 :], restored_mtime_ns, restored_sales, log
+                    )
+                    break
             if restored:
                 log.info("recovered previous verified backup for %s from rollback copy", folder / target)
     finally:

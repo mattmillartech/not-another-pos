@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import logging
 import os
 import re
 import shutil
@@ -1028,6 +1029,273 @@ def test_no_hardlink_low_space_replacement_accounts_for_rollback_without_sacrifi
 
     assert list(folder.glob("*.partial-*")) == []
     assert list(folder.glob("*.rollback-*")) == []
+
+
+def test_recover_rollbacks_holds_readback_handle_and_removes_unverified_target_on_swap(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    destination.unlink()
+    rb_older = folder / f"{destination.name}.rollback-00000001"
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_older.write_bytes(older_bytes)
+    rb_newer.write_bytes(newer_bytes)
+    os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    readback_open_during_replace: list[bool] = []
+    seen_proc_fd: list[bool] = []
+    real_check_copy = database.check_copy
+    real_replace = permissions.PinnedDirectory.replace
+    active_readback_fd: list[int | None] = [None]
+
+    def spy_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
+        if str(path).startswith("/proc/self/fd/"):
+            seen_proc_fd.append(True)
+            active_readback_fd[0] = int(path.name)
+        return real_check_copy(path, check_key)
+
+    def swap_before_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        if active_readback_fd[0] is not None:
+            try:
+                os.fstat(active_readback_fd[0])
+                readback_open_during_replace.append(True)
+            except OSError:
+                readback_open_during_replace.append(False)
+        # Swap the candidate entry to an unverified file right before rename.
+        unverified = self.folder / f"{src_name}.swapped"
+        unverified.write_bytes(b"unverified tampered payload")
+        unverified.replace(self.folder / src_name)
+        real_replace(self, src_name, dst_name)
+
+    monkeypatch.setattr(database, "check_copy", spy_check_copy)
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", swap_before_replace)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    # On Linux, readback used /proc/self/fd/{fd} and kept the verified fd open across replace.
+    if sys.platform.startswith("linux"):
+        assert seen_proc_fd == [True]
+        assert readback_open_during_replace == [True]
+
+    # Failed post-replace identity check must remove the unverified file under the final name
+    # and preserve the remaining older rollback copy.
+    assert not destination.exists()
+    assert rb_older.exists()
+    assert rb_older.read_bytes() == older_bytes
+    assert check_copy(rb_older, key)[1] == 1
+
+
+@pytest.mark.parametrize("mode", ["obsolete_valid", "corrupt_with_valid_dest", "corrupt_with_missing_dest"])
+def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    rollback = folder / f"{destination.name}.rollback-11111111"
+    rollback.write_bytes(older_bytes)
+    os.utime(rollback, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(destination, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    if mode == "corrupt_with_missing_dest":
+        destination.unlink()
+
+    replacement_payload = b"replacement entry placed during race"
+    real_check_copy = database.check_copy
+    real_unlink_verified = permissions.PinnedDirectory.unlink_verified
+    swapped = False
+
+    def race_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
+        nonlocal swapped
+        is_rb = False
+        try:
+            is_rb = rollback.exists() and path.samefile(rollback)
+        except OSError:
+            is_rb = False
+        if is_rb and mode != "obsolete_valid":
+            # Swap rollback to a brand-new inode before raising RuntimeError (definitively corrupt).
+            replacement = folder / "race.tmp"
+            replacement.write_bytes(replacement_payload)
+            replacement.replace(rollback)
+            swapped = True
+            raise RuntimeError("the backup does not read back")
+        return real_check_copy(path, check_key)
+
+    def race_unlink_verified(
+        self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
+    ) -> bool:
+        nonlocal swapped
+        if mode == "obsolete_valid" and name == rollback.name and not swapped:
+            replacement = folder / "race.tmp"
+            replacement.write_bytes(replacement_payload)
+            replacement.replace(rollback)
+            swapped = True
+        return real_unlink_verified(self, name, expected, missing_ok=missing_ok)
+
+    monkeypatch.setattr(database, "check_copy", race_check_copy)
+    monkeypatch.setattr(permissions.PinnedDirectory, "unlink_verified", race_unlink_verified)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert swapped
+    # The replacement entry must NOT be deleted when its identity differs from the verified rollback.
+    assert rollback.exists()
+    assert rollback.read_bytes() == replacement_payload
+    if mode != "corrupt_with_missing_dest":
+        assert destination.read_bytes() == newer_bytes
+
+
+def test_rollback_cleanup_preserves_entry_when_identity_cannot_be_established(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    rollback = folder / f"{destination.name}.rollback-22222222"
+    rollback.write_bytes(destination.read_bytes())
+
+    # Direct fault control: _unlink_verified_rollback with expected_id=None must preserve the entry.
+    with permissions.pin_directory(folder) as pinned:
+        removed = database._unlink_verified_rollback(
+            pinned, folder, rollback.name, None, logging.getLogger(__name__), "an obsolete"
+        )
+    assert not removed
+    assert rollback.exists()
+
+    # Zero-inode fault during verified_readback must preserve the rollback entry in recover_rollbacks.
+    real_fstat = os.fstat
+    rb_ino = os.lstat(rollback).st_ino
+
+    def zero_inode_for_rollback(fd: int) -> os.stat_result:
+        info = real_fstat(fd)
+        if info.st_ino == rb_ino:
+            return os.stat_result((info[0], 0, *info[2:]))
+        return info
+
+    if os.name != "nt":
+        monkeypatch.setattr(os, "fstat", zero_inode_for_rollback)
+        database.recover_rollbacks(folder, re.escape(destination.name), key)
+        assert rollback.exists()
+
+
+@pytest.mark.parametrize("enough_unlinked_room", [False, True])
+def test_make_room_accounts_for_hardlinked_rollback_under_low_space(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enough_unlinked_room: bool
+) -> None:
+    names = older(tmp_path, 3000, 2000, 1000)
+    hardlinked_old = tmp_path / names[0]
+    unlinked_old = tmp_path / names[1]
+    newest_kept = tmp_path / names[2]
+    hardlinked_old.write_bytes(bytes(10_000))
+    unlinked_old.write_bytes(bytes(4_000 if enough_unlinked_room else 1_500))
+    newest_kept.write_bytes(bytes(1_000))
+
+    preserved_rollback = tmp_path / f"{hardlinked_old.name}.rollback-abcdef01"
+    try:
+        os.link(hardlinked_old, preserved_rollback)
+    except OSError as error:
+        if error.errno in permissions._HARDLINK_UNSUPPORTED_ERRNOS:
+            pytest.skip("filesystem does not support hard links")
+        raise
+
+    assert os.lstat(hardlinked_old).st_nlink == 2
+    assert os.lstat(unlinked_old).st_nlink == 1
+
+    # Need 3_000 bytes with 0 free. Unlinking hardlinked_old would free 0 bytes because
+    # preserved_rollback shares its inode.
+    full_drive = _DiskUsage(20_000, 20_000, 0)
+    monkeypatch.setattr(shutil, "disk_usage", lambda _path: full_drive)
+
+    made = tmp_path / backups.name_for(START)
+    result = backups._make_room(made, 3_000)
+
+    if not enough_unlinked_room:
+        # True reclaimable space is 1_500 < 3_000; must return False and preserve all history.
+        assert result is False
+        assert hardlinked_old.exists()
+        assert preserved_rollback.exists()
+        assert unlinked_old.exists()
+        assert newest_kept.exists()
+    else:
+        # True reclaimable space is 4_000 >= 3_000 from unlinked_old alone; must skip
+        # hardlinked_old (0 freed bytes) and evict only unlinked_old.
+        assert result is True
+        assert hardlinked_old.exists()
+        assert preserved_rollback.exists()
+        assert not unlinked_old.exists()
+        assert newest_kept.exists()
+
+
+def test_make_room_skips_snapshot_that_becomes_hardlinked_before_unlink(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = older(tmp_path, 2000, 1000)
+    candidate = tmp_path / names[0]
+    newest_kept = tmp_path / names[1]
+    candidate.write_bytes(bytes(5_000))
+    newest_kept.write_bytes(bytes(1_000))
+    preserved_rollback = tmp_path / f"{candidate.name}.rollback-99999999"
+
+    full_drive = _DiskUsage(10_000, 10_000, 0)
+    disk_calls = 0
+
+    def racing_disk_usage(_path: Any) -> _DiskUsage:
+        nonlocal disk_calls
+        disk_calls += 1
+        # After initial measurement (disk_calls == 1) and before unlink re-stat, add a hard link.
+        if disk_calls == 2 and not preserved_rollback.exists():
+            os.link(candidate, preserved_rollback)
+        return full_drive
+
+    try:
+        # Probe hardlink support first.
+        probe = tmp_path / "probe.link"
+        os.link(newest_kept, probe)
+        probe.unlink()
+    except OSError as error:
+        if error.errno in permissions._HARDLINK_UNSUPPORTED_ERRNOS:
+            pytest.skip("filesystem does not support hard links")
+        raise
+
+    monkeypatch.setattr(shutil, "disk_usage", racing_disk_usage)
+
+    assert backups._make_room(tmp_path / backups.name_for(START), 3_000) is False
+    assert candidate.exists()
+    assert preserved_rollback.exists()
+    assert newest_kept.exists()
 
 
 def test_deliver_fails_closed_before_publication_on_unsupported_platform(

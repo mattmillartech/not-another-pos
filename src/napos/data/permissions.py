@@ -451,6 +451,45 @@ def open_regular_file_windows(
     return fd
 
 
+def _windows_open_readonly_regular_file(
+    kernel32: Any,
+    folder: Path,
+    name: str,
+    expected_dir_final: str | None,
+) -> tuple[int, tuple[int, int, int]]:
+    """Open `folder / name` read-only without following reparse points or allowing write/delete sharing."""
+    path = folder / name
+    file_handle = _windows_create_file(
+        kernel32,
+        path,
+        _GENERIC_READ,
+        _FILE_SHARE_READ,
+        _OPEN_EXISTING,
+        _FILE_FLAG_OPEN_REPARSE_POINT,
+    )
+    try:
+        get_type = kernel32.GetFileType
+        get_type.argtypes = (wintypes.HANDLE,)
+        get_type.restype = wintypes.DWORD
+        if int(get_type(file_handle)) != _FILE_TYPE_DISK:
+            raise OSError(f"{path} is not a regular file")
+        attrs, identity = _windows_handle_info(kernel32, file_handle)
+        if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
+            raise OSError(errno.ELOOP, f"{path} is a link")
+        if attrs & _FILE_ATTRIBUTE_DIRECTORY:
+            raise OSError(f"{path} is not a regular file")
+        if identity[1] == 0 and identity[2] == 0:
+            raise OSError(f"{path} has no verifiable file identity")
+        if expected_dir_final is not None:
+            file_final = _windows_final_path(kernel32, file_handle)
+            if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(expected_dir_final):
+                raise OSError(f"{path} changed while writing")
+        return file_handle, identity
+    except BaseException:
+        _windows_close_handle(kernel32, file_handle)
+        raise
+
+
 def _windows_probe_regular_file(
     kernel32: Any,
     folder: Path,
@@ -806,6 +845,15 @@ class PinnedDirectory:
             finally:
                 os.close(fd)
             return
+        if self._win_handle is not None and self._kernel32 is not None:
+            file_handle, win_id = _windows_open_readonly_regular_file(
+                self._kernel32, self.folder, name, self._win_final
+            )
+            try:
+                yield self.folder / name, FileIdentity(windows=win_id)
+            finally:
+                _windows_close_handle(self._kernel32, file_handle)
+            return
         probed_id = self._probe_existing_regular_file(name)
         if probed_id is None:
             raise FileNotFoundError(errno.ENOENT, f"{self.folder / name} does not exist")
@@ -975,6 +1023,18 @@ class PinnedDirectory:
             os.replace(src_name, dst_name, src_dir_fd=self._fd, dst_dir_fd=self._fd)
             return
         (self.folder / src_name).replace(self.folder / dst_name)
+
+    def unlink_verified(self, name: str, expected: FileIdentity, *, missing_ok: bool = False) -> bool:
+        """Unlink `name` only after confirming it still matches `expected` inside the pinned directory."""
+        _validate_entry_name(name)
+        try:
+            self.verify_file(name, expected)
+        except FileNotFoundError:
+            if missing_ok:
+                return False
+            raise
+        self.unlink(name, missing_ok=missing_ok)
+        return True
 
     def unlink(self, name: str, *, missing_ok: bool = False, verify: bool = True) -> None:
         """Remove `name` inside the pinned directory without following links."""
