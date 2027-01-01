@@ -1084,6 +1084,17 @@ def _find_uv_executable_index(tokens: list[str]) -> int | None:
     return None
 
 
+_UV_GLOBAL_OPTIONS_WITH_ARG = {
+    "--cache-dir",
+    "--color",
+    "--allow-insecure-host",
+    "--directory",
+    "--project",
+    "--config-file",
+    "--python-preference",
+    "--python-fetch",
+}
+
 _UV_RUN_OPTIONS_WITH_ARG = {
     "--extra",
     "--no-extra",
@@ -1135,6 +1146,25 @@ _UV_RUN_OPTIONS_WITH_ARG = {
     "--project",
     "--config-file",
 }
+
+
+def _split_uv_subcommand(tokens: list[str], uv_index: int) -> tuple[str, list[str]] | None:
+    """Return `(subcommand, rest_tokens)` after skipping `uv` global options."""
+    idx = uv_index + 1
+    n = len(tokens)
+    while idx < n:
+        token = tokens[idx]
+        if token in {"-h", "--help", "-V", "--version", "--"}:
+            return None
+        if not token.startswith("-") or token == "-":
+            return token, tokens[idx + 1 :]
+        if "=" not in token and token in _UV_GLOBAL_OPTIONS_WITH_ARG:
+            if idx + 1 >= n:
+                return None
+            idx += 2
+            continue
+        idx += 1
+    return None
 
 
 def _split_uv_run_options_and_command(rest: list[str]) -> tuple[list[str], list[str]]:
@@ -1190,11 +1220,11 @@ def _missing_extras_from_uv_command(command: str, declared_extras: set[str]) -> 
     tokens = shlex.split(command)
     uv_index = _find_uv_executable_index(tokens)
     assert uv_index is not None, f"Expected a `uv` command, got: {command!r}"
-    assert uv_index + 1 < len(tokens), f"Expected a `uv` subcommand in: {command!r}"
-    subcommand = tokens[uv_index + 1]
+    parsed = _split_uv_subcommand(tokens, uv_index)
+    assert parsed is not None, f"Expected a `uv` subcommand in: {command!r}"
+    subcommand, rest = parsed
     assert subcommand in {"sync", "run"}, f"Unsupported `uv` subcommand {subcommand!r} in: {command!r}"
 
-    rest = tokens[uv_index + 2 :]
     if subcommand == "run":
         uv_options, _ = _split_uv_run_options_and_command(rest)
     else:
@@ -1233,13 +1263,16 @@ def _uv_command_kind(command: str) -> str | None:
     """Return `'sync'`, `'mypy'`, or `'pytest'` if `command` is one of those uv invocations."""
     tokens = shlex.split(command)
     uv_index = _find_uv_executable_index(tokens)
-    if uv_index is None or uv_index + 1 >= len(tokens):
+    if uv_index is None:
         return None
-    subcommand = tokens[uv_index + 1]
+    parsed = _split_uv_subcommand(tokens, uv_index)
+    if parsed is None:
+        return None
+    subcommand, rest = parsed
     if subcommand == "sync":
         return "sync"
     if subcommand == "run":
-        _, command_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
+        _, command_tokens = _split_uv_run_options_and_command(rest)
         return _command_kind_from_run_tokens(command_tokens)
     return None
 
@@ -1543,12 +1576,130 @@ def _split_shell_command_segments(line: str) -> list[str]:
     return segments
 
 
+def _extract_heredoc_specs(line: str) -> list[tuple[str, bool]]:
+    """Return `(delimiter, strip_tabs)` specs for unquoted shell heredocs started on `line`."""
+    specs: list[tuple[str, bool]] = []
+    in_single = False
+    in_double = False
+    idx = 0
+    n = len(line)
+
+    while idx < n:
+        ch = line[idx]
+        if in_single:
+            if ch == "'":
+                in_single = False
+            idx += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and idx + 1 < n:
+                idx += 2
+                continue
+            if ch == '"':
+                in_double = False
+            idx += 1
+            continue
+
+        if ch == "\\" and idx + 1 < n:
+            idx += 2
+            continue
+        if ch == "'":
+            in_single = True
+            idx += 1
+            continue
+        if ch == '"':
+            in_double = True
+            idx += 1
+            continue
+        if ch == "#" and (idx == 0 or line[idx - 1] in " \t;&|()"):
+            break
+
+        if ch == "<" and idx + 1 < n and line[idx + 1] == "<":
+            if idx + 2 < n and line[idx + 2] == "<":
+                # Bash here-string (`<<<`), not a multiline heredoc.
+                idx += 3
+                continue
+            idx += 2
+            strip_tabs = False
+            if idx < n and line[idx] == "-":
+                strip_tabs = True
+                idx += 1
+            while idx < n and line[idx] in " \t":
+                idx += 1
+            delim_chars: list[str] = []
+            while idx < n and line[idx] not in " \t;&|<>()#":
+                dch = line[idx]
+                if dch == "'":
+                    idx += 1
+                    while idx < n and line[idx] != "'":
+                        delim_chars.append(line[idx])
+                        idx += 1
+                    if idx < n:
+                        idx += 1
+                elif dch == '"':
+                    idx += 1
+                    while idx < n and line[idx] != '"':
+                        if line[idx] == "\\" and idx + 1 < n:
+                            delim_chars.append(line[idx + 1])
+                            idx += 2
+                        else:
+                            delim_chars.append(line[idx])
+                            idx += 1
+                    if idx < n:
+                        idx += 1
+                elif dch == "\\" and idx + 1 < n:
+                    delim_chars.append(line[idx + 1])
+                    idx += 2
+                else:
+                    delim_chars.append(dch)
+                    idx += 1
+            delimiter = "".join(delim_chars)
+            if delimiter:
+                specs.append((delimiter, strip_tabs))
+            continue
+
+        idx += 1
+
+    return specs
+
+
+def _iter_logical_shell_lines(script: str) -> list[str]:
+    """Yield logical shell command lines, skipping heredoc bodies and joining line continuations."""
+    lines = script.splitlines()
+    logical_lines: list[str] = []
+    pending_heredocs: list[tuple[str, bool]] = []
+    idx = 0
+
+    while idx < len(lines):
+        raw_line = lines[idx]
+        if pending_heredocs:
+            delim, strip_tabs = pending_heredocs[0]
+            candidate = raw_line.lstrip("\t") if strip_tabs else raw_line
+            if candidate == delim:
+                pending_heredocs.pop(0)
+            idx += 1
+            continue
+
+        logical = raw_line
+        idx += 1
+        while idx < len(lines) and (
+            (logical.endswith("\\") and _has_trailing_unescaped_backslash(logical)) or logical.endswith("`")
+        ):
+            logical = logical[:-1] + " " + lines[idx].lstrip()
+            idx += 1
+
+        pending_heredocs.extend(_extract_heredoc_specs(logical))
+        logical_lines.append(logical)
+
+    return logical_lines
+
+
 def _extract_uv_commands_from_script(script: str) -> list[str]:
     """Extract `uv sync` and `uv run ... (mypy|pytest)` commands from a shell script."""
-    normalized = re.sub(r"[\\`]\r?\n\s*", " ", script)
     commands: list[str] = []
 
-    for raw_line in normalized.splitlines():
+    for raw_line in _iter_logical_shell_lines(script):
         stripped = raw_line.strip()
         if not stripped or stripped.startswith("#") or not re.search(r"\buv\b", stripped):
             continue
@@ -1559,7 +1710,7 @@ def _extract_uv_commands_from_script(script: str) -> list[str]:
             try:
                 tokens = shlex.split(raw_segment, comments=False, posix=True)
             except ValueError:
-                if re.search(r"\buv\s+(?:sync|run)\b", raw_segment):
+                if re.search(r"\buv\b.*\b(?:sync|run)\b", raw_segment):
                     raise
                 continue
             if not tokens:
@@ -1891,6 +2042,34 @@ def test_ci_workflow_extras_guard_requires_expected_command_types_per_job() -> N
     with pytest.raises(AssertionError, match="platform-specific pytest"):
         _assert_ci_workflow_extras_coverage(test_windows_extra_auto_command, declared)
 
+    test_windows_conflicting_repeated_workers = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope -n auto\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_windows_conflicting_repeated_workers, declared)
+
+    test_windows_conflicting_repeated_dist = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope\n",
+        "        run: uv run --locked --all-extras pytest -n 4 --dist loadscope --dist worksteal\n",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_ci_workflow_extras_coverage(test_windows_conflicting_repeated_dist, declared)
+
+    test_non_windows_heredoc_pytest = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+        "        run: |\n          cat <<'EOF'\n          uv run --locked --all-extras pytest -n auto\n          EOF\n",
+    )
+    with pytest.raises(AssertionError, match="pytest"):
+        _assert_ci_workflow_extras_coverage(test_non_windows_heredoc_pytest, declared)
+
+    test_global_option_extra_missing = base_workflow.replace(
+        "        run: uv run --locked --all-extras pytest -n auto\n",
+        "        run: |\n          uv run --locked --all-extras pytest -n auto\n          uv --quiet run --locked --extra agent pytest -n auto\n",
+    )
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_ci_workflow_extras_coverage(test_global_option_extra_missing, declared)
+
 
 def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
     non_uv_commands = [
@@ -1942,11 +2121,65 @@ def test_workflow_uv_scanner_requires_uv_as_executable() -> None:
         ("uv run --locked --all-extras -m pytest -n auto", "pytest"),
         ("uv run --locked --all-extras python -m pytest -n auto", "pytest"),
         ("uv run --locked --all-extras python -m mypy src/napos", "mypy"),
+        ("uv --quiet run --locked --all-extras pytest -n auto", "pytest"),
+        ("uv -q --directory /tmp/repo --color=never run --locked --all-extras pytest -n 4 --dist loadscope", "pytest"),
+        ("uv --no-cache --project . sync --locked --all-extras", "sync"),
+        ("uv --directory run sync --locked --all-extras", "sync"),
+        ("uv --config-file uv.toml run --locked --all-extras mypy src/napos", "mypy"),
     ]
     for cmd, expected_kind in wrapped_uv_commands:
         assert _uv_command_kind(cmd) == expected_kind, f"Expected {expected_kind!r} for: {cmd!r}"
         assert _extract_uv_commands_from_script(cmd) == [cmd]
         assert _missing_extras_from_uv_command(cmd, {"agent", "web"}) == []
+
+    assert _uv_command_kind("uv --help run --locked --all-extras pytest -n auto") is None
+    assert _missing_extras_from_uv_command(
+        "uv --quiet run --locked --extra agent pytest -n auto", {"agent", "web"}
+    ) == ["web"]
+    assert _missing_extras_from_uv_command("uv --directory /tmp sync --locked --extra agent", {"agent", "web"}) == [
+        "web"
+    ]
+    assert (
+        _pytest_variant_from_uv_command("uv --quiet run --locked --all-extras pytest -n 4 --dist loadscope")
+        == "windows"
+    )
+    assert (
+        _pytest_variant_from_uv_command("uv -q --project . run --locked --all-extras pytest -n auto") == "non-windows"
+    )
+    assert _pytest_variant_from_uv_command("uv run --locked --all-extras pytest -n 4 --dist loadscope -n auto") is None
+    assert (
+        _pytest_variant_from_uv_command("uv run --locked --all-extras pytest -n 4 --dist loadscope --dist worksteal")
+        is None
+    )
+    assert (
+        _pytest_variant_from_uv_command("uv run --locked --all-extras pytest -n auto -n 4 --dist loadscope")
+        == "windows"
+    )
+    assert (
+        _pytest_variant_from_uv_command("uv run --locked --all-extras pytest -n 4 --dist loadscope -- -n auto")
+        == "windows"
+    )
+
+    heredoc_script = textwrap.dedent(
+        """\
+        cat <<EOF
+        uv run --locked --all-extras pytest -n auto
+        uv sync --locked --all-extras \\
+        EOF
+        cat <<- 'END_DOC'
+        \tuv run --locked --all-extras pytest -n 4 --dist loadscope
+        \tEND_DOC
+        cat <<< 'uv run --locked --all-extras pytest -n auto'
+        cat <<EOF && uv run --locked --extra agent pytest -n auto
+        uv run --locked --all-extras mypy src/napos
+        EOF
+        uv --quiet run --locked --all-extras mypy src/napos
+        """
+    )
+    assert _extract_uv_commands_from_script(heredoc_script) == [
+        "uv run --locked --extra agent pytest -n auto",
+        "uv --quiet run --locked --all-extras mypy src/napos",
+    ]
 
 
 def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> None:
@@ -2059,15 +2292,25 @@ def test_workflow_uv_scanner_folds_plain_and_quoted_multiline_scalars() -> None:
 
 
 def _pytest_flag_value(tokens: list[str], short_flag: str, long_flag: str) -> str | None:
-    """Return the value passed to a pytest option such as `-n`/`--numprocesses` or `--dist`."""
-    for idx, token in enumerate(tokens):
+    """Return the effective (last) value passed to a pytest option such as `-n`/`--numprocesses` or `--dist`."""
+    value: str | None = None
+    idx = 0
+    while idx < len(tokens):
+        token = tokens[idx]
+        if token == "--":
+            break
         if ((short_flag and token == short_flag) or token == long_flag) and idx + 1 < len(tokens):
-            return tokens[idx + 1]
+            value = tokens[idx + 1]
+            idx += 2
+            continue
         if token.startswith(f"{long_flag}="):
-            return token.split("=", 1)[1]
-        if short_flag and token.startswith(short_flag) and len(token) > len(short_flag):
-            return token[len(short_flag) :]
-    return None
+            value = token.split("=", 1)[1]
+        elif (
+            short_flag and not token.startswith("--") and token.startswith(short_flag) and len(token) > len(short_flag)
+        ):
+            value = token[len(short_flag) :]
+        idx += 1
+    return value
 
 
 def _extract_agents_md_uv_commands(agents_text: str) -> tuple[list[list[str]], list[str]]:
@@ -2122,13 +2365,15 @@ def _pytest_variant_from_uv_command(cmd: str) -> str | None:
     tokens = shlex.split(cmd)
     uv_index = _find_uv_executable_index(tokens)
     assert uv_index is not None
-    _, cmd_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
+    parsed = _split_uv_subcommand(tokens, uv_index)
+    assert parsed is not None and parsed[0] == "run"
+    _, cmd_tokens = _split_uv_run_options_and_command(parsed[1])
     pytest_args = cmd_tokens[1:]
     workers = _pytest_flag_value(pytest_args, "-n", "--numprocesses")
     dist = _pytest_flag_value(pytest_args, "", "--dist")
     if workers == "4" and dist == "loadscope":
         return "windows"
-    if workers == "auto":
+    if workers == "auto" and dist is None:
         return "non-windows"
     return None
 
@@ -2285,6 +2530,13 @@ def test_agents_md_extras_guard_requires_expected_kinds_and_platform_variants() 
     )
     with pytest.raises(AssertionError, match="platform-specific pytest"):
         _assert_agents_md_extras_coverage(windows_missing_dist, declared)
+
+    windows_overridden_workers = base_agents.replace(
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope",
+        "uv run --locked --all-extras pytest -n 4 --dist loadscope -n auto",
+    )
+    with pytest.raises(AssertionError, match="platform-specific pytest"):
+        _assert_agents_md_extras_coverage(windows_overridden_workers, declared)
 
     inline_partial_extra = base_agents.replace(
         "`uv run --locked --all-extras mypy src/napos scripts`",
