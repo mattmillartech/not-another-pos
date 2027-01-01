@@ -1275,6 +1275,110 @@ def _fold_yaml_block(dedented_text: str) -> str:
     return "".join(out)
 
 
+def _split_yaml_plain_comment(value: str) -> tuple[str, bool]:
+    """Split a YAML plain-scalar line into `(content, had_comment)`."""
+    if value.startswith("#"):
+        return "", True
+    match = re.search(r"[ \t]+#", value)
+    if match:
+        return value[: match.start()].rstrip(), True
+    return value.strip(), False
+
+
+def _find_yaml_quote_end(line: str, quote: str, start: int = 0) -> int | None:
+    """Return the index of the closing quote in `line`, or None if the quoted scalar continues."""
+    idx = start
+    n = len(line)
+    while idx < n:
+        ch = line[idx]
+        if quote == "'" and ch == "'":
+            if idx + 1 < n and line[idx + 1] == "'":
+                idx += 2
+                continue
+            return idx
+        if quote == '"':
+            if ch == "\\":
+                idx += 2
+                continue
+            if ch == '"':
+                return idx
+        idx += 1
+    return None
+
+
+def _unescape_yaml_quoted(text: str, quote: str) -> str:
+    if quote == "'":
+        return text.replace("''", "'")
+    out: list[str] = []
+    idx = 0
+    n = len(text)
+    escapes = {"n": "\n", "r": "\r", "t": "\t", '"': '"', "\\": "\\", "/": "/"}
+    while idx < n:
+        if text[idx] == "\\" and idx + 1 < n:
+            nxt = text[idx + 1]
+            out.append(escapes.get(nxt, nxt))
+            idx += 2
+        else:
+            out.append(text[idx])
+            idx += 1
+    return "".join(out)
+
+
+def _has_trailing_unescaped_backslash(text: str) -> bool:
+    count = 0
+    for ch in reversed(text):
+        if ch == "\\":
+            count += 1
+        else:
+            break
+    return count % 2 == 1
+
+
+def _parse_yaml_quoted_scalar(first_line: str, job_lines: list[str], idx: int, key_indent: int) -> tuple[str, int]:
+    """Parse a single-line or multiline YAML single- or double-quoted scalar."""
+    quote = first_line[0]
+    end = _find_yaml_quote_end(first_line, quote, start=1)
+    if end is not None:
+        return _unescape_yaml_quoted(first_line[1:end], quote), idx
+
+    first_chunk = first_line[1:].rstrip(" \t")
+    escaped_newline = quote == '"' and _has_trailing_unescaped_backslash(first_chunk)
+    if escaped_newline:
+        first_chunk = first_chunk[:-1]
+    parts: list[str] = [first_chunk]
+    blank_count = 0
+
+    while idx < len(job_lines):
+        candidate = job_lines[idx]
+        if not candidate.strip():
+            blank_count += 1
+            idx += 1
+            continue
+        indent = len(candidate) - len(candidate.lstrip(" "))
+        if indent <= key_indent:
+            break
+        stripped_leading = candidate.lstrip(" \t")
+        end = _find_yaml_quote_end(stripped_leading, quote, start=0)
+        chunk = stripped_leading[:end] if end is not None else stripped_leading.rstrip(" \t")
+        if escaped_newline:
+            pass
+        elif blank_count > 0:
+            parts.append("\n" * blank_count)
+        else:
+            parts.append(" ")
+        next_escaped_newline = end is None and quote == '"' and _has_trailing_unescaped_backslash(chunk)
+        if next_escaped_newline:
+            chunk = chunk[:-1]
+        parts.append(chunk)
+        escaped_newline = next_escaped_newline
+        blank_count = 0
+        idx += 1
+        if end is not None:
+            break
+
+    return _unescape_yaml_quoted("".join(parts), quote), idx
+
+
 def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
     """Extract single-line and multiline YAML `run:` script bodies from a job."""
     scripts: list[str] = []
@@ -1287,10 +1391,11 @@ def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
             continue
 
         key_indent = match.start("key")
-        raw_value = _strip_yaml_comment(match.group("value"))
+        raw_after_colon = match.group("value").strip()
         idx += 1
 
-        if re.fullmatch(r"[|>](?:[+-]\d?|\d[+-]?)?", raw_value):
+        block_header, _ = _split_yaml_plain_comment(raw_after_colon)
+        if re.fullmatch(r"[|>](?:[+-]\d?|\d[+-]?)?", block_header):
             block_lines: list[str] = []
             while idx < len(job_lines):
                 candidate = job_lines[idx]
@@ -1304,15 +1409,65 @@ def _iter_job_run_scripts(job_lines: list[str]) -> list[str]:
                 block_lines.append(candidate)
                 idx += 1
             script = textwrap.dedent("\n".join(block_lines)).strip("\r\n")
-            if raw_value.startswith(">"):
+            if block_header.startswith(">"):
                 script = _fold_yaml_block(script)
             script = script.strip()
             if script:
                 scripts.append(script)
-        elif raw_value:
-            if len(raw_value) >= 2 and raw_value[0] == raw_value[-1] and raw_value[0] in {"'", '"'}:
-                raw_value = raw_value[1:-1]
-            scripts.append(raw_value)
+            continue
+
+        first_line = raw_after_colon
+        if not first_line or first_line.startswith("#"):
+            lookahead = idx
+            while lookahead < len(job_lines):
+                candidate = job_lines[lookahead]
+                stripped = candidate.strip()
+                if not stripped or stripped.startswith("#"):
+                    lookahead += 1
+                    continue
+                indent = len(candidate) - len(candidate.lstrip(" "))
+                if indent > key_indent:
+                    first_line = stripped
+                    idx = lookahead + 1
+                break
+            else:
+                first_line = ""
+            if not first_line or first_line.startswith("#"):
+                continue
+
+        if first_line[0] in {"'", '"'}:
+            script, idx = _parse_yaml_quoted_scalar(first_line, job_lines, idx, key_indent)
+            script = script.strip()
+            if script:
+                scripts.append(script)
+            continue
+
+        first_text, had_comment = _split_yaml_plain_comment(first_line)
+        parts: list[str] = [first_text] if first_text else []
+        if not had_comment:
+            blank_count = 0
+            while idx < len(job_lines):
+                candidate = job_lines[idx]
+                if not candidate.strip():
+                    blank_count += 1
+                    idx += 1
+                    continue
+                indent = len(candidate) - len(candidate.lstrip(" "))
+                stripped_leading = candidate.lstrip(" ")
+                if indent <= key_indent or stripped_leading.startswith("#"):
+                    break
+                line_text, line_had_comment = _split_yaml_plain_comment(stripped_leading)
+                if line_text:
+                    if parts:
+                        parts.append("\n" * blank_count if blank_count > 0 else " ")
+                    parts.append(line_text)
+                blank_count = 0
+                idx += 1
+                if line_had_comment:
+                    break
+        script = "".join(parts).strip()
+        if script:
+            scripts.append(script)
 
     return scripts
 
@@ -1704,6 +1859,66 @@ def test_workflow_uv_scanner_preserves_folded_scalar_command_boundaries() -> Non
         _assert_ci_workflow_extras_coverage(workflow, declared)
 
 
+def test_workflow_uv_scanner_folds_plain_and_quoted_multiline_scalars() -> None:
+    declared = {"agent", "web"}
+    workflow = textwrap.dedent(
+        """\
+        jobs:
+          test:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+                  --no-extra web
+              - name: Plain scalar starting on next line
+                run:
+                  uv run --locked --all-extras
+                  --no-extra=web
+                  mypy src/napos
+              - name: Plain scalar with blank line separator
+                if: runner.os != 'Windows'
+                run: uv run --locked --all-extras pytest -n auto
+
+                  uv run --locked pytest -n auto
+              - name: Quoted multiline scalar
+                if: runner.os == 'Windows'
+                run: "uv run --locked --all-extras
+                  --no-extra web
+                  pytest -n 4 --dist loadscope"
+          arch:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: 'uv run --locked --all-extras
+                  --no-extra web pytest -n auto'
+          fedora:
+            runs-on: ubuntu-24.04
+            steps:
+              - run: uv sync --locked --all-extras
+              - run: uv run --locked --all-extras pytest -n auto
+        """
+    )
+
+    commands = _extract_workflow_uv_commands(workflow)
+    assert commands == [
+        ("test", "uv sync --locked --all-extras --no-extra web"),
+        ("test", "uv run --locked --all-extras --no-extra=web mypy src/napos"),
+        ("test", "uv run --locked --all-extras pytest -n auto"),
+        ("test", "uv run --locked pytest -n auto"),
+        ("test", "uv run --locked --all-extras --no-extra web pytest -n 4 --dist loadscope"),
+        ("arch", "uv sync --locked --all-extras"),
+        ("arch", "uv run --locked --all-extras --no-extra web pytest -n auto"),
+        ("fedora", "uv sync --locked --all-extras"),
+        ("fedora", "uv run --locked --all-extras pytest -n auto"),
+    ]
+    assert _missing_extras_from_uv_command(commands[0][1], declared) == ["web"]
+    assert _missing_extras_from_uv_command(commands[1][1], declared) == ["web"]
+    assert _missing_extras_from_uv_command(commands[3][1], declared) == ["agent", "web"]
+    assert _missing_extras_from_uv_command(commands[4][1], declared) == ["web"]
+    assert _missing_extras_from_uv_command(commands[6][1], declared) == ["web"]
+    with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
+        _assert_ci_workflow_extras_coverage(workflow, declared)
+
+
 def _pytest_flag_value(tokens: list[str], short_flag: str, long_flag: str) -> str | None:
     """Return the value passed to a pytest option such as `-n`/`--numprocesses` or `--dist`."""
     for idx, token in enumerate(tokens):
@@ -1716,9 +1931,14 @@ def _pytest_flag_value(tokens: list[str], short_flag: str, long_flag: str) -> st
     return None
 
 
-def _extract_agents_md_uv_commands(agents_text: str) -> list[str]:
-    """Extract executable `uv sync`/`mypy`/`pytest` commands from fenced code blocks and inline code spans."""
-    commands: list[str] = []
+def _extract_agents_md_uv_commands(agents_text: str) -> tuple[list[list[str]], list[str]]:
+    """Extract executable `uv sync`/`mypy`/`pytest` commands from fenced code blocks and inline code spans.
+
+    Returns `(fenced_block_commands, inline_commands)` so callers can enforce required commands in
+    fenced code blocks independently of inline prose examples while still validating extras everywhere.
+    """
+    fenced_blocks: list[list[str]] = []
+    inline_commands: list[str] = []
     in_fence = False
     fence_char = ""
     fence_len = 0
@@ -1736,58 +1956,78 @@ def _extract_agents_md_uv_commands(agents_text: str) -> list[str]:
                 fence_lines = []
                 continue
             for span_match in re.finditer(r"`([^`\n]+)`", line):
-                commands.extend(_extract_uv_commands_from_script(span_match.group(1)))
+                inline_commands.extend(_extract_uv_commands_from_script(span_match.group(1)))
         else:
             close_match = re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}\s*$", stripped)
             if close_match:
-                commands.extend(_extract_uv_commands_from_script("\n".join(fence_lines)))
+                block_commands = _extract_uv_commands_from_script("\n".join(fence_lines))
+                if block_commands:
+                    fenced_blocks.append(block_commands)
                 in_fence = False
                 fence_lines = []
             else:
                 fence_lines.append(line)
 
     if in_fence and fence_lines:
-        commands.extend(_extract_uv_commands_from_script("\n".join(fence_lines)))
+        block_commands = _extract_uv_commands_from_script("\n".join(fence_lines))
+        if block_commands:
+            fenced_blocks.append(block_commands)
 
-    return commands
+    return fenced_blocks, inline_commands
+
+
+def _pytest_variant_from_uv_command(cmd: str) -> str | None:
+    """Return `'windows'` or `'non-windows'` if `cmd` is one of the documented pytest variants."""
+    if _uv_command_kind(cmd) != "pytest":
+        return None
+    tokens = shlex.split(cmd)
+    uv_index = _find_uv_executable_index(tokens)
+    assert uv_index is not None
+    _, cmd_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
+    pytest_args = cmd_tokens[1:]
+    workers = _pytest_flag_value(pytest_args, "-n", "--numprocesses")
+    dist = _pytest_flag_value(pytest_args, "", "--dist")
+    if workers == "4" and dist == "loadscope":
+        return "windows"
+    if workers == "auto":
+        return "non-windows"
+    return None
 
 
 def _assert_agents_md_extras_coverage(agents_text: str, declared_extras: set[str]) -> None:
-    """Assert required `uv` command kinds, both platform pytest variants, and full extras coverage in AGENTS.md."""
-    agents_commands = _extract_agents_md_uv_commands(agents_text)
+    """Assert required `uv` command kinds in fenced blocks, platform pytest variants, and full extras coverage."""
+    fenced_blocks, inline_commands = _extract_agents_md_uv_commands(agents_text)
+    fenced_commands = [cmd for block in fenced_blocks for cmd in block]
 
     expected_counts: dict[str, int] = {"sync": 1, "mypy": 1, "pytest": 2}
-    actual_counts = Counter(_uv_command_kind(cmd) for cmd in agents_commands)
+    actual_counts = Counter(_uv_command_kind(cmd) for cmd in fenced_commands)
     for kind, expected_min in expected_counts.items():
         assert actual_counts[kind] >= expected_min, (
-            f"Expected at least {expected_min} `uv` {kind!r} command(s) in AGENTS.md, "
+            f"Expected at least {expected_min} `uv` {kind!r} command(s) in AGENTS.md fenced code blocks, "
             f"found {actual_counts[kind]} (counts={dict(actual_counts)})"
         )
 
-    pytest_variants: set[str] = set()
-    for cmd in agents_commands:
-        if _uv_command_kind(cmd) != "pytest":
-            continue
-        tokens = shlex.split(cmd)
-        uv_index = _find_uv_executable_index(tokens)
-        assert uv_index is not None
-        _, cmd_tokens = _split_uv_run_options_and_command(tokens[uv_index + 2 :])
-        pytest_args = cmd_tokens[1:]
-        workers = _pytest_flag_value(pytest_args, "-n", "--numprocesses")
-        dist = _pytest_flag_value(pytest_args, "", "--dist")
-        if workers == "4" and dist == "loadscope":
-            pytest_variants.add("windows")
-        elif workers == "auto":
-            pytest_variants.add("non-windows")
-
+    pytest_variants = {
+        variant for cmd in fenced_commands if (variant := _pytest_variant_from_uv_command(cmd)) is not None
+    }
     expected_variants = {"non-windows", "windows"}
     assert expected_variants <= pytest_variants, (
-        "Expected both platform-specific pytest invocations in AGENTS.md "
+        "Expected both platform-specific pytest invocations in AGENTS.md fenced code blocks "
         f"({sorted(expected_variants)}: `-n auto` and `-n 4 --dist loadscope`), "
         f"found: {sorted(pytest_variants)}"
     )
 
-    for cmd in agents_commands:
+    has_local_ci_block = any(
+        {"sync", "mypy"} <= {_uv_command_kind(cmd) for cmd in block}
+        and any(_pytest_variant_from_uv_command(cmd) == "non-windows" for cmd in block)
+        for block in fenced_blocks
+    )
+    assert has_local_ci_block, (
+        "Expected a local CI fenced code block in AGENTS.md containing `uv sync`, `mypy`, "
+        "and non-Windows `pytest -n auto`"
+    )
+
+    for cmd in [*fenced_commands, *inline_commands]:
         missing = _missing_extras_from_uv_command(cmd, declared_extras)
         assert not missing, (
             f"AGENTS.md command {cmd!r} is missing declared optional extras: {missing} "
@@ -1913,6 +2153,23 @@ def test_agents_md_extras_guard_requires_expected_kinds_and_platform_variants() 
     )
     with pytest.raises(AssertionError, match=r"missing declared optional extras: \['web'\]"):
         _assert_agents_md_extras_coverage(inline_partial_extra, declared)
+
+    without_local_ci_sync_only = base_agents.replace("uv sync --locked --all-extras\n", "", 1)
+    assert "`uv sync --locked --all-extras`" in without_local_ci_sync_only
+    with pytest.raises(AssertionError, match="sync"):
+        _assert_agents_md_extras_coverage(without_local_ci_sync_only, declared)
+
+    without_local_ci_mypy_only = base_agents.replace("uv run --locked --all-extras mypy src/napos scripts\n", "", 1)
+    assert "`uv run --locked --all-extras mypy src/napos scripts`" in without_local_ci_mypy_only
+    with pytest.raises(AssertionError, match="mypy"):
+        _assert_agents_md_extras_coverage(without_local_ci_mypy_only, declared)
+
+    sync_moved_out_of_local_ci_block = (
+        base_agents.replace("uv sync --locked --all-extras\n", "", 1)
+        + "\n```bash\nuv sync --locked --all-extras\n```\n"
+    )
+    with pytest.raises(AssertionError, match="local CI fenced code block"):
+        _assert_agents_md_extras_coverage(sync_moved_out_of_local_ci_block, declared)
 
 
 def test_ci_pre_commit_and_agents_md_cover_all_declared_extras() -> None:
