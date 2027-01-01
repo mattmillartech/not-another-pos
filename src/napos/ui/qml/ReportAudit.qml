@@ -89,8 +89,8 @@ Item {
         y: 184
         width: 1008
         height: 26
-        Label { x: 8; width: 164; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "When" }
-        Label { x: 180; width: 540; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Event" }
+        Label { x: 8; width: 196; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "When" }
+        Label { x: 212; width: 508; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Event" }
         Label { x: 728; width: 136; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Clerk" }
         Label { x: 872; width: 128; horizontalAlignment: Text.AlignRight; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.selected; text: "Amount" }
     }
@@ -121,16 +121,16 @@ Item {
                 Label {
                     x: 8
                     y: 10
-                    width: 164
+                    width: 196
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontBodySm
                     color: Theme.textPrimary
                     text: rowItem.modelData.when
                 }
                 Label {
-                    x: 180
+                    x: 212
                     y: 8
-                    width: 540
+                    width: 508
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontMd
                     font.bold: true
@@ -138,9 +138,9 @@ Item {
                     text: rowItem.modelData.event
                 }
                 Label {
-                    x: 180
+                    x: 212
                     y: 34
-                    width: 540
+                    width: 508
                     elide: Text.ElideRight
                     font.pixelSize: Theme.fontSm
                     color: Theme.textMuted

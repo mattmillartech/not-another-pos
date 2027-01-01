@@ -386,7 +386,7 @@ def test_domain_audit_formatting_and_csv_sanitization() -> None:
         "Sale #1084",
         "18.00",
     ]
-    assert parsed[4][0] == "Total (3 events)" and parsed[4][6] == "-200.00"
+    assert parsed[4] == ["Total (3 events)", "", "", "", "", "", ""]
     assert ["Net cash drawer movement", "-200.00"] in parsed
     assert ["Total reversed", "42.50"] in parsed
 
@@ -471,11 +471,25 @@ def test_report_desk_audit_filters_pagination_reset_and_full_csv_export(tmp_path
         v = desk.view()
         assert (v["count"], v["noSaleCount"], v["netDrawer"], v["reversalsTotal"]) == (2, 1, "-$200.00", "$0.00")
 
-        # Filtered-out combination: Corrections + Today -> 0 events
+        # Filtered-out combination: Corrections + Today -> 0 events, still exports applied dates in metadata
         desk.set_audit_event_type("corrections")
         v = desk.view()
         assert v["count"] == 0 and v["rows"] == []
         assert v["summary"] == "0 events \u00b7 0 no-sale opens \u00b7 Net drawer $0.00 \u00b7 Reversals $0.00"
+        empty_name, empty_csv = desk.export()
+        assert empty_name == "audit-log-2026-06-15.csv"
+        empty_parsed = list(csv.reader(io.StringIO(empty_csv)))
+        assert empty_parsed[1] == ["Total (0 events)", "", "", "", "", "", ""]
+        assert ["Period", "Today: Mon, Jun 15, 2026 \u00b7 Corrections"] in empty_parsed
+
+        # 7d and 30d presets include their actual date ranges in CSV metadata
+        desk.set_audit_event_type("all")
+        desk.set_audit_date_preset("7d")
+        _, csv_7d = desk.export()
+        assert ["Period", "Last 7 days: Jun 9 to Jun 15, 2026"] in list(csv.reader(io.StringIO(csv_7d)))
+        desk.set_audit_date_preset("30d")
+        _, csv_30d = desk.export()
+        assert ["Period", "Last 30 days: May 17 to Jun 15, 2026"] in list(csv.reader(io.StringIO(csv_30d)))
 
         # Reset restores all 8 events
         desk.reset_audit_filters()
@@ -602,7 +616,7 @@ def test_audit_date_filtered_paging_and_export_stay_consistent_across_midnight(t
         assert all("June 15 open" in row["detail"] for row in v2["rows"])
         assert not any("June 16" in row["detail"] for row in v2["rows"])
 
-        # Exporting retains the applied June 15 bounds matching summary and filename
+        # Exporting retains the applied June 15 bounds matching summary, filename, and explicit Period dates
         name, csv_text = desk.export()
         assert name == "audit-log-2026-06-15.csv"
         parsed = list(csv.reader(io.StringIO(csv_text)))
@@ -610,6 +624,8 @@ def test_audit_date_filtered_paging_and_export_stay_consistent_across_midnight(t
         assert len(data_rows) == 8
         assert all("June 15 open" in row[2] for row in data_rows)
         assert not any("June 16" in row[2] for row in data_rows)
+        assert ["Period", "Today: Mon, Jun 15, 2026"] in parsed
+        assert ["Made", "2026-06-16 00:05"] in parsed
 
         # Re-applying the preset refreshes bounds, summary, rows, and filename to June 16
         desk.set_audit_date_preset("today")
@@ -623,6 +639,28 @@ def test_audit_date_filtered_paging_and_export_stay_consistent_across_midnight(t
         data_rows2 = parsed2[1 : parsed2.index([]) - 1]
         assert len(data_rows2) == 1
         assert "June 16 early drop" in data_rows2[0][2]
+        assert ["Period", "Today: Tue, Jun 16, 2026"] in parsed2
+    finally:
+        till.close()
+
+
+def test_audit_screen_timestamps_include_year_across_years(tmp_path: Path) -> None:
+    now = datetime(2026, 6, 15, 16, 0).astimezone()
+    t_2026 = datetime(2026, 6, 15, 14, 30).astimezone().isoformat(timespec="seconds")
+    t_2025 = datetime(2025, 6, 15, 14, 30).astimezone().isoformat(timespec="seconds")
+    till = till_for(["--trial", str(tmp_path)])
+    assert isinstance(till, Till)
+    try:
+        _seed_drawer(till.store.db, "d-2025", t_2025, "no_sale", 0, "Sam", "2025 open")
+        _seed_drawer(till.store.db, "d-2026", t_2026, "no_sale", 0, "Sam", "2026 open")
+
+        desk = ReportDesk(till, lambda: now, till.method_name)
+        desk.choose_report(AUDIT)
+        rows = desk.view()["rows"]
+        assert len(rows) == 2
+        assert rows[0]["when"] == "Jun 15, 2026, 14:30"
+        assert rows[1]["when"] == "Jun 15, 2025, 14:30"
+        assert rows[0]["when"] != rows[1]["when"]
     finally:
         till.close()
 

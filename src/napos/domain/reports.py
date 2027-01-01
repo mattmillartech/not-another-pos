@@ -1052,7 +1052,7 @@ def audit_table(
     reversals = sum(abs(row[5]) for row in records if row[1] == "reversal")
     count_label = f"{count} event" if count == 1 else f"{count} events"
     no_sale_label = f"{no_sales} no-sale open" if no_sales == 1 else f"{no_sales} no-sale opens"
-    total = (f"Total ({count_label})", None, None, None, None, None, net_drawer)
+    total = (f"Total ({count_label})", None, None, None, None, None, None)
     lines = (
         ("Net cash drawer movement", net_drawer),
         ("Total reversed", reversals),

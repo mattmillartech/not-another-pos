@@ -13,7 +13,7 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.reports import AuditRecord, AuditSummary, CloseRecord, Reach, ReportStore, local
 from ..domain.money import money
-from ..domain.payouts import NAME_LENGTH, tidy
+from ..domain.payouts import NAME_LENGTH, Period, tidy
 from ..domain.reports import (
     AUDIT,
     BY_METHOD,
@@ -143,21 +143,22 @@ class ReportDesk:
         elif report in GROUPS:
             self._new(report)
 
-    def _preset_seconds(self, preset: str, today: date | None = None) -> tuple[int, int] | None:
+    def _preset_period(self, preset: str, today: date | None = None) -> Period | None:
         day = self.now().date() if today is None else today
         if preset == "today":
-            return dates(day, day).bounds()
+            return dates(day, day)
         if preset == "7d":
-            return dates(day - timedelta(days=6), day).bounds()
+            return dates(day - timedelta(days=6), day)
         if preset == "30d":
-            return dates(day - timedelta(days=29), day).bounds()
+            return dates(day - timedelta(days=29), day)
         return None
+
+    def _preset_seconds(self, preset: str, today: date | None = None) -> tuple[int, int] | None:
+        chosen = self._preset_period(preset, today)
+        return None if chosen is None else chosen.bounds()
 
     def _closes_seconds(self) -> tuple[int, int] | None:
         return self._preset_seconds(self.closes_date_preset)
-
-    def _audit_seconds(self, today: date | None = None) -> tuple[int, int] | None:
-        return self._preset_seconds(self.audit_date_preset, today)
 
     def refresh_closes(self) -> None:
         """Load the current page and summary of day_close history newest first."""
@@ -222,7 +223,8 @@ class ReportDesk:
 
     def _apply_audit_filters(self) -> None:
         today = self.now().date()
-        seconds = self._audit_seconds(today)
+        chosen = self._preset_period(self.audit_date_preset, today)
+        seconds = None if chosen is None else chosen.bounds()
         self._audit_bounds = seconds
         self.audit_summary = self.book.audit_summary(
             seconds=seconds,
@@ -252,7 +254,10 @@ class ReportDesk:
             "reversals": "Reversals",
             "corrections": "Corrections",
         }
-        parts = [preset_labels[self.audit_date_preset]]
+        period_label = preset_labels[self.audit_date_preset]
+        if chosen is not None:
+            period_label = f"{period_label}: {chosen.label}"
+        parts = [period_label]
         if self.audit_event_type != "all":
             parts.append(type_labels[self.audit_event_type])
         if self.audit_clerk:
@@ -753,7 +758,7 @@ class ReportDesk:
         return {
             "rows": [
                 {
-                    "when": _short_moment(r.at),
+                    "when": _moment(r.at),
                     "event": audit_event_label(r.kind),
                     "detail": audit_detail(
                         r.kind,
@@ -941,8 +946,3 @@ def _pages(count: int, size: int) -> int:
 def _moment(at: str) -> str:
     when = local(at)
     return f"{when:%b} {when.day}, {when.year}, {when:%H:%M}"
-
-
-def _short_moment(at: str) -> str:
-    when = local(at)
-    return f"{when:%b} {when.day}, {when:%H:%M}"
