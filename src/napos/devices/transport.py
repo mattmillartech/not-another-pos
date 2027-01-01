@@ -756,20 +756,79 @@ def _connect_tcp(host: str, port: int, deadline: float) -> socket.socket:
         left = deadline - monotonic()
         if left <= 0:
             raise TimeoutError("timed out") from last_error
-        sock = socket.socket(family, socktype, proto)
+        sock: socket.socket | None = None
         try:
+            sock = socket.socket(family, socktype, proto)
             sock.settimeout(left)
             sock.connect(sockaddr)
             return sock
         except OSError as error:
-            with suppress(OSError):
-                sock.close()
+            if sock is not None:
+                with suppress(OSError):
+                    sock.close()
             last_error = error
             if monotonic() >= deadline:
                 raise TimeoutError("timed out") from error
     if last_error is not None:
         raise last_error
     raise OSError("Could not connect to printer.")
+
+
+def _query_socket_dle_eot(sock: socket.socket, *, deadline: float) -> PrinterReadiness | None:
+    """Send DLE EOT 1..4 over a TCP/9100 socket with a bounded timeout; return None when unsupported or silent."""
+    end = min(deadline, monotonic() + DLE_EOT_TIMEOUT)
+    replies: list[int] = []
+    for query in escpos.STATUS_QUERIES:
+        left = end - monotonic()
+        if left <= 0:
+            break
+        try:
+            view = memoryview(query)
+            sent = 0
+            while sent < len(view):
+                left = end - monotonic()
+                if left <= 0:
+                    break
+                sock.settimeout(left)
+                written = sock.send(view[sent:])
+                if written <= 0:
+                    break
+                sent += written
+            if sent < len(view):
+                break
+            left = end - monotonic()
+            if left <= 0:
+                break
+            sock.settimeout(left)
+            raw = sock.recv(1)
+        except (TimeoutError, OSError):
+            break
+        if not raw or not escpos.is_valid_status_byte(raw[0]):
+            break
+        replies.append(raw[0])
+    if not replies:
+        return None
+    printer_byte = replies[0]
+    offline_byte = replies[1] if len(replies) > 1 else None
+    error_byte = replies[2] if len(replies) > 2 else None
+    paper_byte = replies[3] if len(replies) > 3 else None
+    return escpos.readiness_from_escpos(printer_byte, offline_byte, error_byte, paper_byte)
+
+
+def _extract_cups_job_id(drained_stdout: bytes, partial_stdout: bytes = b"") -> str | None:
+    """Extract a CUPS job ID from `lp` stdout chunks, preferring the complete post-drain output."""
+    candidates: list[bytes] = []
+    if drained_stdout:
+        candidates.append(drained_stdout)
+    if partial_stdout and partial_stdout != drained_stdout:
+        candidates.append(partial_stdout)
+    if partial_stdout and drained_stdout and not drained_stdout.startswith(partial_stdout):
+        candidates.append(partial_stdout + drained_stdout)
+    for raw in candidates:
+        match = _CUPS_JOB_ID.search(raw.decode("utf-8", errors="replace"))
+        if match:
+            return match.group(1)
+    return None
 
 
 def _parse_cups_completed_alerts(stdout: str, job_id: str) -> set[str] | None:
@@ -862,10 +921,18 @@ class Tcp9100Transport:
                     sent += written
                     submitted = True
                 if data:
+                    readiness = _query_socket_dle_eot(sock, deadline=deadline)
                     sock.settimeout(_time_left(deadline))
                     sock.shutdown(socket.SHUT_WR)
+                    if readiness is None or readiness.state != "ready":
+                        raise DeviceError(
+                            "The printer did not confirm delivery. Check the printer before retrying.",
+                            code="printer_status_unknown",
+                        )
             except (DeviceError, TimeoutError, OSError) as error:
                 if submitted:
+                    if isinstance(error, DeviceError) and error.code == "printer_status_unknown":
+                        raise
                     raise DeviceError(
                         "The printer did not confirm delivery. Check the printer before retrying.",
                         code="printer_status_unknown",
@@ -977,25 +1044,35 @@ class CupsQueue:
         try:
             stdout_bytes, stderr_bytes = proc.communicate(input=data, timeout=_time_left(deadline))
         except (subprocess.TimeoutExpired, DeviceError, OSError) as error:
+            partial_stdout = b""
+            if isinstance(error, subprocess.TimeoutExpired) and error.stdout:
+                partial_stdout = (
+                    error.stdout if isinstance(error.stdout, bytes) else error.stdout.encode("utf-8", errors="replace")
+                )
             proc.kill()
+            drained_stdout = b""
             with suppress(subprocess.TimeoutExpired, OSError):
-                proc.communicate(timeout=_CUPS_CANCEL_WAIT)
+                drained_out, _ = proc.communicate(timeout=_CUPS_CANCEL_WAIT)
+                if drained_out:
+                    drained_stdout = drained_out
+            job_id = _extract_cups_job_id(drained_stdout, partial_stdout)
+            if job_id is not None:
+                self._cancel(job_id)
             raise DeviceError(
                 "The printer did not confirm delivery. Check the printer and its CUPS queue before retrying.",
                 code="printer_status_unknown",
             ) from error
 
-        stdout = stdout_bytes.decode("utf-8", errors="replace")
         stderr = stderr_bytes.decode("utf-8", errors="replace")
         if proc.returncode != 0:
             raise _cups_error(queue, stderr, fallback=f"CUPS did not take the print job for {queue}.")
-        match = _CUPS_JOB_ID.search(stdout)
-        if not match:
+        job_id = _extract_cups_job_id(stdout_bytes)
+        if job_id is None:
             raise DeviceError(
                 "CUPS accepted the print job without a job ID. Check the printer and its CUPS queue before retrying.",
                 code="printer_status_unknown",
             )
-        return match.group(1)
+        return job_id
 
     def _follow(self, queue: str, job_id: str, deadline: float) -> None:
         """Wait until the submitted job leaves the CUPS queue and confirm completed status, or cancel it."""

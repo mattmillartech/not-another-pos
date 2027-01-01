@@ -25,9 +25,11 @@ from napos.devices.transport import (
 )
 from napos.domain.devices import DeviceSettings
 
+_READY_DLE_EOT = (b"\x12", b"\x12", b"\x12", b"\x12")
+
 
 class FakeSocket:
-    """In-memory socket stand-in with configurable connect, partial writes, and failure injection."""
+    """In-memory socket stand-in with configurable connect, partial writes, recv replies, and failure injection."""
 
     def __init__(
         self,
@@ -39,6 +41,8 @@ class FakeSocket:
         send_error: Exception | None = None,
         zero_on_send_call: int | None = None,
         shutdown_error: Exception | None = None,
+        recv_chunks: list[bytes] | tuple[bytes, ...] | None = _READY_DLE_EOT,
+        recv_error: Exception | None = None,
         block_send: threading.Event | None = None,
         send_started: threading.Event | None = None,
     ) -> None:
@@ -49,11 +53,14 @@ class FakeSocket:
         self.send_error = send_error
         self.zero_on_send_call = zero_on_send_call
         self.shutdown_error = shutdown_error
+        self.recv_chunks = list(recv_chunks) if recv_chunks is not None else []
+        self.recv_error = recv_error
         self.block_send = block_send
         self.send_started = send_started
         self.connected_address: Any = None
         self.sent = bytearray()
         self.send_calls = 0
+        self.recv_calls = 0
         self.timeouts: list[float | None] = []
         self.sockopts: list[tuple[int, int, int]] = []
         self.shutdown_how: list[int] = []
@@ -87,6 +94,14 @@ class FakeSocket:
         self.sent.extend(raw[:take])
         return take
 
+    def recv(self, size: int) -> bytes:
+        self.recv_calls += 1
+        if self.recv_error is not None:
+            raise self.recv_error
+        if not self.recv_chunks:
+            return b""
+        return self.recv_chunks.pop(0)[:size]
+
     def shutdown(self, how: int) -> None:
         self.shutdown_how.append(how)
         if self.shutdown_error is not None:
@@ -110,6 +125,8 @@ class FakePopen:
         stderr: bytes = b"",
         returncode: int = 0,
         timeout_on_communicate: bool = False,
+        timeout_stdout: bytes | None = None,
+        timeout_on_drain: bool = False,
         block_communicate: threading.Event | None = None,
         communicate_started: threading.Event | None = None,
     ) -> None:
@@ -117,6 +134,8 @@ class FakePopen:
         self.stderr_bytes = stderr
         self.returncode = returncode
         self.timeout_on_communicate = timeout_on_communicate
+        self.timeout_stdout = timeout_stdout
+        self.timeout_on_drain = timeout_on_drain
         self.block_communicate = block_communicate
         self.communicate_started = communicate_started
         self.received_input: bytes | None = None
@@ -130,6 +149,8 @@ class FakePopen:
         if self.block_communicate is not None:
             self.block_communicate.wait(timeout=5.0)
         if self.timeout_on_communicate and not self.killed:
+            raise subprocess.TimeoutExpired(["lp"], timeout or 0.0, output=self.timeout_stdout)
+        if self.killed and self.timeout_on_drain:
             raise subprocess.TimeoutExpired(["lp"], timeout or 0.0)
         return self.stdout_bytes, self.stderr_bytes
 
@@ -245,10 +266,50 @@ def test_tcp9100_normal_delivery_and_partial_writes(monkeypatch: pytest.MonkeyPa
 
     assert sock.connected_address == ("192.0.2.10", 9100)
     assert sock.timeouts and sock.timeouts[0] is not None and sock.timeouts[0] > 0
-    assert bytes(sock.sent) == b"hello receipt"
-    assert sock.send_calls == 5  # 13 bytes in 3-byte chunks
+    assert bytes(sock.sent) == b"hello receipt" + b"".join(escpos.STATUS_QUERIES)
+    assert sock.send_calls == 9  # 5 payload chunks (13 bytes in 3-byte chunks) + 4 DLE EOT queries
+    assert sock.recv_calls == 4
     assert (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1) in sock.sockopts
     assert sock.shutdown_how == [socket.SHUT_WR]
+    assert sock.closed
+
+
+@pytest.mark.parametrize(
+    ("recv_chunks", "recv_error"),
+    [
+        ([], None),  # peer closed without bidirectional status reply
+        (None, TimeoutError("timed out")),  # unidirectional printer never answers DLE EOT
+        ([b"\xff"], None),  # invalid non-ESC/POS framing byte
+        ([b"\x12", b"\x12"], None),  # partial status reply cannot confirm readiness
+        ([b"\x1a", b"\x12", b"\x12", b"\x12"], None),  # printer reports offline
+        ([b"\x12", b"\x32", b"\x12", b"\x12"], None),  # printer reports paper out
+        ([b"\x12", b"\x16", b"\x12", b"\x12"], None),  # printer reports cover open
+    ],
+)
+def test_tcp9100_unconfirmed_without_ready_status_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    recv_chunks: list[bytes] | None,
+    recv_error: Exception | None,
+) -> None:
+    sock = FakeSocket(recv_chunks=recv_chunks, recv_error=recv_error)
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: sock)
+
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://192.0.2.10:9100").send(b"hello receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert bytes(sock.sent).startswith(b"hello receipt")
+    assert sock.shutdown_how == [socket.SHUT_WR]
+    assert sock.closed
+
+
+def test_tcp9100_confirmation_bounds_timeout_to_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    sock = FakeSocket(recv_error=TimeoutError("timed out"))
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: sock)
+
+    with pytest.raises(DeviceError) as exc_info:
+        Tcp9100Transport("tcp://192.0.2.10:9100", wait=0.04).send(b"hi")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert all(timeout is not None and timeout <= 0.05 for timeout in sock.timeouts)
     assert sock.closed
 
 
@@ -356,6 +417,36 @@ def test_tcp9100_multi_address_connect_respects_aggregate_deadline(monkeypatch: 
     ]
     monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: attempts.pop(0))
     Tcp9100Transport("tcp://multi.example:9100", wait=0.5).send(b"hello")
+
+
+def test_tcp9100_socket_creation_failure_falls_back_to_next_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    addrs = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 0, "", ("2001:db8::1", 9100, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 0, "", ("192.0.2.10", 9100)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *args, **kwargs: addrs)
+
+    created: list[FakeSocket] = []
+
+    def make_sock(family: int, *args: Any, **kwargs: Any) -> FakeSocket:
+        if family == socket.AF_INET6:
+            raise OSError(errno.EAFNOSUPPORT, "Address family not supported by protocol")
+        sock = FakeSocket()
+        created.append(sock)
+        return sock
+
+    monkeypatch.setattr(socket, "socket", make_sock)
+
+    Tcp9100Transport("tcp://dualstack.example:9100", wait=0.5).send(b"hello")
+    assert len(created) == 1
+    assert created[0].connected_address == ("192.0.2.10", 9100)
+    assert created[0].closed
+
+    readiness = Tcp9100Transport("tcp://dualstack.example:9100", wait=0.5).probe()
+    assert readiness.state == "ready"
+    assert len(created) == 2
+    assert created[1].connected_address == ("192.0.2.10", 9100)
+    assert created[1].closed
 
 
 def test_tcp9100_enotconn_on_shutdown_after_send_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -540,18 +631,62 @@ def test_cups_missing_binary_and_invalid_queue_name(monkeypatch: pytest.MonkeyPa
 
 
 def test_cups_lp_timeout_kills_process_and_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    fake_proc = FakePopen(timeout_on_communicate=True)
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr=""),
-    )
+    cancelled: list[list[str]] = []
+    fake_proc = FakePopen(stdout=b"", timeout_on_communicate=True)
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[0] == "cancel":
+            cancelled.append(args)
+        return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
 
     with pytest.raises(DeviceError) as exc_info:
         CupsQueue("cups:receipt", wait=0.1).send(b"receipt")
     assert exc_info.value.code == "printer_status_unknown"
     assert fake_proc.killed
+    assert cancelled == []
+
+
+@pytest.mark.parametrize(
+    ("timeout_stdout", "drain_stdout", "timeout_on_drain"),
+    [
+        (b"request id is receipt-77 (0 file(s))\n", b"", True),
+        (None, b"request id is receipt-77 (0 file(s))\n", False),
+        (b"request id is ", b"receipt-77 (0 file(s))\n", False),
+    ],
+)
+def test_cups_lp_timeout_cancels_emitted_job_id_before_raising_status_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+    timeout_stdout: bytes | None,
+    drain_stdout: bytes,
+    timeout_on_drain: bool,
+) -> None:
+    cancelled: list[list[str]] = []
+    fake_proc = FakePopen(
+        stdout=drain_stdout,
+        timeout_on_communicate=True,
+        timeout_stdout=timeout_stdout,
+        timeout_on_drain=timeout_on_drain,
+    )
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["lpstat", "-p"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[0] == "cancel":
+            cancelled.append(args)
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected command: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
+
+    with pytest.raises(DeviceError) as exc_info:
+        CupsQueue("cups:receipt", wait=0.1).send(b"receipt")
+    assert exc_info.value.code == "printer_status_unknown"
+    assert fake_proc.killed
+    assert cancelled == [["cancel", "receipt-77"]]
 
 
 def test_cups_poll_timeout_cancels_job_and_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -625,7 +760,7 @@ def test_hardware_open_shares_tcp_and_cups_transports_with_drawer(monkeypatch: p
     tcp_devices.drawer.open()
     assert len(socks) == 2
     assert b"Test" in bytes(socks[0].sent)
-    assert bytes(socks[1].sent) == escpos.KICK_DRAWER
+    assert bytes(socks[1].sent).startswith(escpos.KICK_DRAWER)
 
     # CUPS on Linux: both printer and drawer share one CupsQueue.
     monkeypatch.setattr(sys, "platform", "linux")
