@@ -1,0 +1,106 @@
+"""Per-employee allowances: a higher discount limit and refunds, short of admin."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from ui_helpers import type_keys
+
+from napos import demo
+from napos.domain.sale import Product
+from napos.domain.tax import TaxSettings
+from napos.services.till import open_demo, open_trial
+from napos.ui.controller import Controller
+
+
+def test_own_discount_limit_and_refund_allowance_persist_and_rename(tmp_path: Path) -> None:
+    till = open_trial(tmp_path, demo.PRODUCTS, demo.TAX, demo.people())
+    try:
+        clerk = demo.CLERKS[0]
+        assert till.staff_discount_limit_for(clerk) == till.staff_discount_limit
+        assert not till.clerk_can_refund(clerk)
+        till.set_own_staff_discount_limit(clerk, 2500)
+        till.set_clerk_can_refund(clerk, True)
+        assert till.staff_discount_limit_for(clerk) == 2500
+        assert till.staff_discount_limit_for(demo.CLERKS[1]) == till.staff_discount_limit
+        assert till.clerk_can_refund(clerk)
+        with pytest.raises(ValueError, match="0 to 100"):
+            till.set_own_staff_discount_limit(clerk, 10001)
+        till.rename_clerk(clerk, "Renamed")
+        assert till.own_staff_discount_limit("Renamed") == 2500
+        assert till.clerk_can_refund("Renamed")
+        till.set_own_staff_discount_limit("Renamed", None)
+        till.set_clerk_can_refund("Renamed", False)
+        assert till.own_staff_discount_limit("Renamed") is None
+        assert not till.clerk_can_refund("Renamed")
+    finally:
+        till.close()
+
+
+def _controller() -> Controller:
+    products = [Product("mug", "Ceramic Mug", 2000, "Home", tax="none")]
+    till = open_demo(products, TaxSettings(), [], demo.people())
+    till.set_staff_discount_limit(1000)
+    return Controller(till)
+
+
+def test_clerk_with_own_limit_discounts_past_everyones(app) -> None:
+    controller = _controller()
+    try:
+        controller.till.set_own_staff_discount_limit(demo.CLERKS[0], 2500)
+        controller.start(demo.CLERKS[0])
+        controller.tap("mug")
+        controller.openDiscount()
+        assert controller.view["discount"]["hint"] == "Staff limit: 25% per item."
+        type_keys(controller, "20")
+        controller.applyDiscount()
+        assert controller.sale.discount is not None
+        assert controller.sale.discount.points == 2000
+        # The higher discount is not cleared as excess on the next emit.
+        controller._emit()
+        assert controller.sale.discount is not None
+    finally:
+        controller.till.close()
+
+
+def test_clerk_without_own_limit_stays_at_everyones(app) -> None:
+    controller = _controller()
+    try:
+        controller.till.set_own_staff_discount_limit(demo.CLERKS[0], 2500)
+        controller.start(demo.CLERKS[1])
+        controller.tap("mug")
+        controller.openDiscount()
+        type_keys(controller, "20")
+        controller.applyDiscount()
+        assert controller.sale.discount is None
+        assert "Over the 10% staff limit" in controller.view["message"]
+    finally:
+        controller.till.close()
+
+
+def test_refund_allowance_opens_refunds_without_admin(app) -> None:
+    controller = _controller()
+    try:
+        controller.start(demo.CLERKS[0])
+        assert controller.sell["offerRefunds"] is False
+        controller.go("refund")
+        assert controller._screen != "refund"  # admin passcode asked instead
+        controller.lockCancel()
+
+        controller.till.set_clerk_can_refund(demo.CLERKS[0], True)
+        controller._emit()
+        assert controller.sell["offerRefunds"] is True
+        controller.go("refund")
+        assert controller._screen == "refund"
+        assert controller._elevated is False
+        assert controller.view["refund"]["mode"] == "list"
+        assert controller.view["refund"]["clerkRefunds"] is True
+        # Settings and reports stay behind the admin passcode.
+        controller.go("reports")
+        assert controller._screen != "reports"
+        controller.lockCancel()
+        controller.go("sell")
+        assert controller._screen == "sell"
+    finally:
+        controller.till.close()

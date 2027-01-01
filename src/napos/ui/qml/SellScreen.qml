@@ -7,8 +7,9 @@ Item {
     readonly property bool modalOpen: !!componentRoot.v.notice.title || componentRoot.v.ask !== ""
     property var v: componentRoot.app.sell
     property var w: componentRoot.app.weighing  // follows the scale without redrawing the rest
-    Header { app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk; bannerCenter: componentRoot.v.offerPayouts ? 396 : 452; bannerRight: componentRoot.v.offerPayouts ? 472 : 584 }
+    Header { app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk; bannerCenter: (componentRoot.v.offerPayouts || componentRoot.v.offerRefunds) ? 396 : 452; bannerRight: (componentRoot.v.offerPayouts || componentRoot.v.offerRefunds) ? 472 : 584 }
     Btn { x: 480; y: 4; width: 104; height: 48; size: 17; visible: !!componentRoot.v.offerPayouts; text: "Payouts"; onTapped: componentRoot.app.go("payouts") }
+    Btn { x: 368; y: 4; width: 104; height: 48; size: 17; visible: !!componentRoot.v.offerRefunds; text: "Refunds"; onTapped: componentRoot.app.go("refund") }
     Btn { x: 592; y: 4; width: 112; height: 48; size: 17; primary: componentRoot.v.parkedOpen; text: componentRoot.v.parkedCount > 0 ? "Parked (" + componentRoot.v.parkedCount + ")" : "Parked"; onTapped: componentRoot.app.toggleParked() }
     Btn { x: 712; y: 4; width: 84; height: 48; size: 17; text: "Drawer"; onTapped: componentRoot.app.closing.openDrawer("no_sale") }
     Btn { x: 804; y: 4; width: 116; height: 48; size: 17; text: "Switch clerk"; onTapped: componentRoot.app.go("start") }

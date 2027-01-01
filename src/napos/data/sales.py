@@ -238,7 +238,8 @@ class SaleStore:
         self.invoices = invoices
 
     def _check_staff_discounts(self, sale: Sale) -> None:
-        if not sale.staff_discounts_fit(self.staff.staff_discount_limit()):
+        limit = self.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
+        if not sale.staff_discounts_fit(limit):
             raise ValueError("Staff discounts exceed the current limit.")
 
     # ----- sales -----

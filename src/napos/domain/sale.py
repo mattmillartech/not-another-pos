@@ -652,6 +652,13 @@ class Sale:
         updated = replace(line, discount_kind=kind, discount_value=value, discount_label=label)
         self.lines[index] = updated
 
+    def staff_discount_labels(self) -> tuple[str, ...]:
+        """The staff discount labels on this sale, each naming the clerk who gave it."""
+        labels = [line.discount_label for line in self.lines if line.discount_label.startswith(STAFF)]
+        if self.discount and self.discount.label.startswith(STAFF):
+            labels.append(self.discount.label)
+        return tuple(labels)
+
     def staff_discounts_fit(self, limit: int) -> bool:
         """Check the entered percentages and the actual combined cents on every line."""
         whole = self.discount
