@@ -955,14 +955,71 @@ class PinnedDirectory:
     ) -> None:
         """Undo a failed publication so no unverified final-named copy remains and any previous good copy is restored."""
         log = logging.getLogger(__name__)
-        try:
-            if rollback_name is not None and rollback_id is not None:
+        if rollback_name is not None and rollback_id is not None:
+            try:
+                self.verify_file(rollback_name, rollback_id)
+            except (OSError, ValueError) as verify_error:
+                log.warning(
+                    "rollback copy %s failed pre-replace identity check (%s): %s; removing unverified destination %s",
+                    self.folder / rollback_name,
+                    cause,
+                    verify_error,
+                    self.folder / dst_name,
+                )
+                try:
+                    self.unlink(dst_name, missing_ok=True)
+                    self.sync()
+                except (OSError, ValueError) as cleanup_error:
+                    log.warning(
+                        "could not remove unverified destination %s: %s",
+                        self.folder / dst_name,
+                        cleanup_error,
+                    )
+                return
+            replaced = False
+            verified = False
+            try:
                 self.replace(rollback_name, dst_name)
+                replaced = True
                 self.verify_file(dst_name, rollback_id)
+                verified = True
+            except (OSError, ValueError) as rollback_error:
+                if replaced and not verified:
+                    log.warning(
+                        "rollback of %s failed post-replace identity check (%s): %s; removing unverified entry",
+                        self.folder / dst_name,
+                        cause,
+                        rollback_error,
+                    )
+                    try:
+                        self.unlink(dst_name, missing_ok=True)
+                        self.sync()
+                    except (OSError, ValueError) as cleanup_error:
+                        log.warning(
+                            "could not remove unverified destination %s: %s",
+                            self.folder / dst_name,
+                            cleanup_error,
+                        )
+                else:
+                    log.warning(
+                        "could not roll back failed publication of %s (%s): %s",
+                        self.folder / dst_name,
+                        cause,
+                        rollback_error,
+                    )
+                return
+            try:
                 self.sync()
-            else:
-                self.unlink(dst_name, missing_ok=True)
-                self.sync()
+            except OSError as sync_error:
+                log.warning(
+                    "restored rollback %s could not be synced to disk: %s",
+                    self.folder / dst_name,
+                    sync_error,
+                )
+            return
+        try:
+            self.unlink(dst_name, missing_ok=True)
+            self.sync()
         except (OSError, ValueError) as rollback_error:
             log.warning(
                 "could not roll back failed publication of %s (%s): %s",

@@ -1133,18 +1133,12 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
     swapped = False
 
     def race_check_copy(path: Path, check_key: bytes) -> tuple[int, int]:
-        nonlocal swapped
         is_rb = False
         try:
             is_rb = rollback.exists() and path.samefile(rollback)
         except OSError:
             is_rb = False
         if is_rb and mode != "obsolete_valid":
-            # Swap rollback to a brand-new inode before raising RuntimeError (definitively corrupt).
-            replacement = folder / "race.tmp"
-            replacement.write_bytes(replacement_payload)
-            replacement.replace(rollback)
-            swapped = True
             raise RuntimeError("the backup does not read back")
         return real_check_copy(path, check_key)
 
@@ -1152,7 +1146,9 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
         self: permissions.PinnedDirectory, name: str, expected: permissions.FileIdentity, *, missing_ok: bool = False
     ) -> bool:
         nonlocal swapped
-        if mode == "obsolete_valid" and name == rollback.name and not swapped:
+        if name == rollback.name and not swapped:
+            # Swap rollback to a brand-new inode right before verified unlink (after Windows closes the
+            # read-only readback handle, so Windows sharing semantics permit the rename).
             replacement = folder / "race.tmp"
             replacement.write_bytes(replacement_payload)
             replacement.replace(rollback)
@@ -1170,6 +1166,195 @@ def test_rollback_cleanup_revalidates_identity_and_preserves_replaced_entry(
     assert rollback.read_bytes() == replacement_payload
     if mode != "corrupt_with_missing_dest":
         assert destination.read_bytes() == newer_bytes
+
+
+def test_recover_rollbacks_retains_verified_destination_on_sync_failure(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    destination.unlink()
+    rb_older = folder / f"{destination.name}.rollback-00000001"
+    rb_newer = folder / f"{destination.name}.rollback-00000002"
+    rb_older.write_bytes(older_bytes)
+    rb_newer.write_bytes(newer_bytes)
+    os.utime(rb_older, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+    os.utime(rb_newer, ns=(1_700_000_010_000_000_000, 1_700_000_010_000_000_000))
+
+    sync_calls = 0
+
+    def failing_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal sync_calls
+        sync_calls += 1
+        raise OSError(errno.EIO, "directory fsync failed")
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", failing_sync)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert sync_calls == 1
+    # Verified destination must be retained despite directory sync failure, and older rollback preserved
+    # until durability succeeds on a later pass.
+    assert destination.exists()
+    assert destination.read_bytes() == newer_bytes
+    assert check_copy(destination, key)[1] == 2
+    assert not rb_newer.exists()
+    assert rb_older.exists()
+
+
+@pytest.mark.parametrize("mode", ["appeared_from_missing", "replaced_corrupt_dest", "modified_corrupt_dest_in_place"])
+def test_recover_rollbacks_stops_when_destination_appears_or_changes_before_replace(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    older_bytes = destination.read_bytes()
+
+    sell(till, 2)
+    database.backup(till.backups.database, destination, key, replace=True)
+    newer_bytes = destination.read_bytes()
+
+    rollback = folder / f"{destination.name}.rollback-11111111"
+    rollback.write_bytes(older_bytes)
+
+    if mode == "appeared_from_missing":
+        destination.unlink()
+    else:
+        corrupted = bytearray(older_bytes)
+        corrupted[-1] ^= 0xFF
+        destination.write_bytes(bytes(corrupted))
+        os.utime(destination, ns=(1_700_000_000_000_000_000, 1_700_000_000_000_000_000))
+
+    real_check_copy = database.check_copy
+    mutated = False
+
+    def publish_concurrent_destination(path: Path, check_key: bytes) -> tuple[int, int]:
+        nonlocal mutated
+        result = real_check_copy(path, check_key)
+        is_rb = False
+        try:
+            is_rb = rollback.exists() and path.samefile(rollback)
+        except OSError:
+            is_rb = False
+        if is_rb and not mutated:
+            mutated = True
+            if mode == "modified_corrupt_dest_in_place":
+                with destination.open("r+b") as handle:
+                    handle.seek(0)
+                    handle.write(newer_bytes)
+                    handle.truncate()
+                os.utime(destination, ns=(1_700_000_020_000_000_000, 1_700_000_020_000_000_000))
+            else:
+                published = folder / "concurrent.tmp"
+                published.write_bytes(newer_bytes)
+                published.replace(destination)
+        return result
+
+    monkeypatch.setattr(database, "check_copy", publish_concurrent_destination)
+
+    database.recover_rollbacks(folder, re.escape(destination.name), key)
+
+    assert mutated
+    # Recovery must stop without overwriting the destination that appeared or changed in between.
+    assert destination.exists()
+    assert destination.read_bytes() == newer_bytes
+    assert check_copy(destination, key)[1] == 2
+    assert rollback.exists()
+    assert rollback.read_bytes() == older_bytes
+
+
+@pytest.mark.parametrize("mode", ["swapped_before_replace", "swapped_after_replace", "sync_error_after_verify"])
+def test_rollback_failed_publish_revalidates_before_replace_handles_post_replace_mismatch_and_sync_error(
+    till: Till, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    assert till.backups is not None
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    folder = backups.prepare(usb, till.backups.till_folder, "abc123")
+    key = read_key(till.backups.till_folder / "till.key")
+
+    sell(till, 1)
+    backups.snapshot(till.backups.database, key, folder, START)
+    destination = folder / backups.name_for(START)
+    previous_bytes = destination.read_bytes()
+    assert check_copy(destination, key)[1] == 1
+
+    sell(till, 2)
+    real_replace = permissions.PinnedDirectory.replace
+    real_sync = permissions.PinnedDirectory.sync
+    replace_calls = 0
+    sync_failed = False
+
+    def racing_replace(self: permissions.PinnedDirectory, src_name: str, dst_name: str) -> None:
+        nonlocal replace_calls
+        replace_calls += 1
+        real_replace(self, src_name, dst_name)
+        if replace_calls == 1:
+            # Corrupt the published destination so publish_verified triggers _rollback_failed_publish.
+            tampered_dst = self.folder / f"{dst_name}.tampered"
+            tampered_dst.write_bytes(b"unverified published bytes")
+            tampered_dst.replace(self.folder / dst_name)
+            if mode == "swapped_before_replace":
+                # Swap the staged rollback entry before _rollback_failed_publish runs.
+                rb = next(self.folder.glob("*.rollback-*"))
+                tampered_rb = self.folder / f"{rb.name}.tampered"
+                tampered_rb.write_bytes(b"tampered rollback before replace")
+                tampered_rb.replace(rb)
+        elif replace_calls == 2 and mode == "swapped_after_replace":
+            # Swap destination right after rollback replace so post-replace verify_file fails.
+            tampered_dst = self.folder / f"{dst_name}.post-tampered"
+            tampered_dst.write_bytes(b"tampered destination after rollback replace")
+            tampered_dst.replace(self.folder / dst_name)
+
+    def racing_sync(self: permissions.PinnedDirectory) -> None:
+        nonlocal sync_failed
+        if mode == "sync_error_after_verify" and replace_calls == 2 and not sync_failed:
+            sync_failed = True
+            raise OSError(errno.EIO, "rollback directory sync failed")
+        real_sync(self)
+
+    monkeypatch.setattr(permissions.PinnedDirectory, "replace", racing_replace)
+    monkeypatch.setattr(permissions.PinnedDirectory, "sync", racing_sync)
+
+    with pytest.raises(OSError, match="changed while writing"):
+        backups.snapshot(till.backups.database, key, folder, START)
+
+    if mode == "swapped_before_replace":
+        # Pre-replace identity check must prevent replacing dst_name with the swapped rollback,
+        # and must unlink the unverified dst_name.
+        assert replace_calls == 1
+        assert not destination.exists()
+    elif mode == "swapped_after_replace":
+        # Post-replace identity mismatch must unlink the unverified dst_name instead of only logging.
+        assert replace_calls == 2
+        assert not destination.exists()
+    else:
+        # Durability failure after verified rollback restore must retain the verified previous backup.
+        assert replace_calls == 2
+        assert sync_failed
+        assert destination.exists()
+        assert destination.read_bytes() == previous_bytes
+        assert check_copy(destination, key)[1] == 1
 
 
 def test_rollback_cleanup_preserves_entry_when_identity_cannot_be_established(
