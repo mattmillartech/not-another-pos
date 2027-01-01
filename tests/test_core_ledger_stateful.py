@@ -1114,7 +1114,8 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
         for sale_id, shadow_sale in self.shadow.sales.items():
             sold_rows = db.execute(
-                "SELECT position, quantity, net, tax FROM sale_line WHERE sale_id = ? ORDER BY position",
+                "SELECT position, product_key, quantity, net, tax, gift_card_code"
+                " FROM sale_line WHERE sale_id = ? ORDER BY position",
                 (sale_id,),
             ).fetchall()
             refunded_by_pos = {
@@ -1129,12 +1130,23 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
             }
             assert len(sold_rows) == len(shadow_sale.lines)
             assert set(refunded_by_pos) <= {line.position for line in shadow_sale.lines}
-            for (pos, sold_qty, sold_net, sold_tax), shadow_line in zip(sold_rows, shadow_sale.lines, strict=True):
-                assert (int(pos), int(sold_qty), int(sold_net), int(sold_tax)) == (
+            for (pos, product_key, sold_qty, sold_net, sold_tax, gift_card_code), shadow_line in zip(
+                sold_rows, shadow_sale.lines, strict=True
+            ):
+                assert (
+                    int(pos),
+                    str(product_key),
+                    int(sold_qty),
+                    int(sold_net),
+                    int(sold_tax),
+                    str(gift_card_code),
+                ) == (
                     shadow_line.position,
+                    shadow_line.product_key,
                     shadow_line.quantity,
                     shadow_line.net,
                     shadow_line.tax,
+                    shadow_line.gift_card_code,
                 )
                 ref_qty, ref_amt, ref_tax = refunded_by_pos.get(shadow_line.position, (0, 0, 0))
                 assert 0 <= ref_qty <= shadow_line.quantity
@@ -1227,6 +1239,39 @@ def test_negative_control_corrupted_sale_line_trips_invariant(column: str, delta
         machine.store.db.execute(
             f"UPDATE sale_line SET {column} = {column} + ? WHERE sale_id = ? AND position = 0",
             (delta, sale_id),
+        )
+        machine.store.db.commit()
+
+        with pytest.raises(AssertionError):
+            machine.check_refund_bounds()
+    finally:
+        machine.teardown()
+
+
+@pytest.mark.parametrize(
+    ("column", "corrupted_value"),
+    [
+        ("product_key", "apple"),
+        ("gift_card_code", "GC-9999-0000"),
+        ("gift_card_code", ""),
+    ],
+)
+def test_negative_control_corrupted_sale_line_identity_trips_invariant(column: str, corrupted_value: str) -> None:
+    """Deterministic negative control: mutating persisted sale_line identities trips check_refund_bounds."""
+    machine = CoreLedgerStateMachine()
+    try:
+        if column == "product_key":
+            sale_id = machine.save_product_sale([("mug", 2)], "cash", 50, 0)
+        else:
+            sale_id = machine.save_sale_issuing_gift_card(2000, False, "apple", "cash", 0)
+        assert isinstance(sale_id, int)
+        machine.check_refund_bounds()
+
+        # Drop the append-only guard on the test DB to simulate a persisted identity bug in sale_line.
+        machine.store.db.execute("DROP TRIGGER sale_line_no_update")
+        machine.store.db.execute(
+            f"UPDATE sale_line SET {column} = ? WHERE sale_id = ? AND position = 0",
+            (corrupted_value, sale_id),
         )
         machine.store.db.commit()
 
