@@ -24,7 +24,14 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from .permissions import FileIdentity, PinnedDirectory, active_pinned_directory, pin_directory, try_to_restrict
+from .permissions import (
+    FileIdentity,
+    FileIdentityMismatchError,
+    PinnedDirectory,
+    active_pinned_directory,
+    pin_directory,
+    try_to_restrict,
+)
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -1643,6 +1650,32 @@ def _destination_state_unchanged(
             )
             return False
         return True
+    if target_check.status is _BackupCheckStatus.VALID:
+        if target_check.file_id is None:
+            log.warning(
+                "verified destination %s has no established identity; stopping rollback cleanup",
+                folder / target,
+            )
+            return False
+        try:
+            pinned.verify_file(target, target_check.file_id)
+            current_info = pinned.lstat(target)
+        except OSError as error:
+            log.warning(
+                "verified destination %s disappeared or changed during rollback cleanup (%s); preserving remaining rollback copies",
+                folder / target,
+                error,
+            )
+            return False
+        if (target_check.size is not None and current_info.st_size != target_check.size) or (
+            target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns
+        ):
+            log.warning(
+                "verified destination %s changed during rollback cleanup; preserving remaining rollback copies",
+                folder / target,
+            )
+            return False
+        return True
     return False
 
 
@@ -1672,7 +1705,7 @@ def _publish_restored_rollback(
         replaced = True
         pinned.verify_file(target, expected_id)
         verified = True
-    except (OSError, ValueError) as error:
+    except FileIdentityMismatchError as error:
         if replaced and not verified:
             log.warning(
                 "restored rollback %s failed post-replace identity check (%s); removing unverified entry",
@@ -1688,6 +1721,16 @@ def _publish_restored_rollback(
                     folder / target,
                     cleanup_error,
                 )
+        else:
+            log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+        return False
+    except (OSError, ValueError) as error:
+        if replaced and not verified:
+            log.warning(
+                "restored rollback %s had inconclusive post-replace verification (%s); preserving restored entry",
+                folder / target,
+                error,
+            )
         else:
             log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
         if isinstance(error, ValueError):
@@ -1707,14 +1750,17 @@ def _publish_restored_rollback(
 
 def _cleanup_obsolete_rollbacks(
     pinned: PinnedDirectory,
+    target: str,
+    target_check: _BackupCheckResult,
     folder: Path,
     key: bytes,
     candidates: list[tuple[int, str]],
-    target_mtime_ns: int,
-    target_sales: int | None,
     log: logging.Logger,
 ) -> None:
     """Remove obsolete or definitively corrupt rollback copies while preserving unresolved, replaced, or newer candidates."""
+    assert target_check.mtime_ns is not None
+    target_mtime_ns = target_check.mtime_ns
+    target_sales = target_check.sales
     changed = False
     for _candidate_mtime_ns, candidate in candidates:
         try:
@@ -1731,13 +1777,16 @@ def _cleanup_obsolete_rollbacks(
             continue
 
         unlink_after_close: tuple[FileIdentity, str] | None = None
+        stop_cleanup = False
         try:
             with pinned.verified_readback(candidate) as (readback_path, file_id):
                 try:
                     _, sales = check_copy(readback_path, key)
                 except RuntimeError:
                     if pinned.keeps_open_across_replace:
-                        if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
+                        if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                            stop_cleanup = True
+                        elif _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "a damaged"):
                             changed = True
                     else:
                         unlink_after_close = (file_id, "a damaged")
@@ -1753,7 +1802,9 @@ def _cleanup_obsolete_rollbacks(
                         )
                         continue
                     if pinned.keeps_open_across_replace:
-                        if _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "an obsolete"):
+                        if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                            stop_cleanup = True
+                        elif _unlink_verified_rollback(pinned, folder, candidate, file_id, log, "an obsolete"):
                             changed = True
                     else:
                         unlink_after_close = (file_id, "an obsolete")
@@ -1767,7 +1818,11 @@ def _cleanup_obsolete_rollbacks(
             )
             continue
 
+        if stop_cleanup:
+            break
         if unlink_after_close is not None:
+            if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                break
             verified_id, label = unlink_after_close
             if _unlink_verified_rollback(pinned, folder, candidate, verified_id, log, label):
                 changed = True
@@ -1812,8 +1867,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                 continue
             target_check = _verify_pinned_backup(pinned, target, key)
             if target_check.status is _BackupCheckStatus.VALID:
-                assert target_check.mtime_ns is not None
-                _cleanup_obsolete_rollbacks(pinned, folder, key, timed, target_check.mtime_ns, target_check.sales, log)
+                _cleanup_obsolete_rollbacks(pinned, target, target_check, folder, key, timed, log)
                 continue
             if target_check.status is _BackupCheckStatus.INCONCLUSIVE:
                 log.warning(
@@ -1838,10 +1892,12 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                     )
                     continue
 
-                deferred_restore: tuple[FileIdentity, int, int] | None = None
+                deferred_restore: tuple[FileIdentity, int, int, int] | None = None
                 deferred_corrupt_id: FileIdentity | None = None
                 stop_recovery = False
+                restored_id: FileIdentity | None = None
                 restored_mtime_ns = candidate_mtime_ns
+                restored_size: int | None = None
                 restored_sales: int | None = None
                 try:
                     with pinned.verified_readback(candidate) as (readback_path, file_id):
@@ -1857,7 +1913,10 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                                 deferred_corrupt_id = file_id
                         else:
                             pinned.verify_file(candidate, file_id)
-                            restored_mtime_ns = pinned.lstat(candidate).st_mtime_ns
+                            cand_info = pinned.lstat(candidate)
+                            restored_id = file_id
+                            restored_mtime_ns = cand_info.st_mtime_ns
+                            restored_size = cand_info.st_size
                             restored_sales = sales
                             if pinned.keeps_open_across_replace:
                                 restored = _publish_restored_rollback(
@@ -1866,7 +1925,7 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                                 if not restored:
                                     stop_recovery = True
                             else:
-                                deferred_restore = (file_id, restored_mtime_ns, sales)
+                                deferred_restore = (file_id, restored_mtime_ns, restored_size, sales)
                 except FileNotFoundError:
                     continue
                 except (OSError, WrongKey, sqlcipher.Error) as error:
@@ -1882,16 +1941,23 @@ def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
                         pinned.sync()
                     continue
                 if deferred_restore is not None:
-                    rb_id, restored_mtime_ns, restored_sales = deferred_restore
-                    restored = _publish_restored_rollback(pinned, candidate, target, rb_id, target_check, folder, log)
+                    restored_id, restored_mtime_ns, restored_size, restored_sales = deferred_restore
+                    restored = _publish_restored_rollback(
+                        pinned, candidate, target, restored_id, target_check, folder, log
+                    )
                     if not restored:
                         stop_recovery = True
                 if stop_recovery:
                     break
                 if restored:
-                    _cleanup_obsolete_rollbacks(
-                        pinned, folder, key, timed[index + 1 :], restored_mtime_ns, restored_sales, log
+                    restored_check = _BackupCheckResult(
+                        _BackupCheckStatus.VALID,
+                        file_id=restored_id,
+                        mtime_ns=restored_mtime_ns,
+                        size=restored_size,
+                        sales=restored_sales,
                     )
+                    _cleanup_obsolete_rollbacks(pinned, target, restored_check, folder, key, timed[index + 1 :], log)
                     break
             if restored:
                 log.info("recovered previous verified backup for %s from rollback copy", folder / target)

@@ -511,19 +511,23 @@ def _windows_probe_regular_file(
         get_type.argtypes = (wintypes.HANDLE,)
         get_type.restype = wintypes.DWORD
         if int(get_type(file_handle)) != _FILE_TYPE_DISK:
-            raise OSError(f"{path} is not a regular file")
+            raise FileIdentityMismatchError(f"{path} is not a regular file")
         attrs, identity = _windows_handle_info(kernel32, file_handle)
         if attrs & _FILE_ATTRIBUTE_REPARSE_POINT:
-            raise OSError(errno.ELOOP, f"{path} is a link")
+            raise FileIdentityMismatchError(errno.ELOOP, f"{path} is a link")
         if attrs & _FILE_ATTRIBUTE_DIRECTORY:
-            raise OSError(f"{path} is not a regular file")
+            raise FileIdentityMismatchError(f"{path} is not a regular file")
         if expected_dir_final is not None:
             file_final = _windows_final_path(kernel32, file_handle)
             if _norm_win_dir(ntpath.dirname(file_final)) != _norm_win_dir(expected_dir_final):
-                raise OSError(f"{path} changed while writing")
+                raise FileIdentityMismatchError(f"{path} changed while writing")
         return identity
     finally:
         _windows_close_handle(kernel32, file_handle)
+
+
+class FileIdentityMismatchError(OSError):
+    """Raised when a probed file is confirmed not to match the expected regular file identity."""
 
 
 @dataclass(frozen=True)
@@ -768,15 +772,15 @@ class PinnedDirectory:
                 raise OSError(f"{self.folder / name} has no verifiable file identity")
             identity = _windows_probe_regular_file(self._kernel32, self.folder, name, self._win_final)
             if (identity[1] == 0 and identity[2] == 0) or identity != expected.windows:
-                raise OSError(f"{self.folder / name} changed while writing")
+                raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
             return
         if expected.posix is None or expected.posix[1] == 0:
             raise OSError(f"{self.folder / name} has no verifiable file identity")
         entry = self.lstat(name)
         if not stat.S_ISREG(entry.st_mode):
-            raise OSError(f"{self.folder / name} is not a regular file")
+            raise FileIdentityMismatchError(f"{self.folder / name} is not a regular file")
         if entry.st_ino == 0 or (entry.st_dev, entry.st_ino) != expected.posix:
-            raise OSError(f"{self.folder / name} changed while writing")
+            raise FileIdentityMismatchError(f"{self.folder / name} changed while writing")
 
     def _probe_existing_regular_file(self, name: str) -> FileIdentity | None:
         """Return `FileIdentity` for existing regular file `name`, `None` if absent, or raise if link/non-regular."""
@@ -893,7 +897,9 @@ class PinnedDirectory:
                 self.unlink(rollback_name, missing_ok=True, verify=False)
                 raise
 
-        rb_fd, rb_id = self.open_new_file(rollback_name)
+        staging_name = f"{dst_name}.partial-{secrets.token_hex(4)}"
+        rb_fd, rb_id = self.open_new_file(staging_name)
+        promoted = False
         try:
             try:
                 rb_file = os.fdopen(rb_fd, "r+b")
@@ -936,14 +942,26 @@ class PinnedDirectory:
                     with suppress(OSError, NotImplementedError):
                         os.utime(rb_file.fileno(), ns=src_times_ns)
                 os.fsync(rb_file.fileno())
-            self.verify_file(rollback_name, rb_id)
-            if self._fd is None and src_times_ns is not None:
-                with suppress(OSError, NotImplementedError):
-                    os.utime(self.folder / rollback_name, ns=src_times_ns)
+                self.verify_file(staging_name, rb_id)
+                if self.keeps_open_across_replace:
+                    self.replace(staging_name, rollback_name)
+                    promoted = True
+                    self.verify_file(rollback_name, rb_id)
+            if not self.keeps_open_across_replace:
+                if src_times_ns is not None:
+                    with suppress(OSError, NotImplementedError):
+                        os.utime(self.folder / staging_name, ns=src_times_ns)
+                    self.verify_file(staging_name, rb_id)
+                self.replace(staging_name, rollback_name)
+                promoted = True
                 self.verify_file(rollback_name, rb_id)
+            self.sync()
             return rollback_name, rb_id
         except BaseException:
-            self.unlink(rollback_name, missing_ok=True, verify=False)
+            if not promoted:
+                self.unlink(staging_name, missing_ok=True, verify=False)
+            else:
+                self.unlink(rollback_name, missing_ok=True, verify=False)
             raise
 
     def _rollback_failed_publish(
@@ -983,7 +1001,7 @@ class PinnedDirectory:
                 replaced = True
                 self.verify_file(dst_name, rollback_id)
                 verified = True
-            except (OSError, ValueError) as rollback_error:
+            except FileIdentityMismatchError as rollback_error:
                 if replaced and not verified:
                     log.warning(
                         "rollback of %s failed post-replace identity check (%s): %s; removing unverified entry",
@@ -1000,6 +1018,15 @@ class PinnedDirectory:
                             self.folder / dst_name,
                             cleanup_error,
                         )
+                return
+            except (OSError, ValueError) as rollback_error:
+                if replaced and not verified:
+                    log.warning(
+                        "rollback of %s had inconclusive post-replace verification (%s): %s; preserving restored entry",
+                        self.folder / dst_name,
+                        cause,
+                        rollback_error,
+                    )
                 else:
                     log.warning(
                         "could not roll back failed publication of %s (%s): %s",
