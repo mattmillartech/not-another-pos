@@ -1185,7 +1185,7 @@ class Till:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int, bool]]:
+    ) -> list[tuple[int, str, str, int, int, bool, str]]:
         return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
 
     def sale_receipt(self, number: int) -> SavedReceipt:

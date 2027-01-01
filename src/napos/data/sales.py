@@ -553,9 +553,31 @@ class SaleStore:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
-    ) -> list[tuple[int, str, str, int, int, bool]]:
-        """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
+    ) -> list[tuple[int, str, str, int, int, bool, str]]:
+        """Newest first: receipt number, time, clerk, total, refund count, whether it was corrected, and currency code."""
         where, params = self._sales_where(bounds, query, method_keys)
+        if self._has_currency_tables:
+            rows = self.db.execute(
+                "SELECT s.id, s.at, s.clerk, s.total,"
+                " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
+                " EXISTS (SELECT 1 FROM payment_correction c WHERE c.sale_id = s.id),"
+                " coalesce(sc.currency, '')"
+                f" FROM sale s LEFT JOIN sale_currency sc ON sc.sale_id = s.id{where}"
+                " ORDER BY s.id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+            return [
+                (
+                    int(n),
+                    at,
+                    clerk,
+                    int(total),
+                    int(refunds),
+                    bool(corrected),
+                    str(currency or "").strip().upper(),
+                )
+                for n, at, clerk, total, refunds, corrected, currency in rows
+            ]
         rows = self.db.execute(
             "SELECT s.id, s.at, s.clerk, s.total,"
             " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
@@ -564,7 +586,7 @@ class SaleStore:
             (*params, limit, offset),
         ).fetchall()
         return [
-            (int(n), at, clerk, int(total), int(refunds), bool(corrected))
+            (int(n), at, clerk, int(total), int(refunds), bool(corrected), "")
             for n, at, clerk, total, refunds, corrected in rows
         ]
 

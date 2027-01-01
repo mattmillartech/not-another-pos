@@ -449,11 +449,11 @@ class RefundDesk:
                     "number": number,
                     "when": datetime.fromisoformat(at).astimezone().strftime("%b %d, %H:%M"),
                     "clerk": clerk,
-                    "total": money(total),
+                    "total": money(total, currency_code or None),
                     "refunded": bool(refunds),
                     "corrected": bool(corrected),
                 }
-                for number, at, clerk, total, refunds, corrected in self.till.recent_sales(
+                for number, at, clerk, total, refunds, corrected, currency_code in self.till.recent_sales(
                     SALES, self.page * SALES, bounds=bounds, query=self.query, method_keys=method_keys
                 )
             ]

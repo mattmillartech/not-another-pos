@@ -1722,3 +1722,62 @@ def test_closed_day_reconstruction_matches_original_close_with_foreign_currency_
     finally:
         controller.close()
         till.close()
+
+
+def test_refund_list_and_search_results_use_recorded_sale_currency_after_switch(tmp_path: Path) -> None:
+    """Historical sale search results and refund list format each sale in its recorded currency after a USD-to-EUR switch."""
+    from napos.domain.sale import ONE, Sale
+    from napos.services.refunds import RefundDesk
+
+    till = open_trial(tmp_path / "refund_list_currency", [], demo.TAX, demo.people())
+    try:
+        till.complete_setup("4821", shop=ShopProfile(name="Corner Bakery", currency_code="USD", cash_step=1))
+        tart = Product("tart", "Apple Tart", 650, "Bakery")
+        pie = Product("pie", "Berry Pie", 1250, "Bakery")
+        till.put_product(tart)
+        till.put_product(pie)
+
+        # Complete a $6.50 USD sale, close the day at zero drawer balance, and switch to EUR.
+        usd_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        usd_sale.add(tart, ONE)
+        usd_sale.pay_exact("Credit", 650)
+        usd_sale_id = till.complete("chk-list-usd-1", "Alex", usd_sale)
+
+        till.store.close_day("Admin", till.store.day_totals(), 0, 0)
+        till.set_shop_profile(ShopProfile(name="Corner Bakery", currency_code="EUR", cash_step=1))
+        assert active_currency().code == "EUR"
+
+        # Complete a €12.50 EUR sale in the new currency.
+        eur_sale = Sale(cash_step=1, tax=till.tax, methods=till.methods)
+        eur_sale.add(pie, ONE)
+        eur_sale.pay_exact("Credit", 1250)
+        eur_sale_id = till.complete("chk-list-eur-1", "Alex", eur_sale)
+
+        # recent_sales carries each sale's recorded currency.
+        by_id = {row[0]: row for row in till.recent_sales(10, 0)}
+        assert by_id[usd_sale_id][6] == "USD"
+        assert by_id[eur_sale_id][6] == "EUR"
+
+        # Unfiltered refund list shows dollars for the USD sale and euros for the EUR sale.
+        desk = RefundDesk(till)
+        list_view = desk.view()
+        assert list_view["mode"] == "list"
+        totals = {row["number"]: row["total"] for row in list_view["sales"]}
+        assert totals[usd_sale_id] == "$6.50"
+        assert totals[eur_sale_id] == "€12.50"
+
+        # Search results for the historical USD sale show dollars in the list, matching its detail view.
+        for query in ("$6.50", "Apple Tart"):
+            desk.set_query(query)
+            search_view = desk.view()
+            assert len(search_view["sales"]) == 1
+            assert search_view["sales"][0]["number"] == usd_sale_id
+            assert search_view["sales"][0]["total"] == "$6.50"
+
+        assert desk.open(usd_sale_id) == ""
+        detail_view = desk.view()
+        assert detail_view["mode"] == "sale"
+        assert "$6.50" in detail_view["paid"]
+        assert "€" not in detail_view["paid"]
+    finally:
+        till.close()
