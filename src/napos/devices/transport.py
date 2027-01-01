@@ -31,6 +31,7 @@ DLE_EOT_TIMEOUT = 0.2  # seconds to wait for optional bidirectional ESC/POS stat
 _CUPS_DISCOVERY_WAIT = 2.0
 _CUPS_CANCEL_WAIT = 1.0
 _HOSTNAME_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_NUMERIC_HOST_LABEL = re.compile(r"^(?:[0-9]+|0x[0-9a-f]+)$")
 _CUPS_JOB_ID = re.compile(r"request id is\s+([A-Za-z0-9][A-Za-z0-9._@+-]*-\d+)(?=\s)")
 _CUPS_QUEUE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@+-]*$")
 
@@ -615,6 +616,8 @@ def _validate_host(host: str) -> tuple[str, bool]:
     labels = lowered.split(".")
     if any(not _HOSTNAME_LABEL.match(label) for label in labels):
         raise ValueError("Enter a valid host or IP address.")
+    if _NUMERIC_HOST_LABEL.match(labels[-1]):
+        raise ValueError("Enter a valid host or IP address.")
     return lowered, False
 
 
@@ -1004,10 +1007,10 @@ class CupsQueue:
         finally:
             self._one_at_a_time.release()
 
-    def _check_queue(self, queue: str, deadline: float) -> None:
+    def _run_lpstat(self, queue: str, args: list[str], deadline: float) -> subprocess.CompletedProcess[str]:
         try:
             result = subprocess.run(
-                ["lpstat", "-p", queue],
+                args,
                 capture_output=True,
                 text=True,
                 timeout=_time_left(deadline),
@@ -1029,8 +1032,20 @@ class CupsQueue:
 
         if result.returncode != 0:
             raise _cups_error(queue, result.stderr, fallback=f"CUPS could not check printer {queue}.")
-        if "disabled since" in result.stdout.lower():
+        return result
+
+    def _check_queue(self, queue: str, deadline: float) -> None:
+        printer_state = self._run_lpstat(queue, ["lpstat", "-p", queue], deadline)
+        if "disabled since" in printer_state.stdout.lower():
             raise DeviceError(f"CUPS printer {queue} is disabled.", code="printer_offline")
+        accept_state = self._run_lpstat(queue, ["lpstat", "-a", queue], deadline)
+        accept_out = accept_state.stdout.lower()
+        if "not accepting requests" in accept_out:
+            raise DeviceError(f"CUPS printer {queue} is not accepting jobs.", code="printer_offline")
+        if "accepting requests" not in accept_out:
+            raise DeviceError(
+                f"CUPS could not confirm whether printer {queue} is accepting jobs.", code="printer_failed"
+            )
 
     def _submit(self, queue: str, data: bytes, deadline: float) -> str:
         try:

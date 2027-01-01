@@ -197,11 +197,51 @@ def test_normalize_tcp_printer_valid(raw: str, expected: str) -> None:
         "[192.0.2.10]:9100",
         "[::1",
         "192.0.2.10\n",
+        "192.168.1.010",
+        "192.168.1.010:9100",
+        "010.0.0.1",
+        "192.168.001.10",
+        "0x7f000001",
+        "0x7f.0.0.1",
+        "192.168.1.0x10",
+        "127.1",
+        "192.168.1",
+        "2130706433",
+        "192.168.1.256",
+        "0x10",
     ],
 )
 def test_normalize_tcp_printer_rejects_invalid(raw: str) -> None:
     with pytest.raises(ValueError):
         normalize_tcp_printer(raw)
+
+
+@pytest.mark.parametrize(
+    "host",
+    [
+        "192.168.1.010",
+        "010.0.0.1",
+        "0x7f000001",
+        "192.168.1.0x10",
+        "127.1",
+        "192.168.1",
+        "2130706433",
+        "192.168.1.256",
+    ],
+)
+def test_tcp9100_rejects_ambiguous_numeric_hosts_without_dns_lookup(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    def fail_if_called(*args: Any, **kwargs: Any) -> list[Any]:
+        raise AssertionError(f"getaddrinfo should not be called for ambiguous numeric host {host!r}")
+
+    monkeypatch.setattr(socket, "getaddrinfo", fail_if_called)
+    printer = Tcp9100Transport(f"tcp://{host}:9100")
+
+    with pytest.raises(DeviceError) as exc_info:
+        printer.send(b"receipt")
+    assert exc_info.value.code == "printer_invalid"
+
+    readiness = printer.probe()
+    assert readiness.state == "offline"
 
 
 def test_transport_for_routes_tcp_cups_and_local_by_platform(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -516,6 +556,10 @@ def test_cups_normal_delivery_and_polling(monkeypatch: pytest.MonkeyPatch) -> No
         run_calls.append(args)
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[:2] == ["lpstat", "-o"]:
             poll_count += 1
             out = "receipt-42 user 1024 Mon 01 Jan 2026\n" if poll_count == 1 else ""
@@ -534,7 +578,7 @@ def test_cups_normal_delivery_and_polling(monkeypatch: pytest.MonkeyPatch) -> No
     monkeypatch.setattr(transport, "LOOK_EVERY", 0.001)
 
     CupsQueue("cups:receipt").send(b"\x1b@Hello\n")
-    assert run_calls[0] == ["lpstat", "-p", "receipt"]
+    assert run_calls[:2] == [["lpstat", "-p", "receipt"], ["lpstat", "-a", "receipt"]]
     assert run_calls[-1] == ["lpstat", "-W", "completed", "-l", "-o", "receipt"]
     assert popen_calls == [["lp", "-d", "receipt", "-o", "raw"]]
     assert fake_proc.received_input == b"\x1b@Hello\n"
@@ -543,11 +587,15 @@ def test_cups_normal_delivery_and_polling(monkeypatch: pytest.MonkeyPatch) -> No
 
 def test_cups_missing_job_id_in_lp_output_raises_status_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     fake_proc = FakePopen(stdout=b"submitted without recognizable id\n")
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr=""),
-    )
+
+    def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
+        return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
     monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: fake_proc)
 
     with pytest.raises(DeviceError) as exc_info:
@@ -576,6 +624,10 @@ def test_cups_disappeared_job_without_confirmed_completion_raises_status_unknown
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[:2] == ["lpstat", "-o"]:
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
         if args == ["lpstat", "-W", "completed", "-l", "-o", "receipt"]:
@@ -637,6 +689,10 @@ def test_cups_lp_timeout_kills_process_and_raises_status_unknown(monkeypatch: py
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[0] == "cancel":
             cancelled.append(args)
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
@@ -677,6 +733,10 @@ def test_cups_lp_timeout_cancels_emitted_job_id_before_raising_status_unknown(
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[0] == "cancel":
             cancelled.append(args)
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
@@ -718,6 +778,10 @@ def test_cups_lp_timeout_does_not_cancel_truncated_or_invalid_job_id(
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[0] == "cancel":
             cancelled.append(args)
             return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
@@ -740,6 +804,10 @@ def test_cups_poll_timeout_cancels_job_and_raises_status_unknown(monkeypatch: py
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[:2] == ["lpstat", "-o"]:
             return subprocess.CompletedProcess(args, 0, stdout="receipt-99 user 128 Mon\n", stderr="")
         if args[0] == "cancel":
@@ -765,6 +833,10 @@ def test_cups_serializes_concurrent_writes(monkeypatch: pytest.MonkeyPatch) -> N
     def fake_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[:2] == ["lpstat", "-W"]:
             return subprocess.CompletedProcess(args, 0, stdout=_completed_lpstat("receipt-42"), stderr="")
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
@@ -813,6 +885,10 @@ def test_hardware_open_shares_tcp_and_cups_transports_with_drawer(monkeypatch: p
     def fake_cups_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         if args[:2] == ["lpstat", "-p"]:
             return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args[:2] == ["lpstat", "-a"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
         if args[:2] == ["lpstat", "-W"]:
             return subprocess.CompletedProcess(args, 0, stdout=_completed_lpstat("receipt-42"), stderr="")
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
@@ -907,11 +983,16 @@ def test_tcp9100_probe_reports_escpos_faults_and_unknown_readiness(
 
 
 def test_cups_queue_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        subprocess,
-        "run",
-        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr=""),
-    )
+    def ready_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args == ["lpstat", "-p", "receipt"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args == ["lpstat", "-a", "receipt"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout="receipt accepting requests since Mon 01 Jan 2026\n", stderr=""
+            )
+        raise AssertionError(f"unexpected subprocess.run: {args}")
+
+    monkeypatch.setattr(subprocess, "run", ready_run)
     assert CupsQueue("cups:receipt").probe().state == "ready"
 
     monkeypatch.setattr(
@@ -924,6 +1005,57 @@ def test_cups_queue_probe_ready_and_fault_states(monkeypatch: pytest.MonkeyPatch
     disabled = CupsQueue("cups:receipt").probe()
     assert disabled.state == "offline"
     assert "disabled" in disabled.message.lower()
+
+    def rejecting_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args == ["lpstat", "-p", "receipt"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args == ["lpstat", "-a", "receipt"]:
+            return subprocess.CompletedProcess(
+                args,
+                0,
+                stdout="receipt not accepting requests since Mon Jan 01 00:00:00 2026 -\n\treason unknown\n",
+                stderr="",
+            )
+        raise AssertionError(f"unexpected subprocess.run: {args}")
+
+    monkeypatch.setattr(subprocess, "run", rejecting_run)
+    rejecting = CupsQueue("cups:receipt").probe()
+    assert rejecting.state == "offline"
+    assert "not accepting" in rejecting.message.lower()
+
+    def fail_if_popen(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("lp should not be started when queue is rejecting jobs")
+
+    monkeypatch.setattr(subprocess, "Popen", fail_if_popen)
+    with pytest.raises(DeviceError) as reject_exc:
+        CupsQueue("cups:receipt").send(b"receipt")
+    assert reject_exc.value.code == "printer_offline"
+
+    def unconfirmed_accept_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if args == ["lpstat", "-p", "receipt"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args == ["lpstat", "-a", "receipt"]:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise AssertionError(f"unexpected subprocess.run: {args}")
+
+    monkeypatch.setattr(subprocess, "run", unconfirmed_accept_run)
+    assert CupsQueue("cups:receipt").probe().state == "offline"
+
+    timeouts: list[float] = []
+
+    def timed_out_accept_run(args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        timeouts.append(kwargs["timeout"])
+        if args == ["lpstat", "-p", "receipt"]:
+            return subprocess.CompletedProcess(args, 0, stdout="printer receipt is idle.\n", stderr="")
+        if args == ["lpstat", "-a", "receipt"]:
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+        raise AssertionError(f"unexpected subprocess.run: {args}")
+
+    monkeypatch.setattr(subprocess, "run", timed_out_accept_run)
+    timed_out = CupsQueue("cups:receipt", wait=0.05).probe()
+    assert timed_out.state == "busy"
+    assert len(timeouts) == 2
+    assert all(0 < t <= 0.05 for t in timeouts)
 
     monkeypatch.setattr(
         subprocess,
