@@ -440,6 +440,89 @@ def test_identity_token_resolution_literal_text_unset_omission_and_safety() -> N
     assert "" not in refund
 
 
+def test_identity_token_resolution_conjunction_spacing_adjacency_and_punctuation() -> None:
+    """Dropped labeled tokens before stripped conjunctions preserve separating space without breaking adjacency or punctuation."""
+    phone_only = ShopProfile(name="North Star Bakery", phone="555-1234", website="", address="", short_name="")
+    web_only = ShopProfile(name="North Star Bakery", phone="", website="example.com", address="", short_name="")
+    both_set = ShopProfile(
+        name="North Star Bakery",
+        short_name="NSB",
+        phone="555-1234",
+        website="example.com",
+        address="",
+    )
+    all_unset = ShopProfile(name="North Star Bakery", phone="", website="", address="", short_name="")
+
+    # All three conjunctions (or, and, &) with independent word prefix + dropped labeled token + unlabeled token
+    for conj in ("or", "and", "&"):
+        prefixed = f"Thanks for shopping Web: {{website}} {conj} {{phone}}"
+        assert resolve_identity_text(prefixed, phone_only) == "Thanks for shopping 555-1234"
+        assert resolve_identity_text(prefixed, web_only) == "Thanks for shopping Web: example.com"
+        assert resolve_identity_text(prefixed, both_set) == f"Thanks for shopping Web: example.com {conj} 555-1234"
+        assert resolve_identity_text(prefixed, all_unset) == "Thanks for shopping"
+
+        # Preceding emitted token + dropped labeled token + stripped conjunction
+        shop_prefixed = f"{{shop_name}} Web: {{website}} {conj} {{phone}}"
+        assert resolve_identity_text(shop_prefixed, phone_only) == "North Star Bakery 555-1234"
+        assert resolve_identity_text(shop_prefixed, both_set) == f"North Star Bakery Web: example.com {conj} 555-1234"
+
+        # Unset prefix without independent words and standalone conjoined tokens
+        labeled = f"Web: {{website}} {conj} {{phone}}"
+        assert resolve_identity_text(labeled, phone_only) == "555-1234"
+        assert resolve_identity_text(labeled, web_only) == "Web: example.com"
+        assert resolve_identity_text(labeled, both_set) == f"Web: example.com {conj} 555-1234"
+        assert resolve_identity_text(labeled, all_unset) == ""
+
+        standalone = f"{{website}} {conj} {{phone}}"
+        assert resolve_identity_text(standalone, phone_only) == "555-1234"
+        assert resolve_identity_text(standalone, web_only) == "example.com"
+        assert resolve_identity_text(standalone, both_set) == f"example.com {conj} 555-1234"
+        assert resolve_identity_text(standalone, all_unset) == ""
+
+    # Case-insensitive conjunctions and chained dropped tokens before unlabeled token
+    assert (
+        resolve_identity_text("Thanks for shopping Web: {website} OR {phone}", phone_only)
+        == "Thanks for shopping 555-1234"
+    )
+    assert (
+        resolve_identity_text("Thanks for shopping Web: {website} or {address} and {phone}", phone_only)
+        == "Thanks for shopping 555-1234"
+    )
+    assert resolve_identity_text("Visit {website} or {phone}", phone_only) == "555-1234"
+    assert resolve_identity_text("{phone}", phone_only) == "555-1234"
+    assert resolve_identity_text("{phone}", all_unset) == ""
+
+    # Intended adjacency is retained when no space/conjunction separated tokens
+    assert resolve_identity_text("{shop_name}{website}{phone}", phone_only) == "North Star Bakery555-1234"
+    assert resolve_identity_text("{shop_name}{website}{phone}", both_set) == "North Star Bakeryexample.com555-1234"
+    assert resolve_identity_text("{shop_name}({short_name}){phone}", phone_only) == "North Star Bakery555-1234"
+    assert resolve_identity_text("{shop_name}-{phone} {website}", phone_only) == "North Star Bakery-555-1234"
+    assert (
+        resolve_identity_text(
+            "{shop_name}({short_name}) {website}",
+            ShopProfile(name="North Star Bakery", short_name="NSB", website=""),
+        )
+        == "North Star Bakery(NSB)"
+    )
+
+    # Literal punctuation attaches cleanly without stray spaces while preserving opening wrappers
+    assert (
+        resolve_identity_text("Thanks for shopping Web: {website} or {phone}!", phone_only)
+        == "Thanks for shopping 555-1234!"
+    )
+    assert (
+        resolve_identity_text("Thanks for shopping Web: {website} or ({phone})", phone_only)
+        == "Thanks for shopping (555-1234)"
+    )
+    assert resolve_identity_text("Call {phone} or {website}!", phone_only) == "Call 555-1234!"
+    assert resolve_identity_text("{shop_name} ({short_name})!", phone_only) == "North Star Bakery!"
+    assert resolve_identity_text("{shop_name} ({short_name}): {phone}", phone_only) == "North Star Bakery: 555-1234"
+    assert resolve_identity_text("{shop_name}: {phone} {website}", phone_only) == "North Star Bakery: 555-1234"
+    assert resolve_identity_text("Thanks for shopping! Web: {website} or {phone}", phone_only) == (
+        "Thanks for shopping! 555-1234"
+    )
+
+
 # ----- 2. Persistence, legacy upgrade, backup/restore, config export/import, web admin -----
 
 

@@ -51,6 +51,7 @@ _SEGMENT_SEPARATOR_RE = re.compile(r"(\s+[·|/\u2014-]\s+|,\s+)")
 _SENTENCE_BOUNDARY_RE = re.compile(r"([.!?])(\s+)")
 _COLON_LABEL_SUFFIX_RE = re.compile(r"(?:^|\s)[A-Za-z][A-Za-z0-9./&'-]*:\s*$")
 _LEADING_CONJUNCTION_RE = re.compile(r"^\s*(?:or|and|&)\s+", re.IGNORECASE)
+_ATTACH_LEFT_PUNCT = ".,;:!?)]"
 
 
 def _split_sentences(segment: str) -> list[str]:
@@ -117,6 +118,7 @@ def _resolve_clause(clause: str, values: dict[str, str]) -> str:
     has_emitted_token = False
     prev_dropped = False
     dropped_joined_prev = False
+    dropped_had_leading_space = False
     pending_close = ""
 
     for idx, val in enumerate(resolved_vals):
@@ -128,22 +130,36 @@ def _resolve_clause(clause: str, values: dict[str, str]) -> str:
             pending_close = ""
 
         if val:
+            stripped_conjunction = False
             if prev_dropped and not dropped_joined_prev:
-                gap = _LEADING_CONJUNCTION_RE.sub("", gap)
-            if out and gap and not gap[0].isspace() and not out[-1].endswith(" "):
-                out.append(" ")
+                new_gap = _LEADING_CONJUNCTION_RE.sub("", gap)
+                if new_gap != gap:
+                    stripped_conjunction = True
+                    gap = new_gap
+            if out and prev_dropped and not out[-1].endswith(" "):
+                if gap:
+                    if not gap[0].isspace() and gap[0] not in _ATTACH_LEFT_PUNCT:
+                        out.append(" ")
+                elif stripped_conjunction or dropped_had_leading_space:
+                    out.append(" ")
             out.append(gap)
             out.append(val)
             has_emitted_token = True
             prev_dropped = False
             dropped_joined_prev = False
+            dropped_had_leading_space = False
         else:
             if not prev_dropped:
+                if has_emitted_token and gap and gap[0] in (")", "]"):
+                    out.append(gap[0])
+                    gap = gap[1:]
                 dropped_joined_prev = has_emitted_token and bool(_LEADING_CONJUNCTION_RE.match(gap))
+                dropped_had_leading_space = bool(gap) and gap[0].isspace()
             if idx == 0:
                 independent = _extract_independent_prefix(gap)
                 if independent:
                     out.append(independent)
+                    dropped_had_leading_space = True
             stripped_r = gap.rstrip()
             if stripped_r.endswith("("):
                 pending_close = ")"
@@ -157,7 +173,14 @@ def _resolve_clause(clause: str, values: dict[str, str]) -> str:
         if stripped_l.startswith(pending_close):
             tail = stripped_l[len(pending_close) :]
     if tail.strip():
-        if out and not tail[0].isspace() and not out[-1].endswith(" "):
+        if (
+            out
+            and prev_dropped
+            and not tail[0].isspace()
+            and tail[0] not in _ATTACH_LEFT_PUNCT
+            and not out[-1].endswith(" ")
+            and dropped_had_leading_space
+        ):
             out.append(" ")
         out.append(tail)
 
