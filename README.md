@@ -1,5 +1,7 @@
 # Not Another POS
 
+![Not Another POS: a market stall with a smiling strawberry soft-serve mascot on the till, highlighting web administration, agent-assisted edits, customer display and sales by weight.](docs/art/napos-hero.svg)
+
 A source-available, offline-first point of sale for small shops and market stalls.
 
 - Runs as a native desktop application on a touch screen. It is not a web app.
