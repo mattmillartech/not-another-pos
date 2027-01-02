@@ -282,8 +282,12 @@ class _ShellBridge:
         title: str = "",
         hint: str = "",
         done: Callable[[str], str] | None = None,
+        max_length: int = 0,
+        tokens: tuple[dict[str, Any], ...] = (),
     ) -> None:
-        self._controller._open_naming(purpose, text, title=title, hint=hint, done=done)
+        self._controller._open_naming(
+            purpose, text, title=title, hint=hint, done=done, max_length=max_length, tokens=tokens
+        )
 
     def ask_admin(
         self,
@@ -1537,9 +1541,11 @@ class Controller(QObject):
         title: str = "",
         hint: str = "",
         done: Callable[[str], str] | None = None,
+        max_length: int = 0,
+        tokens: tuple[dict[str, Any], ...] = (),
     ) -> None:
         """Open the on-screen keyboard and refresh the view."""
-        self._naming = Naming(purpose, text, title=title, hint=hint, done=done)
+        self._naming = Naming(purpose, text, title=title, hint=hint, done=done, max_length=max_length, tokens=tokens)
         self._emit()
 
     def _run_action(
@@ -2379,6 +2385,7 @@ class Controller(QObject):
             "barcode",
             "unit",
             "pack_name",
+            "shop_profile_lower",
         )
         return {
             "title": title,
@@ -2392,6 +2399,7 @@ class Controller(QObject):
             if naming.purpose == "barcode" and self.scanner is not None
             else naming.hint,
             "message": naming.message,
+            "tokens": list(naming.tokens),
             "admin": naming.purpose
             not in (
                 "custom",
@@ -2825,19 +2833,18 @@ class Controller(QObject):
         """Commit administrative batches only between clerk sessions."""
         return (
             self._screen == "start"
-            and self._lock is None
-            and self._drawer_action is None
-            and self._naming is None
-            and not self._elevated
-            and not self._clerk
-            and not self.till.pending
-            and not self.sale.lines
+            and all(x is None for x in (self._lock, self._drawer_action, self._naming))
+            and not any((self._elevated, self._clerk, self.till.pending, self.sale.lines))
         )
 
     def note_web_changes_applied(self) -> None:
         """Drop stale basket undo state and refresh views after a web catalogue batch."""
-        # Undo can restore a removed line at its previous catalogue price.
-        self._undo = None
+        self._undo = None  # Undo can restore a removed line at its previous catalogue price.
+        self.note_web_changes_queued()
+
+    def note_web_changes_queued(self) -> None:
+        """Refresh pending review state without clearing an active clerk's basket undo."""
+        self._agent_ctrl.pollAgent()
         self._emit()
 
     def _navigation_view(self) -> dict[str, Any]:
@@ -2913,7 +2920,7 @@ class Controller(QObject):
         page = min(self._page, pages - 1)  # products can be hidden or moved away
         parked_open = self._sell_panel == SellPanel.PARKED
         return {
-            "shop": self.till.shop_profile.name or "Not Another POS",
+            "shop": self.till.shop_profile.clerk_header_name or "Not Another POS",
             "clerk": self._seller,
             "headerLogoSource": (
                 logo_picture_url(self.till.branding.logo_png)
@@ -3889,7 +3896,8 @@ class Controller(QObject):
             "customers": f"{active_customers} active" if active_customers else "No customers yet",
             "payouts": "Pay out, and what was paid",
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
-            "settings": "No backup set up" if self._backups.warning() else "Staff, shop, devices, backups",
+            "shop": f"{self.till.shop_profile.name or 'Shop identity'} · {resolve_theme(self.till.branding.theme).name}",
+            "settings": "No backup set up" if self._backups.warning() else "Tax, staff, devices, security, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
         }
@@ -5904,7 +5912,8 @@ class Controller(QObject):
             preview_theme=self._branding_preview_theme,
             columns=self.till.devices.columns,
             shop_name=self.till.shop_profile.name,
-            header_lines=self.till.shop_profile.header_lines,
+            header_shop_name=self.till.shop_profile.clerk_header_name,
+            header_lines=self.till.shop_profile.resolved_header_lines,
             clerk_name=self._seller or next(iter(self.till.clerks()), "Alex"),
             picker_open=self._logo_picker_open,
             picker_busy=self._logo_picker_busy,
@@ -7556,6 +7565,13 @@ class Controller(QObject):
             at = naming.cursor
             naming.text = naming.text[:at] + char + naming.text[at:]
             naming.shift, naming.message = False, ""
+            self._emit()
+
+    @Slot(str)
+    def nameInsert(self, token: str) -> None:
+        if self._naming is not None and (
+            self._naming.insert_token(token, default_limit=NAME_LENGTH) or self._naming.message
+        ):
             self._emit()
 
     @Slot()

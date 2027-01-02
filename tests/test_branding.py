@@ -749,6 +749,11 @@ def test_branding_screen_and_settings_fit_at_1024x768(qt_app: QGuiApplication, q
     shop = ScreenHarness(messages=qt_messages, start_clerk="Alex")
     try:
         shop.admin("settings")
+        shop.read("Shop & branding")
+        shop.clear()
+
+        shop.tap("Shop & branding")
+        assert shop.app.view["screen"] == "shop"
         shop.read("Theme & branding")
         shop.clear()
 

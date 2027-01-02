@@ -1804,9 +1804,9 @@ def test_the_passcode_setting_is_on_screen_with_four_discount_codes(screen) -> N
         controller.key("5")
         controller.saveCode()
     assert len(controller.view["codes"]) == 4
-    tap(130, 464)  # the switch for custom amounts, clear of the codes beside it
+    tap(130, 404)  # the switch for custom amounts, clear of the codes beside it
     assert not controller.view["customPasscode"]
-    tap(900, 464)  # nothing of the switches reaches under the codes
+    tap(900, 404)  # nothing of the switches reaches under the codes
     assert not controller.view["customPasscode"]
 
 
