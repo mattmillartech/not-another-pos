@@ -14,7 +14,13 @@ from ..devices import Patience, ReceiptPrinter, escpos
 from ..domain.invoices import TERM_DAYS, TERMS
 from ..domain.money import CASH_STEPS
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
-from ..domain.shop import IDENTITY_TOKENS, ShopProfile
+from ..domain.shop import (
+    IDENTITY_TOKENS,
+    MAX_IDENTITY_FIELD_LEN,
+    MAX_RECEIPT_LINE_LEN,
+    MAX_SHOP_NAME_LEN,
+    ShopProfile,
+)
 from ..services.till import SaveFailed
 from .devices import run_test_print
 from .pictures import logo_picture_url, receipt_logo_preview_url
@@ -23,9 +29,9 @@ from .state import ShellHost
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
 
-_NAME_MAX_LEN = 80
-_IDENTITY_MAX_LEN = 120
-_RECEIPT_LINE_MAX_LEN = 120
+_NAME_MAX_LEN = MAX_SHOP_NAME_LEN
+_IDENTITY_MAX_LEN = MAX_IDENTITY_FIELD_LEN
+_RECEIPT_LINE_MAX_LEN = MAX_RECEIPT_LINE_LEN
 
 
 @QmlElement

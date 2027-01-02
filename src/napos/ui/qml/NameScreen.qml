@@ -36,9 +36,8 @@ Rectangle {
     }
     Btn { x: 840; y: 80; width: 80; height: 72; size: 30; text: "\u2190"; enabled: (screen.n.cursor || 0) > 0; onTapped: screen.app.nameStep(-1) }
     Btn { x: 928; y: 80; width: 80; height: 72; size: 30; text: "\u2192"; enabled: (screen.n.cursor || 0) < (screen.n.text || "").length; onTapped: screen.app.nameStep(1) }
-    property var tokenList: []
+    readonly property var tokenList: (screen.n && screen.n.tokens) ? screen.n.tokens : []
     readonly property bool hasTokens: screen.tokenList.length > 0
-    Component.onCompleted: screen.tokenList = screen.n.tokens || []
     Label { x: 16; y: 160; width: 992; font.pixelSize: screen.hasTokens ? Theme.fontSm : Theme.fontBody; color: screen.n.message ? Theme.danger : Theme.textMuted; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
     Row {
         id: tokenPickerRow

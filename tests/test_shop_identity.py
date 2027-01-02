@@ -21,7 +21,6 @@ from napos.devices.base import PrinterReadiness
 from napos.devices.printer import EscposPrinter, ReceiptPrinterSimulator
 from napos.domain.branding import BrandingSettings
 from napos.domain.config_bundle import (
-    MAX_SHOP_TEXT_LEN,
     ConfigValidationError,
     parse_config_bundle,
     serialize_config_bundle,
@@ -35,7 +34,15 @@ from napos.domain.receipt import (
     format_refund_receipt,
     sample_receipt,
 )
-from napos.domain.shop import IDENTITY_TOKENS, ShopProfile, resolve_identity_text
+from napos.domain.shop import (
+    IDENTITY_TOKENS,
+    MAX_IDENTITY_FIELD_LEN,
+    MAX_RECEIPT_LINE_LEN,
+    MAX_SHOP_NAME_LEN,
+    SHOP_FIELD_MAX_LENGTHS,
+    ShopProfile,
+    resolve_identity_text,
+)
 from napos.services.backups import snapshot
 from napos.services.config_migration import (
     build_config_bundle,
@@ -47,6 +54,7 @@ from napos.services.restore import restore
 from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.pictures import decode_logo
+from napos.ui.state import Naming
 from napos.web.catalogue import Catalogue, CatalogueError
 
 
@@ -149,6 +157,15 @@ def test_shop_profile_structured_identity_validation_and_clerk_header_fallback()
         with pytest.raises(ValueError, match="control characters"):
             replace(clean, receipt_header=f"Line 1{bad_char}\nLine 2").check()
 
+    # Centralized length limits enforced directly by ShopProfile.check()
+    for field, limit in SHOP_FIELD_MAX_LENGTHS.items():
+        replace(clean, **{field: "x" * limit}).check()
+        with pytest.raises(ValueError, match=f"at most {limit}"):
+            replace(clean, **{field: "x" * (limit + 1)}).check()
+    replace(clean, receipt_header=("x" * MAX_RECEIPT_LINE_LEN) + "\n" + ("y" * MAX_RECEIPT_LINE_LEN)).check()
+    with pytest.raises(ValueError, match=f"at most {MAX_RECEIPT_LINE_LEN}"):
+        replace(clean, receipt_header="x" * (MAX_RECEIPT_LINE_LEN + 1)).check()
+
 
 def test_dynamic_token_updates_empty_clear_and_fallback(tmp_path: Path) -> None:
     """Editing or clearing identity fields dynamically updates receipts, previews, and fallbacks."""
@@ -250,6 +267,43 @@ def test_identity_token_resolution_literal_text_unset_omission_and_safety() -> N
     assert resolve_identity_text("Open 9-5 · {website} · {phone}", partial) == "Open 9-5 · (555) 019-2834"
     assert resolve_identity_text("Visit {website} today", partial) == ""
     assert resolve_identity_text("{address} | {social}", partial) == ""
+
+    # Mixed set + unset tokens without explicit separators drop dangling optional labels/wrappers
+    # while preserving independent literal/thank-you text.
+    assert resolve_identity_text("Tel: {phone} Web: {website}", partial) == "Tel: (555) 019-2834"
+    assert resolve_identity_text("{shop_name} ({short_name})", partial) == "North Star Bakery"
+    assert resolve_identity_text("Call {phone} or visit {website}", partial) == "Call (555) 019-2834"
+    assert resolve_identity_text("Tel: {phone} Web: {website} Thanks!", partial) == "Tel: (555) 019-2834 Thanks!"
+    assert (
+        resolve_identity_text("Thanks for shopping! Tel: {phone} Web: {website}", partial)
+        == "Thanks for shopping! Tel: (555) 019-2834"
+    )
+    assert resolve_identity_text("Thanks for shopping! Web: {website}", partial) == "Thanks for shopping!"
+    assert resolve_identity_text("Thank you for visiting. Follow {social}", partial) == "Thank you for visiting."
+    assert resolve_identity_text("Thanks for shopping Web: {website}", partial) == "Thanks for shopping"
+    assert resolve_identity_text("Visit {website}. Thank you!", partial) == "Thank you!"
+
+    web_only = ShopProfile(name="North Star Bakery", phone="", website="northstar.example", social="@northstarbake")
+    assert resolve_identity_text("Tel: {phone} Web: {website}", web_only) == "Web: northstar.example"
+    assert resolve_identity_text("Call {phone} or visit {website}", web_only) == "visit northstar.example"
+    assert (
+        resolve_identity_text(
+            "Phone: {phone}  Web: {website}  IG: {social}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website="", social="@northstarbake"),
+        )
+        == "Phone: (555) 019-2834 IG: @northstarbake"
+    )
+
+    # Entirely unset cases (with and without labels) collapse cleanly while keeping independent thank-you text.
+    empty_opt = ShopProfile(name="North Star Bakery")
+    assert resolve_identity_text("Tel: {phone} Web: {website}", empty_opt) == ""
+    assert resolve_identity_text("Call {phone} or visit {website}", empty_opt) == ""
+    assert resolve_identity_text("Tel. {phone}", empty_opt) == ""
+    assert resolve_identity_text("Phone number: {phone}", empty_opt) == ""
+    assert (
+        resolve_identity_text("Thanks for shopping! Tel: {phone} Web: {website}", empty_opt) == "Thanks for shopping!"
+    )
+    assert resolve_identity_text("Open daily Tel: {phone} Web: {website}", empty_opt) == "Open daily"
 
     # Single-pass non-recursive substitution: a field containing another token stays literal.
     recursive_attempt = ShopProfile(name="Shop", phone="{website}", website="secret.example")
@@ -498,15 +552,16 @@ def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: P
         finally:
             legacy_dst.close()
 
-        # Max-length boundary and control character rejection in bundle parsing for all 5 new fields
-        for key in ("short_name", "phone", "website", "address", "social"):
+        # Max-length boundary and control character rejection in bundle parsing using centralized limits
+        for key in ("name", "short_name", "phone", "website", "address", "social", "receipt_footer"):
+            limit = SHOP_FIELD_MAX_LENGTHS[key]
             at_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-            at_limit_raw["config"]["shop"][key] = "x" * MAX_SHOP_TEXT_LEN
+            at_limit_raw["config"]["shop"][key] = "x" * limit
             at_limit_parsed = parse_config_bundle(json.dumps(at_limit_raw))
-            assert getattr(at_limit_parsed.shop, key) == "x" * MAX_SHOP_TEXT_LEN
+            assert getattr(at_limit_parsed.shop, key) == "x" * limit
 
             over_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-            over_limit_raw["config"]["shop"][key] = "x" * (MAX_SHOP_TEXT_LEN + 1)
+            over_limit_raw["config"]["shop"][key] = "x" * (limit + 1)
             with pytest.raises(ConfigValidationError, match="maximum length"):
                 parse_config_bundle(json.dumps(over_limit_raw))
 
@@ -678,15 +733,16 @@ def test_web_admin_exposes_updates_and_preserves_structured_shop_identity(tmp_pa
         assert till.shop_profile.phone == "(555) 019-9999"
         assert till.shop_profile.address == "21 Oak Ave"
 
-        # Empty/clear and exact max-length (120) succeed; over-max-length (121) and control chars fail
+        # Empty/clear and exact centralized max-length succeed; over-max-length and control chars fail
         snap5 = editor.snapshot()
-        at_max = "a" * 120
+        at_short_max = "s" * MAX_SHOP_NAME_LEN
+        at_identity_max = "a" * MAX_IDENTITY_FIELD_LEN
         reviewed4 = editor.review(
             {
                 "shop": snap5["shop"],
-                "shortName": "",
+                "shortName": at_short_max,
                 "phone": "",
-                "website": at_max,
+                "website": at_identity_max,
                 "address": "",
                 "social": "",
                 "footer": snap5["footer"],
@@ -695,18 +751,38 @@ def test_web_admin_exposes_updates_and_preserves_structured_shop_identity(tmp_pa
             }
         )
         editor.approve(reviewed4["token"])
-        assert till.shop_profile.short_name == ""
+        assert till.shop_profile.short_name == at_short_max
         assert till.shop_profile.phone == ""
-        assert till.shop_profile.website == at_max
+        assert till.shop_profile.website == at_identity_max
+
+        snap5b = editor.snapshot()
+        reviewed4b = editor.review(
+            {
+                "shop": snap5b["shop"],
+                "shortName": "",
+                "footer": snap5b["footer"],
+                "previous": _full_previous_dict(snap5b),
+                "products": [],
+            }
+        )
+        editor.approve(reviewed4b["token"])
+        assert till.shop_profile.short_name == ""
         assert till.shop_profile.clerk_header_name == "Corner Market"
 
         snap6 = editor.snapshot()
-        for key in ("shortName", "phone", "website", "address", "social"):
+        for key, attr in (
+            ("shortName", "short_name"),
+            ("phone", "phone"),
+            ("website", "website"),
+            ("address", "address"),
+            ("social", "social"),
+        ):
+            limit = SHOP_FIELD_MAX_LENGTHS[attr]
             with pytest.raises(CatalogueError) as too_long:
                 editor.review(
                     {
                         "shop": snap6["shop"],
-                        key: "z" * 121,
+                        key: "z" * (limit + 1),
                         "footer": snap6["footer"],
                         "previous": _full_previous_dict(snap6),
                         "products": [],
@@ -907,6 +983,132 @@ def test_shop_identity_ui_field_picker_and_admin_auth_at_1024x768(
         assert "(555) 019-2834 \u00b7 northstar.example" in preview
         assert "{social}" not in preview
         assert "{phone}" not in preview
+        harness.clear()
+    finally:
+        harness.close()
+        till.close()
+
+
+def test_naming_insert_token_max_length_refusal_and_error(tmp_path: Path) -> None:
+    """Naming.insert_token refuses insertion past max_length and sets an explicit error message."""
+    tokens = tuple({"key": entry.key, "token": entry.token, "label": entry.label} for entry in IDENTITY_TOKENS)
+
+    # Exact fit succeeds and clears any previous message
+    naming = Naming(
+        purpose="shop_profile",
+        text="Call",
+        max_length=len("Call {phone}"),
+        message="Previous error",
+        tokens=tokens,
+    )
+    assert naming.insert_token("{phone}", default_limit=40) is True
+    assert naming.text == "Call {phone}"
+    assert naming.message == ""
+
+    # Exceeding explicit max_length refuses insertion, preserves text/cursor, and surfaces limit error
+    cursor_before = naming.cursor
+    assert naming.insert_token("{website}", default_limit=40) is False
+    assert naming.text == "Call {phone}"
+    assert naming.cursor == cursor_before
+    assert naming.message == f"Line is limited to {len('Call {phone}')} characters."
+
+    # Fallback to default_limit when max_length == 0
+    default_naming = Naming(purpose="shop_profile", text="a" * 10, max_length=0, tokens=tokens)
+    assert default_naming.insert_token("{website}", default_limit=15) is False
+    assert default_naming.text == "a" * 10
+    assert default_naming.message == "Line is limited to 15 characters."
+
+    # Controller.nameInsert surfaces the same max-length refusal on receipt header editing
+    till = till_for(["--trial", str(tmp_path / "till-token-limit")])
+    assert isinstance(till, Till)
+    till.complete_setup(
+        "1234",
+        shop=ShopProfile(
+            name="North Star Bakery",
+            receipt_header="x" * (MAX_RECEIPT_LINE_LEN - 2),
+            cash_step=1,
+        ),
+    )
+    try:
+        ctrl = Controller(till)
+        try:
+            ctrl.start("Alex")
+            ctrl.go("shop")
+            _type_lock(ctrl, "1234")
+            ctrl.shop.editReceiptHeader(0)
+            before_text = ctrl.view["naming"]["text"]
+            assert len(before_text) == MAX_RECEIPT_LINE_LEN - 2
+            ctrl.nameInsert("{website}")
+            assert ctrl.view["naming"]["text"] == before_text
+            assert ctrl.view["naming"]["message"] == f"Line is limited to {MAX_RECEIPT_LINE_LEN} characters."
+        finally:
+            ctrl.close()
+    finally:
+        till.close()
+
+
+def test_name_screen_reused_across_prompts_updates_token_list_reactively(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
+    """Reusing the same NameScreen instance for different prompts updates tokenList and picker visibility."""
+    assert qt_app
+    till = till_for(["--trial", str(tmp_path / "till-namescreen-reuse")])
+    assert isinstance(till, Till)
+    till.complete_setup(
+        "1234",
+        shop=ShopProfile(name="North Star Bakery", phone="(555) 019-2834", social="", cash_step=1),
+    )
+    harness = ScreenHarness(till=till, messages=qt_messages, start_clerk="Alex")
+    try:
+        app = harness.app
+        app.go("shop")
+        _type_lock(app, "1234")
+        QTest.qWait(50)
+
+        def _token_buttons(row: QQuickItem) -> dict[str, QQuickItem]:
+            return {
+                child.objectName(): child
+                for child in row.childItems()
+                if child.objectName().startswith("fieldTokenBtn_")
+            }
+
+        # 1. Open NameScreen with identity tokens (receipt header)
+        app.shop.editReceiptHeader(0)
+        QTest.qWait(50)
+        root = harness.view.rootObject()
+        assert root is not None
+        name_screen = root.findChild(QQuickItem, "nameScreen")
+        picker_row = root.findChild(QQuickItem, "identityFieldPickerRow")
+        assert name_screen is not None and picker_row is not None
+        assert picker_row.isVisible()
+        assert len(name_screen.property("tokenList")) == len(IDENTITY_TOKENS)
+        buttons_initial = _token_buttons(picker_row)
+        assert "fieldTokenBtn_social" in buttons_initial
+        assert str(buttons_initial["fieldTokenBtn_social"].property("note")) == "Optional"
+        assert str(buttons_initial["fieldTokenBtn_phone"].property("note")) == "Set"
+
+        # 2. Reuse the EXACT same NameScreen instance for a prompt WITHOUT tokens (Shop name)
+        app.shop.editShopName()
+        QTest.qWait(50)
+        reused_screen = root.findChild(QQuickItem, "nameScreen")
+        assert reused_screen is name_screen
+        assert not picker_row.isVisible()
+        assert len(name_screen.property("tokenList")) == 0
+        assert _token_buttons(picker_row) == {}
+
+        # 3. Reuse the EXACT same NameScreen instance again with an updated token list (social now set)
+        till.set_shop_profile(replace(till.shop_profile, social="@nsb"))
+        app.shop.editReceiptFooter()
+        QTest.qWait(50)
+        assert root.findChild(QQuickItem, "nameScreen") is name_screen
+        assert picker_row.isVisible()
+        assert len(name_screen.property("tokenList")) == len(IDENTITY_TOKENS)
+        buttons_updated = _token_buttons(picker_row)
+        assert "fieldTokenBtn_social" in buttons_updated
+        assert buttons_updated["fieldTokenBtn_social"].isVisible()
+        assert str(buttons_updated["fieldTokenBtn_social"].property("note")) == "Set"
+        app.nameCancel()
+        QTest.qWait(50)
         harness.clear()
     finally:
         harness.close()

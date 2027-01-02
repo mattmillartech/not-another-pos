@@ -22,7 +22,12 @@ from .methods import MAX_FACE, NAME_LENGTH, OtherMethod
 from .money import CASH_STEPS
 from .reports import COLUMNS, GROUPS, PERIODS, REPORTS, Layout
 from .scale import WeighSettings
-from .shop import ShopProfile
+from .shop import (
+    MAX_IDENTITY_FIELD_LEN,
+    MAX_RECEIPT_HEADER_LEN,
+    SHOP_FIELD_MAX_LENGTHS,
+    ShopProfile,
+)
 from .tax import TaxRate, TaxSettings
 
 CONFIG_SCHEMA = "napos.profile_config"
@@ -32,8 +37,8 @@ MAX_CONFIG_BUNDLE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap for offline till saf
 CONFIG_FILE_SUFFIX = ".napos-config.json"
 
 VALID_WEIGH_UNITS: tuple[str, ...] = ("kg", "lb", "g", "oz")
-MAX_SHOP_TEXT_LEN = 160
-MAX_HEADER_TEXT_LEN = 320
+MAX_SHOP_TEXT_LEN = MAX_IDENTITY_FIELD_LEN
+MAX_HEADER_TEXT_LEN = MAX_RECEIPT_HEADER_LEN
 MAX_DEVICE_HINT_LEN = 160
 MAX_PAYOUT_LIMIT_CENTS = 100_000_000
 MAX_TAX_RATES = 16
@@ -543,12 +548,14 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
     if "shop" not in config:
         raise ConfigValidationError("Missing required 'config.shop' section.")
     shop_raw = _require_mapping(config["shop"], "config.shop", _SHOP_KEYS)
-    shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS["name"])
     _reject_path_traversal_or_host_path(shop_name, "config.shop.name")
     identity_fields: dict[str, str] = {}
     for field_key in ("short_name", "phone", "website", "address", "social"):
         if field_key in shop_raw:
-            field_val = _require_str(shop_raw, field_key, section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+            field_val = _require_str(
+                shop_raw, field_key, section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS[field_key]
+            )
             _reject_path_traversal_or_host_path(field_val.strip(), f"config.shop.{field_key}")
             identity_fields[field_key] = field_val
         else:
@@ -558,7 +565,9 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
     )
     for line in receipt_header.splitlines():
         _reject_path_traversal_or_host_path(line.strip(), "config.shop.receipt_header")
-    receipt_footer = _require_str(shop_raw, "receipt_footer", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    receipt_footer = _require_str(
+        shop_raw, "receipt_footer", section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS["receipt_footer"]
+    )
     _reject_path_traversal_or_host_path(receipt_footer.strip(), "config.shop.receipt_footer")
     cash_step = _require_int(shop_raw, "cash_step", section="config.shop", minimum=1, maximum=100)
     if cash_step not in CASH_STEPS:

@@ -10,7 +10,7 @@ from uuid import uuid4
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
 from ..data.database import transaction
 from ..domain.sale import Product
-from ..domain.shop import ShopProfile, has_control_char
+from ..domain.shop import SHOP_FIELD_MAX_LENGTHS, ShopProfile, has_control_char
 from ..services.till import Till
 
 _IDENTITY_FIELDS: tuple[tuple[str, str, str], ...] = (
@@ -20,7 +20,6 @@ _IDENTITY_FIELDS: tuple[tuple[str, str, str], ...] = (
     ("address", "address", "Address"),
     ("social", "social", "Social"),
 )
-_IDENTITY_MAX_LEN = 120
 
 ErrorCode = Literal[
     "stale_revision",
@@ -160,7 +159,7 @@ class Catalogue:
         if not previous_ok:
             raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
 
-        def _optional_identity(raw_key: str, current_value: str, label: str) -> str:
+        def _optional_identity(raw_key: str, attr_name: str, current_value: str, label: str) -> str:
             if raw_key not in body:
                 return current_value
             value = body.get(raw_key)
@@ -173,18 +172,19 @@ class Catalogue:
             if value == current_value:
                 return current_value
             cleaned = " ".join(value.split())
-            if len(value) > _IDENTITY_MAX_LEN or len(cleaned) > _IDENTITY_MAX_LEN:
+            limit = SHOP_FIELD_MAX_LENGTHS[attr_name]
+            if len(value) > limit or len(cleaned) > limit:
                 raise CatalogueError(f"{label} is too long.", code="invalid_input")
             return cleaned
 
         profile = replace(
             current,
             name=_edited(body.get("shop"), current.name, "shop name", optional=not current.name.strip()),
-            short_name=_optional_identity("shortName", current.short_name, "Short name"),
-            phone=_optional_identity("phone", current.phone, "Phone"),
-            website=_optional_identity("website", current.website, "Website"),
-            address=_optional_identity("address", current.address, "Address"),
-            social=_optional_identity("social", current.social, "Social"),
+            short_name=_optional_identity("shortName", "short_name", current.short_name, "Short name"),
+            phone=_optional_identity("phone", "phone", current.phone, "Phone"),
+            website=_optional_identity("website", "website", current.website, "Website"),
+            address=_optional_identity("address", "address", current.address, "Address"),
+            social=_optional_identity("social", "social", current.social, "Social"),
             receipt_footer=_edited(body.get("footer"), current.receipt_footer, "footer", optional=True),
         )
         try:

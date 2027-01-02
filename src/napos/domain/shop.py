@@ -8,6 +8,20 @@ from dataclasses import dataclass
 from .money import CASH_STEPS
 
 MAX_HEADER_LINES = 2
+MAX_SHOP_NAME_LEN = 80
+MAX_IDENTITY_FIELD_LEN = 120
+MAX_RECEIPT_LINE_LEN = 120
+MAX_RECEIPT_HEADER_LEN = MAX_RECEIPT_LINE_LEN * MAX_HEADER_LINES + (MAX_HEADER_LINES - 1)
+
+SHOP_FIELD_MAX_LENGTHS: dict[str, int] = {
+    "name": MAX_SHOP_NAME_LEN,
+    "short_name": MAX_SHOP_NAME_LEN,
+    "phone": MAX_IDENTITY_FIELD_LEN,
+    "website": MAX_IDENTITY_FIELD_LEN,
+    "address": MAX_IDENTITY_FIELD_LEN,
+    "social": MAX_IDENTITY_FIELD_LEN,
+    "receipt_footer": MAX_RECEIPT_LINE_LEN,
+}
 
 
 @dataclass(frozen=True)
@@ -32,6 +46,27 @@ IDENTITY_TOKENS: tuple[IdentityToken, ...] = (
 _TOKEN_TO_KEY: dict[str, str] = {entry.token: entry.key for entry in IDENTITY_TOKENS}
 _SUPPORTED_TOKEN_RE = re.compile("|".join(re.escape(entry.token) for entry in IDENTITY_TOKENS))
 _SEGMENT_SEPARATOR_RE = re.compile(r"(\s+[·|/\u2014-]\s+|,\s+)")
+_SENTENCE_BOUNDARY_RE = re.compile(r"([.!?])(\s+)")
+_COLON_LABEL_SUFFIX_RE = re.compile(r"(?:^|\s)[A-Za-z][A-Za-z0-9./&'-]*:\s*$")
+_LEADING_CONJUNCTION_RE = re.compile(r"^\s*(?:or|and|&)\s+", re.IGNORECASE)
+
+
+def _split_sentences(segment: str) -> list[str]:
+    """Split a segment into sentence clauses without breaking short label abbreviations like 'Tel.'."""
+    clauses: list[str] = []
+    start = 0
+    for match in _SENTENCE_BOUNDARY_RE.finditer(segment):
+        punct = match.group(1)
+        end = match.end(1)
+        candidate = segment[start:end].strip()
+        if punct in ("!", "?") or len(candidate.split()) >= 2:
+            if candidate:
+                clauses.append(candidate)
+            start = match.end()
+    tail = segment[start:].strip()
+    if tail:
+        clauses.append(tail)
+    return clauses or [segment]
 
 
 def has_control_char(value: str, *, allow_newlines: bool = False) -> bool:
@@ -45,14 +80,90 @@ def has_control_char(value: str, *, allow_newlines: bool = False) -> bool:
     return False
 
 
+def _extract_independent_prefix(prefix: str) -> str:
+    """Keep independent literal text preceding a short colon label (e.g. 'Thanks for shopping Web: ')."""
+    match = _COLON_LABEL_SUFFIX_RE.search(prefix)
+    if not match:
+        return ""
+    before = " ".join(prefix[: match.start()].split())
+    # Preserve multi-word independent literal/thank-you phrases while dropping standalone labels like "Phone number:".
+    if len(before.split()) >= 2:
+        return before
+    return ""
+
+
+def _resolve_clause(clause: str, values: dict[str, str]) -> str:
+    """Resolve one sentence/clause within a segment, dropping unset tokens and their labels."""
+    matches = list(_SUPPORTED_TOKEN_RE.finditer(clause))
+    if not matches:
+        return " ".join(clause.split())
+
+    resolved_vals = [values[match.group(0)] for match in matches]
+    if not any(resolved_vals):
+        return _extract_independent_prefix(clause[: matches[0].start()])
+
+    if all(resolved_vals):
+        replaced = _SUPPORTED_TOKEN_RE.sub(lambda m: values[m.group(0)], clause)
+        return " ".join(replaced.split())
+
+    gaps: list[str] = [clause[: matches[0].start()]]
+    for idx in range(1, len(matches)):
+        gaps.append(clause[matches[idx - 1].end() : matches[idx].start()])
+    gaps.append(clause[matches[-1].end() :])
+
+    out: list[str] = []
+    prev_dropped = False
+    pending_close = ""
+
+    for idx, val in enumerate(resolved_vals):
+        gap = gaps[idx]
+        if pending_close:
+            stripped_l = gap.lstrip()
+            if stripped_l.startswith(pending_close):
+                gap = stripped_l[len(pending_close) :]
+            pending_close = ""
+
+        if val:
+            if prev_dropped and not out:
+                gap = _LEADING_CONJUNCTION_RE.sub("", gap)
+            if out and gap and not gap[0].isspace() and not out[-1].endswith(" "):
+                out.append(" ")
+            out.append(gap)
+            out.append(val)
+            prev_dropped = False
+        else:
+            if idx == 0:
+                independent = _extract_independent_prefix(gap)
+                if independent:
+                    out.append(independent)
+            stripped_r = gap.rstrip()
+            if stripped_r.endswith("("):
+                pending_close = ")"
+            elif stripped_r.endswith("["):
+                pending_close = "]"
+            prev_dropped = True
+
+    tail = gaps[-1]
+    if pending_close:
+        stripped_l = tail.lstrip()
+        if stripped_l.startswith(pending_close):
+            tail = stripped_l[len(pending_close) :]
+    if tail.strip():
+        if out and not tail[0].isspace() and not out[-1].endswith(" "):
+            out.append(" ")
+        out.append(tail)
+
+    return " ".join("".join(out).split())
+
+
 def resolve_identity_text(template: str, profile: ShopProfile) -> str:
     """Resolve explicit supported identity tokens in a single receipt line.
 
     - Literal text without supported tokens is preserved verbatim.
     - Supported tokens are substituted in a single pass (never recursively).
-    - When a separator-delimited segment references optional token(s) that are all unset,
-      that segment and its adjacent separator are omitted cleanly (no blank lines,
-      dangling separators, or unresolved tokens).
+    - When a segment or clause references optional token(s) that are unset, the
+      absent optional field, its adjacent label/wrapper, and any dangling separator
+      are omitted cleanly while preserving independent literal/thank-you text.
     """
     if not template or not _SUPPORTED_TOKEN_RE.search(template):
         return template
@@ -73,19 +184,15 @@ def resolve_identity_text(template: str, profile: ShopProfile) -> str:
     for idx in range(0, len(parts), 2):
         segment = parts[idx]
         leading_sep = parts[idx - 1] if idx > 0 else ""
-        matches = list(_SUPPORTED_TOKEN_RE.finditer(segment))
-        if not matches:
+        if not _SUPPORTED_TOKEN_RE.search(segment):
             kept = " ".join(segment.split())
             if kept:
                 surviving.append((leading_sep, kept))
             continue
 
-        any_value = any(bool(values[match.group(0)]) for match in matches)
-        if not any_value:
-            continue
-
-        replaced = _SUPPORTED_TOKEN_RE.sub(lambda m: values[m.group(0)], segment)
-        kept = " ".join(replaced.split())
+        clauses = _split_sentences(segment)
+        resolved_clauses = [piece for clause in clauses if (piece := _resolve_clause(clause, values))]
+        kept = " ".join(resolved_clauses)
         if kept:
             surviving.append((leading_sep, kept))
 
@@ -166,20 +273,27 @@ class ShopProfile:
     def check(self) -> None:
         if isinstance(self.cash_step, bool) or self.cash_step not in CASH_STEPS:
             raise ValueError(f"cash rounding step must be one of {CASH_STEPS}")
-        for label, value in (
-            ("shop name", self.name),
-            ("short name", self.short_name),
-            ("phone", self.phone),
-            ("website", self.website),
-            ("address", self.address),
-            ("social", self.social),
-            ("receipt footer", self.receipt_footer),
+        for field_key, label, value in (
+            ("name", "shop name", self.name),
+            ("short_name", "short name", self.short_name),
+            ("phone", "phone", self.phone),
+            ("website", "website", self.website),
+            ("address", "address", self.address),
+            ("social", "social", self.social),
+            ("receipt_footer", "receipt footer", self.receipt_footer),
         ):
             if "\n" in value or "\r" in value:
                 raise ValueError(f"{label} must be a single line")
             if has_control_char(value):
                 raise ValueError(f"{label} contains unsupported control characters")
+            limit = SHOP_FIELD_MAX_LENGTHS[field_key]
+            if len(value) > limit:
+                raise ValueError(f"{label} must be at most {limit} characters")
         if has_control_char(self.receipt_header, allow_newlines=True):
             raise ValueError("receipt header contains unsupported control characters")
-        if len(self.header_lines) > MAX_HEADER_LINES:
+        lines = self.header_lines
+        if len(lines) > MAX_HEADER_LINES:
             raise ValueError(f"receipt header can have at most {MAX_HEADER_LINES} lines")
+        for line in lines:
+            if len(line) > MAX_RECEIPT_LINE_LEN:
+                raise ValueError(f"receipt header line must be at most {MAX_RECEIPT_LINE_LEN} characters")
