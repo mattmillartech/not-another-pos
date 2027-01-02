@@ -268,20 +268,54 @@ def test_combined_and_filters_boundaries_and_similar_sales(tmp_path: Path) -> No
         v = app.view["refund"]
         assert v["filtered"] is False
         assert v["structuredFilterCount"] == 0
+        assert v["searchFilterCount"] == 0
         assert v["activeFilters"] == []
         assert [s["number"] for s in v["sales"]] == [s6, s5, s4, s3, s2, s1]
 
-        # 6. Combine quick preset (Today) + item + clerk + exact amount
+        # 6. Combine quick preset (Today) + text search + structured filters in one AND state
         rf.refundDatePreset("today")
+        assert app.view["refund"]["searchFilterCount"] == 0
+        assert app.view["refund"]["filtered"] is True
         rf.refundSetItemQuery("bread")
         rf.refundSetClerkFilter("Alex")
         rf.refundSetAmountExact("6.50")
         v = app.view["refund"]
         assert [s["number"] for s in v["sales"]] == [s4, s3]
+        assert v["structuredFilterCount"] == 3
+        assert v["searchFilterCount"] == 3
         assert any("Today" in chip["label"] for chip in v["activeFilters"])
         assert any("Item: bread" in chip["label"] for chip in v["activeFilters"])
         assert any("Clerk: Alex" in chip["label"] for chip in v["activeFilters"])
         assert any("Total: $6.50" in chip["label"] for chip in v["activeFilters"])
+
+        # Add free-text search on top of structured filters (AND) -> narrows to s4 (Casey Brook)
+        rf.desk.set_query("Casey")
+        v = app.view["refund"]
+        assert [s["number"] for s in v["sales"]] == [s4]
+        assert v["structuredFilterCount"] == 3
+        assert v["searchFilterCount"] == 4
+        assert v["countLabel"] == "1 matching sale"
+        assert any("Search: Casey" in chip["label"] for chip in v["activeFilters"])
+
+        # Clear just the text search -> returns to [s4, s3] while keeping structured filters
+        rf.refundClearFilter("query")
+        v = app.view["refund"]
+        assert [s["number"] for s in v["sales"]] == [s4, s3]
+        assert v["searchFilterCount"] == 3
+        assert not any("Search:" in chip["label"] for chip in v["activeFilters"])
+
+        # Quick date shortcuts (Yesterday, 7 days, All) combine with text search cleanly
+        rf.refundResetFilters()
+        rf.desk.set_query("Sam")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s6, s2]
+        assert app.view["refund"]["searchFilterCount"] == 1
+        rf.refundDatePreset("yesterday")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s2]
+        assert app.view["refund"]["searchFilterCount"] == 1
+        rf.refundDatePreset("week")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s6, s2]
+        rf.refundDatePreset("all")
+        assert [s["number"] for s in app.view["refund"]["sales"]] == [s6, s2]
 
         # 7. Amount range filter (min & max): s6 is $9.50 (honey), s2 is $19.25 (coffee + pie)
         rf.refundResetFilters()
@@ -655,20 +689,36 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         QTest.qWait(40)
         shop.clear()
 
-        # Verify Filters button and DateFilterBar buttons meet 48px touch floor
-        for label in ("All", "Today", "Yesterday", "7 days", "Search", "Reset", "Filters"):
+        # Verify unified Search / Filters button and DateFilterBar buttons meet 48px touch floor
+        for label in ("All", "Today", "Yesterday", "7 days", "Search / Filters", "Reset"):
             btn = shop.button(label)
             assert btn.height() >= 48, (label, btn.height())
+            assert btn.width() >= 48, (label, btn.width())
+
+        # Separate legacy Search and Filters buttons must no longer be shown on the lookup bar
+        visible_btn_texts = {
+            item.property("text")
+            for item in _walk_items(shop.view.rootObject())
+            if item.isVisible() and item.metaObject().className().startswith("Btn_")
+        }
+        assert "Search" not in visible_btn_texts
+        assert "Filters" not in visible_btn_texts
+
+        # Verify reclaimed vertical space (previously sales list started at y=208)
+        root = shop.view.rootObject()
+        assert root is not None
+        sales_list = root.findChild(QQuickItem, "refundSalesList")
+        assert sales_list is not None
+        unfiltered_list_y = sales_list.y()
+        assert unfiltered_list_y < 160, unfiltered_list_y
 
         # Verify candidate rows display item context cleanly with zero overlap
         shop.read(f"Sale {s1}")
         shop.read(f"Sale {s2}")
 
-        # Open Structured Filters modal
-        shop.tap("Filters")
+        # Open unified Search / Filters modal
+        shop.tap("Search / Filters")
         QTest.qWait(40)
-        root = shop.view.rootObject()
-        assert root is not None
         modal = root.findChild(QQuickItem, "refundFilterModal")
         assert modal is not None and modal.isVisible()
 
@@ -676,12 +726,36 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         modal_btns = [
             item for item in _walk_items(modal) if item.isVisible() and item.metaObject().className().startswith("Btn_")
         ]
-        assert len(modal_btns) >= 10
+        assert len(modal_btns) >= 12
         viewport = QRectF(0, 0, 1024, 768)
         for btn in modal_btns:
             assert btn.height() >= 48 and btn.width() >= 48, (btn.property("text"), btn.width(), btn.height())
             rect = btn.mapRectToScene(QRectF(0, 0, btn.width(), btn.height()))
             assert viewport.contains(rect), (btn.property("text"), rect)
+
+        # Enter text search inside the unified modal, verify clear works, then combine with Clerk + Method (AND)
+        shop.tap("Search text: Any")
+        QTest.qWait(40)
+        assert app.view["naming"]
+        shop.write("pie")
+        QTest.qWait(40)
+        assert app.view["refund"]["query"] == "Pie"
+        assert app.view["refund"]["searchFilterCount"] == 1
+        search_btn = root.findChild(QQuickItem, "refundFilterSearchBtn")
+        assert search_btn is not None and search_btn.property("text") == "Search: Pie"
+        search_clear_btn = root.findChild(QQuickItem, "refundFilterSearchClearBtn")
+        assert search_clear_btn is not None and search_clear_btn.isEnabled()
+        search_clear_btn.tapped.emit()
+        QTest.qWait(30)
+        assert app.view["refund"]["query"] == ""
+        assert app.view["refund"]["searchFilterCount"] == 0
+
+        shop.tap("Search text: Any")
+        QTest.qWait(40)
+        shop.write("pie")
+        QTest.qWait(40)
+        assert app.view["refund"]["query"] == "Pie"
+        assert app.view["refund"]["searchFilterCount"] == 1
 
         # Use the in-modal Clerk picker and Payment Method picker
         clerk_btn = root.findChild(QQuickItem, "refundFilterClerkBtn")
@@ -697,14 +771,16 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         shop.tap("Done")
         QTest.qWait(40)
 
-        # Modal closed; list shows active filter chips, count, and only s2 without overlap
+        # Modal closed; list shows active filter chips, count, reclaimed vertical space, and only s2 without overlap
         assert not modal.isVisible()
         shop.clear()
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s2]
         assert app.view["refund"]["structuredFilterCount"] == 2
+        assert app.view["refund"]["searchFilterCount"] == 3
         chips = root.findChild(QQuickItem, "refundActiveFilterChips")
         assert chips is not None and chips.isVisible()
-        shop.read("Filters (2)")
+        assert sales_list.y() < 208, sales_list.y()
+        shop.read("Search / Filters (3)")
 
         # Open candidate sale by tapping the QML ListRow directly, then return via QML back button
         shop.tap(f"Sale {s2}")
@@ -717,11 +793,26 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert app.view["refund"]["mode"] == "list"
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s2]
         assert app.view["refund"]["structuredFilterCount"] == 2
-        shop.read("Filters (2)")
+        assert app.view["refund"]["searchFilterCount"] == 3
+        shop.read("Search / Filters (3)")
         shop.clear()
 
-        # Enter an impossible item filter through the QML Filters modal + NameScreen -> explicit no-results state
-        shop.tap("Filters (2)")
+        # Receipt number keypad still opens any sale directly while unified filters are active
+        for digit in str(s1):
+            app.key(digit)
+        QTest.qWait(20)
+        shop.tap("Open that sale")
+        QTest.qWait(40)
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == s1
+        shop.tap("\u2039 Sales list")
+        QTest.qWait(40)
+        assert app.view["refund"]["mode"] == "list"
+        assert app.view["refund"]["searchFilterCount"] == 3
+        shop.clear()
+
+        # Enter an impossible item filter through the unified modal + NameScreen -> explicit no-results state
+        shop.tap("Search / Filters (3)")
         QTest.qWait(40)
         assert modal.isVisible()
         shop.tap("Any product")
@@ -734,14 +825,16 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert not modal.isVisible()
         shop.clear()
         shop.read("No sales match the current filters.")
-        shop.read("Filters (3)")
+        shop.read("Search / Filters (4)")
 
         # One-tap Reset in QML clears everything
         shop.tap("Reset")
         QTest.qWait(40)
         shop.clear()
         assert app.view["refund"]["filtered"] is False
+        assert app.view["refund"]["searchFilterCount"] == 0
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s2, s1]
+        shop.read("Search / Filters")
         shop.read(f"Sale {s1}")
         shop.read(f"Sale {s2}")
 
@@ -769,8 +862,8 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert not app.view["lock"]
         shop.clear()
 
-        # Cashier uses QML Filters modal to locate s1, taps candidate row, and has no admin correction controls
-        shop.tap("Filters")
+        # Cashier uses unified Search / Filters modal to locate s1, taps candidate row, and has no admin controls
+        shop.tap("Search / Filters")
         QTest.qWait(40)
         cashier_modal = root.findChild(QQuickItem, "refundFilterModal")
         assert cashier_modal is not None and cashier_modal.isVisible()
@@ -783,7 +876,7 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert not cashier_modal.isVisible()
         shop.clear()
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
-        shop.read("Filters (1)")
+        shop.read("Search / Filters (1)")
 
         shop.tap(f"Sale {s1}")
         QTest.qWait(40)
@@ -818,8 +911,8 @@ def test_qml_1024x768_pagination_preserved_on_detail_return(qt_app: QGuiApplicat
         QTest.qWait(40)
         shop.clear()
 
-        # Filter to Alex via QML Filters modal
-        shop.tap("Filters")
+        # Filter to Alex via unified Search / Filters modal
+        shop.tap("Search / Filters")
         QTest.qWait(40)
         shop.tap("Any clerk")
         QTest.qWait(30)
