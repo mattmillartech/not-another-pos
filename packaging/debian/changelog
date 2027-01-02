@@ -1,3 +1,10 @@
+not-another-pos (0.0.2-1) noble; urgency=medium
+
+  * Transition application license to BUSL-1.1 (source-available, converting to
+    GPL-3.0-or-later on each version's Change Date); bump version to 0.0.2.
+
+ -- Not Another POS Maintainers <maintainers@example.invalid>  Fri, 01 Jan 2027 00:00:00 +0000
+
 not-another-pos (0.0.1-1) noble; urgency=medium
 
   * Self-contained package with a private Python 3.15 and locked wheels.

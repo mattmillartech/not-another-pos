@@ -759,6 +759,26 @@ if ($MyInvocation.InvocationName -ne '.') {
 
     if (-not (Test-Path "$app\napos-kiosk-watch.pyw")) { throw "Missing $app\napos-kiosk-watch.pyw after install." }
     if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
+    if (-not (Test-Path "$app\LICENSE")) { throw "Missing $app\LICENSE after install." }
+    if (-not (Test-Path "$app\CHANGE_DATES.md")) { throw "Missing $app\CHANGE_DATES.md after install." }
+    $licenseContent = Get-Content -LiteralPath "$app\LICENSE" -Raw
+    if ($licenseContent -notmatch "Business Source License 1\.1" -or $licenseContent -notmatch "Matt Millar, carrying on business as Matt Millar Technology Solutions") {
+        throw "Installed $app\LICENSE does not contain expected BUSL-1.1 terms and Licensor."
+    }
+    if (-not (Test-Path "$app\SBOM.json")) { throw "Missing $app\SBOM.json after install." }
+    if (-not (Test-Path "$app\THIRD_PARTY_NOTICES.txt")) { throw "Missing $app\THIRD_PARTY_NOTICES.txt after install." }
+    if (-not (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md")) { throw "Missing $app\THIRD_PARTY_COMPLIANCE.md after install." }
+    foreach ($licName in @(
+        "GPL-3.0-only.txt",
+        "LGPL-3.0-only.txt",
+        "Apache-2.0.txt",
+        "BSD-3-Clause-pyserial.txt",
+        "BSD-3-Clause-SQLCipher.txt"
+    )) {
+        if (-not (Test-Path "$app\licenses\$licName")) {
+            throw "Missing $app\licenses\$licName after install."
+        }
+    }
     Assert-UserPathCount 1 "after install"
 
     # Work away from the checkout, with no other Python on PATH.
@@ -797,10 +817,35 @@ if ($MyInvocation.InvocationName -ne '.') {
         throw "The installer carries files left over from an earlier build."
     }
 
+    # Clear any external Qt overrides so verification cannot fall back to system-provided Qt.
+    foreach ($qtVar in @(
+        "QT_PLUGIN_PATH",
+        "QML_IMPORT_PATH",
+        "QML2_IMPORT_PATH",
+        "QT_QPA_PLATFORM_PLUGIN_PATH",
+        "QT_QPA_PLATFORMTHEME",
+        "QT_STYLE_OVERRIDE",
+        "QT_IM_MODULE",
+        "QT_LOGGING_RULES",
+        "QML_DISK_CACHE_PATH",
+        "QML_DISABLE_DISK_CACHE",
+        "QML_IMPORT_TRACE",
+        "QT_DEBUG_PLUGINS"
+    )) {
+        Remove-Item "Env:$qtVar" -ErrorAction SilentlyContinue
+    }
+
     $env:QT_QPA_PLATFORM = "offscreen"
     $env:QT_QUICK_BACKEND = "software"
     & $python -I "$work\check_installed.py" $app driver
-    Remove-Item Env:QT_QPA_PLATFORM
+    Remove-Item Env:QT_QPA_PLATFORM -ErrorAction SilentlyContinue
+
+    # Traced QML import + Qt plugin qualification under normal and cold/cache-disabled QML
+    # for both offscreen (qoffscreen.dll) and the real Windows platform plugin (qwindows.dll).
+    & $python -I "$work\check_installed.py" $app trace-verify --backend offscreen --cache-mode normal --expected-plugin qoffscreen.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend offscreen --cache-mode cold --expected-plugin qoffscreen.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend windows --cache-mode normal --expected-plugin qwindows.dll
+    & $python -I "$work\check_installed.py" $app trace-verify --backend windows --cache-mode cold --expected-plugin qwindows.dll
 
     # Start exactly what the kiosk shortcut starts.
     $startup = Join-Path ([Environment]::GetFolderPath("Startup")) "Not Another POS.lnk"
@@ -900,6 +945,12 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
     if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }
     if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }
+    if (Test-Path "$app\LICENSE") { throw "Uninstalling left LICENSE behind." }
+    if (Test-Path "$app\CHANGE_DATES.md") { throw "Uninstalling left CHANGE_DATES.md behind." }
+    if (Test-Path "$app\SBOM.json") { throw "Uninstalling left SBOM.json behind." }
+    if (Test-Path "$app\THIRD_PARTY_NOTICES.txt") { throw "Uninstalling left THIRD_PARTY_NOTICES.txt behind." }
+    if (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md") { throw "Uninstalling left THIRD_PARTY_COMPLIANCE.md behind." }
+    if (Test-Path "$app\licenses") { throw "Uninstalling left licenses directory behind." }
     if (-not (Test-Path "$data\till.db")) { throw "Uninstalling removed the till's data." }
     if (Test-Path $startup) { throw "Uninstalling left the Startup shortcut." }
     if (Test-Path $menu) { throw "Uninstalling left the Start menu shortcut." }

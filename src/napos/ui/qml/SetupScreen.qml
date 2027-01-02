@@ -51,11 +51,11 @@ Item {
         }
         Column {
             width: 556
-            spacing: 8
+            spacing: 6
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name, currency & cash rounding" }
             SettingRow {
                 objectName: "setupShopNameTile"
-                height: 50
+                height: 48
                 radius: Theme.radiusMd
                 padX: 16
                 labelWidth: 140
@@ -68,7 +68,7 @@ Item {
             }
             SettingRow {
                 objectName: "setupCurrencyRow"
-                height: 50
+                height: 48
                 radius: Theme.radiusMd
                 padX: 16
                 labelWidth: 140
@@ -86,7 +86,7 @@ Item {
                     Btn {
                         required property var modelData
                         width: 178
-                        height: 50
+                        height: 48
                         selected: setup.s.cashStep === modelData.step
                         enabled: !setup.s.busy
                         text: modelData.label
@@ -100,6 +100,27 @@ Item {
                 font.pixelSize: Theme.fontSm
                 color: Theme.textMuted
                 text: "Confirm the recovery key, set your shop details if you wish, then choose the admin passcode on the right."
+            }
+            Rectangle {
+                objectName: "setupPreinstallNotice"
+                width: 556
+                height: noticeLabel.implicitHeight + 12
+                radius: Theme.radiusSm
+                color: Theme.surface
+                border.color: Theme.border
+                border.width: 1
+                Label {
+                    id: noticeLabel
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.leftMargin: 12
+                    anchors.rightMargin: 12
+                    wrapMode: Text.WordWrap
+                    font.pixelSize: Theme.fontSm
+                    color: Theme.textMuted
+                    text: "Pre-installed on POS hardware? Ask your supplier to confirm its NAPOS production rights, or see LICENSE. This reminder never blocks setup, checkout, or access to your data."
+                }
             }
         }
     }

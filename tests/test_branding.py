@@ -175,6 +175,19 @@ def test_curated_presets_include_default_and_berry_hut() -> None:
     assert BrandingSettings(theme="crimson_leaf").normalized().theme == "berry_hut"
 
 
+def test_berry_hut_is_distinct_strawberry_red_and_leaf_green() -> None:
+    tokens = THEME_BY_KEY["berry_hut"].tokens
+    red = QColor(tokens["selected"])
+    green = QColor(tokens["adminHeader"])
+    canvas = QColor(tokens["canvasBg"])
+    assert red.red() >= 150 and red.red() >= 2 * max(red.green(), red.blue())
+    assert green.green() >= 1.4 * max(green.red(), green.blue())
+    assert canvas.green() >= max(canvas.red(), canvas.blue()) + 5
+    # The warning copy must remain legible on both colored header bars.
+    for key in ("selected", "adminHeader"):
+        assert _contrast_ratio(tokens["bannerHighlight"], tokens[key]) >= 4.5
+
+
 @pytest.mark.parametrize("preset", THEME_PRESETS, ids=lambda p: p.key)
 def test_every_theme_preset_meets_wcag_text_and_boundary_contrast(preset: Any) -> None:
     tokens = preset.tokens

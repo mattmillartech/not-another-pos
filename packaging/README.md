@@ -11,7 +11,7 @@ Packages for Not Another POS and fullscreen kiosk startup on the target operatin
 
 All of them carry the runtime dependencies from `uv.lock`, checked against its hashes, and install `napos` or a shortcut for it. The optional agent connector (`napos-mcp`, the `agent` extra) and local web administration (`web` extra) are not packaged. The Arch and Fedora packages must be rebuilt after the distribution moves to a new Python minor version.
 
-`pyproject.toml` is the single source of truth for the version. When cutting a release, update it, `pkgver` in the PKGBUILD, `Version` and `%changelog` in the spec and `debian/changelog`.
+`pyproject.toml` is the single source of truth for the version. When cutting a release, update it, `pkgver` in the PKGBUILD, `Version` and `%changelog` in the spec, `debian/changelog`, and the version-specific entry in `CHANGE_DATES.md` (and `LICENSE` Change Date for a `BUSL-1.1` release cut).
 
 ## Building
 
@@ -83,7 +83,7 @@ The packages are not signed.
 
 ### Linux (`systemd` user service)
 
-Install with the distribution's package manager, for example `sudo apt-get install ./not-another-pos_0.0.1-1_amd64.deb`, `sudo pacman -U` or `sudo dnf install`. The `napos-kiosk.service` unit starts the till in fullscreen mode inside the graphical session of a dedicated unprivileged till user and restarts automatically on failure (`Restart=on-failure`).
+Install with the distribution's package manager, for example `sudo apt-get install ./not-another-pos_0.0.2-1_amd64.deb`, `sudo pacman -U` or `sudo dnf install`. The `napos-kiosk.service` unit starts the till in fullscreen mode inside the graphical session of a dedicated unprivileged till user and restarts automatically on failure (`Restart=on-failure`).
 
 1. From a graphical session, enable the unit as the till user:
    ```bash
