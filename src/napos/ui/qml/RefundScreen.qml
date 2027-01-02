@@ -71,55 +71,54 @@ Item {
         visible: screen.mode === "list"
         DateFilterBar {
             x: 8; y: 64
+            presets: [["all", "All", 52], ["today", "Today", 72], ["yesterday", "Yesterday", 104], ["week", "7 days", 74]]
             datePreset: screen.r.datePreset || "all"
-            actionSelected: !!(screen.r.query)
-            actionText: screen.r.query ? screen.r.query : "Search"
+            actionObjectName: "refundFiltersBtn"
+            actionWidth: 190
+            actionSelected: (screen.r.searchFilterCount || 0) > 0
+            actionText: (screen.r.searchFilterCount || 0) > 0
+                ? "Search / Filters (" + screen.r.searchFilterCount + ")"
+                : "Search / Filters"
             filtered: !!(screen.r.filtered)
+            resetWidth: 68
             onPresetSelected: function(key) { screen.app.refunds.refundDatePreset(key) }
-            onActionTapped: screen.app.refunds.refundSearch()
+            onActionTapped: {
+                screen.filterPicker = ""
+                screen.filterPickerPage = 0
+                screen.filtersOpen = true
+            }
             onResetTapped: screen.app.refunds.refundResetFilters()
         }
         Item {
-            id: filterToolbar
+            id: filterSummaryRow
             x: 8; y: 118
-            width: 600; height: 48
-            Btn {
-                id: filtersBtn
-                objectName: "refundFiltersBtn"
-                x: 0; y: 0
-                width: 156; height: 48
-                size: Theme.fontMd
-                selected: (screen.r.structuredFilterCount || 0) > 0
-                text: (screen.r.structuredFilterCount || 0) > 0
-                    ? "Filters (" + screen.r.structuredFilterCount + ")"
-                    : "Filters"
-                onTapped: {
-                    screen.filterPicker = ""
-                    screen.filterPickerPage = 0
-                    screen.filtersOpen = true
-                }
-            }
+            width: 600; height: 24
             Label {
+                id: countLabel
                 objectName: "refundCountLabel"
-                x: 166; y: 2; width: 434
-                elide: Text.ElideRight
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
                 font.pixelSize: Theme.fontMd; font.bold: true
                 text: screen.r.countLabel || "0 sales"
             }
             Label {
-                x: 166; y: 24; width: 434
+                anchors.left: countLabel.right
+                anchors.leftMargin: 12
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                horizontalAlignment: Text.AlignRight
                 elide: Text.ElideRight
                 font.pixelSize: Theme.fontSm; color: Theme.textMuted
                 text: screen.activeFilters.length > 0
-                    ? "All active filters combine (AND)  \u00b7  Tap Filters or Reset"
-                    : "Combine date, time, item, clerk, customer, method, or amount"
+                    ? "All active filters combine (AND)"
+                    : "Tap Search / Filters to narrow sales"
             }
         }
         Item {
             id: activeChipsStrip
             objectName: "refundActiveFilterChips"
-            x: 8; y: 170
-            width: 600; height: 30
+            x: 8; y: 146
+            width: 600; height: 28
             visible: screen.activeFilters.length > 0
             clip: true
             Row {
@@ -168,7 +167,7 @@ Item {
         }
         Rectangle {
             objectName: "refundEmptyState"
-            x: 8; y: 208
+            x: 8; y: screen.activeFilters.length > 0 ? 180 : 148
             width: 600; height: 108
             radius: Theme.radiusMd
             color: Theme.surface
@@ -184,12 +183,13 @@ Item {
                 wrapMode: Text.WordWrap
                 font.pixelSize: Theme.fontSm; color: Theme.textMuted
                 text: screen.r.filtered
-                    ? "Adjust filters or tap Reset to show all sales."
+                    ? "Adjust Search / Filters or tap Reset to show all sales."
                     : "Completed sales will appear here for receiptless lookup and refunds."
             }
         }
         Column {
-            x: 8; y: 208; spacing: 6
+            objectName: "refundSalesList"
+            x: 8; y: screen.activeFilters.length > 0 ? 180 : 148; spacing: 6
             Repeater {
                 model: screen.mode === "list" ? screen.r.sales : []
                 ListRow {
@@ -812,15 +812,15 @@ Item {
         }
     }
 
-    // Structured, combinable (AND) receiptless sales filter modal.
+    // Unified Search / Filters (AND) receiptless sales lookup modal.
     ModalOverlay {
         id: filterModal
         objectName: "refundFilterModal"
         visible: screen.filtersOpen && screen.mode === "list"
         dialogWidth: 760
-        dialogHeight: 620
+        dialogHeight: 668
 
-        // ----- Main structured filter form -----
+        // ----- Main unified search & filter form -----
         Item {
             anchors.fill: parent
             visible: screen.filterPicker === ""
@@ -828,22 +828,46 @@ Item {
             Label {
                 x: 24; y: 16; width: 712
                 font.pixelSize: Theme.fontTitle; font.bold: true
-                text: "Filter sales"
+                text: "Search & filter sales"
             }
             Label {
                 x: 24; y: 44; width: 712
                 font.pixelSize: Theme.fontSm; color: Theme.textMuted
-                text: "Combine any filters below (AND). Quick date presets and Search also stay active."
+                text: "Combine text search and filters below (AND). Quick date presets also stay active."
+            }
+
+            // Row 0: Free-text search
+            Label {
+                x: 24; y: 70; width: 712
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Search (customer, clerk, payment, product, or amount)"
+            }
+            Row {
+                x: 24; y: 90; spacing: 8
+                Btn {
+                    objectName: "refundFilterSearchBtn"
+                    width: 604; height: 48; size: Theme.fontMd
+                    selected: !!(screen.r.query)
+                    text: screen.r.query ? "Search: " + screen.r.query : "Search text: Any"
+                    onTapped: screen.app.refunds.refundSearch()
+                }
+                Btn {
+                    objectName: "refundFilterSearchClearBtn"
+                    width: 100; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.r.query)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("query")
+                }
             }
 
             // Row 1: Custom local date range
             Label {
-                x: 24; y: 74; width: 712
+                x: 24; y: 146; width: 712
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Custom local date range (YYYY-MM-DD)"
             }
             Row {
-                x: 24; y: 96; spacing: 8
+                x: 24; y: 166; spacing: 8
                 Btn {
                     width: 298; height: 48; size: Theme.fontMd
                     selected: !!(screen.filterState.dateFrom)
@@ -866,12 +890,12 @@ Item {
 
             // Row 2: Local time-of-day range
             Label {
-                x: 24; y: 154; width: 712
+                x: 24; y: 222; width: 712
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Time of day (local 24-hour HH:MM)"
             }
             Row {
-                x: 24; y: 176; spacing: 8
+                x: 24; y: 242; spacing: 8
                 Btn {
                     width: 298; height: 48; size: Theme.fontMd
                     selected: !!(screen.filterState.timeFrom)
@@ -894,12 +918,12 @@ Item {
 
             // Row 3: Product / item & Customer
             Label {
-                x: 24; y: 234; width: 348
+                x: 24; y: 298; width: 348
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Product / item (name or code)"
             }
             Row {
-                x: 24; y: 256; spacing: 8
+                x: 24; y: 318; spacing: 8
                 Btn {
                     width: 244; height: 48; size: Theme.fontMd
                     selected: !!(screen.filterState.itemQuery)
@@ -914,12 +938,12 @@ Item {
                 }
             }
             Label {
-                x: 388; y: 234; width: 348
+                x: 388; y: 298; width: 348
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Customer (optional)"
             }
             Row {
-                x: 388; y: 256; spacing: 8
+                x: 388; y: 318; spacing: 8
                 Btn {
                     width: 244; height: 48; size: Theme.fontMd
                     selected: !!(screen.filterState.customer)
@@ -936,12 +960,12 @@ Item {
 
             // Row 4: Clerk & Payment method
             Label {
-                x: 24; y: 314; width: 348
+                x: 24; y: 374; width: 348
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Clerk (historical attribution)"
             }
             Row {
-                x: 24; y: 336; spacing: 8
+                x: 24; y: 394; spacing: 8
                 Btn {
                     objectName: "refundFilterClerkBtn"
                     width: 244; height: 48; size: Theme.fontMd
@@ -960,12 +984,12 @@ Item {
                 }
             }
             Label {
-                x: 388; y: 314; width: 348
+                x: 388; y: 374; width: 348
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Payment method"
             }
             Row {
-                x: 388; y: 336; spacing: 8
+                x: 388; y: 394; spacing: 8
                 Btn {
                     objectName: "refundFilterMethodBtn"
                     width: 244; height: 48; size: Theme.fontMd
@@ -986,12 +1010,12 @@ Item {
 
             // Row 5: Amount exact or range
             Label {
-                x: 24; y: 394; width: 712
+                x: 24; y: 450; width: 712
                 font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
                 text: "Sale total (exact or min \u2013 max)"
             }
             Row {
-                x: 24; y: 416; spacing: 8
+                x: 24; y: 470; spacing: 8
                 Btn {
                     width: 196; height: 48; size: Theme.fontMd
                     selected: !!(screen.filterState.amountMin)
@@ -1020,7 +1044,7 @@ Item {
 
             // Validation / live match count
             Label {
-                x: 24; y: 478; width: 712; height: 44
+                x: 24; y: 528; width: 712; height: 44
                 wrapMode: Text.WordWrap
                 verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Theme.fontMd
@@ -1031,7 +1055,7 @@ Item {
 
             // Footer
             Row {
-                x: 24; y: 536; spacing: 16
+                x: 24; y: 584; spacing: 16
                 Btn {
                     width: 220; height: 64; size: Theme.fontBody
                     enabled: !!(screen.r.filtered)
@@ -1130,7 +1154,7 @@ Item {
             }
 
             Pager {
-                x: 24; y: 452
+                x: 24; y: 500
                 visible: screen.filterPickerPages > 1
                 barHeight: 52
                 buttonWidth: 180
@@ -1143,7 +1167,7 @@ Item {
             }
 
             Btn {
-                x: 24; y: 536; width: 712; height: 64; size: Theme.fontBody
+                x: 24; y: 584; width: 712; height: 64; size: Theme.fontBody
                 primary: true
                 text: "Back to filters"
                 onTapped: screen.filterPicker = ""

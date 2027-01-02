@@ -743,7 +743,8 @@ class RefundDesk:
                     }
                 )
             structured_count = self._structured_filter_count()
-            filtered = self.date_preset != "all" or bool(self.query) or structured_count > 0
+            search_filter_count = structured_count + int(bool(self.query))
+            filtered = self.date_preset != "all" or search_filter_count > 0
             noun = "sale" if count == 1 else "sales"
             count_label = f"{count} matching {noun}" if filtered else f"{count} {noun}"
             amount_min_text = money(self.amount_min) if self.amount_min is not None else ""
@@ -763,6 +764,7 @@ class RefundDesk:
                 "query": self.query,
                 "filtered": filtered,
                 "structuredFilterCount": structured_count,
+                "searchFilterCount": search_filter_count,
                 "activeFilters": self._active_filters(),
                 "filters": {
                     "dateFrom": self.date_from,

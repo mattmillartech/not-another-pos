@@ -6,6 +6,7 @@ Row {
     property var presets: [["all", "All", 64], ["today", "Today", 84], ["yesterday", "Yesterday", 116], ["week", "7 days", 84]]
     property string datePreset: "all"
     property string actionText: "Search"
+    property string actionObjectName: ""
     property bool actionSelected: false
     property int actionWidth: 140
     property bool filtered: false
@@ -32,6 +33,7 @@ Row {
         }
     }
     Btn {
+        objectName: bar.actionObjectName
         width: bar.actionWidth
         height: bar.buttonHeight
         size: bar.fontSize
