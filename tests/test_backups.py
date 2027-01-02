@@ -473,7 +473,9 @@ def test_copies_dated_ahead_do_not_take_the_recent_places() -> None:
 # ----- closing the till -----
 
 
-def held_back(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[str]]:
+def held_back(
+    monkeypatch: pytest.MonkeyPatch, *, entered: threading.Event | None = None
+) -> tuple[threading.Event, list[str]]:
     """The first copy from now waits until the event is set."""
     real, released = backups.backup, threading.Event()
     started: list[str] = []
@@ -481,6 +483,8 @@ def held_back(monkeypatch: pytest.MonkeyPatch) -> tuple[threading.Event, list[st
     def slow(source: Any, destination: Path, key: bytes, **options: Any) -> None:
         started.append(destination.name)
         if len(started) == 1:
+            if entered is not None:
+                entered.set()
             released.wait()  # rule20-signal: an event the test sets in its finally block; the thread is a daemon
         real(source, destination, key, **options)
 
@@ -512,11 +516,13 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
 ) -> None:
     screens.choose(tmp_path)
     folder = Path(screens.view["backups"]["folder"])
-    released, started = held_back(monkeypatch)
+    entered = threading.Event()
+    released, started = held_back(monkeypatch, entered=entered)
     screens.clock += backups.SNAPSHOT_EVERY
     later = threading.Timer(PUMP, released.set)  # rule20-signal: the event is also set in the finally block
     try:
         screens.app.backups.tick()
+        assert entered.wait(timeout=backing_up.CLOSE_WAIT), "first copy never entered backups.backup()"
         sell(screens.app.till, 1)
         screens.clock += 60
         later.start()
@@ -524,6 +530,7 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
         assert len(started) == 2
         assert sales_in(copies(folder)[-1], screens.app.till) == 1
     finally:
+        later.cancel()
         released.set()
 
 
