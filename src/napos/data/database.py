@@ -1129,7 +1129,7 @@ MIGRATIONS = (
         code TEXT NOT NULL DEFAULT '',
         barcode TEXT NOT NULL DEFAULT '',
         PRIMARY KEY (sale_id, position),
-        FOREIGN KEY (sale_id) REFERENCES sale(id)
+        FOREIGN KEY (sale_id, position) REFERENCES sale_line(sale_id, position)
     );
     CREATE TRIGGER sale_line_product_snapshot_no_update BEFORE UPDATE ON sale_line_product_snapshot
     BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never changed'); END;
