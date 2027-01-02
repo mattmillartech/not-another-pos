@@ -79,6 +79,32 @@ CANONICAL_BUSL_BODY = (
     "\u201cNone\u201d. 3. To specify a Change Date. 4. Not to modify this License in any other way."
 )
 CANONICAL_BUSL_BODY_SHA256 = "504949d2b3f3a4589d32644a6996c4b75d6b83d11a1ab47ee26052b429c5ef41"
+CANONICAL_BUSL_LICENSED_WORK = (
+    f"Not Another POS (NAPOS) (version {APPLICATION_VERSION} and subsequent {APPLICATION_LICENSE}-tagged versions)"
+)
+CANONICAL_BUSL_ADDITIONAL_USE_GRANT = (
+    "You may make production use of the Licensed Work for the internal point-of-sale operations of a Business that "
+    "operates no more than two (2) Active Sales Tills in total across all of its locations. For the purposes of this "
+    'Additional Use Grant, "Business" includes all entities under common control, and "Active Sales Till" means a '
+    "distinct terminal or software instance configured and enabled for live checkout (multiple cashiers sharing one "
+    "till count as one Active Sales Till; separate checkout instances count separately). Customer-facing displays, "
+    "read-only administration or reporting views, inactive standby or backup terminals, and isolated development, test, "
+    "or demo environments do not count as Active Sales Tills. Where the Licensed Work is supplied as part of a "
+    "commercial preinstallation or hardware bundle for customers, this Additional Use Grant applies to the supplied "
+    "installation only if the supplier has arranged commercial production rights from the Licensor covering that "
+    "customer's installation; independently installed copies otherwise qualify under the two-till allowance. Nothing "
+    "in this Additional Use Grant restricts or modifies the rights granted by the Business Source License 1.1 to copy, "
+    "modify, create derivative works, redistribute, or make non-production use of the Licensed Work; no fee is imposed "
+    "merely for copying or redistribution; and nothing in this License authorizes checkout lockout or customer data "
+    "lockout."
+)
+APPROVED_BUSL_PARAMETER_KEYS: tuple[str, ...] = (
+    "Licensor",
+    "Licensed Work",
+    "Additional Use Grant",
+    "Change Date",
+    "Change License",
+)
 BUSL_REQUIRED_GRANT_MARKERS: tuple[str, ...] = (
     "two (2) Active Sales Tills",
     "common control",
@@ -1181,12 +1207,12 @@ def _add_calendar_years(start: date, years: int) -> date:
 
 
 def _verify_installed_application_distribution(site_packages: Path) -> list[str]:
-    """Fail closed if installed not-another-pos distribution is missing, duplicated, or mismatched."""
+    """Fail closed if installed not-another-pos distribution is missing, duplicated, or ambiguous/mismatched."""
     errors: list[str] = []
     app_dists = [
         dist
         for dist in importlib.metadata.distributions(path=[str(site_packages)])
-        if _normalize_dist_name(dist.metadata.get("Name") or "") == "not-another-pos"
+        if any(_normalize_dist_name(name) == "not-another-pos" for name in (dist.metadata.get_all("Name") or []))
     ]
     if not app_dists:
         return [f"Installed not-another-pos distribution metadata is missing under {site_packages}"]
@@ -1195,17 +1221,41 @@ def _verify_installed_application_distribution(site_packages: Path) -> list[str]
         return [f"Duplicate not-another-pos distributions found under {site_packages}: {', '.join(versions)}"]
 
     dist = app_dists[0]
-    if dist.version != APPLICATION_VERSION:
+    raw_names = dist.metadata.get_all("Name") or []
+    if len(raw_names) != 1 or _normalize_dist_name(raw_names[0].strip()) != "not-another-pos":
         errors.append(
-            f"Installed not-another-pos distribution version mismatch: expected {APPLICATION_VERSION!r}, "
-            f"got {dist.version!r}"
+            f"Installed not-another-pos distribution Name header must be unique and unambiguous; got {raw_names!r}"
         )
-    raw_license = (dist.metadata.get("License-Expression") or dist.metadata.get("License") or "").strip()
-    if raw_license != APPLICATION_LICENSE:
+
+    raw_versions = dist.metadata.get_all("Version") or []
+    if len(raw_versions) != 1 or raw_versions[0].strip() != APPLICATION_VERSION:
+        errors.append(
+            f"Installed not-another-pos distribution version mismatch: expected unique {APPLICATION_VERSION!r}, "
+            f"got {raw_versions!r}"
+        )
+
+    raw_lic_exprs = dist.metadata.get_all("License-Expression") or []
+    raw_legacy_lics = dist.metadata.get_all("License") or []
+    if raw_legacy_lics:
+        errors.append(
+            f"Installed not-another-pos wheel metadata contains unexpected/legacy License header(s): "
+            f"{raw_legacy_lics!r}"
+        )
+    if len(raw_lic_exprs) != 1:
+        errors.append(
+            f"Installed not-another-pos wheel License-Expression header must appear exactly once; got {raw_lic_exprs!r}"
+        )
+    elif raw_lic_exprs[0].strip() != APPLICATION_LICENSE:
         errors.append(
             f"Installed not-another-pos wheel license metadata mismatch: expected {APPLICATION_LICENSE!r}, "
-            f"got {raw_license!r}"
+            f"got {raw_lic_exprs[0].strip()!r}"
         )
+
+    for clf in dist.metadata.get_all("Classifier") or []:
+        if clf.strip().startswith("License ::"):
+            errors.append(
+                f"Installed not-another-pos wheel metadata contains unexpected License classifier: {clf.strip()!r}"
+            )
     return errors
 
 
@@ -1214,7 +1264,7 @@ def validate_busl_license_text(
     *,
     expected_change_date: str | None = APPLICATION_CHANGE_DATE,
 ) -> list[str]:
-    """Validate canonical unmodified SPDX/MariaDB BUSL-1.1 text, parameters, and fixed Change Date."""
+    """Validate canonical unmodified SPDX/MariaDB BUSL-1.1 text, exact unique parameters, and fixed Change Date."""
     errors: list[str] = []
     normalized = license_text.replace("\r\n", "\n")
 
@@ -1225,6 +1275,9 @@ def validate_busl_license_text(
 
     if "\nParameters\n" not in normalized or "\nTerms\n" not in normalized:
         errors.append("LICENSE must contain canonical 'Parameters' and 'Terms' sections")
+        return errors
+    if normalized.count("\nParameters\n") != 1 or normalized.count("\nTerms\n") != 1:
+        errors.append("LICENSE must contain exactly one 'Parameters' section and one 'Terms' section")
         return errors
 
     header_raw, after_params = normalized.split("\nParameters\n", 1)
@@ -1249,37 +1302,47 @@ def validate_busl_license_text(
             f"(expected sha256={CANONICAL_BUSL_BODY_SHA256}, got {body_sha})"
         )
 
-    licensor_match = re.search(r"(?m)^Licensor:\s*(.+?)\s*$", params_raw)
-    if not licensor_match or licensor_match.group(1).strip() != APPLICATION_LICENSOR:
+    params: dict[str, str] = {}
+    for raw_line in params_raw.splitlines():
+        if not raw_line.strip():
+            continue
+        match = re.match(r"^([^:\n]+?):\s*(.+?)\s*$", raw_line)
+        if not match:
+            errors.append(f"LICENSE Parameters contains unexpected/malformed line: {raw_line!r}")
+            continue
+        key = match.group(1).strip()
+        val = match.group(2).strip()
+        if key not in APPROVED_BUSL_PARAMETER_KEYS:
+            errors.append(f"LICENSE Parameters contains unknown/extra parameter {key!r}")
+            continue
+        if key in params:
+            errors.append(f"LICENSE Parameters contains duplicate {key!r} parameter")
+            continue
+        params[key] = val
+
+    licensor_val = params.get("Licensor")
+    if licensor_val != APPLICATION_LICENSOR:
         errors.append(f"LICENSE Licensor must be {APPLICATION_LICENSOR!r}")
 
-    work_match = re.search(r"(?m)^Licensed Work:\s*(.+?)\s*$", params_raw)
-    if (
-        not work_match
-        or "Not Another POS (NAPOS)" not in work_match.group(1)
-        or APPLICATION_VERSION not in work_match.group(1)
-    ):
-        errors.append(f"LICENSE Licensed Work must identify Not Another POS (NAPOS) version {APPLICATION_VERSION}")
+    work_val = params.get("Licensed Work")
+    if work_val != CANONICAL_BUSL_LICENSED_WORK:
+        errors.append(f"LICENSE Licensed Work must be {CANONICAL_BUSL_LICENSED_WORK!r}; got {work_val!r}")
 
-    grant_match = re.search(r"(?m)^Additional Use Grant:\s*(.+?)\s*$", params_raw)
-    if not grant_match:
+    grant_val = params.get("Additional Use Grant")
+    if grant_val is None:
         errors.append("LICENSE is missing an 'Additional Use Grant:' parameter line")
-    else:
-        grant_val = grant_match.group(1)
-        for marker in BUSL_REQUIRED_GRANT_MARKERS:
-            if marker not in grant_val:
-                errors.append(f"LICENSE Additional Use Grant is missing required clause: {marker!r}")
+    elif " ".join(grant_val.split()) != CANONICAL_BUSL_ADDITIONAL_USE_GRANT:
+        errors.append("LICENSE Additional Use Grant does not match the approved canonical grant text")
 
-    change_lic_match = re.search(r"(?m)^Change License:\s*(.+?)\s*$", params_raw)
+    change_lic_val = params.get("Change License")
     expected_change_lic = f"GNU General Public License v3.0 or later ({APPLICATION_CHANGE_LICENSE})"
-    if not change_lic_match or change_lic_match.group(1).strip() != expected_change_lic:
+    if change_lic_val != expected_change_lic:
         errors.append(f"LICENSE Change License must be {expected_change_lic!r}")
 
-    change_date_match = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", params_raw)
-    if not change_date_match:
+    change_date_val = params.get("Change Date")
+    if change_date_val is None:
         errors.append("LICENSE is missing a 'Change Date:' parameter line")
     else:
-        change_date_val = change_date_match.group(1).strip()
         if "tbd" in change_date_val.lower():
             errors.append(f"LICENSE Change Date must be a fixed ISO YYYY-MM-DD date, never TBD: {change_date_val!r}")
         else:

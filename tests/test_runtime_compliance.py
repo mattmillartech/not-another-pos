@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import base64
 import importlib.util
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -1211,7 +1211,35 @@ def test_busl_license_declarations_and_release_gate_consistency(tmp_path: Path) 
     (fake_repo / "LICENSE").write_text(orig_license, encoding="utf-8")
     (fake_repo / "CHANGE_DATES.md").write_text(orig_change_dates, encoding="utf-8")
 
-    # 5. Forbidden legal-overclaim language in docs/license must fail closed.
+    # 5. Duplicate/extra Parameters lines and mutated Additional Use Grant must fail closed.
+    dup_change_date = orig_license.replace(
+        f"Change Date:          {rc.APPLICATION_CHANGE_DATE}\n",
+        f"Change Date:          {rc.APPLICATION_CHANGE_DATE}\nChange Date:          2099-01-01\n",
+    )
+    assert any("duplicate 'Change Date'" in e for e in rc.validate_busl_license_text(dup_change_date))
+
+    extra_param_line = orig_license.replace(
+        "Change License:",
+        "Extra Clause:         Unlimited hidden override\nChange License:",
+    )
+    assert any("unknown/extra parameter 'Extra Clause'" in e for e in rc.validate_busl_license_text(extra_param_line))
+
+    stray_param_line = orig_license.replace(
+        "Change License:",
+        "Unstructured stray text in Parameters\nChange License:",
+    )
+    assert any("unexpected/malformed line" in e for e in rc.validate_busl_license_text(stray_param_line))
+
+    mutated_grant = orig_license.replace(
+        "customer data lockout.",
+        "customer data lockout. Additional unauthorized restriction.",
+    )
+    assert any(
+        "Additional Use Grant does not match the approved canonical grant text" in e
+        for e in rc.validate_busl_license_text(mutated_grant)
+    )
+
+    # 6. Forbidden legal-overclaim language in docs/license must fail closed.
     orig_readme = (fake_repo / "README.md").read_text(encoding="utf-8")
     (fake_repo / "README.md").write_text(
         orig_readme + "\nThis license is attorney-approved.\n",
@@ -1470,7 +1498,38 @@ def test_installed_app_metadata_and_forged_sbom_rejected(tmp_path: Path) -> None
         rc.verify_installed_runtime(prefix=prefix)
     shutil.rmtree(dup_dir)
 
-    # 5. Altered LICENSE (mutated body) WITH rehashed SBOM.json and THIRD_PARTY_NOTICES.txt must fail closed.
+    # 5. Contradictory repeated License-Expression, legacy License, duplicate Version/Name, or License classifier
+    # in a single dist-info METADATA must fail closed.
+    ambiguous_meta_cases = [
+        (
+            orig_meta + "License-Expression: GPL-3.0-or-later\n",
+            r"License-Expression header must appear exactly once",
+        ),
+        (
+            orig_meta + "License: GPL-3.0-or-later\n",
+            r"unexpected/legacy License header",
+        ),
+        (
+            orig_meta + "Version: 0.0.1\n",
+            r"distribution version mismatch: expected unique '0\.0\.2'",
+        ),
+        (
+            orig_meta + "Name: other-package\n",
+            r"distribution Name header must be unique and unambiguous",
+        ),
+        (
+            orig_meta + "Classifier: License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)\n",
+            r"unexpected License classifier",
+        ),
+    ]
+    for mutated_meta, expected_pattern in ambiguous_meta_cases:
+        app_meta_path.write_text(mutated_meta, encoding="utf-8")
+        assert any(re.search(expected_pattern, err) for err in rc._verify_installed_application_distribution(sp))
+        with pytest.raises(RuntimeError, match=expected_pattern):
+            rc.verify_installed_runtime(prefix=prefix)
+    app_meta_path.write_text(orig_meta, encoding="utf-8")
+
+    # 6. Altered LICENSE (mutated body) WITH rehashed SBOM.json and THIRD_PARTY_NOTICES.txt must fail closed.
     mutated_lic = orig_license.decode("utf-8").replace(
         "and the rights granted in the paragraph\nabove terminate.",
         "and the limitations in the paragraph\nabove continue forever.",
@@ -1540,91 +1599,10 @@ def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     assert "Written Offer" in compliance_doc
 
 
-def _b64_pyproject(version: str, license_expr: str) -> dict[str, str]:
-    raw = f'[project]\nname = "not-another-pos"\nversion = "{version}"\nlicense = "{license_expr}"\n'.encode()
-    return {"encoding": "base64", "content": base64.b64encode(raw).decode("ascii")}
-
-
 def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) -> None:
     retire = _load_retirement_module()
     repo = "mattmillartech/not-another-pos"
-    bsl_sha = "a" * 40
-    legacy_sha = "b" * 40
     qualified_run_id = "24607854831"
-
-    def _make_live_api(
-        *,
-        run_status: str = "completed",
-        run_conclusion: str = "success",
-        run_branch: str = "main",
-        run_version: str = "0.0.2",
-        run_license: str = "BUSL-1.1",
-        missing_job: str | None = None,
-        failed_job: str | None = None,
-        live_release_tag: str = "v0.0.1",
-        live_release_assets: list[str] | None = None,
-        live_release_version: str = "0.0.1",
-        live_release_license: str = "GPL-3.0-or-later",
-        live_artifact_name: str = "package-deb",
-        live_artifact_run_id: int = 999001,
-        live_artifact_expired: bool = False,
-        live_artifact_version: str = "0.0.1",
-        live_artifact_license: str = "GPL-3.0-or-later",
-    ) -> object:
-        jobs = [
-            {
-                "name": name,
-                "status": "completed",
-                "conclusion": "failure" if name == failed_job else "success",
-            }
-            for name in sorted(retire.REQUIRED_QUALIFIED_JOBS)
-            if name != missing_job
-        ]
-        routes: dict[str, dict[str, object]] = {
-            f"https://api.github.com/repos/{repo}/actions/runs/{qualified_run_id}": {
-                "id": int(qualified_run_id),
-                "status": run_status,
-                "conclusion": run_conclusion,
-                "head_branch": run_branch,
-                "head_sha": bsl_sha,
-            },
-            f"https://api.github.com/repos/{repo}/actions/runs/{qualified_run_id}/jobs?per_page=100": {
-                "jobs": jobs,
-            },
-            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref={bsl_sha}": _b64_pyproject(
-                run_version, run_license
-            ),
-            f"https://api.github.com/repos/{repo}/releases/1002": {
-                "id": 1002,
-                "tag_name": live_release_tag,
-                "target_commitish": "legacy-release-ref",
-                "assets": [
-                    {"name": a}
-                    for a in (
-                        ["not-another-pos_0.0.1-1_amd64.deb"] if live_release_assets is None else live_release_assets
-                    )
-                ],
-            },
-            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref=legacy-release-ref": _b64_pyproject(
-                live_release_version, live_release_license
-            ),
-            f"https://api.github.com/repos/{repo}/actions/artifacts/2001": {
-                "id": 2001,
-                "name": live_artifact_name,
-                "expired": live_artifact_expired,
-                "workflow_run": {"id": live_artifact_run_id, "head_sha": legacy_sha},
-            },
-            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref={legacy_sha}": _b64_pyproject(
-                live_artifact_version, live_artifact_license
-            ),
-        }
-
-        def _get(url: str) -> dict[str, object]:
-            if url not in routes:
-                raise RuntimeError(f"Unexpected GitHub API GET {url}")
-            return routes[url]
-
-        return _get
 
     safe_inventory = {
         "releases": [
@@ -1692,45 +1670,20 @@ def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) ->
     assert "v0.0.2" in preserved_tags
 
     # Default execution mode is dry-run: zero deletions occur.
-    deleted_releases: list[str] = []
-    deleted_artifacts: list[int] = []
-    dry_report = retire.execute_retirement_plan(
-        plan,
-        delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
-        delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
-    )
+    dry_report = retire.execute_retirement_plan(plan)
     assert dry_report["mode"] == "dry-run"
     assert dry_report["executed"] is False
-    assert deleted_releases == []
-    assert deleted_artifacts == []
+    assert dry_report["deleted_releases"] == []
+    assert dry_report["deleted_artifacts"] == []
 
-    # Execute mode without a numeric --bsl-qualified-run-id or --repo must fail closed.
-    with pytest.raises(RuntimeError, match=r"without a valid numeric --bsl-qualified-run-id"):
+    # Strictly dry-run-only: execute=True MUST unconditionally fail closed even with a run ID and repo.
+    with pytest.raises(RuntimeError, match=r"strictly dry-run-only"):
         retire.execute_retirement_plan(
             plan,
             execute=True,
-            bsl_qualified_run_id="",
+            bsl_qualified_run_id=qualified_run_id,
             repo=repo,
-            github_get=_make_live_api(),
-            delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
-            delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
         )
-
-    # Execute mode with a live-verified green 0.0.2/BUSL-1.1 main run retires ONLY verified legacy 0.0.1 items.
-    exec_report = retire.execute_retirement_plan(
-        plan,
-        execute=True,
-        bsl_qualified_run_id=qualified_run_id,
-        repo=repo,
-        github_get=_make_live_api(),
-        delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
-        delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
-    )
-    assert exec_report["mode"] == "execute"
-    assert exec_report["executed"] is True
-    assert exec_report["bsl_qualified_run_evidence"]["verified_jobs"] == len(retire.REQUIRED_QUALIFIED_JOBS)
-    assert deleted_releases == ["v0.0.1"]
-    assert deleted_artifacts == [2001]
 
     # Adversarial planning: unknown-version generic package-windows + unknown v9.0.0 release must fail closed.
     with pytest.raises(RuntimeError, match=r"explicit approved legacy version"):
@@ -1752,71 +1705,6 @@ def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) ->
         retire.plan_legacy_binary_retirement(
             {"artifacts": [{"id": 111, "name": "package-windows", "retire": True}], "releases": []}
         )
-
-    # Adversarial live execution checks: wrong/failed/missing BSL run, spoofed IDs, stale inventory, BSL drift.
-    live_failure_cases = [
-        ("non-main branch", _make_live_api(run_branch="feature/test"), r"must be on 'main'"),
-        ("failed run", _make_live_api(run_conclusion="failure"), r"is not green"),
-        (
-            "legacy run version",
-            _make_live_api(run_version="0.0.1", run_license="GPL-3.0-or-later"),
-            r"is not 0\.0\.2\+ / BUSL-1\.1",
-        ),
-        ("missing required job", _make_live_api(missing_job="install (windows)"), r"missing required CI job"),
-        ("failed required job", _make_live_api(failed_job="package (deb)"), r"non-green required CI job"),
-        ("spoofed release tag", _make_live_api(live_release_tag="v0.0.2"), r"Stale/spoofed release inventory"),
-        (
-            "stale release with protected asset",
-            _make_live_api(live_release_assets=["qt-everywhere-src-6.12.1.tar.xz"]),
-            r"contains protected corresponding-source asset",
-        ),
-        (
-            "release commit is BUSL-1.1",
-            _make_live_api(live_release_version="0.0.2", live_release_license="BUSL-1.1"),
-            r"is not approved legacy 0\.0\.1",
-        ),
-        (
-            "spoofed artifact name",
-            _make_live_api(live_artifact_name="package-windows"),
-            r"Stale/spoofed artifact inventory",
-        ),
-        (
-            "spoofed artifact run id",
-            _make_live_api(live_artifact_run_id=888888),
-            r"Stale/spoofed artifact workflow_run_id",
-        ),
-        ("expired artifact", _make_live_api(live_artifact_expired=True), r"is already expired"),
-        (
-            "current BSL artifact with same generic name",
-            _make_live_api(live_artifact_version="0.0.2", live_artifact_license="BUSL-1.1"),
-            r"is not approved legacy 0\.0\.1",
-        ),
-    ]
-    for label, mock_get, expected_err in live_failure_cases:
-        mutated: list[object] = []
-        with pytest.raises(RuntimeError, match=expected_err):
-            retire.execute_retirement_plan(
-                plan,
-                execute=True,
-                bsl_qualified_run_id=qualified_run_id,
-                repo=repo,
-                github_get=mock_get,
-                delete_release=mutated.append,
-                delete_artifact=mutated.append,
-            )
-        if label.startswith(
-            (
-                "non-main",
-                "failed run",
-                "legacy run",
-                "missing required",
-                "failed required",
-                "spoofed release",
-                "stale release",
-                "release commit",
-            )
-        ):
-            assert mutated == [], f"Unexpected deletion occurred for {label}"
 
     # Fail closed if protected third-party-source-qt-6.12.1 release is marked for retirement.
     bad_source_release = {
@@ -1887,3 +1775,23 @@ def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) ->
     assert cli_report["mode"] == "dry-run"
     assert cli_report["executed"] is False
     assert out_path.is_file()
+
+    # CLI --execute must fail closed with non-zero exit code.
+    exec_proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "packaging" / "ci" / "retire_legacy_binaries.py"),
+            "--inventory",
+            str(inv_path),
+            "--execute",
+            "--bsl-qualified-run-id",
+            qualified_run_id,
+            "--repo",
+            repo,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert exec_proc.returncode != 0
+    assert "strictly dry-run-only" in exec_proc.stderr
