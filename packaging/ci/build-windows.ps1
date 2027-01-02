@@ -36,12 +36,20 @@ $wheel = (Get-Item "$build\wheel\*.whl").FullName
 
 # pip's .exe launchers name this build folder. The shortcuts call pythonw.exe and napos.cmd calls python.exe.
 Remove-Item -Recurse -Force "$runtime\Scripts"
+# Prune PySide6 to the allowlisted LGPL-compatible runtime and generate SBOM/notices.
+& $python -I "$root\packaging\ci\check_installed.py" prepare `
+    --platform windows `
+    --prefix $payload `
+    --site-packages "$runtime\Lib\site-packages" `
+    --python-root $runtime
 # PySide6 ships *.tmpl.py templates that are not Python until it fills them in.
 # The bytecode is tied to no file time, which installing can shift, so none is compiled again.
 & $python -I -m compileall -q -f --invalidation-mode unchecked-hash -x '\.tmpl\.py$|[\\/]tests?[\\/]' -s $payload "$runtime\Lib"
 
 Copy-Item "$root\packaging\windows\napos-kiosk-watch.pyw" $payload
 Copy-Item "$root\packaging\windows\napos.cmd" $payload
+Copy-Item "$root\packaging\THIRD_PARTY_COMPLIANCE.md" $payload
+Copy-Item "$root\CHANGE_DATES.md" $payload
 
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 & $compiler /Qp "/DAppVersion=$version" "/DPayload=$payload" "/O$packages" "$root\packaging\windows\napos.iss"

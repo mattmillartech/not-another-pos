@@ -25,7 +25,7 @@ from ..domain.stored_value import StoredValueSummary
 from ..domain.tax import TaxRate, TaxSettings
 from .catalog import CatalogDecision, CatalogStore, _audit_product, _marked, _marks
 from .customers import CustomerStore
-from .database import Connection, transaction
+from .database import Connection, maintain_database, transaction
 from .invoices import STANDING, InvoiceStore
 from .sales import (
     CHANGE,
@@ -470,6 +470,7 @@ class Store:
             for name, value in (
                 ("branding.theme", clean.theme),
                 ("branding.receipt_logo", "1" if clean.receipt_logo else "0"),
+                ("branding.header_logo", "1" if clean.header_logo else "0"),
                 ("branding.logo_png", encoded_logo),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
@@ -489,6 +490,7 @@ class Store:
             theme=values.get("branding.theme", DEFAULT_THEME_KEY),
             logo_png=logo_png,
             receipt_logo=values.get("branding.receipt_logo") == "1",
+            header_logo=values.get("branding.header_logo") == "1",
         ).normalized()
 
     # ----- weighing settings -----
@@ -955,4 +957,5 @@ class Store:
                  denoms_json, confirmed.last_stored_value_entry),
             )  # fmt: skip
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
+        maintain_database(self.db)
         return DayClose(at, closed_by, expected, counted, normalized)

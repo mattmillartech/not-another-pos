@@ -804,6 +804,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "removeLogo" }
+        Method { name: "toggleHeaderLogo" }
         Method { name: "toggleReceiptLogo" }
         Method { name: "addAdminHomeScanToSale" }
         Method { name: "findAdminHomeScanInProducts" }
@@ -919,6 +920,7 @@ Module {
         Method { name: "editCorrectionReason" }
         Method { name: "saveCorrection" }
         Method { name: "editStaffDiscountLimit" }
+        Method { name: "editOwnStaffDiscountLimit" }
         Method { name: "cancelStaffDiscountLimit" }
         Method { name: "saveStaffDiscountLimit" }
         Method { name: "openClerkPayouts" }
@@ -2403,6 +2405,8 @@ Module {
         }
         Method { name: "add" }
         Method { name: "rename" }
+        Method { name: "shareOwnStaffDiscountLimit" }
+        Method { name: "toggleClerkRefund" }
         Method { name: "toggleActive" }
     }
     Component {

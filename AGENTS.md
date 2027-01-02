@@ -9,7 +9,7 @@ uv sync --locked --all-extras
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked python scripts/lint_qml.py
-uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
+uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw
 uv run --locked actionlint
 QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto
 ```
@@ -59,6 +59,6 @@ Or run them without installing globally:
 uvx pre-commit run --all-files
 ```
 
-The local `mypy` hook runs `uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw` on Python changes and requires a synced `uv` environment (`uv sync --locked --all-extras`). The local `actionlint` hook runs `uv run --locked actionlint` on `.github/workflows/*.yml` and `.github/workflows/*.yaml` changes. The `shellcheck` hook lints `.sh` scripts under `packaging/`.
+The local `mypy` hook runs `uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw` on Python changes and requires a synced `uv` environment (`uv sync --locked --all-extras`). The local `actionlint` hook runs `uv run --locked actionlint` on `.github/workflows/*.yml` and `.github/workflows/*.yaml` changes. The `shellcheck` hook lints `.sh` scripts under `packaging/`.
 
 When upgrading `ruff` in `uv.lock`, keep `rev` for `astral-sh/ruff-pre-commit` in `.pre-commit-config.yaml` pinned to the same version so local hooks and CI stay aligned.

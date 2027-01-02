@@ -10,14 +10,15 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from ..devices import DeviceError, Patience, ReceiptPrinter
+from ..devices import Patience, ReceiptPrinter
 from ..domain.invoices import TERM_DAYS, TERMS
 from ..domain.money import CASH_STEPS
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
 from ..domain.shop import ShopProfile
 from ..services.till import SaveFailed
+from .devices import run_test_print
 from .pictures import receipt_logo_preview_url
-from .state import Good, ShellHost
+from .state import ShellHost
 
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
@@ -185,26 +186,17 @@ class ShopController(QObject):
 
     @Slot()
     def printTestReceipt(self) -> None:
-        printer = self._printer()
-        if not (self._host.elevated() and self._host.screen() == "shop") or printer is None:
-            return
-        if self._get_test_print() is not None:
-            return
-        lines = self._shop_preview_lines()
-        request = object()
-        self._set_test_print(request)
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._get_test_print() is not request:
-                return
-            self._set_test_print(None)
-            if error is None:
-                self._host.emit(Good("Test receipt sent to printer."))
-            else:
-                self._host.emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
-
-        gate = self._printer_gate()
-        barcode = sample_receipt_barcode()
-        logo = self._active_receipt_logo()
-        self._host.emit()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode, logo=logo), done)
+        run_test_print(
+            self._host,
+            screen="shop",
+            printer=self._printer(),
+            get_test_print=self._get_test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            lines_factory=self._shop_preview_lines,
+            ok_message="Test receipt sent to printer.",
+            fail_message="The test receipt did not print.",
+            barcode=sample_receipt_barcode(),
+            logo=self._active_receipt_logo(),
+        )

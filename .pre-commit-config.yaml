@@ -24,7 +24,7 @@ repos:
     hooks:
       - id: mypy
         name: mypy
-        entry: uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
+        entry: uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw
         language: system
         types: [python]
         pass_filenames: false
