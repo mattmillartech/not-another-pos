@@ -804,6 +804,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "removeLogo" }
+        Method { name: "toggleHeaderLogo" }
         Method { name: "toggleReceiptLogo" }
         Method { name: "addAdminHomeScanToSale" }
         Method { name: "findAdminHomeScanInProducts" }
@@ -867,6 +868,10 @@ Module {
         Method { name: "renameProduct" }
         Method {
             name: "nameKey"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "nameInsert"
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "nameBack" }
@@ -2360,7 +2365,16 @@ Module {
             isReadonly: true
         }
         Signal { name: "changed" }
+        Method {
+            name: "setSection"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "editShopName" }
+        Method { name: "editShortName" }
+        Method { name: "editPhone" }
+        Method { name: "editWebsite" }
+        Method { name: "editAddress" }
+        Method { name: "editSocial" }
         Method {
             name: "editReceiptHeader"
             Parameter { name: "a1"; type: "int" }

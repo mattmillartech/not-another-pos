@@ -29,8 +29,9 @@ Item {
     Header {
         id: topBar
         app: screen.app
-        admin: true
+        admin: !screen.r.clerkRefunds
         section: true
+        exitShown: !screen.r.clerkRefunds
         title: screen.r.title || "Sales & refunds"
         backText: screen.mode === "list" ? (screen.r.clerkRefunds ? "Sale" : "Admin") : screen.mode === "sale" ? (screen.r.fromCustomers ? "Customers" : "Sales list") : screen.mode === "review" ? "Sale " + screen.r.sale : ""
         onBack: screen.mode === "list" ? screen.app.go(screen.r.clerkRefunds ? "sell" : "admin_home") : screen.app.refunds.refundBack()

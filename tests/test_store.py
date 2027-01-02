@@ -249,14 +249,30 @@ def test_export_rejects_invalid_keys_without_creating_file(tmp_path: Path, key: 
 
 
 def test_the_file_on_disk_is_encrypted(tmp_path: Path, store: Store, key: bytes) -> None:
-    store.save_sale("c1", "Alex", paid_sale())
+    # Ciphertext is random-looking: short words such as Bread or Alex can appear
+    # by chance. Store long, distinct synthetic markers instead (negligible collision risk).
+    product_marker = "TEST-ENCRYPTION-PRODUCT-6df50176f89f4b399f12d6a052fc9391"
+    clerk_marker = "TEST-ENCRYPTION-CLERK-c3f9aa18f6c54c96a1fbd534e19f043b"
+    store.put_product(replace(BREAD, name=product_marker))
+    store.save_sale("c1", clerk_marker, paid_sale())
     store.db.close()
-    raw = (tmp_path / "till.db").read_bytes()
-    assert not raw.startswith(b"SQLite format 3") and b"Bread" not in raw and b"Alex" not in raw
+    path = tmp_path / "till.db"
+    raw = path.read_bytes()
+    assert not raw.startswith(b"SQLite format 3")
+    assert product_marker.encode() not in raw and clerk_marker.encode() not in raw
     with pytest.raises(sqlite3.DatabaseError):
-        sqlite3.connect(tmp_path / "till.db").execute("SELECT * FROM sale")
+        sqlite3.connect(path).execute("SELECT * FROM sale")
     with pytest.raises(WrongKey):
-        connect(tmp_path / "till.db", bytes(32))
+        connect(path, bytes(32))
+
+    # Positive control: the correct key reads the markers, so absence from the
+    # raw file proves more than a missing record or an unreadable database.
+    reopened = open_encrypted(path, key, mode="ro")
+    try:
+        assert reopened.execute("SELECT name FROM product WHERE key = ?", (BREAD.key,)).fetchone() == (product_marker,)
+        assert reopened.execute("SELECT clerk FROM sale WHERE checkout = ?", ("c1",)).fetchone() == (clerk_marker,)
+    finally:
+        reopened.close()
 
 
 def test_a_sale_is_saved_once_with_its_stock(store: Store) -> None:

@@ -826,6 +826,24 @@ def preview_config_import(
         cur_shop.name or "(empty)",
         inc_shop.name or "(empty)",
     )
+    for field_key, field_label in (
+        ("short_name", "Short name"),
+        ("phone", "Phone"),
+        ("website", "Website"),
+        ("address", "Address"),
+        ("social", "Social"),
+    ):
+        cur_val = getattr(cur_shop, field_key)
+        inc_val = getattr(inc_shop, field_key)
+        compare(
+            "Shop & receipts",
+            f"shop.{field_key}",
+            field_label,
+            cur_val,
+            inc_val,
+            cur_val or "(empty)",
+            inc_val or "(empty)",
+        )
     compare(
         "Shop & receipts",
         "shop.receipt_header",
@@ -883,6 +901,15 @@ def preview_config_import(
         inc_brand.receipt_logo,
         _fmt_bool(cur_brand.receipt_logo),
         _fmt_bool(inc_brand.receipt_logo),
+    )
+    compare(
+        "Theme & branding",
+        "branding.header_logo",
+        "Clerk header logo",
+        cur_brand.header_logo,
+        inc_brand.header_logo,
+        _fmt_bool(cur_brand.header_logo),
+        _fmt_bool(inc_brand.header_logo),
     )
 
     # 3. Preferences
