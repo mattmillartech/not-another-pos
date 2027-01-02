@@ -6,25 +6,27 @@ Item {
     required property Controller app
     property var v: componentRoot.app.view
     readonly property string receiptId: (v.saved && v.saved.receipt !== undefined) ? String(v.saved.receipt) : ""
-    onReceiptIdChanged: savedFlickable.contentY = 0
+    onReceiptIdChanged: savedScroll.resetScroll()
 
     Header { id: header; app: componentRoot.app; title: componentRoot.v.shop + "  \u00b7  " + componentRoot.v.clerk }
 
-    Flickable {
-        id: savedFlickable
-        objectName: "savedFlickable"
+    TouchScrollArea {
+        id: savedScroll
+        flickableObjectName: "savedFlickable"
+        thumbObjectName: "savedScrollThumb"
+        showLocalControls: false
+        thumbWidth: 6
+        thumbRightMargin: 6
+        thumbTrackPadding: 8
         anchors.top: header.bottom
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.bottom: footer.top
-        clip: true
-        boundsBehavior: Flickable.StopAtBounds
-        contentWidth: width
         contentHeight: contentColumn.implicitHeight
 
         Column {
             id: contentColumn
-            width: savedFlickable.width
+            width: savedScroll.viewport.width
             topPadding: 16
             bottomPadding: 16
             spacing: 12
@@ -177,24 +179,6 @@ Item {
     }
 
     Rectangle {
-        id: scrollThumb
-        objectName: "savedScrollThumb"
-        visible: savedFlickable.contentHeight > savedFlickable.height
-        anchors.right: savedFlickable.right
-        anchors.rightMargin: 6
-        width: 6
-        radius: 3
-        color: Theme.borderSubtle
-        readonly property real trackPadding: 8
-        readonly property real trackHeight: Math.max(0, savedFlickable.height - trackPadding * 2)
-        readonly property real maxScroll: Math.max(1, savedFlickable.contentHeight - savedFlickable.height)
-        height: visible ? Math.max(32, Math.round(trackHeight * (savedFlickable.height / savedFlickable.contentHeight))) : 0
-        y: savedFlickable.y + trackPadding + Math.round(
-            Math.max(0, Math.min(1, savedFlickable.contentY / maxScroll)) * Math.max(0, trackHeight - height)
-        )
-    }
-
-    Rectangle {
         id: footer
         objectName: "savedFooter"
         anchors.left: parent.left
@@ -211,8 +195,8 @@ Item {
             anchors.right: parent.right
             height: 1
             color: Theme.divider
-            visible: savedFlickable.contentHeight > savedFlickable.height
-                && savedFlickable.contentY + savedFlickable.height < savedFlickable.contentHeight - 1
+            visible: savedScroll.overflowing
+                && savedScroll.viewport.contentY + savedScroll.viewport.height < savedScroll.viewport.contentHeight - 1
         }
 
         ScrollButtons {
@@ -221,7 +205,7 @@ Item {
             height: 80
             width: parent.width - 24
             subject: "Sale"
-            viewport: savedFlickable
+            viewport: savedScroll.viewport
         }
         Row {
             id: actionRow

@@ -163,12 +163,12 @@ Item {
         }
     }
 
-    // Right pane: optional local merchant logo and monochrome receipt header preview.
+    // Right pane: optional local merchant logo, clerk header toggle/preview, and monochrome receipt preview.
     Column {
         x: 544
         y: 74
         width: 460
-        spacing: 10
+        spacing: 8
         visible: !screen.b.pickerOpen
 
         Label {
@@ -181,7 +181,7 @@ Item {
 
         Rectangle {
             width: 460
-            height: 150
+            height: 108
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
@@ -191,7 +191,7 @@ Item {
                 objectName: "brandingLogoPreview"
                 visible: !!screen.b.hasLogo
                 anchors.fill: parent
-                anchors.margins: 14
+                anchors.margins: 10
                 fillMode: Image.PreserveAspectFit
                 smooth: true
                 source: screen.b.logoSource || ""
@@ -225,14 +225,14 @@ Item {
             spacing: 10
             Btn {
                 width: 240
-                height: 56
+                height: 52
                 size: Theme.fontMd
                 text: screen.b.hasLogo ? "Replace logo" : "Choose logo"
                 onTapped: screen.app.openLogoPicker()
             }
             Btn {
                 width: 210
-                height: 56
+                height: 52
                 size: Theme.fontMd
                 danger: true
                 enabled: !!screen.b.hasLogo
@@ -242,8 +242,97 @@ Item {
         }
 
         Btn {
+            objectName: "brandingHeaderLogoToggle"
             width: 460
-            height: 56
+            height: 52
+            size: Theme.fontMd
+            checkable: true
+            selected: !!screen.b.headerLogo
+            enabled: !!screen.b.hasLogo
+            reason: "Add a logo first"
+            text: screen.b.headerLogo ? "Show logo in clerk header: on" : "Show logo in clerk header: off"
+            onTapped: screen.app.toggleHeaderLogo()
+        }
+
+        Rectangle {
+            objectName: "brandingClerkHeaderPreview"
+            width: 460
+            height: 52
+            radius: Theme.radiusMd
+            color: Theme.selected
+            border.width: 1
+            border.color: Theme.selectedEdge
+            clip: true
+
+            Row {
+                visible: !!screen.b.hasLogo && !!screen.b.headerLogo && previewHeaderLogoImg.status === Image.Ready
+                x: 10
+                width: 292
+                height: 40
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                Rectangle {
+                    id: previewLogoFrame
+                    readonly property real naturalWidth: previewHeaderLogoImg.implicitHeight > 0
+                        ? Math.round(32 * previewHeaderLogoImg.implicitWidth / previewHeaderLogoImg.implicitHeight) + 8
+                        : 64
+                    width: Math.max(40, Math.min(92, naturalWidth))
+                    height: 40
+                    radius: Theme.radiusSm
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    clip: true
+                    anchors.verticalCenter: parent.verticalCenter
+                    Image {
+                        id: previewHeaderLogoImg
+                        objectName: "brandingClerkHeaderLogoPreview"
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: screen.b.logoSource || ""
+                    }
+                }
+                Label {
+                    width: Math.max(0, 292 - previewLogoFrame.width - 8)
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.textOnDark
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Theme.fontSm
+                    text: screen.b.clerkName || "Alex"
+                }
+            }
+
+            Label {
+                visible: !(!!screen.b.hasLogo && !!screen.b.headerLogo && previewHeaderLogoImg.status === Image.Ready)
+                x: 12
+                width: 290
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.textOnDark
+                font.pixelSize: Theme.fontMd
+                font.bold: true
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Theme.fontSm
+                text: (screen.b.shopName || "Not Another POS") + "  \u00b7  " + (screen.b.clerkName || "Alex")
+            }
+
+            Label {
+                anchors.right: parent.right
+                anchors.rightMargin: 12
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.bannerHighlight
+                font.pixelSize: Theme.fontXs
+                font.bold: true
+                text: "Clerk header preview"
+            }
+        }
+
+        Btn {
+            width: 460
+            height: 52
             size: Theme.fontMd
             checkable: true
             selected: !!screen.b.receiptLogo
@@ -262,7 +351,7 @@ Item {
 
         Rectangle {
             width: 460
-            height: 196
+            height: 168
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
@@ -271,13 +360,13 @@ Item {
             Column {
                 anchors.centerIn: parent
                 width: 420
-                spacing: 8
+                spacing: 6
 
                 Image {
                     objectName: "brandingReceiptLogoPreview"
                     visible: !!screen.b.hasLogo && !!screen.b.receiptLogo
                     width: Math.min(parent.width, 280)
-                    height: visible ? 84 : 0
+                    height: visible ? 72 : 0
                     anchors.horizontalCenter: parent.horizontalCenter
                     fillMode: Image.PreserveAspectFit
                     smooth: true

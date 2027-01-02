@@ -6,6 +6,7 @@ Item {
     id: controls
     required property Flickable viewport
     required property string subject
+    property int buttonWidth: 112
     readonly property real maximumOffset: Math.max(0, viewport.contentHeight - viewport.height)
     readonly property real step: Math.max(1, viewport.height * 0.85)
     visible: viewport.visible && maximumOffset > 0
@@ -16,7 +17,7 @@ Item {
     }
     Btn {
         anchors.left: parent.left
-        width: 112
+        width: controls.buttonWidth
         height: parent.height
         size: Theme.fontMd
         text: controls.subject + " up"
@@ -25,7 +26,7 @@ Item {
     }
     Btn {
         anchors.right: parent.right
-        width: 112
+        width: controls.buttonWidth
         height: parent.height
         size: Theme.fontMd
         text: controls.subject + " down"

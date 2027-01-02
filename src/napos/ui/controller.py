@@ -29,7 +29,7 @@ from ..devices import BarcodeScanner, CashDrawer, DeviceError, Patience, Receipt
 from ..devices.hardware import Devices, Hardware
 from ..devices.receipt_logo import monochrome_preview_png
 from ..domain.access import DIGITS, MAX_WAIT, Person, usable, wait_after
-from ..domain.branding import DEFAULT_THEME_KEY, THEME_PRESETS, BrandingSettings, resolve_theme, valid_theme_key
+from ..domain.branding import DEFAULT_THEME_KEY, BrandingSettings, resolve_theme, valid_theme_key
 from ..domain.catalog_csv import MAX_COUNT, MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
@@ -88,6 +88,7 @@ from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
 from .agent_ctrl import AgentController
 from .backing_up import BackupController
+from .branding_view import build_branding_view
 from .closing import CloseController, DrawerAction
 from .configuring import ConfigController
 from .correcting import CorrectionController
@@ -116,7 +117,6 @@ from .pictures import (
     PICTURES_PER_PAGE,
     find_logos,
     find_pictures,
-    logo_picker_url,
     logo_picture_url,
     picker_picture_url,
     product_picture_url,
@@ -261,6 +261,9 @@ class _ShellBridge:
 
     def elevated(self) -> bool:
         return self._controller._elevated
+
+    def refund_allowed(self) -> bool:
+        return self._controller._elevated or self._controller._clerk_refunds
 
     def admin_actor(self) -> str:
         return self._controller._admin_actor
@@ -490,7 +493,7 @@ class Controller(QObject):
         self._pack_name, self._pack_size, self._pack_price = "", "", ""  # the pack as typed, not yet saved
         self._pack_field = "size"  # which of the two the keypad types
         self._pack_notice = ""  # confirmation message shown in the selling panel
-        self._confirm_discard_pack = False
+        self._confirm_discard_pack, self._confirm_remove_pack = False, False
         self._pack_exit: tuple[str, str] | None = None
         self._threshold_prefilled = False  # the keypad holds the saved alert, and the next key replaces it
         self._history_page = 0
@@ -816,9 +819,11 @@ class Controller(QObject):
         self._tax_exempt_ref = ""
         self._tax_exempt_approver = ""
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""  # which limit is being typed: "per", "day", "own_per" or "own_day"
         self._payout_panel = False
         self._clerk_payouts = False
+        self._clerk_refunds = False
         self._discount_line: int | None = None  # cart line being discounted, or None for whole sale
         self._admin_actor = ""  # the administrator who unlocked the current admin session
         self._approver = ""  # the admin who opened the discount panel or the admin screens
@@ -1457,6 +1462,8 @@ class Controller(QObject):
             self._locked_monotonic[new] = self._locked_monotonic.pop(old)
         if self._owner == old:
             self._owner = new
+        # The basket on screen may carry the renamed clerk's staff discount.
+        self.sale.relabel_staff_discount(old, new)
 
     def _set_naming(self, naming: Naming) -> None:
         self._naming = naming
@@ -1645,11 +1652,14 @@ class Controller(QObject):
     def _emit(self, message: str = "", *, cart_only: bool = False, pack_exit: tuple[str, str] | None = None) -> None:
         self._pack_exit = pack_exit
         self._confirm_discard_pack = pack_exit is not None
+        modal_open = bool(self._naming or self._lock or self._drawer_action or self._receipt_preview)
+        if self._screen != "admin" or self._admin_panel != AdminPanel.SELLING or not self._elevated or modal_open:
+            self._confirm_remove_pack = False
         if self._admin_panel == AdminPanel.PICTURES and (
             not self._elevated or self._screen != "admin" or self._picture_for != self._admin
         ):
             self._set_admin_panel(AdminPanel.DETAIL)
-        if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit):
+        if self.sale.clear_excess_staff_discounts(self.till.staff_discount_limit_for_sale(self.sale)):
             message = f"{message} {STAFF_DISCOUNTS_CLEARED}".strip()
         if self._screen not in ("devices", "shop") or not self._elevated:
             self._test_print = None
@@ -1934,7 +1944,7 @@ class Controller(QObject):
             lock.instead()
             return
         if self._screen == "locked" or (
-            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts
+            self._screen in ADMIN_SCREENS and not self._elevated and not self._clerk_payouts and not self._clerk_refunds
         ):
             # the screen had locked itself
             self._screen = "pay" if self.sale.frozen else "sell" if self._clerk else "start"
@@ -2293,6 +2303,7 @@ class Controller(QObject):
         self._branding_preview_theme = None
         self._logo_picker_open = False
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._drop_new_rate()
         self._set_admin_panel(AdminPanel.DETAIL)
@@ -2497,7 +2508,7 @@ class Controller(QObject):
         label = self._discount_label()
         if label is not None and admin_discount_label(label):
             return None, "Ask the admin to change this discount.", "Admin required"
-        limit = self.till.staff_discount_limit
+        limit = self.till.staff_discount_limit_for(self._clerk)
         typed = self._typed_cents()
         if typed is None or typed <= 0:
             return None, "", ""
@@ -2544,7 +2555,7 @@ class Controller(QObject):
                 return None, False
             kind, value = typed
             candidate.set_line_discount(index, kind, value, self._approver)
-        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit)
+        return candidate, candidate.clear_excess_staff_discounts(self.till.staff_discount_limit_for_sale(candidate))
 
     def _discount_view(self) -> dict[str, Any]:
         if self._sell_panel != SellPanel.DISCOUNT or not self._discounting:
@@ -2552,7 +2563,7 @@ class Controller(QObject):
         sale = self.sale
         label = self._discount_label()
         removable = label is not None and (self._discounting == "admin" or not admin_discount_label(label))
-        can_use_staff = bool(self.till.staff_discount_limit)
+        can_use_staff = bool(self.till.staff_discount_limit_for(self._clerk))
         if self._discounting == "staff":
             with_staff, error, reason = self._staff_discount() if not sale.frozen else (None, "", "")
             index = self._discount_line
@@ -2566,7 +2577,7 @@ class Controller(QObject):
             return {
                 "mode": "staff",
                 "title": f"Discount {line.product.name}" if line else "Discount on this sale",
-                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit)} per item.",
+                "hint": f"Staff limit: {_percent(self.till.staff_discount_limit_for(self._clerk))} per item.",
                 "error": error,
                 "reason": reason,
                 "canUseStaff": can_use_staff,
@@ -2904,7 +2915,13 @@ class Controller(QObject):
         return {
             "shop": self.till.shop_profile.name or "Not Another POS",
             "clerk": self._seller,
+            "headerLogoSource": (
+                logo_picture_url(self.till.branding.logo_png)
+                if (self.till.branding.header_logo and self.till.branding.has_logo)
+                else ""
+            ),
             "offerPayouts": bool(self._clerk and self.till.clerk_limits(self._clerk)[0]),
+            "offerRefunds": bool(self._clerk and self.till.clerk_can_refund(self._clerk)),
             "activePanel": self._sell_panel.value,
             "parkedOpen": parked_open,
             "parkedCount": len(self.till.parked),
@@ -3000,7 +3017,8 @@ class Controller(QObject):
             "cashStep": self.till.cash_step,
             "staffLimit": _percent(self.till.staff_discount_limit),
             "editingStaffLimit": self._editing_staff_limit,
-            "clerkLimits": self._clerk_limits_view() if self._screen == "staff" and self._elevated else {},
+            "editingOwnDiscount": self._editing_own_discount,
+            "clerkLimits": self._staff_ctrl.limits_view() if self._screen == "staff" and self._elevated else {},
             "editingPayoutLimit": self._editing_payout_limit,
             "payoutPanel": self._payout_panel,
             "payoutLimitTyped": money(self._typed_cents() or 0) if self._editing_payout_limit else "",
@@ -3028,7 +3046,9 @@ class Controller(QObject):
             "agentError": self._agent_error,
             "agent": self._agent.view() if self._screen == "agent" and self._elevated and self._agent else {},
             "importing": self._importer.view() if self._screen == "import" and self._elevated else {},
-            "refund": self._refunds_ctrl.build_view() if self._screen == "refund" and self._elevated else {},
+            "refund": self._refunds_ctrl.build_view()
+            if self._screen == "refund" and (self._elevated or self._clerk_refunds)
+            else {},
             "correction": self._corrections_ctrl.build_view()
             if self._screen == "correction" and self._elevated
             else {},
@@ -3954,6 +3974,7 @@ class Controller(QObject):
             "packDirty": self._pack_dirty(p),
             "packNotice": self._pack_notice,
             "confirmDiscardPack": self._confirm_discard_pack,
+            "confirmRemovePack": self._confirm_remove_pack,
             "threshold": "" if p.low_stock_threshold is None else quantity_text(p.low_stock_threshold),
             "editingThreshold": self._admin_panel == AdminPanel.THRESHOLD,
             "viewingHistory": viewing_history,
@@ -4256,6 +4277,7 @@ class Controller(QObject):
         self._ask = None
         self._new_code = None
         self._editing_staff_limit = False
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._admin_export_picker, self._admin_export_kind = None, ""
@@ -4290,7 +4312,13 @@ class Controller(QObject):
             and (self._clerk_payouts or self._screen == "sell")
             and bool(self._clerk and self.till.clerk_limits(self._clerk)[0])
         )
-        if screen not in ADMIN_SCREENS or self._clerk_payouts:
+        self._clerk_refunds = (
+            screen == "refund"
+            and not self._elevated
+            and (self._clerk_refunds or self._screen == "sell")
+            and bool(self._clerk and self.till.clerk_can_refund(self._clerk))
+        )
+        if screen not in ADMIN_SCREENS or self._clerk_payouts or self._clerk_refunds:
             self._elevated = False  # leaving the admin screens locks them
             self._admin_actor = ""
         elif not self._elevated:
@@ -4446,7 +4474,7 @@ class Controller(QObject):
             self._emit()
 
     def _start_discount(self, index: int | None) -> None:
-        self._discounting = "staff" if self.till.staff_discount_limit else "code"
+        self._discounting = "staff" if self.till.staff_discount_limit_for(self._clerk) else "code"
         self._discount_line = index
         self._entry, self._by_amount, self._discount_kind = "", False, "percent"
 
@@ -4461,7 +4489,7 @@ class Controller(QObject):
         if (
             self._sell_panel == SellPanel.DISCOUNT
             and self._discounting == "code"
-            and self.till.staff_discount_limit
+            and self.till.staff_discount_limit_for(self._clerk)
             and self._can_edit()
         ):
             self._discounting, self._entry = "staff", ""
@@ -4961,10 +4989,12 @@ class Controller(QObject):
         if self._screen == "pay" and self._pay == "voucher" and self._drawer_action is None:
             self._paying_ctrl.voucherKey(pressed)
             return
-        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
-            p = self.products.get(self._admin)
-            if p is not None and p.decimals:
-                return
+        selling = self._screen == "admin" and self._admin_panel == AdminPanel.SELLING
+        if selling and (p := self.products.get(self._admin)) is not None and p.decimals:
+            return
+        disarmed, self._confirm_remove_pack = (
+            (True, False) if selling and self._confirm_remove_pack else (False, self._confirm_remove_pack)
+        )
         before = self._entry
         prefilled, self._threshold_prefilled = (
             self._admin_panel == AdminPanel.THRESHOLD and self._threshold_prefilled,
@@ -4990,26 +5020,27 @@ class Controller(QObject):
             if self._integer_only():
                 if pressed.isascii() and pressed.isdigit() and len(candidate) <= 8:
                     self._entry = candidate
-                    if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
-                        self._pack_notice, self._confirm_discard_pack = "", False
-                    self._emit()
-                return
-            quantity = self._drawer_action is None and (
-                self._sell_panel == SellPanel.WEIGH
-                or self._screen == "refund"
-                or (self._screen == "payouts" and self._payouts.wants_quantity)
-                or self._admin_panel in ADMIN_QUANTITY_PANELS
-            )
-            places = self._quantity_places() if quantity else 2
-            try:
-                parse_decimal(candidate if candidate != "." else "0.", places)
-            except ValueError:
-                return
-            if len(candidate) <= 8:
-                self._entry = candidate
-                if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
-                    self._paying_ctrl.note_gift_card_edit()
-        if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING and self._entry != before:
+                elif not disarmed:
+                    return
+            else:
+                quantity = self._drawer_action is None and (
+                    self._sell_panel == SellPanel.WEIGH
+                    or self._screen == "refund"
+                    or (self._screen == "payouts" and self._payouts.wants_quantity)
+                    or self._admin_panel in ADMIN_QUANTITY_PANELS
+                )
+                places = self._quantity_places() if quantity else 2
+                try:
+                    parse_decimal(candidate if candidate != "." else "0.", places)
+                except ValueError:
+                    if disarmed:
+                        self._emit()
+                    return
+                if len(candidate) <= 8:
+                    self._entry = candidate
+                    if self._screen == "pay" and self._pay == "giftcard" and self._drawer_action is None:
+                        self._paying_ctrl.note_gift_card_edit()
+        if selling and self._entry != before:
             self._pack_notice, self._confirm_discard_pack = "", False
         self._emit()
 
@@ -5867,56 +5898,21 @@ class Controller(QObject):
         return receipt_logo_preview_url(branding.logo_png, self.till.devices.columns)
 
     def _branding_view(self) -> dict[str, Any]:
-        branding = self.till.branding
-        active_key = self._active_theme_key()
-        previewing = self._branding_preview_theme is not None and self._branding_preview_theme != branding.theme
-        start = self._logo_picker_page * PICTURES_PER_PAGE
-        pages = max(1, (len(self._logo_picker_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
-        columns = self.till.devices.columns
-        headers = self.till.shop_profile.header_lines
-        header_preview = [self.till.shop_profile.name or demo.SHOP, *headers]
-        return {
-            "savedTheme": branding.theme,
-            "activeTheme": active_key,
-            "savedThemeName": resolve_theme(branding.theme).name,
-            "activeThemeName": resolve_theme(active_key).name,
-            "previewing": previewing,
-            "isDefault": branding.theme == DEFAULT_THEME_KEY and not previewing,
-            "presets": [
-                {
-                    "key": preset.key,
-                    "name": preset.name,
-                    "description": preset.description,
-                    "swatches": list(preset.swatches),
-                    "saved": preset.key == branding.theme,
-                    "active": preset.key == active_key,
-                }
-                for preset in THEME_PRESETS
-            ],
-            "hasLogo": branding.has_logo,
-            "logoSource": logo_picture_url(branding.logo_png),
-            "receiptLogo": branding.receipt_logo,
-            "receiptLogoSource": (receipt_logo_preview_url(branding.logo_png, columns) if branding.has_logo else ""),
-            "receiptColumns": columns,
-            "headerPreview": "\n".join(line for line in header_preview if line),
-            "pickerOpen": self._logo_picker_open,
-            "picker": {
-                "busy": self._logo_picker_busy,
-                "error": self._logo_picker_error,
-                "page": self._logo_picker_page,
-                "pages": pages,
-                "choices": [
-                    {
-                        "name": name,
-                        "source": logo_picker_url(self._logo_picker_batch_id, index, data),
-                        "index": index,
-                    }
-                    for index, (name, data) in enumerate(
-                        self._logo_picker_choices[start : start + PICTURES_PER_PAGE], start
-                    )
-                ],
-            },
-        }
+        return build_branding_view(
+            branding=self.till.branding,
+            active_key=self._active_theme_key(),
+            preview_theme=self._branding_preview_theme,
+            columns=self.till.devices.columns,
+            shop_name=self.till.shop_profile.name,
+            header_lines=self.till.shop_profile.header_lines,
+            clerk_name=self._seller or next(iter(self.till.clerks()), "Alex"),
+            picker_open=self._logo_picker_open,
+            picker_busy=self._logo_picker_busy,
+            picker_error=self._logo_picker_error,
+            picker_page=self._logo_picker_page,
+            picker_batch_id=self._logo_picker_batch_id,
+            picker_choices=self._logo_picker_choices,
+        )
 
     def _save_branding(self, settings: BrandingSettings, *, ok_message: str = "") -> bool:
         try:
@@ -6047,20 +6043,32 @@ class Controller(QObject):
     def removeLogo(self) -> None:
         if not (self._elevated and self._screen == "branding") or not self.till.branding.has_logo:
             return
-        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False)
+        updated = replace(self.till.branding, logo_png=b"", receipt_logo=False, header_logo=False)
         self._save_branding(updated, ok_message="Merchant logo removed.")
 
-    @Slot()
-    def toggleReceiptLogo(self) -> None:
+    def _toggle_logo_flag(self, *, header: bool) -> None:
         if not (self._elevated and self._screen == "branding"):
             return
         if not self.till.branding.has_logo:
             self._emit("Add a merchant logo first.")
             return
-        want = not self.till.branding.receipt_logo
-        updated = replace(self.till.branding, receipt_logo=want)
-        note = "Receipt header logo enabled." if want else "Receipt header logo disabled."
-        self._save_branding(updated, ok_message=note)
+        if header:
+            want = not self.till.branding.header_logo
+            updated = replace(self.till.branding, header_logo=want)
+            label = "Clerk header logo"
+        else:
+            want = not self.till.branding.receipt_logo
+            updated = replace(self.till.branding, receipt_logo=want)
+            label = "Receipt header logo"
+        self._save_branding(updated, ok_message=f"{label} {'enabled' if want else 'disabled'}.")
+
+    @Slot()
+    def toggleHeaderLogo(self) -> None:
+        self._toggle_logo_flag(header=True)
+
+    @Slot()
+    def toggleReceiptLogo(self) -> None:
+        self._toggle_logo_flag(header=False)
 
     # ----- scanner, receipt printer -----
 
@@ -6333,7 +6341,7 @@ class Controller(QObject):
         """Whether a receipt barcode scan on Sales & refunds opens a sale directly."""
         return (
             self._screen == "refund"
-            and self._elevated
+            and (self._elevated or self._clerk_refunds)
             and self._desk.number is None
             and self._lock is None
             and self._naming is None
@@ -6345,7 +6353,7 @@ class Controller(QObject):
         """Whether the open refund can provide feedback without changing the sale."""
         return (
             self._screen == "refund"
-            and self._elevated
+            and (self._elevated or self._clerk_refunds)
             and self._desk.number is not None
             and not self._desk.reviewing
             and self._desk.done is None
@@ -6361,7 +6369,7 @@ class Controller(QObject):
         if self.sale.pending:
             self._emit("Settle the card payment first.")
             return
-        if self._elevated:
+        if self._elevated or (self._screen == "sell" and self._clerk and self.till.clerk_can_refund(self._clerk)):
             self.go("refund")
             self._refunds_ctrl.refundOpen(number)
             return
@@ -7006,7 +7014,7 @@ class Controller(QObject):
             self._attach_picked = True
         elif self._admin_panel != AdminPanel.MARKING:
             self._set_admin_panel(AdminPanel.DETAIL)
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         self._emit()
 
     @Slot(int)
@@ -7014,7 +7022,7 @@ class Controller(QObject):
         if not self._elevated or self._screen != "admin":
             return
         last = self._admin_pages(len(self._admin_products())) - 1
-        self._admin_page = max(0, min(min(self._admin_page, last) + by, last))
+        self._admin_page, self._confirm_remove_pack = max(0, min(min(self._admin_page, last) + by, last)), False
         self._emit()
 
     @Slot()
@@ -7032,14 +7040,13 @@ class Controller(QObject):
     def clearAdminFilters(self) -> None:
         if self._elevated and self._screen == "admin":
             self._admin_query, self._admin_category, self._admin_group, self._admin_low_stock = "", "", "", False
-            self._admin_page, self._admin_notice = 0, ""
+            self._admin_page, self._admin_notice, self._confirm_remove_pack = 0, "", False
             self._emit()
 
     @Slot()
     def toggleAdminLowStock(self) -> None:
         if self._elevated and self._screen == "admin":
-            self._admin_low_stock = not self._admin_low_stock
-            self._admin_page = 0
+            self._admin_low_stock, self._admin_page, self._confirm_remove_pack = not self._admin_low_stock, 0, False
             self._emit()
 
     # ----- bulk edit in Admin Products -----
@@ -7823,11 +7830,10 @@ class Controller(QObject):
         if p.weighed:
             return
         self._set_admin_panel(AdminPanel.SELLING)
-        self._pack_name = p.pack_name
-        self._pack_size = str(p.pack_size) if p.pack_size else ""
+        self._pack_name, self._pack_size = p.pack_name, str(p.pack_size) if p.pack_size else ""
         self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
         self._pack_field, self._entry = "size", self._pack_size
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         self._emit()
 
     def _pack_draft(self) -> tuple[str, str, str]:
@@ -7848,23 +7854,23 @@ class Controller(QObject):
             return
         p = self.products[self._admin]
         if decimals == p.decimals:
+            if self._confirm_remove_pack:
+                self._confirm_remove_pack = False
+                self._emit()
             return
         if decimals and p.pack_size:
-            self._pack_notice, self._confirm_discard_pack = "", False
+            self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
             self._emit("Remove the pack first.")
             return
         threshold = p.low_stock_threshold
         if threshold is not None and part_of_a_piece(threshold, p.weighed, decimals):
             threshold = None  # an alert at part of a piece means nothing for whole ones
         if self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold):
-            updated = self.products[self._admin]
-            self._pack_name = updated.pack_name
-            self._pack_size = str(updated.pack_size) if updated.pack_size else ""
-            self._pack_price = (
-                f"{updated.pack_price // 100}.{updated.pack_price % 100:02d}" if updated.pack_size else ""
-            )
+            u = self.products[self._admin]
+            self._pack_name, self._pack_size = u.pack_name, str(u.pack_size) if u.pack_size else ""
+            self._pack_price = f"{u.pack_price // 100}.{u.pack_price % 100:02d}" if u.pack_size else ""
             self._pack_field, self._entry = "size", self._pack_size
-            self._confirm_discard_pack = False
+            self._confirm_discard_pack, self._confirm_remove_pack = False, False
             self._pack_notice = "Saved: Up to 2 decimals" if decimals else "Saved: Whole numbers"
             self._emit()
 
@@ -7877,7 +7883,7 @@ class Controller(QObject):
         self._keep_pack_entry()
         self._pack_field = field
         self._entry = self._pack_size if field == "size" else self._pack_price
-        self._confirm_discard_pack = False
+        self._confirm_discard_pack, self._confirm_remove_pack = False, False
         self._emit()
 
     def _keep_pack_entry(self) -> None:
@@ -7888,14 +7894,12 @@ class Controller(QObject):
 
     @Slot()
     def editPackName(self) -> None:
-        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
-            return
-        if self.products[self._admin].decimals:
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING) or self.products[self._admin].decimals:
             return
 
         def take(name: str) -> str:
             self._pack_name = " ".join(name.split())
-            self._pack_notice, self._confirm_discard_pack = "", False
+            self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
             return ""
 
         self._naming = Naming(
@@ -7913,7 +7917,7 @@ class Controller(QObject):
         if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
             return
         p = self.products[self._admin]
-        self._pack_notice, self._confirm_discard_pack = "", False
+        self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         if p.decimals:
             self._emit("Choose whole numbers first.")
             return
@@ -7941,13 +7945,18 @@ class Controller(QObject):
 
     @Slot()
     def removePack(self) -> None:
-        if not (self._elevated and self._admin_panel == AdminPanel.SELLING):
+        if not (self._elevated and self._admin_panel == AdminPanel.SELLING and self.products[self._admin].pack_size):
+            self._confirm_remove_pack = False
             return
-        if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
-            self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
-            self._confirm_discard_pack = False
-            self._pack_notice = "Saved: Pack removed"
+        if not self._confirm_remove_pack:
+            self._confirm_remove_pack, self._confirm_discard_pack, self._pack_notice = True, False, ""
             self._emit()
+        else:
+            self._confirm_remove_pack = False
+            if self._change_product(audit=True, pack_name="", pack_size=0, pack_price=0):
+                self._pack_name, self._pack_size, self._pack_price, self._entry = "", "", "", ""
+                self._confirm_discard_pack, self._pack_notice = False, "Saved: Pack removed"
+                self._emit()
 
     @Slot()
     def closeSelling(self) -> None:
@@ -7967,7 +7976,7 @@ class Controller(QObject):
             return True
         p = self.products.get(self._admin)
         if p is not None and self._pack_dirty(p) and self._pack_exit != destination:
-            self._pack_notice = ""
+            self._pack_notice, self._confirm_remove_pack = "", False
             self._emit("Unsaved pack changes. Tap again to discard.", pack_exit=destination)
             return False
         return True
@@ -8123,12 +8132,22 @@ class Controller(QObject):
     def editStaffDiscountLimit(self) -> None:
         if self._elevated and self._screen == "staff":
             self._editing_payout_limit = ""
+            self._editing_own_discount = False
+            self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
+            self._emit()
+
+    @Slot()
+    def editOwnStaffDiscountLimit(self) -> None:
+        if self._elevated and self._screen == "staff" and self._limited_clerk():
+            self._editing_payout_limit = ""
+            self._editing_own_discount = True
             self._editing_staff_limit, self._entry, self._new_code, self._rate = True, "", None, None
             self._emit()
 
     @Slot()
     def cancelStaffDiscountLimit(self) -> None:
         self._editing_staff_limit, self._entry = False, ""
+        self._editing_own_discount = False
         self._editing_payout_limit = ""
         self._emit()
 
@@ -8143,7 +8162,12 @@ class Controller(QObject):
         try:
             if self.sale.frozen and not self._recorded:
                 raise ValueError("Finish or reverse the unfinished checkout first.")
-            self.till.set_staff_discount_limit(value)
+            if self._editing_own_discount:
+                if not (name := self._limited_clerk()):
+                    return
+                self.till.set_own_staff_discount_limit(name, value)
+            else:
+                self.till.set_staff_discount_limit(value)
         except (SaveFailed, ValueError) as error:
             self._emit(f"Not saved: {error}")
             return
@@ -8209,24 +8233,6 @@ class Controller(QObject):
         name = str(self._staff_ctrl.build_view().get("one", {}).get("name", ""))
         person = self.till.people.get(name)
         return name if person and not person.admin else ""
-
-    def _clerk_limits_view(self) -> dict[str, Any]:
-        def per_text(cents: int) -> str:
-            return money(cents) if cents else "Off"
-
-        def day_text(cents: int) -> str:
-            return money(cents) if cents else "No limit"
-
-        name = self._limited_clerk()
-        per, daily = self.till.clerk_limits(name) if name else (0, 0)
-        return {
-            "per": per_text(self.till.clerk_payout_limit),
-            "day": day_text(self.till.clerk_daily_limit),
-            "name": name,
-            "ownPer": per_text(per),
-            "ownDay": day_text(daily),
-            "own": bool(name and self.till.own_clerk_limits(name)),
-        }
 
     # ----- discount codes -----
 
@@ -8357,7 +8363,7 @@ class Controller(QObject):
             self._picture_for = ""
             self._picture_page = 0
         if previous != panel:
-            self._entry = ""
+            self._entry, self._confirm_remove_pack = "", False
         self._admin_panel = panel
 
     def _close_sell_panels(self) -> None:

@@ -117,6 +117,7 @@ class RefundController(QObject):
     def build_view(self) -> dict[str, Any]:
         view = self.desk.view()
         mode = view.get("mode")
+        view["clerkRefunds"] = not self._host.elevated()
         if mode == "done":
             refund_id = self.desk.done_refund_id
             same = (
@@ -150,7 +151,7 @@ class RefundController(QObject):
         can_correct, correct_reason = (
             self._correction_eligibility(number) if has_tenders and number is not None else (False, "")
         )
-        view["showCorrect"] = has_tenders
+        view["showCorrect"] = has_tenders and self._host.elevated()  # corrections stay admin-only
         view["canCorrect"] = can_correct
         view["correctReason"] = correct_reason
         view["fromCustomers"] = self.refund_return == "customers"
@@ -160,7 +161,7 @@ class RefundController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        if self._host.screen() != "refund" or not self._host.elevated():
+        if self._host.screen() != "refund" or not self._host.refund_allowed():
             return {}
         data = self.build_view()
         data["entry"] = self._get_entry()
@@ -182,7 +183,7 @@ class RefundController(QObject):
 
     def _desk_does(self, act: Callable[[], str | None]) -> None:
         """Run one action on the Sales screen, which needs the admin passcode."""
-        if self._host.elevated() and self._host.screen() == "refund":
+        if self._host.refund_allowed() and self._host.screen() == "refund":
             self._host.emit(act() or "")
 
     @Slot(str)
@@ -191,7 +192,7 @@ class RefundController(QObject):
 
     @Slot()
     def refundSearch(self) -> None:
-        if self._host.elevated() and self._host.screen() == "refund" and self.desk.number is None:
+        if self._host.refund_allowed() and self._host.screen() == "refund" and self.desk.number is None:
 
             def take(query: str) -> str:
                 self.desk.set_query(query)
@@ -224,7 +225,7 @@ class RefundController(QObject):
     @Slot()
     def refundViewReceipt(self) -> None:
         if (
-            self._host.elevated()
+            self._host.refund_allowed()
             and self._host.screen() == "refund"
             and self.desk.number is not None
             and not self.desk.reviewing
@@ -237,7 +238,7 @@ class RefundController(QObject):
         """Rebuild and reprint a saved refund receipt off-thread. Never opens the drawer or alters records."""
         printer = self._printer()
         if (
-            not self._host.elevated()
+            not self._host.refund_allowed()
             or self._host.screen() != "refund"
             or printer is None
             or self.refund_print.get("printing")
@@ -297,7 +298,7 @@ class RefundController(QObject):
         self.clear_refund_print()
         self._clear_receipt_preview()
         if (
-            self._host.elevated()
+            self._host.refund_allowed()
             and self._host.screen() == "refund"
             and self.refund_return == "customers"
             and self.desk.number is not None
@@ -361,7 +362,7 @@ class RefundController(QObject):
 
     @Slot()
     def refundStoreCreditEnterCode(self) -> None:
-        if not self._host.elevated() or self._host.screen() != "refund":
+        if not self._host.refund_allowed() or self._host.screen() != "refund":
             return
 
         def take(text: str) -> str:
