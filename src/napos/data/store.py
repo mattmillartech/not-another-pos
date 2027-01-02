@@ -431,6 +431,11 @@ class Store:
             before = self.shop_profile()
             for name, value in (
                 ("shop.name", clean.name),
+                ("shop.short_name", clean.short_name),
+                ("shop.phone", clean.phone),
+                ("shop.website", clean.website),
+                ("shop.address", clean.address),
+                ("shop.social", clean.social),
                 ("shop.receipt_header", clean.receipt_header),
                 ("shop.receipt_footer", clean.receipt_footer),
                 ("cash.step", str(clean.cash_step)),
@@ -454,6 +459,11 @@ class Store:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
         return ShopProfile(
             name=values.get("shop.name", ""),
+            short_name=values.get("shop.short_name", ""),
+            phone=values.get("shop.phone", ""),
+            website=values.get("shop.website", ""),
+            address=values.get("shop.address", ""),
+            social=values.get("shop.social", ""),
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
