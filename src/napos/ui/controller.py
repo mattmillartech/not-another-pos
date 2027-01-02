@@ -2838,6 +2838,8 @@ class Controller(QObject):
         """Drop stale basket undo state and refresh views after a web catalogue batch."""
         # Undo can restore a removed line at its previous catalogue price.
         self._undo = None
+        if self._agent is not None:
+            self._agent_ctrl.pollAgent()
         self._emit()
 
     def _navigation_view(self) -> dict[str, Any]:
@@ -3889,7 +3891,8 @@ class Controller(QObject):
             "customers": f"{active_customers} active" if active_customers else "No customers yet",
             "payouts": "Pay out, and what was paid",
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
-            "settings": "No backup set up" if self._backups.warning() else "Staff, shop, devices, backups",
+            "shop": f"{self.till.shop_profile.name or 'Shop identity'} · {resolve_theme(self.till.branding.theme).name}",
+            "settings": "No backup set up" if self._backups.warning() else "Tax, staff, devices, security, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
         }

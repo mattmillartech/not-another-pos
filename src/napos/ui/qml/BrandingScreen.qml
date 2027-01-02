@@ -16,12 +16,12 @@ Item {
         admin: true
         section: true
         title: "Theme & branding"
-        backText: screen.b.pickerOpen ? "Branding" : "Settings"
+        backText: screen.b.pickerOpen ? "Branding" : "Shop & branding"
         onBack: {
             if (screen.b.pickerOpen)
                 screen.app.closeLogoPicker()
             else
-                screen.app.go("settings")
+                screen.app.go("shop")
         }
     }
 

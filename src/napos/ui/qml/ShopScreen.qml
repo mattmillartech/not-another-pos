@@ -25,12 +25,12 @@ Item {
         app: screen.app
         admin: true
         section: true
-        title: "Shop & receipts"
-        backText: "Settings"
-        onBack: screen.app.go("settings")
+        title: "Shop & branding"
+        backText: "Admin"
+        onBack: screen.app.go("admin_home")
     }
 
-    // Left pane: shop identity, receipt text, and cash rounding.
+    // Left pane: shop identity, receipt text, theme/logo entry, and cross-link to operational settings.
     Column {
         x: 20
         y: 74
@@ -67,33 +67,28 @@ Item {
             onClicked: screen.app.shop.editReceiptFooter()
         }
 
-        Item { width: 1; height: 14 }
+        Item { width: 1; height: 12 }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Theme, logo & presentation" }
 
-        Row {
-            spacing: 11
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.shop.setCashStep(1) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.shop.setCashStep(5) }
-            Btn { width: 178; height: 60; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.shop.setCashStep(10) }
-        }
-
-        Label {
+        Btn {
+            objectName: "shopThemeBrandingBtn"
             width: 556
-            wrapMode: Text.WordWrap
-            font.pixelSize: Theme.fontSm
-            color: Theme.textMuted
-            text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
+            height: 64
+            text: "Theme & branding"
+            note: screen.s.brandingSummary || "Classic NAPOS"
+            onTapped: screen.app.go("branding")
         }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Default invoice payment terms" }
+        Item { width: 1; height: 8 }
 
-        Row {
-            spacing: 8
-            Repeater {
-                model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 56; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
-            }
+        Btn {
+            objectName: "shopOperationalSettingsBtn"
+            width: 556
+            height: 64
+            text: "Operational settings"
+            note: "Cash rounding, invoice terms, devices & security"
+            onTapped: screen.app.go("settings")
         }
     }
 

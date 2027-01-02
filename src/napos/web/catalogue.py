@@ -7,10 +7,11 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
+from ..agent.protocol import MAX_PENDING, MAX_PRICE, Proposal, mapping, text
 from ..data.database import transaction
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
+from ..services.agent import enqueue_web_proposals
 from ..services.till import Till
 
 ErrorCode = Literal[
@@ -213,3 +214,53 @@ class Catalogue:
             till.products[product.key] = product
             till.catalog_revisions[product.key] = uuid4().hex
         return {"saved": True}
+
+    def submit_for_review(self, token: object, administrator: str | None = None) -> dict[str, object]:
+        """Route a reviewed web-admin batch into the till's durable approval queue."""
+        name = self._authorize(administrator)
+        draft = self.draft
+        if not draft or token != draft.token or monotonic() >= draft.expires or draft.administrator != name:
+            raise CatalogueError("Review this batch again.", code="review_expired")
+        self.draft = None
+        till = self.till
+        if draft.revisions != till.catalog_revisions or draft.original != till.shop_profile:
+            raise CatalogueError("Catalogue or settings changed. Reload first.", code="stale_revision")
+        submitted_at = till.store.clock()
+        proposals: list[Proposal] = []
+        if draft.original != draft.profile:
+            shop_fields: dict[str, object] = {}
+            if draft.original.name != draft.profile.name:
+                shop_fields["name"] = draft.profile.name
+            if draft.original.receipt_footer != draft.profile.receipt_footer:
+                shop_fields["receipt_footer"] = draft.profile.receipt_footer
+            if shop_fields:
+                proposals.append(
+                    Proposal.create_web(
+                        "shop",
+                        "",
+                        till.shop_profile_revision(),
+                        shop_fields,
+                        submitted_by=name,
+                        submitted_at=submitted_at,
+                    )
+                )
+        for product in draft.products:
+            current = till.products[product.key]
+            fields: dict[str, object] = {}
+            if product.name != current.name:
+                fields["name"] = product.name
+            if product.price != current.price:
+                fields["price_cents"] = product.price
+            if fields:
+                proposals.append(
+                    Proposal.create_web(
+                        "change",
+                        product.key,
+                        till.product_revision(product.key),
+                        fields,
+                        submitted_by=name,
+                        submitted_at=submitted_at,
+                    )
+                )
+        queued = enqueue_web_proposals(till, proposals)
+        return {"queued": True, "count": len(queued), "ids": [item.id for item in queued]}

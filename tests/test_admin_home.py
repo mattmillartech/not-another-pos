@@ -22,6 +22,7 @@ SECTIONS = {
     "Reports & close day": "reports",
     "Settings": "settings",
     "Customers": "customers",
+    "Shop & branding": "shop",
 }
 
 
@@ -99,7 +100,8 @@ HEADERS = {
     "close": "Reports",
     "tax": "Settings",
     "staff": "Settings",
-    "shop": "Settings",
+    "shop": "Admin",
+    "branding": "Shop & branding",
     "methods": "Settings",
     "import": "Products",
 }
@@ -123,10 +125,10 @@ def test_a_trial_header_has_only_back_and_exit(trial_shop: ScreenHarness, screen
 
 def test_a_double_tap_on_the_agent_tile_does_nothing_more(trial_shop: ScreenHarness) -> None:
     open_admin(trial_shop)
-    click(trial_shop, 512, 496)
+    click(trial_shop, 817, 462)
     assert trial_shop.app.view["screen"] == "agent"
     before = trial_shop.app.view
-    click(trial_shop, 512, 496)
+    click(trial_shop, 817, 462)
     QTest.qWait(30)
     assert trial_shop.app.view == before
 

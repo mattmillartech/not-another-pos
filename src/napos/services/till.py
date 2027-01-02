@@ -763,11 +763,66 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
-    def set_shop_profile(self, profile: ShopProfile) -> None:
+    def shop_profile_revision(self) -> str:
+        """Deterministic 32-hex revision token for the current shop profile."""
+        import hashlib
+        import json
+
+        payload = json.dumps(
+            {
+                "name": self.shop_profile.name,
+                "receipt_header": self.shop_profile.receipt_header,
+                "receipt_footer": self.shop_profile.receipt_footer,
+                "cash_step": self.shop_profile.cash_step,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def product_revision(self, key: str) -> str:
+        """Deterministic 32-hex revision token for a product, stable across restarts."""
+        import hashlib
+        import json
+
+        product = self.products.get(key)
+        if product is None:
+            return ""
+        payload = json.dumps(
+            {
+                "key": product.key,
+                "name": product.name,
+                "price": product.price,
+                "category": product.category,
+                "weighed": product.weighed,
+                "unit": product.unit,
+                "barcode": product.barcode,
+                "code": product.code,
+                "hidden": product.hidden,
+                "size_label": product.size_label,
+                "group_name": product.group_name,
+                "pack_name": product.pack_name,
+                "pack_size": product.pack_size,
+                "pack_price": product.pack_price,
+                "decimals": product.decimals,
+                "picture": hashlib.sha256(product.picture).hexdigest() if product.picture else "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def set_shop_profile(
+        self,
+        profile: ShopProfile,
+        *,
+        actor: str = "",
+        proposal: CatalogDecision | None = None,
+    ) -> None:
         profile.check()
         clean = profile.normalized()
         with writing():
-            self.store.put_shop_profile(clean)
+            self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
         self.shop_profile = clean
 
     @property

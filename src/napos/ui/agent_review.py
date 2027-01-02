@@ -9,6 +9,7 @@ from uuid import uuid4
 from ..agent.protocol import Proposal
 from ..domain.money import money
 from ..domain.sale import Product
+from ..domain.shop import ShopProfile
 from ..services.agent import AgentDesk
 from .pictures import decode_picture, product_picture_url, proposal_picture_url
 
@@ -19,12 +20,24 @@ type _BatchIdentity = tuple[Proposal, str, str, bool]
 class AgentReview:
     desk: AgentDesk
     selected: str = ""
+    source_filter: str = "all"
     _preview: tuple[Proposal, str, str] | None = None
     _ticket: str = ""
     _after: Product | None = None
+    _after_shop: ShopProfile | None = None
     _problem: str = ""
     _batch_cache: dict[str, tuple[_BatchIdentity, dict[str, Any] | None]] = field(default_factory=dict)
     _batch_pictures: dict[str, bytes] = field(default_factory=dict)
+
+    def set_source_filter(self, source: str) -> None:
+        if source in ("all", "web_admin", "agent"):
+            self.source_filter = source
+
+    def _filtered_proposals(self) -> dict[str, Proposal]:
+        proposals = self.desk.proposals
+        if self.source_filter == "all":
+            return proposals
+        return {pid: item for pid, item in proposals.items() if item.source == self.source_filter}
 
     def picture_bytes(self, proposal_id: str) -> bytes:
         current = self.current()
@@ -33,12 +46,16 @@ class AgentReview:
         return self._batch_pictures.get(proposal_id, b"")
 
     def current(self) -> Proposal | None:
-        proposals = self.desk.proposals
+        proposals = self._filtered_proposals()
         item = proposals.get(self.selected) or next(iter(proposals.values()), None)
         self.selected = item.id if item else ""
         return item
 
     def _identity(self, item: Proposal) -> tuple[Proposal, str, str]:
+        if item.kind == "shop":
+            return item, self.desk.till.shop_profile_revision(), ""
+        if item.source == "web_admin":
+            return item, self.desk.till.product_revision(item.product_key), ""
         return item, self.desk.till.catalog_revisions.get(item.product_key, ""), self.desk.request
 
     def _picture_batch(self) -> list[tuple[Proposal, dict[str, Any]]]:
@@ -93,14 +110,15 @@ class AgentReview:
         return None
 
     def turn(self, step: int) -> None:
-        ids = list(self.desk.proposals)
+        ids = list(self._filtered_proposals())
         current = self.current()
         if current is not None:
             index = max(0, min(len(ids) - 1, ids.index(current.id) + step))
             self.selected = ids[index]
 
     def view(self) -> dict[str, Any]:
-        proposals = self.desk.proposals
+        all_proposals = self.desk.proposals
+        proposals = self._filtered_proposals()
         item = self.current()
         batch = self._picture_batch()
         view: dict[str, Any] = {
@@ -110,7 +128,11 @@ class AgentReview:
             "request": bool(self.desk.request),
             "requestedCount": len(self.desk.requested) if self.desk.request else 0,
             "count": len(proposals),
-            "pictures": sum(p.kind == "picture" for p in proposals.values()),
+            "totalCount": len(all_proposals),
+            "webCount": sum(p.source == "web_admin" for p in all_proposals.values()),
+            "agentCount": sum(p.source == "agent" for p in all_proposals.values()),
+            "sourceFilter": self.source_filter,
+            "pictures": sum(p.kind == "picture" for p in all_proposals.values()),
             "validPictures": len(batch),
             "pictureBatch": [entry for _, entry in batch],
             "page": list(proposals).index(item.id) if item else 0,
@@ -120,33 +142,76 @@ class AgentReview:
             self._preview = None
             self._ticket = ""
             self._after = None
+            self._after_shop = None
             return view
-        current = self.desk.till.products.get(item.product_key)
+        current = self.desk.till.products.get(item.product_key) if item.kind != "shop" else None
         preview = self._identity(item)
         changed = preview != self._preview
         if changed:
             self._ticket = uuid4().hex
             self._preview = preview
         if changed or item.kind != "picture":
-            self._after, self._problem = None, ""
+            self._after, self._after_shop, self._problem = None, None, ""
             try:
-                self._after = self.desk.prepare(item, decode_picture)
+                if item.kind == "shop":
+                    self._after_shop = self.desk.prepare_shop(item)
+                else:
+                    self._after = self.desk.prepare(item, decode_picture)
             except ValueError as error:
                 self._problem = str(error)
         after = self._after
+        after_shop = self._after_shop
         details: list[str] = []
-        if current is not None and after is not None and item.kind == "change":
+        if item.kind == "shop":
+            before_shop = self.desk.till.shop_profile
+            if after_shop is not None:
+                if before_shop.name != after_shop.name:
+                    details.append(f"Shop name: {before_shop.name or '(blank)'} → {after_shop.name or '(blank)'}")
+                if before_shop.receipt_footer != after_shop.receipt_footer:
+                    details.append(
+                        f"Receipt footer: {before_shop.receipt_footer or '(blank)'}"
+                        f" → {after_shop.receipt_footer or '(blank)'}"
+                    )
+                if not details:
+                    details = ["The proposed values already match the shop settings."]
+            else:
+                if "name" in item.fields:
+                    details.append(f"Shop name: {before_shop.name or '(blank)'} → {item.fields['name'] or '(blank)'}")
+                if "receipt_footer" in item.fields:
+                    details.append(
+                        f"Receipt footer: {before_shop.receipt_footer or '(blank)'}"
+                        f" → {item.fields['receipt_footer'] or '(blank)'}"
+                    )
+        elif current is not None and after is not None and item.kind == "change":
             old, new = _product_fields(current), _product_fields(after)
             details = [f"{label}: {old[label]} → {new[label]}" for label in old if old[label] != new[label]]
             if not details:
                 details = ["The proposed values already match the product."]
-        if item.kind == "product" and after is not None:
+        elif item.kind == "product" and after is not None:
             details = [f"{label}: {value}" for label, value in _product_fields(after).items()]
+        source_label = "Web admin" if item.source == "web_admin" else "MCP agent"
+        submitted_by = item.submitted_by if item.source == "web_admin" else (item.submitted_by or "MCP client")
+        target_name = (
+            "Shop & receipt settings"
+            if item.kind == "shop"
+            else (current.display_name if current else str(item.fields.get("name", "Product unavailable")))
+        )
         view["item"] = {
             "id": item.id,
             "ticket": self._ticket,
-            "name": current.display_name if current else str(item.fields.get("name", "Product unavailable")),
-            "kind": {"picture": "Picture proposal", "change": "Product change", "product": "New product"}[item.kind],
+            "name": target_name,
+            "target": target_name,
+            "kind": {
+                "picture": "Picture proposal",
+                "change": "Product change",
+                "product": "New product",
+                "shop": "Shop & receipt change",
+            }[item.kind],
+            "source": item.source,
+            "sourceLabel": source_label,
+            "submittedBy": submitted_by,
+            "submittedAt": item.submitted_at,
+            "status": "Pending review",
             "picture": item.kind == "picture",
             "current": (
                 product_picture_url(
