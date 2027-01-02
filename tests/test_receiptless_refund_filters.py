@@ -165,6 +165,12 @@ def test_filter_parsers_and_range_validators() -> None:
         validate_date_range("2026-06-15", "9999-12-31")
     with pytest.raises(ValueError, match="outside the supported range"):
         local_date_bounds("", "9999-12-31")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        validate_date_range("0001-01-01", "")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        validate_date_range("0001-01-01", "2026-06-15")
+    with pytest.raises(ValueError, match="outside the supported range"):
+        local_date_bounds("0001-01-01", "")
 
     assert validate_time_range("9:00", "17:30") == ("09:00", "17:30")
     with pytest.raises(ValueError, match="on or before end time"):
@@ -306,14 +312,15 @@ def test_combined_and_filters_boundaries_and_similar_sales(tmp_path: Path) -> No
         assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
         assert app.view["refund"]["filters"]["clerk"] == "Alex"
 
-        # 9999-12-31 overflows end + timedelta(days=1): must reject before committing state and never crash
-        rf.refundSetDateRange("2026-06-14", "9999-12-31")
-        assert "outside the supported range" in app.view["message"]
-        assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
-        assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
-        assert app.view["refund"]["filters"]["clerk"] == "Alex"
-        assert app.view["refund"]["datePreset"] == "custom"
-        assert [s["number"] for s in app.view["refund"]["sales"]] == [s5, s4, s3]
+        # 9999-12-31 and 0001-01-01 are unrepresentable: must reject before committing state and never crash
+        for bad_from, bad_to in (("2026-06-14", "9999-12-31"), ("0001-01-01", "2026-06-15")):
+            rf.refundSetDateRange(bad_from, bad_to)
+            assert "outside the supported range" in app.view["message"]
+            assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
+            assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
+            assert app.view["refund"]["filters"]["clerk"] == "Alex"
+            assert app.view["refund"]["datePreset"] == "custom"
+            assert [s["number"] for s in app.view["refund"]["sales"]] == [s5, s4, s3]
 
         rf.refundSetTimeRange("16:00", "08:00")
         assert "on or before end time" in app.view["message"]
@@ -349,19 +356,19 @@ def test_local_timestamp_conversion_failure_keeps_previous_filters_intact(
         rf.refundSetClerkFilter("Alex")
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
 
-        # Simulate platform OSError (e.g. Windows mktime failure on pre-1970 or far-future dates)
+        # Simulate platform OSError (e.g. Windows mktime failure on far-future dates like year 3001+)
         from napos.domain import refunds as domain_refunds
 
         real_datetime = domain_refunds.datetime
 
         class _FailingTimestampDatetime(real_datetime):
             def timestamp(self) -> float:
-                if self.year < 1970:
+                if self.year >= 3000:
                     raise OSError(22, "Invalid argument")
                 return super().timestamp()
 
         monkeypatch.setattr(domain_refunds, "datetime", _FailingTimestampDatetime)
-        rf.refundSetDateRange("1969-12-31", "2026-06-15")
+        rf.refundSetDateRange("2026-06-14", "3002-01-01")
         assert "outside the supported range" in app.view["message"]
         assert app.view["refund"]["filters"]["dateFrom"] == "2026-06-14"
         assert app.view["refund"]["filters"]["dateTo"] == "2026-06-15"
@@ -783,7 +790,9 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert app.view["refund"]["mode"] == "sale"
         assert app.view["refund"]["clerkRefunds"] is True
         assert app.view["refund"]["showCorrect"] is False
-        assert not any(w.text == "Correct payment" for w in shop.words())
+        visible_texts = {w.text for w in shop.words()}
+        assert "Correct payment" not in visible_texts
+        assert "Admin" not in visible_texts
         shop.clear()
 
         # Cashier returns to Sales list -> filter state stays intact
@@ -793,5 +802,60 @@ def test_qml_1024x768_structured_filters_layout_and_journey(qt_app: QGuiApplicat
         assert app.view["refund"]["structuredFilterCount"] == 1
         assert [s["number"] for s in app.view["refund"]["sales"]] == [s1]
         shop.clear()
+    finally:
+        shop.view.close()
+
+
+def test_qml_1024x768_pagination_preserved_on_detail_return(qt_app: QGuiApplication) -> None:
+    assert qt_app
+    shop = ScreenHarness(start_clerk="Alex")
+    try:
+        app = shop.app
+        alex_sales = [_record_sale(app, "bread", clerk="Alex", method=CASH) for _ in range(SALES + 2)]
+        _record_sale(app, "pie", clerk="Sam", method="Debit")
+
+        shop.admin("refund")
+        QTest.qWait(40)
+        shop.clear()
+
+        # Filter to Alex via QML Filters modal
+        shop.tap("Filters")
+        QTest.qWait(40)
+        shop.tap("Any clerk")
+        QTest.qWait(30)
+        shop.tap("Alex")
+        QTest.qWait(30)
+        shop.tap("Done")
+        QTest.qWait(40)
+        shop.clear()
+
+        assert app.view["refund"]["totalCount"] == SALES + 2
+        assert app.view["refund"]["pages"] == 2
+        assert app.view["refund"]["page"] == 0
+
+        # Navigate to page 2 via QML Pager ("Older")
+        shop.tap("Older")
+        QTest.qWait(40)
+        shop.clear()
+        assert app.view["refund"]["page"] == 1
+        page2_numbers = [s["number"] for s in app.view["refund"]["sales"]]
+        assert page2_numbers == [alex_sales[1], alex_sales[0]]
+
+        # Tap a candidate sale row on page 2 -> open detail view -> return via QML back button
+        target_sale = page2_numbers[0]
+        shop.tap(f"Sale {target_sale}")
+        QTest.qWait(40)
+        assert app.view["refund"]["mode"] == "sale"
+        assert app.view["refund"]["sale"] == target_sale
+        shop.clear()
+
+        shop.tap("\u2039 Sales list")
+        QTest.qWait(40)
+        shop.clear()
+        assert app.view["refund"]["mode"] == "list"
+        assert app.view["refund"]["structuredFilterCount"] == 1
+        assert app.view["refund"]["filters"]["clerk"] == "Alex"
+        assert app.view["refund"]["page"] == 1
+        assert [s["number"] for s in app.view["refund"]["sales"]] == page2_numbers
     finally:
         shop.view.close()

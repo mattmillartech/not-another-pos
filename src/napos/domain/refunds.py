@@ -326,6 +326,8 @@ def plan_refund(
 _TIME_24H = re.compile(r"^(\d{1,2}):(\d{2})$")
 _AMOUNT_TEXT = re.compile(r"^\d+(?:\.\d{0,2})?$")
 MAX_FILTER_AMOUNT = 100_000_000  # $1,000,000.00 in cents
+MIN_FILTER_DATE = date(1970, 1, 2)  # safe non-negative local timestamp in all timezones (Linux & Windows)
+MAX_FILTER_DATE = date(9999, 12, 30)  # end + 1 day stays within date.max
 
 
 @dataclass(frozen=True)
@@ -440,6 +442,10 @@ def local_date_bounds(date_from: str, date_to: str) -> tuple[int | None, int | N
     end = parse_filter_date(date_to)
     if start is not None and end is not None and start > end:
         raise ValueError("Start date must be on or before end date.")
+    if (start is not None and (start < MIN_FILTER_DATE or start > MAX_FILTER_DATE)) or (
+        end is not None and (end < MIN_FILTER_DATE or end > MAX_FILTER_DATE)
+    ):
+        raise ValueError("Date is outside the supported range.")
     midnight = datetime.min.time()
     try:
         start_ts = int(datetime.combine(start, midnight).timestamp()) if start is not None else None
