@@ -16,6 +16,7 @@ from ..devices.base import readiness_from_error
 from ..devices.drawer import PrinterDrawer
 from ..devices.hardware import Hardware
 from ..devices.printer import EscposPrinter
+from ..devices.transport import normalize_tcp_printer
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from .devices import TEST_SLIP, after, devices_view, run_test_print, scan_summary
 from .state import Good, ShellHost
@@ -23,6 +24,7 @@ from .state import Good, ShellHost
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
 PRINTER_WAIT = 5.0
+MAX_NETWORK_PRINTER_LENGTH = 265  # tcp:// (6) + 253-char hostname + :65535 (6)
 
 
 @QmlElement
@@ -64,6 +66,9 @@ class DevicesController(QObject):
         self._send_receipt = send_receipt
         self.found_printers: list[str] = []
         self.found_ports: list[str] = []
+        self.saved_network_printer: str = (
+            host.till.devices.printer if host.till.devices.printer.lower().startswith("tcp://") else ""
+        )
         self.scanned = False
         self.scan_token: object | None = None
         self.probe_token: object | None = None
@@ -86,9 +91,9 @@ class DevicesController(QObject):
     def view(self) -> dict[str, Any]:
         return self.build_view()
 
-    def _set_devices(self, **changes: Any) -> None:
+    def _set_devices(self, **changes: Any) -> bool:
         if not (self._host.elevated() and self._host.screen() == "devices"):
-            return
+            return False
         before = self._host.till.devices
         settings = replace(before, **changes)
         printer_selected_changed = settings.printer != before.printer
@@ -107,12 +112,55 @@ class DevicesController(QObject):
             self._host.emit()
             if printer_selected_changed and isinstance(self._printer(), EscposPrinter):
                 self.probe_printer()
+            return True
+        return False
+
+    def _printer_choices(self) -> list[str]:
+        choices = ["", *self.found_printers]
+        for saved in (self._host.till.devices.printer, self.saved_network_printer):
+            if saved and saved.lower().startswith("tcp://") and saved not in choices:
+                choices.append(saved)
+        return choices
 
     @Slot()
     def nextPrinter(self) -> None:
         if not self.scanned or self.scan_token is not None:
             return
-        self._set_devices(printer=after(self._host.till.devices.printer, ["", *self.found_printers]))
+        self._set_devices(printer=after(self._host.till.devices.printer, self._printer_choices()))
+
+    @Slot()
+    def editNetworkPrinter(self) -> None:
+        if not (self._host.elevated() and self._host.screen() == "devices"):
+            return
+        current = (
+            self._host.till.devices.printer
+            if self._host.till.devices.printer.lower().startswith("tcp://")
+            else self.saved_network_printer
+        )
+
+        def done(value: str) -> str:
+            if not value.strip():
+                if self._host.till.devices.printer.lower().startswith("tcp://") and not self._set_devices(printer=""):
+                    return self._get_message() or "Could not save printer setting."
+                self.saved_network_printer = ""
+                return ""
+            try:
+                normalized = normalize_tcp_printer(value)
+            except ValueError as error:
+                return str(error)
+            if self._set_devices(printer=normalized):
+                self.saved_network_printer = normalized
+                return ""
+            return self._get_message() or "Could not save printer setting."
+
+        self._host.open_naming(
+            "network_printer",
+            current,
+            title="Network printer address",
+            hint="Host or IP, with optional port (default 9100). Example: 192.0.2.10:9100 or [::1]:9100",
+            done=done,
+            max_length=MAX_NETWORK_PRINTER_LENGTH,
+        )
 
     @Slot()
     def togglePaper(self) -> None:
@@ -145,6 +193,8 @@ class DevicesController(QObject):
         self.scan_devices()
 
     def scan_devices(self, *, keep_message: bool = False) -> None:
+        if self._host.till.devices.printer.lower().startswith("tcp://"):
+            self.saved_network_printer = self._host.till.devices.printer
         hardware = self._hardware()
         if (
             not (self._host.elevated() and self._host.screen() == "devices")

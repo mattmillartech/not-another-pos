@@ -196,7 +196,7 @@ def _percent(points: int) -> str:
 
 
 NAME_LENGTH = 40
-NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+"
+NAME_KEYS = "abcdefghijklmnopqrstuvwxyz0123456789 -'&().,/#@$%:_+[]"
 CORRECTION_REASONS = ("Stock count", "Damaged", "Spoiled", "Missing")
 TAX_EXEMPT_REASONS = ("Charity / non-profit", "School / government", "Reseller", "Agricultural", "Other")
 
@@ -2378,21 +2378,13 @@ class Controller(QObject):
             title = "Name of the new product"
         else:
             title = "New name"
-        auto_upper = not naming.cursor and naming.purpose not in (
-            "search",
-            "admin_search",
-            "pick_search",
-            "barcode",
-            "unit",
-            "pack_name",
-            "shop_profile_lower",
-        )
         return {
+            "purpose": naming.purpose,
             "title": title,
             "text": naming.text,
             "cursor": naming.cursor,
             # A capital starts each name; Caps Lock holds uppercase, and one-shot Shift inverts it for one keystroke.
-            "upper": (naming.caps_lock != naming.shift) if (naming.caps_lock or naming.shift) else auto_upper,
+            "upper": (naming.caps_lock != naming.shift) if (naming.caps_lock or naming.shift) else naming.auto_upper,
             "shift": naming.shift,
             "capsLock": naming.caps_lock,
             "hint": "Scan it, or type it here."

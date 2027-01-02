@@ -134,6 +134,46 @@ def test_name_screen_touch_punctuation_and_clear(mounted: tuple[Controller, QQui
     assert controller.view["naming"]["text"] == ""
 
 
+def test_name_screen_touch_network_printer_brackets_and_ipv6_port(tmp_path: Path, app: QGuiApplication) -> None:
+    from trial import open_past_setup
+    from ui_helpers import admin
+
+    from napos.devices.hardware import Devices, Hardware
+    from napos.domain.devices import DeviceSettings
+
+    class StubHardware(Hardware):
+        def printers(self) -> list[str]:
+            return []
+
+        def ports(self) -> list[str]:
+            return []
+
+        def open(self, settings: DeviceSettings) -> Devices:
+            return Devices(None, None, None)
+
+    till, _ = open_past_setup(tmp_path / "shop")
+    controller = Controller(till=till, hardware=StubHardware())
+    view = _mount(controller)
+    try:
+        controller.start("Alex")
+        admin(controller, "devices")
+        controller.editNetworkPrinter()
+        QTest.qWait(30)
+        screen = view.rootObject().findChild(QQuickItem, "nameScreen")
+        assert screen is not None
+
+        for ch in "[::1]:9101":
+            _tap_button(view, screen, ch)
+        assert controller.view["naming"]["text"] == "[::1]:9101"
+        _tap_button(view, screen, "OK")
+        assert controller.view["naming"] == {}
+        assert controller.till.devices.printer == "tcp://[::1]:9101"
+    finally:
+        _unmount(view)
+        controller.close()
+        till.close()
+
+
 # ----- NameScreen physical keyboard routing -----
 
 

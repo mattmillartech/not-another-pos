@@ -1078,6 +1078,7 @@ Module {
         }
         Signal { name: "changed" }
         Method { name: "nextPrinter" }
+        Method { name: "editNetworkPrinter" }
         Method { name: "togglePaper" }
         Method { name: "toggleDrawerPluggedIn" }
         Method { name: "nextScalePort" }

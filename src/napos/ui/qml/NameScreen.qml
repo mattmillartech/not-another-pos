@@ -76,7 +76,9 @@ Rectangle {
         width: 992
         spacing: screen.hasTokens ? 8 : 10
         Repeater {
-            model: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
+            model: screen.n.purpose === "network_printer"
+                ? ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", ":/[]"]
+                : ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
             Row {
                 required property var modelData
                 id: keyRow

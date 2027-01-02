@@ -766,6 +766,7 @@ def test_list_printers_includes_valid_linux_symlinks_and_ignores_others(
     (usb / "other-link").symlink_to(other)
 
     monkeypatch.setattr(transport, "_DEV_DIR", tmp_path)
+    monkeypatch.setattr(transport, "_cups_printers", list)
     assert list_printers() == sorted(
         [str(lp0), str(lp1), str(receipt_abs), str(receipt_rel), str(receipt_usb), str(lp_alias)]
     )

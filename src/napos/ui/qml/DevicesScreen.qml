@@ -22,6 +22,7 @@ Item {
         spacing: 8
         Label { text: "Receipt printer (tap to change)" }
         Btn { width: 480; height: 64; enabled: !!componentRoot.d.scanned && !componentRoot.d.scanning; text: componentRoot.d.printer || ""; onTapped: componentRoot.app.devices.nextPrinter() }
+        Btn { width: 480; height: 56; text: "Network printer (TCP/9100)"; onTapped: componentRoot.app.devices.editNetworkPrinter() }
         Row {
             spacing: 8
             Btn { width: 236; height: 56; size: 16; text: "Paper: " + (componentRoot.d.paper || ""); onTapped: componentRoot.app.devices.togglePaper() }
