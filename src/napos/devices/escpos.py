@@ -294,6 +294,19 @@ def raster_image(bitmap: MonochromeBitmap) -> bytes:
     return ALIGN_CENTER + header + bitmap.data + b"\n" + ALIGN_LEFT
 
 
+def render_receipt_lines(
+    lines: Sequence[str],
+    columns: int,
+    *,
+    currency: CurrencySpec | str | None = None,
+) -> tuple[str, ...]:
+    """Return the exact wrapped, codepage-sanitized lines that ESC/POS prints for `columns`."""
+    spec = currency_spec(currency)
+    encoding = spec.escpos_codepage if spec.escpos_codepage in CODEPAGE_TABLES else "cp437"
+    fallbacks = {**CURRENCY_FALLBACKS, spec.symbol: spec.escpos_fallback}
+    return tuple(row for line in lines for row in lay_out(line, columns, encoding=encoding, fallbacks=fallbacks))
+
+
 def receipt(
     lines: Sequence[str],
     columns: int,
@@ -305,13 +318,12 @@ def receipt(
     spec = currency_spec(currency)
     encoding = spec.escpos_codepage if spec.escpos_codepage in CODEPAGE_TABLES else "cp437"
     table = CODEPAGE_TABLES[encoding]
-    fallbacks = {**CURRENCY_FALLBACKS, spec.symbol: spec.escpos_fallback}
     head = b""
     if logo:
         bitmap = dither_logo_for_receipt(logo, columns=columns)
         if bitmap is not None:
             head = raster_image(bitmap)
-    rows = [row for line in lines for row in lay_out(line, columns, encoding=encoding, fallbacks=fallbacks)]
+    rows = render_receipt_lines(lines, columns, currency=spec)
     body = "".join(row + "\n" for row in rows).encode(encoding)
     tail = code128(barcode) if barcode else b""
     return RESET + table + head + body + tail + FEED_AND_CUT

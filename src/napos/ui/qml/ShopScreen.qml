@@ -30,14 +30,41 @@ Item {
         onBack: screen.app.go("settings")
     }
 
-    // Left pane: shop identity, currency, receipt text, cash rounding, and invoice terms.
-    Column {
+    readonly property bool identityTab: screen.s.section === "identity"
+
+    // Left pane section switcher: Receipts & terms (default) and Shop identity.
+    Row {
         x: 20
         y: 66
         width: 556
-        spacing: 6
+        spacing: 10
+        Btn {
+            objectName: "shopTabReceipts"
+            width: 273
+            height: 48
+            size: Theme.fontMd
+            selected: !screen.identityTab
+            text: "Receipts & terms"
+            onTapped: screen.app.shop.setSection("receipts")
+        }
+        Btn {
+            objectName: "shopTabIdentity"
+            width: 273
+            height: 48
+            size: Theme.fontMd
+            selected: screen.identityTab
+            text: "Shop identity"
+            onTapped: screen.app.shop.setSection("identity")
+        }
+    }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Shop identity & currency" }
+    // Left pane (Receipts & terms): shop name, currency, receipt text, cash rounding, and invoice terms.
+    Column {
+        visible: !screen.identityTab
+        x: 20
+        y: 120
+        width: 556
+        spacing: 5
 
         SettingRow {
             height: 48
@@ -123,9 +150,7 @@ Item {
             onClicked: screen.app.shop.editReceiptFooter()
         }
 
-        Item { width: 1; height: 4 }
-
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
+        Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
 
         Row {
             spacing: 11
@@ -134,7 +159,7 @@ Item {
                 Btn {
                     required property var modelData
                     width: 178
-                    height: 50
+                    height: 48
                     selected: screen.s.cashStep === modelData.step
                     text: modelData.label
                     onTapped: screen.app.shop.setCashStep(modelData.step)
@@ -150,29 +175,192 @@ Item {
             text: "Applies to new sales, refunds, invoices, and payouts. Quick-cash bills and drawer denominations match " + (screen.s.currencyCode || "USD") + "."
         }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Default invoice payment terms" }
+        Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Default invoice payment terms" }
 
         Row {
             spacing: 8
             Repeater {
                 model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 50; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
+                Btn { required property var modelData; width: 133; height: 48; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
             }
         }
     }
 
-    // Right pane: live plain-text receipt preview and test print action.
+    // Left pane (Shop identity): structured merchant identity fields entered once and reused across receipts/header.
+    Column {
+        visible: screen.identityTab
+        x: 20
+        y: 124
+        width: 556
+        spacing: 8
+
+        Label {
+            width: 556
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
+            text: "Enter shop details once, then reuse them on receipts and clerk headers."
+        }
+
+        SettingRow {
+            objectName: "shopIdentityFullNameRow"
+            height: 68
+            labelWidth: 224
+            label: "Full name"
+            hint: "Default shop name on receipts"
+            value: screen.s.name || ""
+            boldWhenSet: true
+            onClicked: screen.app.shop.editShopName()
+        }
+
+        SettingRow {
+            objectName: "shopIdentityShortNameRow"
+            height: 68
+            labelWidth: 224
+            label: "Short name"
+            hint: "Optional compact clerk header name"
+            value: screen.s.shortName || ""
+            placeholder: "Uses Full name"
+            onClicked: screen.app.shop.editShortName()
+        }
+
+        SettingRow {
+            objectName: "shopIdentityPhoneRow"
+            height: 68
+            labelWidth: 224
+            label: "Phone"
+            hint: "Reusable on receipts as {phone}"
+            value: screen.s.phone || ""
+            placeholder: "Optional"
+            onClicked: screen.app.shop.editPhone()
+        }
+
+        SettingRow {
+            objectName: "shopIdentityWebsiteRow"
+            height: 68
+            labelWidth: 224
+            label: "Website"
+            hint: "Reusable on receipts as {website}"
+            value: screen.s.website || ""
+            placeholder: "Optional"
+            onClicked: screen.app.shop.editWebsite()
+        }
+
+        SettingRow {
+            objectName: "shopIdentityAddressRow"
+            height: 68
+            labelWidth: 224
+            label: "Address"
+            hint: "Reusable on receipts as {address}"
+            value: screen.s.address || ""
+            placeholder: "Optional"
+            onClicked: screen.app.shop.editAddress()
+        }
+
+        SettingRow {
+            objectName: "shopIdentitySocialRow"
+            height: 68
+            labelWidth: 224
+            label: "Social"
+            hint: "Handle or URL, reusable as {social}"
+            value: screen.s.social || ""
+            placeholder: "Optional"
+            onClicked: screen.app.shop.editSocial()
+        }
+    }
+
+    // Right pane: compact clerk header preview, live thermal receipt preview, and test print action.
     Column {
         x: 604
         y: 66
         width: 400
-        spacing: 12
+        spacing: 6
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Live receipt preview" }
+        Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Clerk header preview (Short name or Full name)" }
+
+        Rectangle {
+            objectName: "shopClerkHeaderPreview"
+            width: 400
+            height: 46
+            radius: Theme.radiusMd
+            color: Theme.selected
+            border.width: 1
+            border.color: Theme.selectedEdge
+            clip: true
+
+            Row {
+                visible: !!(screen.s.headerLogoSource) && shopHeaderLogoImg.status === Image.Ready
+                x: 10
+                width: 380
+                height: 36
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: 8
+                Rectangle {
+                    id: shopHeaderLogoFrame
+                    width: 54
+                    height: 36
+                    radius: Theme.radiusSm
+                    color: Theme.surface
+                    border.width: 1
+                    border.color: Theme.borderSubtle
+                    clip: true
+                    Image {
+                        id: shopHeaderLogoImg
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        source: screen.s.headerLogoSource || ""
+                    }
+                }
+                Label {
+                    width: 318
+                    anchors.verticalCenter: parent.verticalCenter
+                    color: Theme.textOnDark
+                    font.pixelSize: Theme.fontMd
+                    font.bold: true
+                    text: screen.s.clerkName || "Alex"
+                }
+            }
+
+            Label {
+                objectName: "shopClerkHeaderPreviewText"
+                visible: !(!!(screen.s.headerLogoSource) && shopHeaderLogoImg.status === Image.Ready)
+                x: 12
+                width: 376
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.textOnDark
+                font.pixelSize: Theme.fontMd
+                font.bold: true
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Theme.fontSm
+                elide: Text.ElideMiddle
+                text: (screen.s.clerkHeaderName || "Not Another POS") + "  \u00b7  " + (screen.s.clerkName || "Alex")
+            }
+        }
+
+        Item {
+            width: 400
+            height: 22
+            Label {
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: Theme.fontMd
+                color: Theme.textMuted
+                text: "Live receipt preview"
+            }
+            Label {
+                objectName: "shopPreviewWidthBadge"
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: Theme.fontSm
+                color: Theme.textSubtle
+                text: screen.s.paperColumns === 32 ? "58 mm · 32 cols" : "80 mm · 48 cols"
+            }
+        }
 
         Rectangle {
             width: 400
-            height: 416
+            height: 348
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
