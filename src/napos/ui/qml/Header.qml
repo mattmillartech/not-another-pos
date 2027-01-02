@@ -5,6 +5,9 @@ Rectangle {
     required property Controller app
     id: header
     property string title: ""
+    property string logoSource: ""
+    property string clerkName: ""
+    property string logoAccessibleName: ""
     property bool admin: false
     // An admin section: Back at the left, Exit admin at the right, and nothing else.
     property bool section: false
@@ -17,6 +20,7 @@ Rectangle {
     property real bannerRight: section ? 848 : width - 16
     property real bannerCenter: section ? (bannerLeft + bannerRight) / 2 : width / 2
     readonly property var nav: header.app.navigation
+    readonly property bool showLogo: !header.section && header.logoSource !== "" && headerLogoImg.status === Image.Ready
     // A passcode, keyboard or cash drawer panel has its own Cancel.
     readonly property bool covered: !!(header.nav.lock.title || header.nav.naming.title || header.nav.drawer.kind)
     // Only where leaving is free: Pay has its own way back, and a fresh day close ends with Done.
@@ -32,7 +36,8 @@ Rectangle {
     height: 56
     color: admin ? Theme.adminHeader : Theme.selected
     Label {
-        visible: !header.section
+        objectName: "headerTitleText"
+        visible: !header.section && !header.showLogo
         x: 16
         width: Math.max(0, banner.x - 32)
         anchors.verticalCenter: parent.verticalCenter
@@ -40,8 +45,62 @@ Rectangle {
         font.pixelSize: Theme.fontTitle
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 16
+        elide: header.clerkName !== "" ? Text.ElideMiddle : Text.ElideRight
         font.bold: true
         text: header.title
+    }
+    Row {
+        id: brandRow
+        objectName: "headerBrandRow"
+        visible: header.showLogo
+        x: 12
+        width: Math.max(0, banner.x - 24)
+        height: 44
+        anchors.verticalCenter: parent.verticalCenter
+        spacing: 8
+        Rectangle {
+            id: logoFrame
+            objectName: "headerBrandLogoFrame"
+            readonly property real maxBoxWidth: Math.min(96, Math.floor(brandRow.width * 0.48))
+            readonly property real naturalBoxWidth: headerLogoImg.implicitHeight > 0
+                ? Math.round(36 * headerLogoImg.implicitWidth / headerLogoImg.implicitHeight) + 8
+                : 72
+            width: Math.max(44, Math.min(maxBoxWidth, naturalBoxWidth))
+            height: 44
+            radius: Theme.radiusSm
+            color: Theme.surface
+            border.width: 1
+            border.color: Theme.borderSubtle
+            clip: true
+            anchors.verticalCenter: parent.verticalCenter
+            Accessible.role: Accessible.Graphic
+            Accessible.name: (header.logoAccessibleName || "Merchant") + " logo"
+            Accessible.ignored: !header.showLogo
+            Image {
+                id: headerLogoImg
+                objectName: "headerBrandLogo"
+                anchors.fill: parent
+                anchors.margins: 4
+                fillMode: Image.PreserveAspectFit
+                smooth: true
+                source: header.section ? "" : header.logoSource
+            }
+        }
+        Label {
+            id: clerkLabel
+            objectName: "headerClerkName"
+            width: Math.max(0, brandRow.width - logoFrame.width - brandRow.spacing)
+            anchors.verticalCenter: parent.verticalCenter
+            color: Theme.textOnDark
+            font.pixelSize: Theme.fontTitle
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 14
+            font.bold: true
+            text: header.clerkName
+            Accessible.role: Accessible.StaticText
+            Accessible.name: header.clerkName ? "Clerk " + header.clerkName : ""
+            Accessible.ignored: !header.showLogo
+        }
     }
     Btn {
         x: 8; y: 4; width: 176; height: 48

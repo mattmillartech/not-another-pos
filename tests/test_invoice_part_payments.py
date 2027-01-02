@@ -750,7 +750,7 @@ def test_the_default_terms_are_set_under_shop_and_receipts() -> None:
     assert QGuiApplication.instance() or QGuiApplication([])
     shop = ScreenHarness(start_clerk="Alex")
     try:
-        shop.admin("shop")
+        shop.admin("settings")
         shop.tap("Net 7")
         shop.clear()
         assert shop.app.till.store.invoice_default_terms() == "net_7"

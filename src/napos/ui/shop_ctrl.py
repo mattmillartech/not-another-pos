@@ -10,17 +10,29 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
-from ..devices import DeviceError, Patience, ReceiptPrinter
+from ..devices import Patience, ReceiptPrinter, escpos
+from ..domain.branding import resolve_theme
 from ..domain.invoices import TERM_DAYS, TERMS
 from ..domain.money import CASH_STEPS
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
-from ..domain.shop import ShopProfile
+from ..domain.shop import (
+    IDENTITY_TOKENS,
+    MAX_IDENTITY_FIELD_LEN,
+    MAX_RECEIPT_LINE_LEN,
+    MAX_SHOP_NAME_LEN,
+    ShopProfile,
+)
 from ..services.till import SaveFailed
-from .pictures import receipt_logo_preview_url
-from .state import Good, ShellHost
+from .devices import run_test_print
+from .pictures import logo_picture_url, receipt_logo_preview_url
+from .state import ShellHost
 
 QML_IMPORT_NAME = "Napos"
 QML_IMPORT_MAJOR_VERSION = 1
+
+_NAME_MAX_LEN = MAX_SHOP_NAME_LEN
+_IDENTITY_MAX_LEN = MAX_IDENTITY_FIELD_LEN
+_RECEIPT_LINE_MAX_LEN = MAX_RECEIPT_LINE_LEN
 
 
 @QmlElement
@@ -52,28 +64,69 @@ class ShopController(QObject):
         self._printer_gate = printer_gate
         self._send_receipt = send_receipt
         self._apply_cash_step = apply_cash_step
+        self._section = "receipts"
 
     def _shop_preview_lines(self) -> tuple[str, ...]:
         when = datetime.fromtimestamp(self._host.now()).strftime("%Y-%m-%d %H:%M")
         clerk = self._seller() or next(iter(self._host.till.clerks()), "Alex")
         return sample_receipt(self._host.till.shop_profile, when=when, clerk=clerk)
 
+    def _branding_summary(self) -> str:
+        branding = self._host.till.branding
+        theme_name = resolve_theme(branding.theme).name
+        if not branding.has_logo:
+            return f"{theme_name} · No logo"
+        places = [
+            label for label, on in (("clerk header", branding.header_logo), ("receipt", branding.receipt_logo)) if on
+        ]
+        return f"{theme_name} · Logo on {' & '.join(places)}" if places else f"{theme_name} · Logo saved"
+
+    def _identity_picker_tokens(self) -> tuple[dict[str, Any], ...]:
+        profile = self._host.till.shop_profile.normalized()
+        return tuple(
+            {
+                "key": entry.key,
+                "token": entry.token,
+                "label": entry.label,
+                "value": profile.identity_value(entry.key),
+                "available": bool(profile.identity_value(entry.key)),
+            }
+            for entry in IDENTITY_TOKENS
+        )
+
     def build_view(self) -> dict[str, Any]:
         profile = self._host.till.shop_profile
         headers = profile.header_lines
         barcode = sample_receipt_barcode()
         bars, modules = code128b_bars(barcode)
+        columns = self._host.till.devices.columns
+        rendered_preview = escpos.render_receipt_lines(self._shop_preview_lines(), columns)
+        branding = self._host.till.branding
+        clerk = self._seller() or next(iter(self._host.till.clerks()), "Alex")
         return {
+            "section": self._section,
             "name": profile.name,
+            "shortName": profile.short_name,
+            "phone": profile.phone,
+            "website": profile.website,
+            "address": profile.address,
+            "social": profile.social,
+            "clerkHeaderName": profile.clerk_header_name or "Not Another POS",
+            "clerkName": clerk,
+            "headerLogoSource": (
+                logo_picture_url(branding.logo_png) if (branding.header_logo and branding.has_logo) else ""
+            ),
             "headerLine1": headers[0] if len(headers) > 0 else "",
             "headerLine2": headers[1] if len(headers) > 1 else "",
             "footer": profile.receipt_footer,
+            "brandingSummary": self._branding_summary(),
             "cashStep": profile.cash_step,
+            "paperColumns": columns,
             "terms": [
                 {"key": key, "label": label, "on": key == self._host.till.invoice_default_terms}
                 for key, label, _ in TERMS
             ],
-            "preview": "\n".join(self._shop_preview_lines()),
+            "preview": "\n".join(rendered_preview),
             "receiptLogoSource": self._receipt_logo_preview_source(),
             "barcode": barcode,
             "barcodeBars": bars,
@@ -84,7 +137,17 @@ class ShopController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "shop" and self._host.elevated() else {}
+        return self.build_view() if self._host.screen() in ("shop", "settings") and self._host.elevated() else {}
+
+    @Slot(str)
+    def setSection(self, section: str) -> None:
+        if not (self._host.elevated() and self._host.screen() == "shop"):
+            return
+        if section not in ("receipts", "identity"):
+            return
+        if self._section != section:
+            self._section = section
+            self._host.emit()
 
     def _save_shop_profile(self, profile: ShopProfile) -> str:
         before_step = self._host.till.shop_profile.cash_step
@@ -104,6 +167,9 @@ class ShopController(QObject):
         hint: str,
         update: Callable[[ShopProfile, str], ShopProfile],
         empty_error: str = "",
+        max_length: int = _IDENTITY_MAX_LEN,
+        tokens: tuple[dict[str, Any], ...] = (),
+        purpose: str = "shop_profile",
     ) -> None:
         if not (self._host.elevated() and self._host.screen() == "shop"):
             return
@@ -113,16 +179,77 @@ class ShopController(QObject):
                 return empty_error
             return self._save_shop_profile(update(self._host.till.shop_profile, value))
 
-        self._host.open_naming("shop_profile", text, title=title, hint=hint, done=done)
+        self._host.open_naming(
+            purpose,
+            text,
+            title=title,
+            hint=hint,
+            done=done,
+            max_length=max_length,
+            tokens=tokens,
+        )
 
     @Slot()
     def editShopName(self) -> None:
         self._edit_shop_profile_field(
             self._host.till.shop_profile.name,
             title="Shop name",
-            hint="Shown on the till screens and printed receipts.",
+            hint="Full name shown on receipts, sign-in, customer display, and clerk header fallback.",
             update=lambda profile, text: replace(profile, name=text),
             empty_error="Type a shop name.",
+            max_length=_NAME_MAX_LEN,
+        )
+
+    @Slot()
+    def editShortName(self) -> None:
+        self._edit_shop_profile_field(
+            self._host.till.shop_profile.short_name,
+            title="Short name",
+            hint="Optional compact name for the clerk header (falls back to Full name). Leave blank to clear.",
+            update=lambda profile, text: replace(profile, short_name=text),
+            max_length=_NAME_MAX_LEN,
+        )
+
+    @Slot()
+    def editPhone(self) -> None:
+        self._edit_shop_profile_field(
+            self._host.till.shop_profile.phone,
+            title="Shop phone",
+            hint="Optional phone number reusable in receipts via {phone}. Leave blank to clear.",
+            update=lambda profile, text: replace(profile, phone=text),
+            max_length=_IDENTITY_MAX_LEN,
+        )
+
+    @Slot()
+    def editWebsite(self) -> None:
+        self._edit_shop_profile_field(
+            self._host.till.shop_profile.website,
+            title="Shop website",
+            hint="Optional website URL reusable in receipts via {website}. Leave blank to clear.",
+            update=lambda profile, text: replace(profile, website=text),
+            max_length=_IDENTITY_MAX_LEN,
+            purpose="shop_profile_lower",
+        )
+
+    @Slot()
+    def editAddress(self) -> None:
+        self._edit_shop_profile_field(
+            self._host.till.shop_profile.address,
+            title="Shop address",
+            hint="Optional street or mailing address reusable in receipts via {address}. Leave blank to clear.",
+            update=lambda profile, text: replace(profile, address=text),
+            max_length=_IDENTITY_MAX_LEN,
+        )
+
+    @Slot()
+    def editSocial(self) -> None:
+        self._edit_shop_profile_field(
+            self._host.till.shop_profile.social,
+            title="Shop social",
+            hint="Optional social handle or URL reusable in receipts via {social}. Leave blank to clear.",
+            update=lambda profile, text: replace(profile, social=text),
+            max_length=_IDENTITY_MAX_LEN,
+            purpose="shop_profile_lower",
         )
 
     @Slot(int)
@@ -142,8 +269,10 @@ class ShopController(QObject):
         self._edit_shop_profile_field(
             headers[line_index],
             title="Receipt header" if line_index == 0 else "Receipt header (line 2)",
-            hint="Optional address, phone number, or tax ID. Leave blank to remove.",
+            hint="Type literal text or tap a shop field below to insert it. Unset fields are omitted cleanly.",
             update=update,
+            max_length=_RECEIPT_LINE_MAX_LEN,
+            tokens=self._identity_picker_tokens(),
         )
 
     @Slot()
@@ -151,20 +280,22 @@ class ShopController(QObject):
         self._edit_shop_profile_field(
             self._host.till.shop_profile.receipt_footer,
             title="Receipt footer",
-            hint="Optional return policy or thank-you note. Leave blank to remove.",
+            hint="Optional return policy, thank-you note, or inserted shop fields. Leave blank to remove.",
             update=lambda profile, text: replace(profile, receipt_footer=text),
+            max_length=_RECEIPT_LINE_MAX_LEN,
+            tokens=self._identity_picker_tokens(),
         )
 
     @Slot(int)
     def setCashStep(self, step: int) -> None:
-        if not (self._host.elevated() and self._host.screen() == "shop") or step not in CASH_STEPS:
+        if not (self._host.elevated() and self._host.screen() in ("settings", "shop")) or step not in CASH_STEPS:
             return
         problem = self._save_shop_profile(replace(self._host.till.shop_profile, cash_step=step))
         self._host.emit(problem)
 
     @Slot(str)
     def setDefaultInvoiceTerm(self, term: str) -> None:
-        if not (self._host.elevated() and self._host.screen() == "shop") or term not in TERM_DAYS:
+        if not (self._host.elevated() and self._host.screen() in ("settings", "shop")) or term not in TERM_DAYS:
             return
         problem = ""
         try:
@@ -185,26 +316,17 @@ class ShopController(QObject):
 
     @Slot()
     def printTestReceipt(self) -> None:
-        printer = self._printer()
-        if not (self._host.elevated() and self._host.screen() == "shop") or printer is None:
-            return
-        if self._get_test_print() is not None:
-            return
-        lines = self._shop_preview_lines()
-        request = object()
-        self._set_test_print(request)
-
-        def done(_result: Any, error: Exception | None) -> None:
-            if self._get_test_print() is not request:
-                return
-            self._set_test_print(None)
-            if error is None:
-                self._host.emit(Good("Test receipt sent to printer."))
-            else:
-                self._host.emit(str(error) if isinstance(error, DeviceError) else "The test receipt did not print.")
-
-        gate = self._printer_gate()
-        barcode = sample_receipt_barcode()
-        logo = self._active_receipt_logo()
-        self._host.emit()
-        self._host.run_off_thread(lambda: self._send_receipt(printer, gate, lines, barcode=barcode, logo=logo), done)
+        run_test_print(
+            self._host,
+            screen="shop",
+            printer=self._printer(),
+            get_test_print=self._get_test_print,
+            set_test_print=self._set_test_print,
+            printer_gate=self._printer_gate,
+            send_receipt=self._send_receipt,
+            lines_factory=self._shop_preview_lines,
+            ok_message="Test receipt sent to printer.",
+            fail_message="The test receipt did not print.",
+            barcode=sample_receipt_barcode(),
+            logo=self._active_receipt_logo(),
+        )

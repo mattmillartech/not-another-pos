@@ -589,3 +589,49 @@ def test_lock_screen_wait_expiration_updates_without_keypad_action(
     finally:
         _close_view(view, controller)
     assert not [m for m in qt_messages if ".qml" in m]
+
+
+def test_setup_screen_shows_nonblocking_preinstall_notice_at_1024x768(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path
+) -> None:
+    """Verify SetupScreen displays a neutral, non-blocking preinstall notice at 1024x768 with no lockout."""
+    assert qt_app
+    till = open_trial(tmp_path / "till", demo.PRODUCTS, demo.TAX, demo.people())
+    controller = Controller(till=till)
+    qt_messages.clear()
+    view = make_view(controller)
+    view.resize(1024, 768)
+    view.show()
+    QTest.qWait(60)
+    try:
+        assert controller.view["screen"] == "setup"
+        notices = _find_by_object_name(view, "setupPreinstallNotice")
+        assert len(notices) == 1
+        notice_label = _find_visible_text(view, "Pre-installed on POS hardware?")
+        assert notice_label is not None
+        notice_text = str(notice_label.property("text") or "")
+        assert "supplier" in notice_text.lower()
+        assert "production rights" in notice_text.lower()
+        assert "never blocks setup" in notice_text.lower()
+
+        _assert_subtree_no_overlap(view.rootObject(), width=1024, height=768)
+
+        # Completing setup requires only recovery key confirmation + admin passcode (no notice lockout).
+        _tap_item(view, _find_visible_btn(view, "I have recorded the recovery key"))
+        QTest.qWait(30)
+        assert controller.view["setup"]["confirmed"] is True
+        for digit in "4821":
+            _tap_item(view, _find_visible_btn(view, digit))
+        _tap_item(view, _find_visible_btn(view, "OK"))
+        QTest.qWait(30)
+        assert controller.view["setup"]["confirming"] is True
+        for digit in "4821":
+            _tap_item(view, _find_visible_btn(view, digit))
+        _tap_item(view, _find_visible_btn(view, "OK"))
+        wait_for_passcode(controller)
+        assert not till.needs_setup
+        assert controller.view["screen"] == "start"
+    finally:
+        _close_view(view, controller)
+        till.close()
+    assert not [m for m in qt_messages if ".qml" in m]

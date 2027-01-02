@@ -52,3 +52,8 @@ def test_button_outline_stands_off_the_screen() -> None:
 @pytest.mark.parametrize("surface", ["canvasBg", "surface", "warningSurface"])
 def test_warning_border_stands_out_against_surfaces(surface: str) -> None:
     assert _ratio("warningBorder", surface) >= 3
+
+
+@pytest.mark.parametrize("surface", ["canvasBg", "surface"])
+def test_scrollbar_thumb_stands_out_against_surfaces(surface: str) -> None:
+    assert _ratio("scrollbarThumb", surface) >= 3

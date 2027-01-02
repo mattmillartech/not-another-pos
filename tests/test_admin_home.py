@@ -22,6 +22,7 @@ SECTIONS = {
     "Reports & close day": "reports",
     "Settings": "settings",
     "Customers": "customers",
+    "Shop & branding": "shop",
 }
 
 
@@ -99,7 +100,8 @@ HEADERS = {
     "close": "Reports",
     "tax": "Settings",
     "staff": "Settings",
-    "shop": "Settings",
+    "shop": "Admin",
+    "branding": "Shop & branding",
     "methods": "Settings",
     "import": "Products",
 }
@@ -123,10 +125,10 @@ def test_a_trial_header_has_only_back_and_exit(trial_shop: ScreenHarness, screen
 
 def test_a_double_tap_on_the_agent_tile_does_nothing_more(trial_shop: ScreenHarness) -> None:
     open_admin(trial_shop)
-    click(trial_shop, 512, 496)
+    click(trial_shop, 817, 462)
     assert trial_shop.app.view["screen"] == "agent"
     before = trial_shop.app.view
-    click(trial_shop, 512, 496)
+    click(trial_shop, 817, 462)
     QTest.qWait(30)
     assert trial_shop.app.view == before
 
@@ -289,7 +291,7 @@ def test_back_and_exit_are_off_while_a_file_is_read_or_written(
 def test_admin_home_message_does_not_overlap_any_tile_with_agent(
     app: QGuiApplication, qt_messages: list[str], tmp_path: Path
 ) -> None:
-    """With hasAgent=True (10 tiles), the status Message never intersects any tile at 1024x768."""
+    """With hasAgent=True (11 tiles), the status Message never intersects any tile at 1024x768."""
     from PySide6.QtQuick import QQuickItem
 
     from napos.devices.scanner import BarcodeScannerSimulator
@@ -325,7 +327,7 @@ def test_admin_home_message_does_not_overlap_any_tile_with_agent(
                 walk(child)
 
         walk(root)
-        assert len(tiles) == 10
+        assert len(tiles) == 11
         for tile in tiles:
             tile_rect = tile.mapRectToScene(QRectF(0, 0, tile.width(), tile.height()))
             assert tile_rect.left() >= 0 and tile_rect.right() <= 1024
