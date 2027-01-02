@@ -7,21 +7,20 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from ..agent.protocol import MAX_PENDING, MAX_PRICE, SHOP_FIELD_LIMITS, Proposal, mapping, text
+from ..agent.protocol import MAX_PENDING, MAX_PRICE, Proposal, mapping, text
 from ..data.database import transaction
-from ..domain import shop as shop_domain
 from ..domain.sale import Product
-from ..domain.shop import ShopProfile
+from ..domain.shop import SHOP_FIELD_MAX_LENGTHS, ShopProfile, has_control_char
 from ..services.agent import enqueue_web_proposals
 from ..services.till import Till
 
-
-def _shop_field_limits() -> dict[str, int]:
-    limits: object = getattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS", None)
-    if isinstance(limits, dict):
-        return {str(k): int(v) for k, v in limits.items()}
-    return SHOP_FIELD_LIMITS
-
+_IDENTITY_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("shortName", "short_name", "Short name"),
+    ("phone", "phone", "Phone"),
+    ("website", "website", "Website"),
+    ("address", "address", "Address"),
+    ("social", "social", "Social"),
+)
 
 ErrorCode = Literal[
     "stale_revision",
@@ -95,9 +94,15 @@ class Catalogue:
 
     def snapshot(self, administrator: str | None = None) -> dict[str, object]:
         self._authorize(administrator)
+        profile = self.till.shop_profile
         return {
-            "shop": self.till.shop_profile.name,
-            "footer": self.till.shop_profile.receipt_footer,
+            "shop": profile.name,
+            "shortName": profile.short_name,
+            "phone": profile.phone,
+            "website": profile.website,
+            "address": profile.address,
+            "social": profile.social,
+            "footer": profile.receipt_footer,
             "products": [
                 {
                     "key": p.key,
@@ -122,18 +127,80 @@ class Catalogue:
         if not isinstance(rows, list) or len(rows) > MAX_PENDING:
             raise CatalogueError("Review up to 16 products together.", code="batch_limit")
         current = self.till.shop_profile
-        if body.get("previous") != [current.name, current.receipt_footer]:
+        has_identity_fields = any(raw_key in body for raw_key, _, _ in _IDENTITY_FIELDS)
+        previous = body.get("previous")
+        current_base = [current.name, current.receipt_footer]
+        current_full_list = [
+            current.name,
+            current.short_name,
+            current.phone,
+            current.website,
+            current.address,
+            current.social,
+            current.receipt_footer,
+        ]
+        current_full_dict = {
+            "shop": current.name,
+            "shortName": current.short_name,
+            "phone": current.phone,
+            "website": current.website,
+            "address": current.address,
+            "social": current.social,
+            "footer": current.receipt_footer,
+        }
+        if isinstance(previous, dict):
+            previous_ok = previous == current_full_dict
+        elif isinstance(previous, list):
+            if has_identity_fields:
+                previous_ok = previous == current_full_list
+            else:
+                previous_ok = previous in (current_base, current_full_list)
+        else:
+            previous_ok = False
+        if not previous_ok:
             raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
+
+        def _optional_identity(raw_key: str, attr_name: str, current_value: str, label: str) -> str:
+            if raw_key not in body:
+                return current_value
+            value = body.get(raw_key)
+            if not isinstance(value, str):
+                raise CatalogueError(f"{label} must be text.", code="invalid_input")
+            if "\n" in value or "\r" in value:
+                raise CatalogueError(f"{label} must be a single line.", code="invalid_input")
+            if has_control_char(value) or any(not ch.isprintable() for ch in value):
+                raise CatalogueError(f"{label} contains unsupported control characters.", code="invalid_input")
+            if value == current_value:
+                return current_value
+            cleaned = " ".join(value.split())
+            limit = SHOP_FIELD_MAX_LENGTHS[attr_name]
+            if len(value) > limit or len(cleaned) > limit:
+                raise CatalogueError(f"{label} is too long.", code="invalid_input")
+            return cleaned
+
         profile = replace(
             current,
             name=_edited(body.get("shop"), current.name, "shop name", optional=not current.name.strip()),
+            short_name=_optional_identity("shortName", "short_name", current.short_name, "Short name"),
+            phone=_optional_identity("phone", "phone", current.phone, "Phone"),
+            website=_optional_identity("website", "website", current.website, "Website"),
+            address=_optional_identity("address", "address", current.address, "Address"),
+            social=_optional_identity("social", "social", current.social, "Social"),
             receipt_footer=_edited(body.get("footer"), current.receipt_footer, "footer", optional=True),
         )
-        profile.check()
+        try:
+            profile.check()
+        except ValueError as error:
+            raise CatalogueError(str(error), code="invalid_input") from error
         updates: dict[str, Product] = {}
         summary = []
         for label, before, after in (
             ("Shop", current.name, profile.name),
+            ("Short name", current.short_name, profile.short_name),
+            ("Phone", current.phone, profile.phone),
+            ("Website", current.website, profile.website),
+            ("Address", current.address, profile.address),
+            ("Social", current.social, profile.social),
             ("Footer", current.receipt_footer, profile.receipt_footer),
         ):
             if before != after:
@@ -238,7 +305,7 @@ class Catalogue:
         proposals: list[Proposal] = []
         if draft.original != draft.profile:
             shop_fields: dict[str, object] = {}
-            for field_name in _shop_field_limits():
+            for field_name in SHOP_FIELD_MAX_LENGTHS:
                 if hasattr(draft.profile, field_name):
                     before = getattr(draft.original, field_name)
                     after = getattr(draft.profile, field_name)
