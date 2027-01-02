@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -285,6 +286,27 @@ def test_ci_workflow_disables_checkout_credential_persistence() -> None:
     )
 
 
+def _extract_ci_gate_expected_jobs(script: str) -> set[str]:
+    """Extract the literal job sets enforced by the `ci-gate` script."""
+    tree = ast.parse(script)
+    sets: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"always_required", "full_mode_jobs", "attest_jobs"}:
+                value = ast.literal_eval(node.value)
+                assert isinstance(value, set) and all(isinstance(item, str) for item in value)
+                sets[name] = value
+
+    assert set(sets) == {"always_required", "full_mode_jobs", "attest_jobs"}, (
+        f"Expected always_required, full_mode_jobs, and attest_jobs in ci-gate script, found: {sorted(sets)}"
+    )
+    assert sets["always_required"].isdisjoint(sets["full_mode_jobs"])
+    assert sets["always_required"].isdisjoint(sets["attest_jobs"])
+    assert sets["full_mode_jobs"].isdisjoint(sets["attest_jobs"])
+    return sets["always_required"] | sets["full_mode_jobs"] | sets["attest_jobs"]
+
+
 def test_ci_gate_covers_every_ci_job() -> None:
     workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
     jobs = _parse_workflow_jobs(workflow_text)
@@ -300,6 +322,13 @@ def test_ci_gate_covers_every_ci_job() -> None:
     unknown = sorted(gate_needs - upstream_jobs)
     assert not unknown, f"Unknown or self-referential jobs listed in `ci-gate` `needs`: {unknown}"
     assert len(gate_needs_list) == len(gate_needs), f"Duplicate entries in `ci-gate` `needs`: {gate_needs_list}"
+
+    script = _extract_ci_gate_python_script(jobs["ci-gate"])
+    expected_jobs = _extract_ci_gate_expected_jobs(script)
+    assert gate_needs == expected_jobs, (
+        f"`ci-gate` `needs` ({sorted(gate_needs)}) must stay in exact lockstep with "
+        f"`expected_jobs` in the ci-gate script ({sorted(expected_jobs)})"
+    )
 
 
 def test_ci_gate_missing_job_detector_catches_unwired_job() -> None:
@@ -385,6 +414,24 @@ def _full_ci_gate_payload(
         (_full_ci_gate_payload(docs_only="false", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
         (_full_ci_gate_payload(docs_only="false", attest_result="success"), "push", "refs/heads/main", True),
         (_full_ci_gate_payload(docs_only="true", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
+        (
+            _full_ci_gate_payload(docs_only="false", attest_result="skipped"),
+            "workflow_dispatch",
+            "refs/heads/main",
+            True,
+        ),
+        (
+            _full_ci_gate_payload(docs_only="true", attest_result="skipped"),
+            "workflow_dispatch",
+            "refs/heads/main",
+            False,
+        ),
+        (
+            _full_ci_gate_payload(docs_only="false", overrides={"arch": "skipped"}),
+            "pull_request",
+            "refs/pull/1/merge",
+            False,
+        ),
         (
             _full_ci_gate_payload(overrides={"package-windows": "failure", "install-windows": "skipped"}),
             "pull_request",

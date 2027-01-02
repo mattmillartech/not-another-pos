@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -221,15 +222,23 @@ def test_classify_unknown_event_and_empty_delta_fail_closed(tmp_path: Path) -> N
     )
     assert res_same.docs_only is False
 
-    # Unsupported event
-    res_unknown = DOCS_CI.classify_change(
-        repo,
-        event_name="workflow_dispatch",
-        pr_base=base_sha,
-        pr_head=empty_head,
-    )
-    assert res_unknown.docs_only is False
-    assert "unsupported event" in res_unknown.reason.lower()
+    # Unsupported events fail closed
+    for unsupported_event in (
+        "workflow_dispatch",
+        "schedule",
+        "merge_group",
+        "pull_request_target",
+        "release",
+        "",
+    ):
+        res_unknown = DOCS_CI.classify_change(
+            repo,
+            event_name=unsupported_event,
+            pr_base=base_sha,
+            pr_head=empty_head,
+        )
+        assert res_unknown.docs_only is False
+        assert "unsupported event" in res_unknown.reason.lower()
 
 
 def test_classify_missing_base_zero_sha_and_shallow_clone_fail_closed(tmp_path: Path) -> None:
@@ -678,6 +687,42 @@ def _run_ci_gate(
     )
 
 
+def _extract_ci_gate_needs_from_workflow() -> list[str]:
+    text = CI_WORKFLOW.read_text(encoding="utf-8")
+    match = re.search(
+        r"^  ci-gate:\n.*?\n    needs:\n(?P<items>(?:      - [^\n]+\n)+)",
+        text,
+        re.MULTILINE | re.DOTALL,
+    )
+    assert match is not None, "Expected `needs:` list on `ci-gate` job in .github/workflows/ci.yml"
+    return [line.strip()[2:].strip() for line in match.group("items").splitlines() if line.strip().startswith("- ")]
+
+
+def test_ci_gate_needs_list_stays_in_exact_lockstep_with_expected_jobs() -> None:
+    needs_list = _extract_ci_gate_needs_from_workflow()
+    assert len(needs_list) == len(set(needs_list)), f"Duplicate entries in ci-gate needs: {needs_list}"
+    needs_set = set(needs_list)
+
+    expected_16 = {"classify", "test", *CI_GATE_FULL_MODE_JOBS, *CI_GATE_ATTEST_JOBS}
+    assert len(expected_16) == 16
+    assert needs_set == expected_16
+
+    script = _extract_ci_gate_script()
+    tree = ast.parse(script)
+    script_sets: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"always_required", "full_mode_jobs", "attest_jobs"}:
+                value = ast.literal_eval(node.value)
+                assert isinstance(value, set)
+                script_sets[name] = value
+
+    assert set(script_sets) == {"always_required", "full_mode_jobs", "attest_jobs"}
+    script_expected_jobs = script_sets["always_required"] | script_sets["full_mode_jobs"] | script_sets["attest_jobs"]
+    assert needs_set == script_expected_jobs
+
+
 @pytest.mark.parametrize(
     ("docs_only", "event_name", "event_ref"),
     [
@@ -686,6 +731,9 @@ def _run_ci_gate(
         ("false", "pull_request", "refs/pull/504/merge"),
         ("false", "push", "refs/heads/main"),
         ("false", "push", "refs/heads/feature"),
+        ("false", "workflow_dispatch", "refs/heads/main"),
+        ("false", "schedule", "refs/heads/main"),
+        ("false", "merge_group", "refs/heads/gh-readonly-queue/main/pr-504"),
     ],
 )
 def test_ci_gate_accepts_valid_docs_only_and_full_mode_payloads(
@@ -696,6 +744,17 @@ def test_ci_gate_accepts_valid_docs_only_and_full_mode_payloads(
     payload = _make_ci_gate_payload(docs_only=docs_only, event_name=event_name, event_ref=event_ref)
     proc = _run_ci_gate(payload, event_name=event_name, event_ref=event_ref)
     assert proc.returncode == 0, f"Expected ci-gate pass, got {proc.returncode}: {proc.stderr}"
+
+
+@pytest.mark.parametrize(
+    "unsupported_event",
+    ("workflow_dispatch", "schedule", "merge_group", "pull_request_target", "release"),
+)
+def test_ci_gate_rejects_docs_only_true_on_unsupported_events(unsupported_event: str) -> None:
+    payload = _make_ci_gate_payload(docs_only="true", event_name=unsupported_event, event_ref="refs/heads/main")
+    proc = _run_ci_gate(payload, event_name=unsupported_event, event_ref="refs/heads/main")
+    assert proc.returncode != 0, f"Expected ci-gate to reject docs_only=true on event {unsupported_event!r}"
+    assert "not permitted for event" in proc.stderr
 
 
 def test_ci_gate_rejects_synthetic_full_path_all_non_test_skips() -> None:
@@ -735,16 +794,39 @@ def test_ci_gate_requires_attestation_success_on_full_main_push_and_skip_on_pr(a
     assert proc_push.returncode != 0
     assert f"{attest_job}=skipped (expected success)" in proc_push.stderr
 
-    # Full PR: unexpected attestation failure or non-skip must fail
-    pr_payload = _make_ci_gate_payload(
+    # Full PR: unexpected attestation failure or success must fail
+    for bad_pr_result in ("failure", "success"):
+        pr_payload = _make_ci_gate_payload(
+            docs_only="false",
+            event_name="pull_request",
+            event_ref="refs/pull/504/merge",
+            overrides={attest_job: {"result": bad_pr_result}},
+        )
+        proc_pr = _run_ci_gate(pr_payload, event_name="pull_request", event_ref="refs/pull/504/merge")
+        assert proc_pr.returncode != 0
+        assert f"{attest_job}={bad_pr_result} (expected skipped)" in proc_pr.stderr
+
+    # Full push to non-main branch: unexpected attestation success must fail
+    feature_payload = _make_ci_gate_payload(
         docs_only="false",
-        event_name="pull_request",
-        event_ref="refs/pull/504/merge",
-        overrides={attest_job: {"result": "failure"}},
+        event_name="push",
+        event_ref="refs/heads/feature",
+        overrides={attest_job: {"result": "success"}},
     )
-    proc_pr = _run_ci_gate(pr_payload, event_name="pull_request", event_ref="refs/pull/504/merge")
-    assert proc_pr.returncode != 0
-    assert f"{attest_job}=failure (expected skipped)" in proc_pr.stderr
+    proc_feature = _run_ci_gate(feature_payload, event_name="push", event_ref="refs/heads/feature")
+    assert proc_feature.returncode != 0
+    assert f"{attest_job}=success (expected skipped)" in proc_feature.stderr
+
+    # Docs-only push to main: unexpected attestation success must fail
+    docs_main_payload = _make_ci_gate_payload(
+        docs_only="true",
+        event_name="push",
+        event_ref="refs/heads/main",
+        overrides={attest_job: {"result": "success"}},
+    )
+    proc_docs_main = _run_ci_gate(docs_main_payload, event_name="push", event_ref="refs/heads/main")
+    assert proc_docs_main.returncode != 0
+    assert f"{attest_job}=success (expected skipped)" in proc_docs_main.stderr
 
 
 @pytest.mark.parametrize(
@@ -791,9 +873,14 @@ def test_ci_gate_rejects_unexpected_job_records_and_docs_only_violations() -> No
     assert proc_extra.returncode != 0
     assert "unexpected=mystery-job" in proc_extra.stderr
 
-    # Docs-only with test skipped
-    test_skipped = _make_ci_gate_payload(docs_only="true", overrides={"test": {"result": "skipped"}})
-    assert _run_ci_gate(test_skipped).returncode != 0
+    # Docs-only and full-mode with test skipped
+    test_skipped_docs = _make_ci_gate_payload(docs_only="true", overrides={"test": {"result": "skipped"}})
+    assert _run_ci_gate(test_skipped_docs).returncode != 0
+
+    test_skipped_full = _make_ci_gate_payload(docs_only="false", overrides={"test": {"result": "skipped"}})
+    proc_test_full = _run_ci_gate(test_skipped_full)
+    assert proc_test_full.returncode != 0
+    assert "test=skipped (expected success)" in proc_test_full.stderr
 
     # Docs-only with unexpected full-mode job success or failure
     unexpected_success = _make_ci_gate_payload(docs_only="true", overrides={"package-deb": {"result": "success"}})

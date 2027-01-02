@@ -754,6 +754,13 @@ jobs:
               print(f"CI gate failed: invalid classify.outputs.docs_only={docs_only!r}", file=sys.stderr)
               sys.exit(1)
 
+          if docs_only == "true" and event_name not in {"pull_request", "push"}:
+              print(
+                  f"CI gate failed: docs_only='true' is not permitted for event={event_name!r}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
           print(f"classification: docs_only={docs_only} event={event_name} ref={event_ref}")
 
           expect_attest = (
