@@ -1,6 +1,6 @@
 # Not Another POS
 
-A free and open-source point of sale for small shops and market stalls.
+A source-available, offline-first point of sale for small shops and market stalls.
 
 - Runs as a native desktop application on a touch screen. It is not a web app.
 - Works with no network connection.
@@ -38,9 +38,13 @@ Choose a folder, best on a USB stick, under Admin, Settings, Backups and a trial
 
 ## Licence
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+Starting with version **`0.0.2`**, Not Another POS is **source-available, not open source**, under the unmodified **Business Source License 1.1 (`BUSL-1.1`)** (Licensor: **Matt Millar, carrying on business as Matt Millar Technology Solutions**). Each `BUSL-1.1` version automatically converts to **`GPL-3.0-or-later`** on its version-specific fixed **Change Date** (at most four years from its first public distribution, never rolling). See [LICENSE](LICENSE) and the version-specific [Change Date ledger](CHANGE_DATES.md).
 
-The screens use the Inter font and JetBrains Mono for receipt previews, both under the SIL Open Font License 1.1. See the [Inter licence](src/napos/ui/fonts/LICENSE.txt) and [JetBrains Mono licence](src/napos/ui/fonts/OFL-JetBrainsMono.txt).
+- **Community production-use grant (up to 2 active sales tills):** Free self-managed production use for up to **two (2) active sales tills** in total per business group (including entities under common control). Customer-facing displays, read-only administration or reporting views, inactive standby/backup terminals, and isolated development, test, or demo environments do not count as active sales tills.
+- **Commercial / OEM preinstallation & hardware bundles:** Production use above two active sales tills requires commercial production rights. Where Not Another POS is supplied as part of a commercial preinstallation or hardware bundle for customers, the free two-till production grant applies to the supplied installation only if the supplier has arranged commercial production rights from the Licensor covering that customer's installation; independently installed copies otherwise qualify under the two-till allowance.
+- **Standard BUSL-1.1 rights & offline-first guarantee:** Standard `BUSL-1.1` rights to copy, modify, create derivative works, redistribute source or binaries, and perform non-production use are untouched, and no fee is imposed merely for copying or redistribution. Not Another POS is offline-first with **no checkout lockout and no customer data lockout** — your encrypted database, backups, and exports remain under your control.
+- **Legacy `0.0.1` GPL-3.0-or-later rights:** Version `0.0.1` and all prior commits remain permanently under `GPL-3.0-or-later` with no retroactive relicensing.
+- **Third-party components & notices:** Bundled third-party components remain under their own independent licences — including the Inter font ([src/napos/ui/fonts/LICENSE.txt](src/napos/ui/fonts/LICENSE.txt)) and JetBrains Mono for receipt previews ([src/napos/ui/fonts/OFL-JetBrainsMono.txt](src/napos/ui/fonts/OFL-JetBrainsMono.txt)) under the SIL Open Font License 1.1, and the allowlisted dynamically linked Qt 6 / PySide6 / Shiboken6 runtime under `LGPL-3.0-only` (see [packaging/THIRD_PARTY_COMPLIANCE.md](packaging/THIRD_PARTY_COMPLIANCE.md) for SBOM, third-party notices, relinking instructions, and corresponding source).
 
 ## Agent connector
 

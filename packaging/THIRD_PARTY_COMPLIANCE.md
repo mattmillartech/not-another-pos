@@ -1,6 +1,6 @@
 # Third-Party Runtime Compliance & LGPL Qt Relinking Guide
 
-> **License status**: Not Another POS remains licensed under **`GPL-3.0-or-later`** (see `LICENSE` and `pyproject.toml`). This document and the accompanying packaging tooling (`packaging/ci/check_installed.py`) qualify a minimal, allowlisted LGPL-3.0-only Qt runtime and third-party notice/SBOM inventory as a prerequisite for Issue #479 (see Issue #480). No third-party component is relicensed.
+> **License status**: Starting with version `0.0.2`, Not Another POS is licensed under unmodified **`BUSL-1.1`** (source-available, converting automatically to **`GPL-3.0-or-later`** on each version's fixed Change Date; Licensor: Matt Millar, carrying on business as Matt Millar Technology Solutions — see `LICENSE`, `CHANGE_DATES.md`, and `pyproject.toml`). Legacy `0.0.1` commits remain permanently under `GPL-3.0-or-later`. This document and the accompanying packaging tooling (`packaging/ci/check_installed.py`) qualify a minimal, allowlisted `LGPL-3.0-only` Qt runtime and third-party notice/SBOM inventory (see Issues #480 and #479). No third-party component is relicensed.
 
 ## 1. Allowlisted LGPL-Compatible Qt Runtime
 
@@ -36,7 +36,7 @@ Developer/build tools (`qmllint`, `qmlformat`, etc.) are used only in CI/develop
 
 Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES.txt` directly from the actual staged runtime contents, and bundles exact, unmodified canonical license texts under `<prefix>/licenses/`:
 
-- `licenses/GPL-3.0-only.txt` — GNU General Public License v3.0 (required companion text per LGPL-3.0-only Section 4(c), plus application licence text)
+- `licenses/GPL-3.0-only.txt` — GNU General Public License v3.0 (required companion text per LGPL-3.0-only Section 4(c), Change License text for `BUSL-1.1` conversion, and legacy `0.0.1` application licence text)
 - `licenses/LGPL-3.0-only.txt` — GNU Lesser General Public License v3.0 (Qt 6.12.1, PySide6-Essentials 6.12.1, shiboken6 6.12.1)
 - `licenses/Apache-2.0.txt` — Apache License 2.0 (OpenSSL statically linked by `sqlcipher3`, Argon2)
 - `licenses/BSD-3-Clause-pyserial.txt` — BSD 3-Clause License and copyright for `pyserial 3.5`
@@ -79,8 +79,9 @@ Upstream `qt.io` URLs are listed for reference only and **do not by themselves s
     - Distributor download URL: `https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/vendor-SHA256SUMS`
 - **Retention Guard (keep source-only release when retiring old installers)**:
   - The source-only release `third-party-source-qt-6.12.1` (and any release matching tag prefix `third-party-source-`) **must be retained when retiring old NAPOS application installers or binary releases** and kept publicly accessible for at least 3 years after the last distribution of any binary depending on Qt `6.12.1`.
-  - This retention guard is embedded in `SBOM.json` (`corresponding_source.retention_guard`), rendered in `THIRD_PARTY_NOTICES.txt`, enforced by `check_installed.py verify`, and guarded programmatically by `is_protected_corresponding_source_release()` / `assert_release_retirement_safe()` in `packaging/ci/check_installed.py`.
-- **Written Offer (valid for at least 3 years)**: Every package also ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer). No application licence change or final legal qualification is claimed here; independent legal review remains required before Issue #479.
+  - This retention guard is embedded in `SBOM.json` (`corresponding_source.retention_guard`), rendered in `THIRD_PARTY_NOTICES.txt`, enforced by `check_installed.py verify`, and guarded programmatically by `is_protected_corresponding_source_release()` / `assert_release_retirement_safe()` in `packaging/ci/check_installed.py` and the dry-run-only retirement planning CLI `packaging/ci/retire_legacy_binaries.py`.
+  - **Scope & historical workflow note**: CI build artifacts use 7-day retention (`retention-days: 7`) and there are no public NAPOS application release tags initially (only the source-only `third-party-source-qt-6.12.1` release). Ephemeral CI/PR test artifacts are distinct from authorized official distributions. Adding `verify-release-gate` to new commits validates new runs and does **not** prevent reruns of historical pre-`0.0.2` workflow runs from executing their old committed YAML. `packaging/ci/retire_legacy_binaries.py` is strictly dry-run-only (refusing `--execute`) until a separate audited post-cutover `main`-push qualification and safe deletion proof is completed.
+- **Written Offer (valid for at least 3 years)**: Every package also ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer). Adoption of `BUSL-1.1` is a project decision documented in Issue #479; this document does not assert a legal opinion.
 
 Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), catalogued bundled font (`bundled_fonts`, covering `.otf` and `.ttf` files for Inter and JetBrains Mono) and bundled font license file (`bundled_font_licenses`), bundled canonical license file (`license_files`), and `THIRD_PARTY_NOTICES.txt` (`notices_file`), plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated (including fail-closed `napos/ui/fonts/` directory verification for uncatalogued/unrecorded fonts, unexpected files, orphaned font licenses, and verbatim notice embedding) during `check_installed.py verify`.
 
@@ -101,12 +102,12 @@ Verification runs with `QML_IMPORT_TRACE=1` and `QT_DEBUG_PLUGINS=1` under both 
 
 ## 5. Per-Platform SBOM, Notice & License Bundle Locations
 
-| Package | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` | Installed Unmodified `licenses/` |
-| --- | --- | --- | --- |
-| Debian / Ubuntu (`.deb`) | `/opt/napos/SBOM.json` | `/opt/napos/THIRD_PARTY_NOTICES.txt` | `/opt/napos/licenses/{GPL-3.0-only,LGPL-3.0-only,Apache-2.0,BSD-3-Clause-pyserial,BSD-3-Clause-SQLCipher}.txt` |
-| Arch Linux (`.pkg.tar.*`) | `/usr/lib/napos-runtime/SBOM.json` (and `/usr/share/licenses/not-another-pos/SBOM.json`) | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` (and `/usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt`) | `/usr/lib/napos-runtime/licenses/*.txt` (and `/usr/share/licenses/not-another-pos/licenses/*.txt`) |
-| Fedora (`.rpm`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` | `/usr/lib/napos-runtime/licenses/*.txt` (and `%license` under `/usr/share/licenses/not-another-pos/`) |
-| Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` | `%LOCALAPPDATA%\Programs\Not Another POS\licenses\*.txt` |
+| Package | Installed Application `LICENSE` (`BUSL-1.1`) | Installed `SBOM.json` | Installed `THIRD_PARTY_NOTICES.txt` | Installed Unmodified `licenses/` |
+| --- | --- | --- | --- | --- |
+| Debian / Ubuntu (`.deb`) | `/opt/napos/LICENSE` (and `/usr/share/doc/not-another-pos/copyright`) | `/opt/napos/SBOM.json` | `/opt/napos/THIRD_PARTY_NOTICES.txt` | `/opt/napos/licenses/{GPL-3.0-only,LGPL-3.0-only,Apache-2.0,BSD-3-Clause-pyserial,BSD-3-Clause-SQLCipher}.txt` |
+| Arch Linux (`.pkg.tar.*`) | `/usr/lib/napos-runtime/LICENSE` (and `/usr/share/licenses/not-another-pos/LICENSE`) | `/usr/lib/napos-runtime/SBOM.json` (and `/usr/share/licenses/not-another-pos/SBOM.json`) | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` (and `/usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt`) | `/usr/lib/napos-runtime/licenses/*.txt` (and `/usr/share/licenses/not-another-pos/licenses/*.txt`) |
+| Fedora (`.rpm`) | `/usr/lib/napos-runtime/LICENSE` (and `/usr/share/licenses/not-another-pos/LICENSE`) | `/usr/lib/napos-runtime/SBOM.json` | `/usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt` | `/usr/lib/napos-runtime/licenses/*.txt` (and `%license` under `/usr/share/licenses/not-another-pos/`) |
+| Windows installer (`.exe`) | `%LOCALAPPDATA%\Programs\Not Another POS\LICENSE` | `%LOCALAPPDATA%\Programs\Not Another POS\SBOM.json` | `%LOCALAPPDATA%\Programs\Not Another POS\THIRD_PARTY_NOTICES.txt` | `%LOCALAPPDATA%\Programs\Not Another POS\licenses\*.txt` |
 
 ## 6. LGPL-3.0-only Dynamic Library Replacement / Relinking Instructions
 

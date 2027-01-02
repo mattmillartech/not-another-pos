@@ -49,6 +49,7 @@ Remove-Item -Recurse -Force "$runtime\Scripts"
 Copy-Item "$root\packaging\windows\napos-kiosk-watch.pyw" $payload
 Copy-Item "$root\packaging\windows\napos.cmd" $payload
 Copy-Item "$root\packaging\THIRD_PARTY_COMPLIANCE.md" $payload
+Copy-Item "$root\CHANGE_DATES.md" $payload
 
 $compiler = Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"
 & $compiler /Qp "/DAppVersion=$version" "/DPayload=$payload" "/O$packages" "$root\packaging\windows\napos.iss"

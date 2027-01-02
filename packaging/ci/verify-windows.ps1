@@ -759,6 +759,12 @@ if ($MyInvocation.InvocationName -ne '.') {
 
     if (-not (Test-Path "$app\napos-kiosk-watch.pyw")) { throw "Missing $app\napos-kiosk-watch.pyw after install." }
     if (-not (Test-Path "$app\napos.cmd")) { throw "Missing $app\napos.cmd after install." }
+    if (-not (Test-Path "$app\LICENSE")) { throw "Missing $app\LICENSE after install." }
+    if (-not (Test-Path "$app\CHANGE_DATES.md")) { throw "Missing $app\CHANGE_DATES.md after install." }
+    $licenseContent = Get-Content -LiteralPath "$app\LICENSE" -Raw
+    if ($licenseContent -notmatch "Business Source License 1\.1" -or $licenseContent -notmatch "Matt Millar, carrying on business as Matt Millar Technology Solutions") {
+        throw "Installed $app\LICENSE does not contain expected BUSL-1.1 terms and Licensor."
+    }
     if (-not (Test-Path "$app\SBOM.json")) { throw "Missing $app\SBOM.json after install." }
     if (-not (Test-Path "$app\THIRD_PARTY_NOTICES.txt")) { throw "Missing $app\THIRD_PARTY_NOTICES.txt after install." }
     if (-not (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md")) { throw "Missing $app\THIRD_PARTY_COMPLIANCE.md after install." }
@@ -939,6 +945,8 @@ if ($MyInvocation.InvocationName -ne '.') {
     if (Test-Path "$app\napos-runtime") { throw "Uninstalling left the program behind." }
     if (Test-Path "$app\napos-kiosk-watch.pyw") { throw "Uninstalling left napos-kiosk-watch.pyw behind." }
     if (Test-Path "$app\napos.cmd") { throw "Uninstalling left napos.cmd behind." }
+    if (Test-Path "$app\LICENSE") { throw "Uninstalling left LICENSE behind." }
+    if (Test-Path "$app\CHANGE_DATES.md") { throw "Uninstalling left CHANGE_DATES.md behind." }
     if (Test-Path "$app\SBOM.json") { throw "Uninstalling left SBOM.json behind." }
     if (Test-Path "$app\THIRD_PARTY_NOTICES.txt") { throw "Uninstalling left THIRD_PARTY_NOTICES.txt behind." }
     if (Test-Path "$app\THIRD_PARTY_COMPLIANCE.md") { throw "Uninstalling left THIRD_PARTY_COMPLIANCE.md behind." }

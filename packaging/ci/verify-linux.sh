@@ -125,6 +125,11 @@ grep -Fqx 'Categories=Office;Finance;' "$desktop_entry"
 grep -Fq '/usr/bin/napos-gui --trial' "$desktop_entry"
 as_till /usr/bin/napos --help
 
+test -f "$prefix/LICENSE"
+as_till test -r "$prefix/LICENSE"
+grep -Fq 'Business Source License 1.1' "$prefix/LICENSE"
+grep -Fq 'Matt Millar, carrying on business as Matt Millar Technology Solutions' "$prefix/LICENSE"
+grep -Fq 'GNU General Public License v3.0 or later (GPL-3.0-or-later)' "$prefix/LICENSE"
 test -f "$prefix/SBOM.json"
 test -f "$prefix/THIRD_PARTY_NOTICES.txt"
 as_till test -r "$prefix/SBOM.json"
@@ -138,6 +143,20 @@ for lic_name in \
     test -f "$prefix/licenses/$lic_name"
     as_till test -r "$prefix/licenses/$lic_name"
 done
+if [ "$format" = "deb" ]; then
+    test -f "$prefix/CHANGE_DATES.md"
+    as_till test -r "$prefix/CHANGE_DATES.md"
+    test -f /usr/share/doc/not-another-pos/copyright
+    grep -Fq 'License: BUSL-1.1' /usr/share/doc/not-another-pos/copyright
+    grep -Fq 'Matt Millar, carrying on business as Matt Millar Technology Solutions' /usr/share/doc/not-another-pos/copyright
+fi
+if [ "$format" = "arch" ] || [ "$format" = "fedora" ]; then
+    test -f /usr/share/licenses/not-another-pos/LICENSE
+    as_till test -r /usr/share/licenses/not-another-pos/LICENSE
+    "$python_bin" -I -c 'import pathlib, sys; sys.exit(0 if pathlib.Path(sys.argv[1]).read_bytes() == pathlib.Path(sys.argv[2]).read_bytes() else 1)' \
+        "$prefix/LICENSE" \
+        /usr/share/licenses/not-another-pos/LICENSE
+fi
 if [ "$format" = "arch" ]; then
     test -f /usr/share/licenses/not-another-pos/SBOM.json
     test -f /usr/share/licenses/not-another-pos/THIRD_PARTY_NOTICES.txt
