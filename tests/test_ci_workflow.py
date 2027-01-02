@@ -344,36 +344,86 @@ def test_ci_gate_job_configuration_is_lightweight_and_always_runs() -> None:
     assert not any(re.match(r"^\s*container:", line) for line in gate_lines)
 
 
+def _full_ci_gate_payload(
+    *,
+    docs_only: str = "false",
+    attest_result: str = "skipped",
+    overrides: dict[str, str] | None = None,
+) -> dict[str, object]:
+    full_result = "skipped" if docs_only == "true" else "success"
+    payload: dict[str, object] = {
+        "classify": {"result": "success", "outputs": {"docs_only": docs_only, "reason": "test"}},
+        "test": {"result": "success"},
+        "arch": {"result": full_result},
+        "fedora": {"result": full_result},
+        "package-deb": {"result": full_result},
+        "install-deb": {"result": full_result},
+        "package-arch": {"result": full_result},
+        "install-arch": {"result": full_result},
+        "package-rpm": {"result": full_result},
+        "install-rpm": {"result": full_result},
+        "package-windows": {"result": full_result},
+        "install-windows": {"result": full_result},
+        "attest-deb": {"result": attest_result},
+        "attest-arch": {"result": attest_result},
+        "attest-rpm": {"result": attest_result},
+        "attest-windows": {"result": attest_result},
+    }
+    if overrides:
+        for job, result in overrides.items():
+            entry = payload.get(job)
+            if isinstance(entry, dict):
+                payload[job] = {**entry, "result": result}
+            else:
+                payload[job] = {"result": result}
+    return payload
+
+
 @pytest.mark.parametrize(
-    ("results", "should_pass"),
+    ("payload", "event_name", "event_ref", "should_pass"),
     [
-        ({"test": "success", "arch": "success", "install-windows": "success"}, True),
-        ({"test": "success", "package-deb": "skipped", "install-deb": "skipped"}, True),
-        ({"test": "success", "package-windows": "failure", "install-windows": "skipped"}, False),
-        ({"test": "success", "arch": "failure"}, False),
-        ({"test": "success", "fedora": "cancelled"}, False),
-        ({"test": "success", "install-rpm": "timed_out"}, False),
-        ({}, False),
+        (_full_ci_gate_payload(docs_only="false", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
+        (_full_ci_gate_payload(docs_only="false", attest_result="success"), "push", "refs/heads/main", True),
+        (_full_ci_gate_payload(docs_only="true", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
+        (
+            _full_ci_gate_payload(overrides={"package-windows": "failure", "install-windows": "skipped"}),
+            "pull_request",
+            "refs/pull/1/merge",
+            False,
+        ),
+        (_full_ci_gate_payload(overrides={"arch": "failure"}), "pull_request", "refs/pull/1/merge", False),
+        (_full_ci_gate_payload(overrides={"fedora": "cancelled"}), "pull_request", "refs/pull/1/merge", False),
+        (_full_ci_gate_payload(overrides={"install-rpm": "timed_out"}), "pull_request", "refs/pull/1/merge", False),
+        ({}, "pull_request", "refs/pull/1/merge", False),
     ],
 )
-def test_ci_gate_script_enforces_upstream_results(results: dict[str, str], should_pass: bool) -> None:
+def test_ci_gate_script_enforces_upstream_results(
+    payload: dict[str, object],
+    event_name: str,
+    event_ref: str,
+    should_pass: bool,
+) -> None:
     jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
     script = _extract_ci_gate_python_script(jobs["ci-gate"])
-    payload = {job: {"result": result} for job, result in results.items()}
 
     proc = subprocess.run(
         [sys.executable, "-"],
         input=script,
         text=True,
         capture_output=True,
-        env={**os.environ, "NEEDS_JSON": json.dumps(payload)},
+        env={
+            **os.environ,
+            "NEEDS_JSON": json.dumps(payload),
+            "EVENT_NAME": event_name,
+            "EVENT_REF": event_ref,
+        },
         check=False,
     )
 
     if should_pass:
         assert proc.returncode == 0, f"Expected exit 0, got {proc.returncode}: {proc.stderr}"
     else:
-        assert proc.returncode != 0, f"Expected non-zero exit for {results}, stdout={proc.stdout!r}"
+        assert proc.returncode != 0, f"Expected non-zero exit for {payload}, stdout={proc.stdout!r}"
 
 
 def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:

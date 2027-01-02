@@ -597,51 +597,220 @@ def test_ci_workflow_preserves_required_identities_and_release_policy() -> None:
             f"{job_header.strip()} must fail closed with docs_only != 'true'"
         )
 
+    # ci-gate passes explicit event context for conditional attestation checks
+    assert "EVENT_NAME: ${{ github.event_name }}" in text
+    assert "EVENT_REF: ${{ github.ref }}" in text
 
-@pytest.mark.parametrize(
-    ("results", "should_pass"),
-    [
-        (
-            {
-                "classify": "success",
-                "test": "success",
-                "arch": "skipped",
-                "fedora": "skipped",
-                "package-deb": "skipped",
-                "install-deb": "skipped",
-                "attest-deb": "skipped",
-            },
-            True,
-        ),
-        ({"classify": "skipped", "test": "success"}, False),
-        ({"classify": "success", "test": "skipped"}, False),
-        ({"classify": "failure", "test": "skipped"}, False),
-    ],
+
+CI_GATE_FULL_MODE_JOBS = (
+    "arch",
+    "fedora",
+    "package-deb",
+    "install-deb",
+    "package-arch",
+    "install-arch",
+    "package-rpm",
+    "install-rpm",
+    "package-windows",
+    "install-windows",
 )
-def test_ci_gate_requires_classify_and_test_success_never_skipped(
-    results: dict[str, str],
-    should_pass: bool,
-) -> None:
+CI_GATE_ATTEST_JOBS = (
+    "attest-deb",
+    "attest-arch",
+    "attest-rpm",
+    "attest-windows",
+)
+
+
+def _extract_ci_gate_script() -> str:
     text = CI_WORKFLOW.read_text(encoding="utf-8")
     match = re.search(r"python3 - <<'PY'\n(?P<script>.*?)\n\s+PY", text, re.DOTALL)
     assert match is not None
     lines = match.group("script").splitlines()
     min_indent = min(len(line) - len(line.lstrip(" ")) for line in lines if line.strip())
-    script = "\n".join(line[min_indent:] for line in lines) + "\n"
+    return "\n".join(line[min_indent:] for line in lines) + "\n"
 
-    payload = {job: {"result": result} for job, result in results.items()}
-    proc = subprocess.run(
+
+def _make_ci_gate_payload(
+    *,
+    docs_only: str = "false",
+    event_name: str = "pull_request",
+    event_ref: str = "refs/pull/504/merge",
+    overrides: dict[str, object] | None = None,
+) -> dict[str, object]:
+    full_result = "skipped" if docs_only == "true" else "success"
+    attest_result = (
+        "success" if (docs_only == "false" and event_name == "push" and event_ref == "refs/heads/main") else "skipped"
+    )
+    payload: dict[str, object] = {
+        "classify": {"result": "success", "outputs": {"docs_only": docs_only, "reason": "synthetic"}},
+        "test": {"result": "success"},
+    }
+    for job in CI_GATE_FULL_MODE_JOBS:
+        payload[job] = {"result": full_result}
+    for job in CI_GATE_ATTEST_JOBS:
+        payload[job] = {"result": attest_result}
+    if overrides:
+        payload.update(overrides)
+    return payload
+
+
+def _run_ci_gate(
+    payload: object,
+    *,
+    event_name: str = "pull_request",
+    event_ref: str = "refs/pull/504/merge",
+) -> subprocess.CompletedProcess[str]:
+    script = _extract_ci_gate_script()
+    env = {
+        **os.environ,
+        "NEEDS_JSON": payload if isinstance(payload, str) else json.dumps(payload),
+        "EVENT_NAME": event_name,
+        "EVENT_REF": event_ref,
+    }
+    return subprocess.run(
         [sys.executable, "-"],
         input=script,
         text=True,
         capture_output=True,
-        env={**os.environ, "NEEDS_JSON": json.dumps(payload)},
+        env=env,
         check=False,
     )
-    if should_pass:
-        assert proc.returncode == 0, f"Expected ci-gate pass, got {proc.returncode}: {proc.stderr}"
-    else:
-        assert proc.returncode != 0, f"Expected ci-gate failure for {results}, stdout={proc.stdout!r}"
+
+
+@pytest.mark.parametrize(
+    ("docs_only", "event_name", "event_ref"),
+    [
+        ("true", "pull_request", "refs/pull/504/merge"),
+        ("true", "push", "refs/heads/main"),
+        ("false", "pull_request", "refs/pull/504/merge"),
+        ("false", "push", "refs/heads/main"),
+        ("false", "push", "refs/heads/feature"),
+    ],
+)
+def test_ci_gate_accepts_valid_docs_only_and_full_mode_payloads(
+    docs_only: str,
+    event_name: str,
+    event_ref: str,
+) -> None:
+    payload = _make_ci_gate_payload(docs_only=docs_only, event_name=event_name, event_ref=event_ref)
+    proc = _run_ci_gate(payload, event_name=event_name, event_ref=event_ref)
+    assert proc.returncode == 0, f"Expected ci-gate pass, got {proc.returncode}: {proc.stderr}"
+
+
+def test_ci_gate_rejects_synthetic_full_path_all_non_test_skips() -> None:
+    """Exact regression: full-mode classification must reject skipped distro/package/install jobs."""
+    payload = _make_ci_gate_payload(docs_only="false", event_name="pull_request", event_ref="refs/pull/504/merge")
+    for job in (*CI_GATE_FULL_MODE_JOBS, *CI_GATE_ATTEST_JOBS):
+        payload[job] = {"result": "skipped"}
+
+    proc = _run_ci_gate(payload, event_name="pull_request", event_ref="refs/pull/504/merge")
+    assert proc.returncode != 0, f"Expected full-path skip rejection, stdout={proc.stdout!r}"
+    assert "expected success" in proc.stderr
+
+
+@pytest.mark.parametrize("skipped_job", CI_GATE_FULL_MODE_JOBS)
+def test_ci_gate_rejects_any_individual_skipped_job_in_full_mode(skipped_job: str) -> None:
+    payload = _make_ci_gate_payload(
+        docs_only="false",
+        event_name="pull_request",
+        event_ref="refs/pull/504/merge",
+        overrides={skipped_job: {"result": "skipped"}},
+    )
+    proc = _run_ci_gate(payload, event_name="pull_request", event_ref="refs/pull/504/merge")
+    assert proc.returncode != 0, f"Expected rejection when {skipped_job} is skipped in full mode"
+    assert f"{skipped_job}=skipped (expected success)" in proc.stderr
+
+
+@pytest.mark.parametrize("attest_job", CI_GATE_ATTEST_JOBS)
+def test_ci_gate_requires_attestation_success_on_full_main_push_and_skip_on_pr(attest_job: str) -> None:
+    # Full push to main: skipped attestation must fail
+    push_payload = _make_ci_gate_payload(
+        docs_only="false",
+        event_name="push",
+        event_ref="refs/heads/main",
+        overrides={attest_job: {"result": "skipped"}},
+    )
+    proc_push = _run_ci_gate(push_payload, event_name="push", event_ref="refs/heads/main")
+    assert proc_push.returncode != 0
+    assert f"{attest_job}=skipped (expected success)" in proc_push.stderr
+
+    # Full PR: unexpected attestation failure or non-skip must fail
+    pr_payload = _make_ci_gate_payload(
+        docs_only="false",
+        event_name="pull_request",
+        event_ref="refs/pull/504/merge",
+        overrides={attest_job: {"result": "failure"}},
+    )
+    proc_pr = _run_ci_gate(pr_payload, event_name="pull_request", event_ref="refs/pull/504/merge")
+    assert proc_pr.returncode != 0
+    assert f"{attest_job}=failure (expected skipped)" in proc_pr.stderr
+
+
+@pytest.mark.parametrize(
+    ("case_name", "classify_record"),
+    [
+        ("classify_skipped", {"result": "skipped", "outputs": {"docs_only": "true"}}),
+        ("classify_failure", {"result": "failure", "outputs": {"docs_only": "false"}}),
+        ("missing_outputs_key", {"result": "success"}),
+        ("outputs_not_dict", {"result": "success", "outputs": "true"}),
+        ("missing_docs_only", {"result": "success", "outputs": {}}),
+        ("empty_docs_only", {"result": "success", "outputs": {"docs_only": ""}}),
+        ("null_docs_only", {"result": "success", "outputs": {"docs_only": None}}),
+        ("invalid_string_docs_only", {"result": "success", "outputs": {"docs_only": "yes"}}),
+        ("uppercase_docs_only", {"result": "success", "outputs": {"docs_only": "TRUE"}}),
+        ("bool_true_docs_only", {"result": "success", "outputs": {"docs_only": True}}),
+        ("bool_false_docs_only", {"result": "success", "outputs": {"docs_only": False}}),
+    ],
+)
+def test_ci_gate_rejects_missing_or_invalid_classifier_output(
+    case_name: str,
+    classify_record: dict[str, object],
+) -> None:
+    payload = _make_ci_gate_payload(docs_only="true", overrides={"classify": classify_record})
+    proc = _run_ci_gate(payload)
+    assert proc.returncode != 0, f"Expected ci-gate rejection for classifier case {case_name!r}"
+
+
+@pytest.mark.parametrize(
+    "missing_job",
+    ("classify", "test", "arch", "fedora", "package-rpm", "install-windows", "attest-deb"),
+)
+def test_ci_gate_rejects_missing_expected_job_records(missing_job: str) -> None:
+    payload = _make_ci_gate_payload(docs_only="false")
+    del payload[missing_job]
+    proc = _run_ci_gate(payload)
+    assert proc.returncode != 0, f"Expected rejection when job record {missing_job!r} is missing"
+    assert f"missing={missing_job}" in proc.stderr
+
+
+def test_ci_gate_rejects_unexpected_job_records_and_docs_only_violations() -> None:
+    # Unexpected extra job record
+    extra_payload = _make_ci_gate_payload(docs_only="true", overrides={"mystery-job": {"result": "success"}})
+    proc_extra = _run_ci_gate(extra_payload)
+    assert proc_extra.returncode != 0
+    assert "unexpected=mystery-job" in proc_extra.stderr
+
+    # Docs-only with test skipped
+    test_skipped = _make_ci_gate_payload(docs_only="true", overrides={"test": {"result": "skipped"}})
+    assert _run_ci_gate(test_skipped).returncode != 0
+
+    # Docs-only with unexpected full-mode job success or failure
+    unexpected_success = _make_ci_gate_payload(docs_only="true", overrides={"package-deb": {"result": "success"}})
+    assert _run_ci_gate(unexpected_success).returncode != 0
+
+    unexpected_failure = _make_ci_gate_payload(docs_only="true", overrides={"arch": {"result": "failure"}})
+    assert _run_ci_gate(unexpected_failure).returncode != 0
+
+    # Missing event context
+    valid_payload = _make_ci_gate_payload(docs_only="true")
+    assert _run_ci_gate(valid_payload, event_name="", event_ref="refs/pull/504/merge").returncode != 0
+    assert _run_ci_gate(valid_payload, event_name="pull_request", event_ref="").returncode != 0
+
+    # Invalid JSON / non-dict record
+    assert _run_ci_gate("{invalid-json").returncode != 0
+    bad_record = _make_ci_gate_payload(docs_only="true", overrides={"arch": "skipped"})
+    assert _run_ci_gate(bad_record).returncode != 0
 
 
 def test_cli_classify_writes_github_output_and_verify_exits_cleanly(tmp_path: Path) -> None:
