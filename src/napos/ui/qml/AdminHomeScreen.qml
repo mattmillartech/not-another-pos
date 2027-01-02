@@ -14,8 +14,9 @@ Item {
         { to: "payouts", name: "Payouts" },
         { to: "reports", name: "Reports & close day" },
         { to: "settings", name: "Settings" },
-        { to: "customers", name: "Customers" }
-    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Agent proposals" }] : [], [{ to: "gift_cards", name: "Gift cards" }])
+        { to: "customers", name: "Customers" },
+        { to: "shop", name: "Shop & branding" }
+    ].concat(screen.v.hasAgent ? [{ to: "agent", name: "Review changes" }] : [], [{ to: "gift_cards", name: "Gift cards" }])
 
     readonly property string backTarget: topBar.backText
     Header {
@@ -27,7 +28,7 @@ Item {
     }
     Message {
         app: screen.app
-        x: 8; y: 596; width: 1008
+        x: 8; y: 708; width: 1008
         horizontalAlignment: Text.AlignHCenter
         visible: text !== ""
     }
@@ -39,16 +40,16 @@ Item {
             required property int index
             objectName: "adminTile_" + tile.modelData.to
             x: 8 + (tile.index % 3) * 340
-            y: 72 + Math.floor(tile.index / 3) * 172
+            y: 68 + Math.floor(tile.index / 3) * 160
             width: 328
-            height: 160
+            height: 148
             accessibleName: tile.modelData.name || ""
             onTapped: screen.app.go(tile.modelData.to)
             Column {
                 x: 16
                 width: 296
                 anchors.verticalCenter: parent.verticalCenter
-                spacing: 12
+                spacing: 10
                 Label {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter

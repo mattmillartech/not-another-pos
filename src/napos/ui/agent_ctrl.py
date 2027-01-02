@@ -145,6 +145,13 @@ class AgentController(QObject):
             panel.turn(step)
             self._host.emit()
 
+    @Slot(str)
+    def setSourceFilter(self, source: str) -> None:
+        panel = self._agent_admin()
+        if panel is not None:
+            panel.set_source_filter(source)
+            self._host.emit()
+
     @Slot(str, bool)
     def reviewAgentProposal(self, ticket: str, approve: bool) -> None:
         panel = self._agent_admin()
@@ -163,10 +170,13 @@ class AgentController(QObject):
         action = "Approve" if approve else "Reject"
         if len(items) == 1:
             item = items[0]
-            product = self._products().get(item.product_key)
-            name = product.display_name if product else str(item.fields.get("name", "unavailable product"))
-            kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
-            target = f"{kind} {name}"
+            if item.kind == "shop":
+                target = "shop & receipt changes"
+            else:
+                product = self._products().get(item.product_key)
+                name = product.display_name if product else str(item.fields.get("name", "unavailable product"))
+                kind = {"picture": "picture for", "change": "changes to", "product": "new product"}[item.kind]
+                target = f"{kind} {name}"
         else:
             target = f"{len(items)} picture proposals"
         self._host.ask_admin(

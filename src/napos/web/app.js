@@ -269,6 +269,34 @@ review.onclick = async () => {
     finally { find("main").inert = false; syncReviewButton(); }
 };
 find("#cancel").onclick = () => dialog.close();
+const queueButton = find("#queue");
+if (queueButton) queueButton.onclick = async () => {
+    dialog.close();
+    find("main").inert = true;
+    review.disabled = true;
+    let queued;
+    try {
+        queued = await post("/approve", {token, mode: "queue"});
+    } catch (error) {
+        failure(error);
+        syncReviewButton();
+        find("main").inert = false;
+        return;
+    }
+    token = undefined;
+    try {
+        await load();
+        statusLine.classList.remove("error");
+        const count = queued && typeof queued.count === "number" ? queued.count : 0;
+        statusLine.textContent = "Submitted " + count + " change" + (count === 1 ? "" : "s") + " for review on the till.";
+    } catch {
+        find("main").querySelectorAll("input, button").forEach(element => { element.disabled = true; });
+        statusLine.classList.add("error");
+        statusLine.textContent = "Changes submitted for till review. Reload the page before editing again.";
+    } finally {
+        find("main").inert = false;
+    }
+};
 find("#approve").onclick = async () => {
     dialog.close();
     find("main").inert = true;
