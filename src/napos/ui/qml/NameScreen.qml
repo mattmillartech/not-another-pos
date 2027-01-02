@@ -36,9 +36,45 @@ Rectangle {
     }
     Btn { x: 840; y: 80; width: 80; height: 72; size: 30; text: "\u2190"; enabled: (screen.n.cursor || 0) > 0; onTapped: screen.app.nameStep(-1) }
     Btn { x: 928; y: 80; width: 80; height: 72; size: 30; text: "\u2192"; enabled: (screen.n.cursor || 0) < (screen.n.text || "").length; onTapped: screen.app.nameStep(1) }
-    Label { x: 16; y: 168; width: 992; color: screen.n.message ? Theme.danger : Theme.textMuted; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
+    readonly property var tokenList: (screen.n && screen.n.tokens) ? screen.n.tokens : []
+    readonly property bool hasTokens: screen.tokenList.length > 0
+    Label { x: 16; y: 160; width: 992; font.pixelSize: screen.hasTokens ? Theme.fontSm : Theme.fontBody; color: screen.n.message ? Theme.danger : Theme.textMuted; font.bold: !!screen.n.message; text: screen.n.message || screen.n.hint || "" }
+    Row {
+        id: tokenPickerRow
+        objectName: "identityFieldPickerRow"
+        visible: screen.hasTokens
+        x: 16
+        y: 186
+        width: 992
+        spacing: 8
+        Label {
+            width: 112
+            anchors.verticalCenter: parent.verticalCenter
+            font.pixelSize: Theme.fontSm
+            font.bold: true
+            color: Theme.textSecondary
+            text: "Insert field:"
+        }
+        Repeater {
+            model: screen.tokenList
+            Btn {
+                required property var modelData
+                objectName: "fieldTokenBtn_" + modelData.key
+                width: 138
+                height: 48
+                size: Theme.fontSm
+                selected: !!modelData.available
+                text: modelData.label
+                note: modelData.available ? "Set" : "Optional"
+                onTapped: screen.app.nameInsert(modelData.token)
+            }
+        }
+    }
     Column {
-        x: 16; y: 220; width: 992; spacing: 10
+        x: 16
+        y: screen.hasTokens ? 246 : 220
+        width: 992
+        spacing: screen.hasTokens ? 8 : 10
         Repeater {
             model: ["1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm,.-", "&()/#@$%:_+"]
             Row {
@@ -49,7 +85,7 @@ Rectangle {
                 anchors.horizontalCenter: parent.horizontalCenter
                 Repeater {
                     model: keyRow.modelData.split("")
-                    Btn { required property var modelData; width: keyRow.keyWidth; height: 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: screen.app.nameKey(modelData) }
+                    Btn { required property var modelData; width: keyRow.keyWidth; height: screen.hasTokens ? 68 : 72; size: 26; text: screen.n.upper ? modelData.toUpperCase() : modelData; onTapped: screen.app.nameKey(modelData) }
                 }
             }
         }

@@ -742,7 +742,7 @@ wheels = [
 
 [[package]]
 name = "not-another-pos"
-version = "0.0.1"
+version = "0.0.2"
 source = { editable = "." }
 dependencies = [
     { name = "argon2-cffi" },

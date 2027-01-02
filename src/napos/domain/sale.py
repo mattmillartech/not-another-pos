@@ -659,6 +659,14 @@ class Sale:
             labels.append(self.discount.label)
         return tuple(labels)
 
+    def relabel_staff_discount(self, old_name: str, new_name: str) -> None:
+        """Move this unsaved sale's staff discount attribution to a clerk's new name."""
+        for line in self.lines:
+            if line.discount_label == STAFF + old_name:
+                line.discount_label = STAFF + new_name
+        if self.discount and self.discount.label == STAFF + old_name:
+            self.discount = replace(self.discount, label=STAFF + new_name)
+
     def staff_discounts_fit(self, limit: int) -> bool:
         """Check the entered percentages and the actual combined cents on every line."""
         whole = self.discount

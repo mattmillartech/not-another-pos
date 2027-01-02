@@ -690,6 +690,9 @@ class _MinimalPortalHost:
     def note_web_changes_applied(self) -> None:
         pass
 
+    def note_web_changes_queued(self) -> None:
+        pass
+
 
 def _post_portal_json(app: object, portal: object, path: str, body: dict[str, object]) -> tuple[int, dict[str, object]]:
     import asyncio

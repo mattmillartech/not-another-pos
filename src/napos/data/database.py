@@ -1234,6 +1234,28 @@ def close_database(connection: Connection) -> None:
         connection.close()
 
 
+def maintain_database(connection: Connection) -> None:
+    """Run best-effort query planner maintenance and passive WAL checkpointing on an active connection."""
+    log = logging.getLogger(__name__)
+    try:
+        connection.execute("PRAGMA optimize")
+    except sqlcipher.Error as error:
+        log.warning("PRAGMA optimize failed during database maintenance: %s", error)
+    try:
+        row = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        if row is not None:
+            busy, log_frames, checkpointed = row
+            if busy or (log_frames > 0 and checkpointed < log_frames):
+                log.warning(
+                    "WAL checkpoint did not complete during database maintenance (busy=%s, log=%s, checkpointed=%s)",
+                    busy,
+                    log_frames,
+                    checkpointed,
+                )
+    except sqlcipher.Error as error:
+        log.warning("WAL checkpoint failed during database maintenance: %s", error)
+
+
 def _log_of(path: Path) -> Path:
     return path.with_name(f"{path.name}-wal")
 
@@ -1419,6 +1441,17 @@ def connect(path: Path, key: bytes) -> Connection:
         connection.execute("PRAGMA synchronous = FULL")
         connection.execute("PRAGMA foreign_keys = ON")
         _migrate(connection, path, key)
+        try:
+            connection.execute("PRAGMA optimize(0x10002)")
+        except sqlcipher.Error as error:
+            logging.getLogger(__name__).warning(
+                "PRAGMA optimize(0x10002) failed on connect; falling back to PRAGMA optimize: %s",
+                error,
+            )
+            try:
+                connection.execute("PRAGMA optimize")
+            except sqlcipher.Error as fallback_error:
+                logging.getLogger(__name__).warning("PRAGMA optimize fallback failed on connect: %s", fallback_error)
     except BaseException:
         connection.close()
         raise

@@ -228,13 +228,18 @@ def raster_image(bitmap: MonochromeBitmap) -> bytes:
     return ALIGN_CENTER + header + bitmap.data + b"\n" + ALIGN_LEFT
 
 
+def render_receipt_lines(lines: Sequence[str], columns: int) -> tuple[str, ...]:
+    """Return the exact wrapped, PC437-sanitized lines that ESC/POS prints for `columns`."""
+    return tuple(row for line in lines for row in lay_out(line, columns))
+
+
 def receipt(lines: Sequence[str], columns: int, *, barcode: str = "", logo: bytes = b"") -> bytes:
     head = b""
     if logo:
         bitmap = dither_logo_for_receipt(logo, columns=columns)
         if bitmap is not None:
             head = raster_image(bitmap)
-    rows = [row for line in lines for row in lay_out(line, columns)]
+    rows = render_receipt_lines(lines, columns)
     body = "".join(row + "\n" for row in rows).encode("cp437")
     tail = code128(barcode) if barcode else b""
     return RESET + TABLE_437 + head + body + tail + FEED_AND_CUT

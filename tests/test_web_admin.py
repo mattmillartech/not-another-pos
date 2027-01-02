@@ -185,6 +185,7 @@ class _FakePortalHost:
         self._till = till
         self.allow_changes = allow_changes
         self.applied_count = 0
+        self.queued_count = 0
         self.apply_threads: list[int] = []
 
     @property
@@ -202,6 +203,12 @@ class _FakePortalHost:
 
         self.apply_threads.append(threading.get_ident())
         self.applied_count += 1
+
+    def note_web_changes_queued(self) -> None:
+        import threading
+
+        self.apply_threads.append(threading.get_ident())
+        self.queued_count += 1
 
 
 def _make_request(

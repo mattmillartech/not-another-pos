@@ -7,6 +7,7 @@ Item {
     id: componentRoot
     required property Controller app
     property var v: componentRoot.app.view
+    property var s: componentRoot.app.shop.view
     property string confirmingCode: ""
     readonly property bool addingCode: !!(componentRoot.v.newCode && componentRoot.v.newCode.title)
     readonly property string codesSignature: (componentRoot.v.codes || []).map(function(c) { return c.code }).join(",")
@@ -23,17 +24,17 @@ Item {
         backText: "Admin"
         onBack: componentRoot.app.go("admin_home")
     }
-    Btn { x: 16; y: 72; width: 238; height: 64; text: "Sales tax: " + (componentRoot.v.taxSettings.enabled ? "on" : "off"); onTapped: componentRoot.app.go("tax") }
-    Btn { x: 262; y: 72; width: 238; height: 64; text: "Staff"; onTapped: componentRoot.app.go("staff") }
-    Btn { x: 16; y: 144; width: 238; height: 64; text: "Shop & receipts"; onTapped: componentRoot.app.go("shop") }
-    Btn { x: 262; y: 144; width: 238; height: 64; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
-    Btn { x: 16; y: 216; width: 238; height: 64; visible: !!componentRoot.v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
-    Btn { x: 262; y: 216; width: 238; height: 64; visible: !!componentRoot.v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
+    Btn { x: 16; y: 72; width: 238; height: 56; text: "Sales tax: " + (componentRoot.v.taxSettings.enabled ? "on" : "off"); onTapped: componentRoot.app.go("tax") }
+    Btn { x: 262; y: 72; width: 238; height: 56; text: "Staff"; onTapped: componentRoot.app.go("staff") }
+    Btn { x: 16; y: 136; width: 238; height: 56; text: "Other payment methods"; onTapped: componentRoot.app.go("methods") }
+    Btn { x: 262; y: 136; width: 238; height: 56; text: "Config export & import"; onTapped: componentRoot.app.go("config") }
+    Btn { x: 16; y: 200; width: 238; height: 56; visible: !!componentRoot.v.hasHardware; text: "Printer, drawer and scale"; onTapped: componentRoot.app.go("devices") }
+    Btn { x: 262; y: 200; width: 238; height: 56; visible: !!componentRoot.v.canBackUp; text: "Backups"; onTapped: componentRoot.app.go("backups") }
 
-    Label { x: 16; y: 296; width: 484; text: "Weighing (when a scale is connected)" }
+    Label { x: 16; y: 266; width: 484; text: "Weighing (when a scale is connected)" }
     Row {
         x: 16
-        y: 320
+        y: 288
         spacing: 8
         Btn {
             width: 238; height: 56; size: Theme.fontMd
@@ -48,49 +49,60 @@ Item {
             onTapped: componentRoot.app.toggleManualTareAdmin()
         }
     }
-    Label { x: 16; y: 392; width: 484; text: "Till passcodes" }
+    Label { x: 16; y: 354; width: 484; text: "Till passcodes" }
     Row {
         x: 16
-        y: 416
+        y: 376
         spacing: 8
         Btn {
-            width: 238; height: 64; size: Theme.fontMd
+            width: 238; height: 56; size: Theme.fontMd
             selected: !!componentRoot.v.customPasscode
             text: componentRoot.v.customPasscode ? "Custom amount passcode: yes" : "Custom amount passcode: no"
             onTapped: componentRoot.app.toggleCustomPasscode()
         }
         Btn {
-            width: 238; height: 64; size: Theme.fontMd
+            width: 238; height: 56; size: Theme.fontMd
             selected: !!componentRoot.v.drawerPasscode
             text: componentRoot.v.drawerPasscode ? "Cash drawer passcode: yes" : "Cash drawer passcode: no"
             onTapped: componentRoot.app.closing.toggleDrawerPasscode()
         }
     }
-    Btn {
+    Label { x: 16; y: 442; width: 484; text: "Cash rounding (smallest coin)" }
+    Row {
         x: 16
-        y: 512
+        y: 464
+        spacing: 8
+        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: componentRoot.app.shop.setCashStep(1) }
+        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 5; text: "5\u00a2"; onTapped: componentRoot.app.shop.setCashStep(5) }
+        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 10; text: "10\u00a2"; onTapped: componentRoot.app.shop.setCashStep(10) }
+    }
+    Label { x: 16; y: 530; width: 484; text: "Default invoice payment terms" }
+    Row {
+        x: 16
+        y: 552
+        spacing: 8
+        Repeater {
+            model: componentRoot.s.terms || []
+            Btn { required property var modelData; width: 115; height: 56; size: Theme.fontSm; selected: modelData.on; text: modelData.label; onTapped: componentRoot.app.shop.setDefaultInvoiceTerm(modelData.key) }
+        }
+    }
+    Btn {
+        objectName: "settingsShopBrandingBtn"
+        x: 16
+        y: 620
         width: 238
         height: 64
-        text: "Theme & branding"
-        note: componentRoot.v.themeName || "Classic NAPOS"
-        onTapped: componentRoot.app.go("branding")
+        text: "Shop & branding"
+        note: "Identity, receipts, theme & logo"
+        onTapped: componentRoot.app.go("shop")
     }
     Btn {
         x: 262
-        y: 512
+        y: 620
         width: 238
         height: 64
         text: componentRoot.v.promoCount ? "Promotions (" + componentRoot.v.promoCount + ")" : "Promotions"
         onTapped: componentRoot.app.go("promotions")
-    }
-    Btn {
-        x: 16
-        y: 584
-        width: 484
-        height: 64
-        text: "Config export & import"
-        note: "Portable settings without sales"
-        onTapped: componentRoot.app.go("config")
     }
 
     Flickable {

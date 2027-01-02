@@ -43,7 +43,7 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
-from ..domain.discount import Discount
+from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import money
 from ..domain.promotions import Promotion
@@ -781,11 +781,64 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
-    def set_shop_profile(self, profile: ShopProfile) -> None:
+    def shop_profile_revision(self) -> str:
+        """Deterministic 32-hex revision token covering every field on the current shop profile."""
+        import hashlib
+        from dataclasses import asdict
+
+        payload = json.dumps(
+            asdict(self.shop_profile),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def product_revision(self, key: str) -> str:
+        """Deterministic 32-hex revision token for a product, stable across restarts."""
+        import hashlib
+        import json
+
+        product = self.products.get(key)
+        if product is None:
+            return ""
+        payload = json.dumps(
+            {
+                "key": product.key,
+                "name": product.name,
+                "price": product.price,
+                "category": product.category,
+                "weighed": product.weighed,
+                "unit": product.unit,
+                "barcode": product.barcode,
+                "code": product.code,
+                "hidden": product.hidden,
+                "size_label": product.size_label,
+                "group_name": product.group_name,
+                "pack_name": product.pack_name,
+                "pack_size": product.pack_size,
+                "pack_price": product.pack_price,
+                "decimals": product.decimals,
+                "picture": hashlib.sha256(product.picture).hexdigest() if product.picture else "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def set_shop_profile(
+        self,
+        profile: ShopProfile,
+        *,
+        actor: str = "",
+        proposal: CatalogDecision | None = None,
+    ) -> None:
         profile.check()
         clean = profile.normalized()
         with writing():
-            self.store.put_shop_profile(clean)
+            if actor or proposal is not None:
+                self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
+            else:
+                self.store.put_shop_profile(clean)
         self.shop_profile = clean
 
     @property
@@ -1078,7 +1131,25 @@ class Till:
                 raise ValueError(f"There is already someone named {existing}.")
         with writing():
             self.store.rename_person(old_name, cleaned)
-        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
+
+        def relabelled(cart: ParkedCart) -> ParkedCart:
+            lines = tuple(
+                replace(line, discount_label=STAFF + cleaned) if line.discount_label == STAFF + old_name else line
+                for line in cart.lines
+            )
+            discount = (
+                replace(cart.discount, label=STAFF + cleaned)
+                if cart.discount and cart.discount.label == STAFF + old_name
+                else cart.discount
+            )
+            return replace(
+                cart, clerk=cleaned if cart.clerk == old_name else cart.clerk, lines=lines, discount=discount
+            )
+
+        self.parked = [relabelled(cart) for cart in self.parked]
+        if self.pending is not None:
+            # Another clerk's unfinished checkout may carry this clerk's discount.
+            self.pending.sale.relabel_staff_discount(old_name, cleaned)
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)

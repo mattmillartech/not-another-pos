@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 from collections.abc import Iterator
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QPoint, QRectF, Qt, QUrl
-from PySide6.QtGui import QGuiApplication, QImage
+from PySide6.QtCore import QBuffer, QCoreApplication, QEvent, QIODevice, QPoint, QRect, QRectF, Qt, QUrl
+from PySide6.QtGui import QColor, QGuiApplication, QImage, QKeyEvent, QPainter
 from PySide6.QtQuick import QQuickItem
 from PySide6.QtTest import QTest
 from trial import open_past_setup, wait_for_passcode
@@ -19,10 +20,12 @@ from napos.__main__ import till_for
 from napos.agent.server import Connector
 from napos.data.corrections import CorrectionStore
 from napos.devices.hardware import Hardware
+from napos.domain.branding import BrandingSettings
 from napos.domain.invoices import CUSTOMER_LENGTH, WAYS
 from napos.domain.methods import OtherMethod
 from napos.domain.payouts import Payee, PayeeKind, Rate
 from napos.domain.sale import Product, Sale
+from napos.domain.shop import ShopProfile
 from napos.services.day_close import DayCloseService
 from napos.services.invoices import InvoiceService
 from napos.services.till import Till
@@ -104,6 +107,128 @@ def test_each_admin_section_leads_back_to_admin_without_locking(shop: Shop, scre
         shop.tap(f"\u2039 {up}")
     shop.tap("\u2039 Admin")
     assert shop.app.view["screen"] == "admin_home" and not shop.app.view["lock"]
+
+
+def _make_synthetic_header_logo(width: int, height: int, *, transparent: bool) -> bytes:
+    """Create a generic geometric synthetic PNG logo in memory for layout tests."""
+    fmt = QImage.Format.Format_ARGB32 if transparent else QImage.Format.Format_RGB32
+    image = QImage(width, height, fmt)
+    image.fill(Qt.GlobalColor.transparent if transparent else Qt.GlobalColor.white)
+    painter = QPainter(image)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor("#1f3b57"))
+    painter.drawRoundedRect(QRect(4, 4, max(8, width // 3), max(8, height - 8)), 6, 6)
+    painter.setBrush(QColor("#14633f"))
+    painter.drawEllipse(QRect(width // 2, 4, max(8, min(width // 3, height - 8)), max(8, min(width // 3, height - 8))))
+    painter.end()
+    buf = QBuffer()
+    buf.open(QIODevice.OpenModeFlag.WriteOnly)
+    assert image.save(buf, "PNG")
+    return bytes(buf.data().data())
+
+
+@pytest.mark.parametrize("refunds", [False, True])
+@pytest.mark.parametrize("payouts", [False, True])
+def test_sale_header_merchant_logo_and_toolbar_fit_at_1024x768(
+    qt_app: QGuiApplication, qt_messages: list[str], tmp_path: Path, refunds: bool, payouts: bool
+) -> None:
+    """Clerk SellScreen header logo, clerk identity, banner/warning, and toolbar never overlap at 1024x768."""
+    assert qt_app
+    till, _ = open_past_setup(tmp_path / "till")
+    long_clerk = "Bartholomew Featherstonehaugh"
+    till.add_clerk(long_clerk)
+    till.set_shop_profile(ShopProfile(name="Worshipful Company of Harbourside Bakers & Roasters"))
+    till.set_clerk_can_refund(long_clerk, refunds)
+    till.set_clerk_payout_limit(5000 if payouts else 0)
+
+    shop = Shop(till=till, messages=qt_messages)
+    try:
+        shop.app.start(long_clerk)
+        assert shop.app.sell["offerRefunds"] == refunds
+        assert shop.app.sell["offerPayouts"] == payouts
+
+        names = (["Refunds"] if refunds else []) + (["Payouts"] if payouts else [])
+        names += ["Parked", "Drawer", "Switch clerk", "Admin"]
+        buttons = [shop.button(name) for name in names]
+        rects = [item.mapRectToScene(QRectF(0, 0, item.width(), item.height())) for item in buttons]
+        assert rects[-1].right() == 1016
+        for left, right in pairwise(rects):
+            assert right.left() - left.right() == 8, (names, rects)
+
+        root = shop.view.rootObject()
+        assert root is not None
+        logo_cases: list[tuple[str, bytes, bool]] = [
+            ("wide", _make_synthetic_header_logo(360, 90, transparent=False), True),
+            ("tall", _make_synthetic_header_logo(90, 240, transparent=True), True),
+            ("transparent", _make_synthetic_header_logo(260, 110, transparent=True), True),
+            ("fallback_text", _make_synthetic_header_logo(260, 110, transparent=True), False),
+        ]
+
+        for label, logo_bytes, enable_logo in logo_cases:
+            till.set_branding(
+                BrandingSettings(theme="berry_hut", logo_png=logo_bytes, receipt_logo=False, header_logo=enable_logo)
+            )
+            for saves in (True, False):
+                till.saves = saves
+                shop.app._emit()
+                QTest.qWait(50)
+
+                header_words = [words for words in shop.words() if words.at.top() < 56]
+                banner = shop.read("TRIAL: saved on this computer" if saves else "DEMO: nothing is saved")
+                warning = shop.read("NO BACKUP SET UP")
+                banner_left = min(banner.at.left(), warning.at.left())
+                for words in (banner, warning):
+                    assert words.at.right() <= rects[0].left() - 8, (label, saves, words, rects)
+                    assert words.size >= 14, (label, saves, words)
+                    assert not words.cut, (label, saves, words)
+
+                for number, one in enumerate(header_words):
+                    assert one.at.left() >= 0 and one.at.right() <= 1024 and one.at.bottom() <= 56, (label, one)
+                    assert not any(one.at.intersects(other.at) for other in header_words[number + 1 :]), (
+                        label,
+                        one,
+                        header_words,
+                    )
+
+                brand_row = root.findChild(QQuickItem, "headerBrandRow")
+                logo_frame = root.findChild(QQuickItem, "headerBrandLogoFrame")
+                logo_img = root.findChild(QQuickItem, "headerBrandLogo")
+                clerk_item = root.findChild(QQuickItem, "headerClerkName")
+                title_item = root.findChild(QQuickItem, "headerTitleText")
+                assert brand_row is not None and logo_frame is not None and logo_img is not None
+                assert clerk_item is not None and title_item is not None
+
+                if enable_logo:
+                    assert brand_row.isVisible(), label
+                    assert not title_item.isVisible(), label
+                    frame_rect = logo_frame.mapRectToScene(QRectF(0, 0, logo_frame.width(), logo_frame.height()))
+                    clerk_rect = clerk_item.mapRectToScene(QRectF(0, 0, clerk_item.width(), clerk_item.height()))
+                    assert frame_rect.left() >= 0 and frame_rect.top() >= 0 and frame_rect.bottom() <= 56
+                    assert clerk_rect.left() >= frame_rect.right()
+                    assert clerk_rect.right() <= banner_left - 8, (label, clerk_rect, banner_left)
+                    assert not frame_rect.intersects(banner.at) and not frame_rect.intersects(warning.at)
+                    assert not clerk_rect.intersects(banner.at) and not clerk_rect.intersects(warning.at)
+
+                    # Aspect ratio preserved cleanly inside logo_img
+                    imp_w = float(logo_img.property("implicitWidth"))
+                    imp_h = float(logo_img.property("implicitHeight"))
+                    painted_w = float(logo_img.property("paintedWidth"))
+                    painted_h = float(logo_img.property("paintedHeight"))
+                    assert painted_w > 0 and painted_h > 0
+                    assert abs((painted_w / painted_h) - (imp_w / imp_h)) < 0.08, (
+                        label,
+                        imp_w,
+                        imp_h,
+                        painted_w,
+                        painted_h,
+                    )
+                else:
+                    assert not brand_row.isVisible(), label
+                    assert title_item.isVisible(), label
+                    title_rect = title_item.mapRectToScene(QRectF(0, 0, title_item.width(), title_item.height()))
+                    assert title_rect.right() <= banner_left - 8, (label, title_rect, banner_left)
+    finally:
+        shop.close()
 
 
 def test_refund_header_geometry_in_list_and_detail_modes(shop: Shop) -> None:
@@ -240,6 +365,236 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop, corrected: boo
     app.confirmClose()
     assert app.view["screen"] == "close_done"
     shop.clear()
+
+
+@pytest.mark.parametrize("corrected", [False, True])
+@pytest.mark.parametrize("stale", [False, True])
+def test_a_full_day_with_stored_value_and_wrapped_invoices_fits_the_close(
+    shop: Shop, corrected: bool, stale: bool
+) -> None:
+    app = shop.app
+    old = 0
+    if corrected:
+        old = sold_on(shop)
+        day = DayCloseService(app.till)
+        day.save_count(0, 0)
+        day.finish("Admin", 0, False)
+    pay_every_way(shop)
+    for number, way in enumerate(WAYS):
+        app.tap("pie")
+        app.go("pay")
+        app.sale.pay_invoice(app.sale.due, "Ash")
+        app._finish_or_stay(0)
+        service = InvoiceService(app.till, app.sale.cash_step)
+        invoice = service.book.invoice(app.view["saved"]["receipt"])
+        assert service.mark_paid(f"sv-w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
+        app.newSale()
+    gift_sale = Sale()
+    gift_sale.add_gift_card(2500, "GC-CLOSE-FIT-01")
+    gift_sale.pay_cash(2500)
+    app.till.store.save_sale("sale-close-fit-gc", "Alex", gift_sale)
+    app.till.saved()
+    if corrected:
+        book = CorrectionStore(app.till.store)
+        today = sold_on(shop)
+        book.correct("sv-one", old, book.standing(old)[0], "Cash", "Wrong button", "Alex", "Admin")
+        book.correct("sv-two", today, book.standing(today)[0], "Cash", "Wrong button", "Alex", "Admin")
+        app.till.saved()
+    shop.admin("close")
+    shop.press("100")
+    app.saveCount()
+    if stale:
+        app.go("sell")
+        app.tap("coffee")
+        app.go("pay")
+        app.quickCash(0)
+        app.acceptCash()
+        app.newSale()
+        close = shop.admin("close")
+    else:
+        close = app.view["close"]
+
+    assert close["methodPages"] > 1
+    assert close["invoicesPaid"]
+    assert close["storedValue"]
+    assert bool(close["stale"]) is stale
+    assert bool(close["cashCorrections"]) is corrected
+
+    shop.clear()
+    actions = shop.read("Cash drawer actions")
+    assert actions.at.top() >= 632
+
+    root = shop.view.rootObject()
+    assert root is not None
+    flickable = root.findChild(QQuickItem, "closeSummaryFlickable")
+    assert flickable is not None
+    assert bool(flickable.property("clip")) is True
+    assert float(flickable.height()) == 560.0
+    assert bool(flickable.property("interactive")) is False
+
+    summary_words = [
+        words for words in shop.words() if words.at.left() < 600 and 64 <= words.at.top() < actions.at.top()
+    ]
+    assert summary_words
+    assert max(words.at.bottom() for words in summary_words) <= 624.0
+    if stale:
+        warning = shop.read("The drawer changed after this count. Count again.")
+        assert warning.at.bottom() <= 624.0
+        assert warning.at.bottom() < actions.at.top()
+    else:
+        difference = shop.read("Difference")
+        assert difference.at.bottom() <= 624.0
+        assert difference.at.bottom() < actions.at.top()
+
+
+def test_quiet_day_close_keeps_default_row_size(shop: Shop) -> None:
+    shop.admin("close")
+    shop.clear()
+    assert shop.read("Opening float").size == 18
+
+
+def test_overflowing_close_summary_exposes_keyboard_scroll_and_stale_warning(shop: Shop) -> None:
+    app = shop.app
+    old = sold_on(shop)
+    day = DayCloseService(app.till)
+    day.save_count(0, 0)
+    day.finish("Admin", 0, False)
+
+    pay_every_way(shop)
+
+    # Pay high-value invoices across every way so "Besides that, invoices paid: ..." wraps to 3 lines.
+    bulk = Product("bulk-order", "Bulk order", 12_345_678, "Bakery")
+    service = InvoiceService(app.till, app.sale.cash_step)
+    for number, way in enumerate(WAYS):
+        inv_sale = Sale()
+        inv_sale.add(bulk)
+        inv_sale.pay_invoice(inv_sale.due, "Ash")
+        receipt = app.till.store.save_sale(f"close-overflow-inv-{number}", "Alex", inv_sale)
+        invoice = service.book.invoice(receipt)
+        assert service.mark_paid(f"ov-w{number}", invoice, way, "", "Alex", "1234", 0.0)[0]
+
+    gift_sale = Sale()
+    gift_sale.add_gift_card(2500, "GC-CLOSE-OVERFLOW-01")
+    gift_sale.pay_cash(2500)
+    app.till.store.save_sale("sale-close-overflow-gc", "Alex", gift_sale)
+    app.till.saved()
+
+    book = CorrectionStore(app.till.store)
+    today = sold_on(shop)
+    book.correct("ov-one", old, book.standing(old)[0], "Cash", "Wrong button", "Alex", "Admin")
+    book.correct("ov-two", today, book.standing(today)[0], "Cash", "Wrong button", "Alex", "Admin")
+    app.till.saved()
+
+    shop.admin("close")
+    shop.press("100")
+    app.saveCount()
+    app.go("sell")
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    close = shop.admin("close")
+    QTest.qWait(50)
+
+    assert close["methodPages"] > 1
+    assert close["cashCorrections"]
+    assert close["storedValue"]
+    assert close["stale"] is True
+
+    root = shop.view.rootObject()
+    assert root is not None
+    flickable = root.findChild(QQuickItem, "closeSummaryFlickable")
+    scroll_buttons = root.findChild(QQuickItem, "closeSummaryScrollButtons")
+    stale_warning = root.findChild(QQuickItem, "closeStaleWarning")
+    finish_reason = root.findChild(QQuickItem, "closeFinishReasonLabel")
+    status_message = root.findChild(QQuickItem, "closeStatusMessageLabel")
+    assert flickable is not None
+    assert scroll_buttons is not None
+    assert stale_warning is not None
+    assert finish_reason is not None
+    assert status_message is not None
+
+    # Summary genuinely overflows the 560px budget, revealing ScrollButtons and clipping staleWarning at contentY=0.
+    assert float(flickable.property("contentHeight")) > 560.0
+    assert float(flickable.height()) == 504.0
+    assert bool(flickable.property("interactive")) is True
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert scroll_buttons.isVisible()
+
+    # While staleWarning is clipped below the viewport, the separate warning messages must NOT be suppressed.
+    flick_rect = flickable.mapRectToScene(QRectF(0, 0, flickable.width(), flickable.height()))
+    stale_rect_top = stale_warning.mapRectToScene(QRectF(0, 0, stale_warning.width(), stale_warning.height()))
+    assert stale_rect_top.bottom() > flick_rect.bottom()
+    assert finish_reason.isVisible()
+    assert finish_reason.property("text") == "The drawer changed after this count. Count again."
+
+    # Attempting to finish while staleWarning is clipped also keeps the status message visible.
+    app.finishDay()
+    QTest.qWait(30)
+    assert status_message.isVisible()
+    assert str(status_message.property("text")).endswith("The drawer changed after this count. Count again.")
+
+    # ScrollButtons sit cleanly between the Flickable viewport and "Cash drawer actions" with no overlap.
+    scroll_rect = scroll_buttons.mapRectToScene(QRectF(0, 0, scroll_buttons.width(), scroll_buttons.height()))
+    actions = shop.read("Cash drawer actions")
+    assert flick_rect.bottom() <= scroll_rect.top()
+    assert scroll_rect.bottom() < actions.at.top()
+    finish_rect = finish_reason.mapRectToScene(QRectF(0, 0, finish_reason.width(), finish_reason.height()))
+    status_rect = status_message.mapRectToScene(QRectF(0, 0, status_message.width(), status_message.height()))
+    canvas = QRectF(0, 0, 1024, 768)
+    assert canvas.contains(scroll_rect)
+    assert canvas.contains(finish_rect)
+    assert canvas.contains(status_rect)
+    assert finish_rect.bottom() < 696.0
+
+    # Navigate via keyboard Tab to "Summary down" and activate it with Space.
+    clock = [5000]
+
+    def send_key(key: Qt.Key, text: str) -> None:
+        clock[0] += 150
+        ev = QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, text, False)
+        ev.setTimestamp(clock[0])
+        QCoreApplication.sendEvent(shop.view, ev)
+        QTest.qWait(20)
+
+    down_btn = shop.button("Summary down")
+    up_btn = shop.button("Summary up")
+    assert down_btn.isEnabled()
+    assert not up_btn.isEnabled()
+    assert bool(down_btn.property("activeFocusOnTab")) is True
+
+    for _ in range(40):
+        send_key(Qt.Key.Key_Tab, "\t")
+        if shop.view.activeFocusItem() is down_btn:
+            break
+    assert shop.view.activeFocusItem() is down_btn
+
+    send_key(Qt.Key.Key_Space, " ")
+    QTest.qWait(30)
+    assert float(flickable.property("contentY")) > 0.0
+    assert up_btn.isEnabled()
+    assert not down_btn.isEnabled()
+
+    # Stale warning is now fully visible inside the Flickable viewport, and duplicates are suppressed.
+    stale_rect_scrolled = stale_warning.mapRectToScene(QRectF(0, 0, stale_warning.width(), stale_warning.height()))
+    assert stale_rect_scrolled.top() >= flick_rect.top()
+    assert stale_rect_scrolled.bottom() <= flick_rect.bottom() + 1.0
+    assert not finish_reason.isVisible()
+    assert not status_message.isVisible()
+
+    # Navigate via keyboard Tab to "Summary up" and activate it with Return to scroll back to top.
+    for _ in range(40):
+        send_key(Qt.Key.Key_Tab, "\t")
+        if shop.view.activeFocusItem() is up_btn:
+            break
+    assert shop.view.activeFocusItem() is up_btn
+
+    send_key(Qt.Key.Key_Return, "\r")
+    QTest.qWait(30)
+    assert float(flickable.property("contentY")) == pytest.approx(0.0)
+    assert finish_reason.isVisible()
+    assert status_message.isVisible()
 
 
 def test_the_payee_is_whole_in_the_totals(shop: Shop) -> None:
@@ -601,25 +956,27 @@ def test_cash_rounding_is_set_on_shop_and_settings_fits_four_codes(shop: Shop) -
         app.saveCode()
     assert len(app.view["codes"]) == 4
     shop.clear()
-    assert not any("rounding" in words.text for words in shop.words())
-
-    app.go("shop")
     for label, step in (("5\u00a2", 5), ("10\u00a2", 10), ("Off (1\u00a2)", 1)):
         shop.tap(label)
         assert app.till.cash_step == step
         shop.clear()
 
+    app.go("shop")
+    assert not any("Cash rounding (smallest coin)" in words.text for words in shop.words())
+    assert not any(words.text == "5\u00a2" for words in shop.words())
+    shop.clear()
+
 
 def test_settings_and_shop_screen_fit(shop: Shop) -> None:
     app = shop.app
     shop.admin("settings")
-    shop.read("Shop & receipts")
+    shop.read("Shop & branding")
     shop.read("Other payment methods")
     shop.clear()
 
-    shop.tap("Shop & receipts")
+    shop.tap("Shop & branding")
     assert app.view["screen"] == "shop"
-    shop.read("Shop & receipts")
+    shop.read("Shop & branding")
     shop.read("Shop name")
     shop.read("Receipt header")
     shop.read("Receipt footer")
@@ -715,7 +1072,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         app.toggleAgent()  # The controller has no admin authorization yet.
         assert not exchange.exists()
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
         shop.read(
@@ -723,7 +1080,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         )
         shop.clear()
         shop.tap("Agent access: off")
-        shop.read("No proposals to review.")
+        shop.read("No pending changes to review.")
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
         shop.clear()
@@ -804,7 +1161,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
     try:
         app.start("Alex")
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.tap("Agent access: off")
 
         image = QImage(320, 240, QImage.Format.Format_RGB32)
@@ -901,7 +1258,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
     try:
         app.start("Alex")
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.tap("Agent access: off")
         app.askAgentPictures()
         connector = Connector(exchange)

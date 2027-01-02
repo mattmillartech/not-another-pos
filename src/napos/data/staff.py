@@ -90,6 +90,14 @@ class StaffStore:
             # Baskets still to be sold are theirs under the new name. Saved sales keep the name they had.
             for table in ("parked_cart", "pending_checkout"):
                 self.db.execute(f"UPDATE {table} SET clerk = ? WHERE clerk = ?", (new_name, old_name))
+            # A staff discount on an unsaved basket is attributed to its clerk by
+            # label; move that attribution too, or resume would clear a discount
+            # their own limit allowed. Saved sale labels are history and stay.
+            for table in ("parked_cart", "parked_line", "pending_checkout", "pending_line"):
+                self.db.execute(
+                    f"UPDATE {table} SET discount_label = ? WHERE discount_label = ?",
+                    (STAFF + new_name, STAFF + old_name),
+                )
             # Follow the person without rewriting the immutable authorisation record.
             self.db.execute("UPDATE payout_limit_owner SET name = ? WHERE name = ?", (new_name, old_name))
             # Their own payout and discount limits move with them.
