@@ -204,6 +204,8 @@ class PortalHost(Protocol):
 
     def note_web_changes_applied(self) -> None: ...
 
+    def note_web_changes_queued(self) -> None: ...
+
 
 class _Dispatcher(QObject):
     """Wakes the Qt main thread on demand when a web request is queued."""
@@ -393,7 +395,7 @@ class Portal:
                         payload = mapping(data)
                         if payload.get("mode") == "queue":
                             result = self.catalogue.submit_for_review(payload.get("token"), administrator)
-                            self.host.note_web_changes_applied()
+                            self.host.note_web_changes_queued()
                         else:
                             if not self.host.can_apply_web_changes():
                                 raise ValueError("Finish selling and return to Sign in before approving.")

@@ -168,7 +168,7 @@ def test_unified_review_changes_web_admin_and_mcp_agent_end_to_end(
         assert till.products["pie"].name != "Apple Tart"
 
         # Notify controller; Sell header shows Admin (2) even though MCP agent access is OFF.
-        app.note_web_changes_applied()
+        app.note_web_changes_queued()
         assert app.view["agentPending"] == 2
         shop.read("Admin (2)")
 
@@ -566,15 +566,12 @@ def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path
 
 
 def test_structured_phone_queue_restart_approve_preview_and_stale_reject(tmp_path: Path) -> None:
-    """When #499 structured ShopProfile fields are present, verify 80/81 short_name and phone-only queue lifecycle."""
+    """Verify #499 canonical 80/81 short_name limits and phone-only Web Admin queue lifecycle."""
     from napos.agent.protocol import SHOP_FIELD_LIMITS
     from napos.domain import shop as shop_domain
     from napos.domain.shop import ShopProfile
     from napos.ui.agent_review import AgentReview
     from napos.web.catalogue import CatalogueError
-
-    if not hasattr(ShopProfile, "phone") or not hasattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS"):
-        pytest.skip("Requires #499 structured ShopProfile fields")
 
     assert SHOP_FIELD_LIMITS == shop_domain.SHOP_FIELD_MAX_LENGTHS
 
@@ -702,3 +699,109 @@ def test_structured_phone_queue_restart_approve_preview_and_stale_reject(tmp_pat
         assert getattr(reopened.shop_profile, "phone", "") == "555-0188"
     finally:
         reopened.close()
+
+
+def test_web_queue_preserves_active_sale_undo_while_direct_apply_invalidates_it(tmp_path: Path) -> None:
+    """Queueing a Web Admin proposal during an active sale must refresh review counts without erasing clerk undo."""
+    from concurrent.futures import Future
+
+    from napos.web.server import Portal
+
+    def _dispatch(portal: Portal, operation: str, payload: dict[str, object]) -> dict[str, object]:
+        reply: Future[dict[str, object]] = Future()
+        portal.requests.put((operation, payload, "Admin", reply))
+        portal.dispatch()
+        return reply.result(timeout=2.0)
+
+    till_dir = tmp_path / "till_undo_regression"
+    exchange_dir = tmp_path / "exchange_undo_regression"
+    till, _ = open_past_setup(till_dir)
+    till.agent_dir = exchange_dir
+    app = Controller(till)
+    portal = Portal(app, "Admin")
+    try:
+        # 1. Active clerk sale: add two items, remove the first line so undo is available.
+        app.start("Alex")
+        app.tap("pie")
+        app.tap("coffee")
+        assert len(app.sale.lines) == 2
+        removed_line = app.sale.lines[0]
+        original_pie_price = till.products["pie"].price
+        app.remove(0)
+        assert len(app.sale.lines) == 1
+        assert app.view["canUndo"] is True
+        assert app.view["agentPending"] == 0
+        assert not app.can_apply_web_changes()
+
+        # 2. Web Admin queues a price-change proposal via Portal POST /approve (mode="queue") without approving.
+        snap = _dispatch(portal, "/catalogue", {})
+        products = snap["products"]
+        assert isinstance(products, list)
+        pie_row = next(p for p in products if isinstance(p, dict) and p.get("key") == "pie")
+        draft = _dispatch(
+            portal,
+            "/review",
+            {
+                "previous": [till.shop_profile.name, till.shop_profile.receipt_footer],
+                "shop": till.shop_profile.name,
+                "footer": till.shop_profile.receipt_footer,
+                "products": [
+                    {
+                        "key": "pie",
+                        "revision": pie_row["revision"],
+                        "name": pie_row["name"],
+                        "cents": original_pie_price + 100,
+                    }
+                ],
+            },
+        )
+        queued = _dispatch(portal, "/approve", {"token": str(draft["token"]), "mode": "queue"})
+        assert queued["queued"] is True
+        assert queued["count"] == 1
+
+        # Queue visibility refreshed, live price unchanged, and active clerk undo is still intact.
+        assert app.view["agentPending"] == 1
+        assert till.products["pie"].price == original_pie_price
+        assert app.view["canUndo"] is True
+
+        # Restoring undo brings back the exact removed line at its original price.
+        app.undo()
+        assert len(app.sale.lines) == 2
+        restored = app.sale.lines[0]
+        assert restored == removed_line
+        assert restored.product.key == "pie"
+        assert restored.product.price == original_pie_price
+        assert app.view["canUndo"] is False
+    finally:
+        app.close()
+
+    # 3. Actual authorized direct-apply on Sign in still invalidates _undo.
+    sign_in_app = Controller(till)
+    sign_in_portal = Portal(sign_in_app, "Admin")
+    try:
+        assert sign_in_app.can_apply_web_changes()
+        sign_in_app._undo = ([removed_line], {})
+        draft_apply = _dispatch(
+            sign_in_portal,
+            "/review",
+            {
+                "previous": [till.shop_profile.name, till.shop_profile.receipt_footer],
+                "shop": till.shop_profile.name,
+                "footer": till.shop_profile.receipt_footer,
+                "products": [
+                    {
+                        "key": "pie",
+                        "revision": pie_row["revision"],
+                        "name": pie_row["name"],
+                        "cents": original_pie_price + 150,
+                    }
+                ],
+            },
+        )
+        applied = _dispatch(sign_in_portal, "/approve", {"token": str(draft_apply["token"])})
+        assert applied["saved"] == 1
+        assert till.products["pie"].price == original_pie_price + 150
+        assert sign_in_app._undo is None
+    finally:
+        sign_in_app.close()
+        till.close()
