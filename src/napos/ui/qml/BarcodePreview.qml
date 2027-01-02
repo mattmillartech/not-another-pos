@@ -41,7 +41,7 @@ Item {
         Text {
             objectName: "receiptBarcodeLabel"
             anchors.horizontalCenter: parent.horizontalCenter
-            font.family: Theme.receiptFamily
+            font.family: Theme.monoFont
             font.pixelSize: Theme.fontXs
             color: Theme.textPrimary
             textFormat: Text.PlainText

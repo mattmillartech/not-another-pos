@@ -168,7 +168,7 @@ Item {
                         id: previewText
                         objectName: "shopReceiptPaper"
                         width: parent.width
-                        font.family: Theme.receiptFamily
+                        font.family: Theme.monoFont
                         font.pixelSize: 12  // 48 fixed-width columns inside the 362 px paper area
                         lineHeight: 1.4
                         color: Theme.textPrimary

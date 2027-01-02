@@ -3,8 +3,6 @@ pragma Singleton
 import QtQuick
 
 QtObject {
-    readonly property string receiptFamily: Qt.platform.os === "windows"
-        ? (Qt.fontFamilies().includes("Consolas") ? "Consolas" : "Courier New") : "DejaVu Sans Mono"
     // Window, canvas, and surfaces
     property color windowBg: "#20262c"
     property color canvasBg: "#eef1f4"
@@ -114,6 +112,7 @@ QtObject {
     }
 
     // Typography scale
+    readonly property string monoFont: "JetBrains Mono"
     readonly property int fontXs: 12
     readonly property int fontSm: 14
     readonly property int fontBodySm: 15

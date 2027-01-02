@@ -376,7 +376,7 @@ Item {
                 Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
-                    font.family: Theme.receiptFamily
+                    font.family: Theme.monoFont
                     font.pixelSize: 13
                     lineHeight: 1.35
                     color: Theme.textPrimary

@@ -88,7 +88,7 @@ ModalOverlay {
                     id: receiptText
                     objectName: "modalReceiptPaper"
                     width: parent.width
-                    font.family: Theme.receiptFamily
+                    font.family: Theme.monoFont
                     font.pixelSize: Theme.fontBodySm
                     lineHeight: 1.4
                     color: Theme.textPrimary

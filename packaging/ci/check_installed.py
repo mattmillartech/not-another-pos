@@ -447,6 +447,31 @@ UPSTREAM_PACKAGE_CATALOG: dict[str, dict[str, str]] = {
     },
 }
 
+SUPPORTED_FONT_EXTENSIONS: frozenset[str] = frozenset({".otf", ".ttf"})
+
+BUNDLED_FONT_CATALOG: dict[str, dict[str, str]] = {
+    "Inter-Regular.otf": {
+        "family": "Inter",
+        "license": "OFL-1.1",
+        "source_url": "https://github.com/rsms/inter",
+        "license_file": "LICENSE.txt",
+    },
+    "Inter-Bold.otf": {
+        "family": "Inter",
+        "license": "OFL-1.1",
+        "source_url": "https://github.com/rsms/inter",
+        "license_file": "LICENSE.txt",
+    },
+    "JetBrainsMono-Regular.ttf": {
+        "family": "JetBrains Mono",
+        "license": "OFL-1.1",
+        "source_url": "https://github.com/JetBrains/JetBrainsMono",
+        "license_file": "OFL-JetBrainsMono.txt",
+    },
+}
+
+BUNDLED_FONT_LICENSE_FILES: frozenset[str] = frozenset(meta["license_file"] for meta in BUNDLED_FONT_CATALOG.values())
+
 
 def _normalize_dist_name(name: str) -> str:
     return "-".join(part for part in name.lower().replace("_", "-").replace(".", "-").split("-") if part)
@@ -1101,18 +1126,50 @@ def _collect_bundled_fonts(site_packages: Path, prefix: Path) -> list[dict[str, 
     fonts_dir = site_packages / "napos" / "ui" / "fonts"
     if not fonts_dir.is_dir():
         return []
+    font_files = sorted(
+        (item for item in fonts_dir.rglob("*") if item.is_file() and item.suffix.lower() in SUPPORTED_FONT_EXTENSIONS),
+        key=lambda item: item.relative_to(fonts_dir).as_posix(),
+    )
     result: list[dict[str, str]] = []
-    for font_file in sorted(fonts_dir.glob("*.otf")):
+    for font_file in font_files:
+        if font_file.parent != fonts_dir or font_file.name not in BUNDLED_FONT_CATALOG:
+            raise RuntimeError(
+                f"Uncatalogued bundled font binary in {fonts_dir}: {font_file.relative_to(fonts_dir).as_posix()}"
+            )
+        meta = BUNDLED_FONT_CATALOG[font_file.name]
+        license_path = fonts_dir / meta["license_file"]
+        if not license_path.is_file():
+            raise RuntimeError(
+                f"Missing bundled font license text file {license_path.name} for {font_file.name} in {fonts_dir}"
+            )
+        if not license_path.read_text(encoding="utf-8").strip():
+            raise RuntimeError(f"Empty bundled font license text file {license_path} for {font_file.name}")
         result.append(
             {
                 "name": font_file.name,
+                "family": meta["family"],
                 "path": font_file.relative_to(prefix).as_posix(),
-                "license": "OFL-1.1",
-                "source_url": "https://github.com/rsms/inter",
+                "license": meta["license"],
+                "source_url": meta["source_url"],
+                "license_file": license_path.relative_to(prefix).as_posix(),
+                "license_sha256": _sha256_file(license_path),
                 "sha256": _sha256_file(font_file),
             }
         )
     return result
+
+
+def _collect_bundled_font_licenses(bundled_fonts: list[dict[str, str]]) -> list[dict[str, str]]:
+    licenses_by_path: dict[str, dict[str, str]] = {}
+    for font in bundled_fonts:
+        rel_path = font["license_file"]
+        if rel_path not in licenses_by_path:
+            licenses_by_path[rel_path] = {
+                "name": Path(rel_path).name,
+                "path": rel_path,
+                "sha256": font["license_sha256"],
+            }
+    return [licenses_by_path[rel_path] for rel_path in sorted(licenses_by_path)]
 
 
 def is_protected_corresponding_source_release(tag: str) -> bool:
@@ -1742,15 +1799,43 @@ def _render_third_party_notices(
         lines.extend(
             [
                 "",
-                "--- Bundled Fonts (Inter, SIL Open Font License 1.1) ---",
+                "--- Bundled Fonts ---",
             ]
         )
+        fonts_dir = site_packages / "napos" / "ui" / "fonts"
+        font_license_names: set[str] = set()
         for font in sbom["bundled_fonts"]:
+            font_name = str(font.get("name", ""))
+            catalog_entry = BUNDLED_FONT_CATALOG.get(font_name)
+            lic_rel = font.get("license_file")
+            if isinstance(lic_rel, str) and lic_rel:
+                lic_name = Path(lic_rel).name
+            elif catalog_entry is not None:
+                lic_name = catalog_entry["license_file"]
+            else:
+                raise RuntimeError(f"Bundled font {font_name!r} has no catalogued license file")
+            lic_path = fonts_dir / lic_name
+            if not lic_path.is_file():
+                raise RuntimeError(f"Missing bundled font license text file {lic_path} for font {font_name}")
+            font_license_names.add(lic_name)
             lines.append(f"- {font['name']} ({font['path']})")
-            lines.append(f"  License: {font['license']} | Source: {font['source_url']}")
-        font_license = site_packages / "napos" / "ui" / "fonts" / "LICENSE.txt"
-        if font_license.is_file():
-            lines.extend(["", font_license.read_text(encoding="utf-8").replace("\r\n", "\n").strip()])
+            if isinstance(lic_rel, str) and lic_rel:
+                lines.append(f"  License: {font['license']} | Source: {font['source_url']} | License file: {lic_rel}")
+            else:
+                lines.append(f"  License: {font['license']} | Source: {font['source_url']}")
+        for lic_name in sorted(font_license_names):
+            lic_path = fonts_dir / lic_name
+            lic_text = lic_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+            if not lic_text:
+                raise RuntimeError(f"Empty bundled font license text file {lic_path}")
+            lines.extend(
+                [
+                    "",
+                    f"=== BEGIN napos/ui/fonts/{lic_name} ===",
+                    lic_text,
+                    f"=== END napos/ui/fonts/{lic_name} ===",
+                ]
+            )
 
     lines.extend(
         [
@@ -1796,6 +1881,7 @@ def prepare_runtime(
     python_packages = _collect_python_packages(site_packages)
     sqlcipher_info = _query_sqlcipher_runtime(site_packages)
     bundled_fonts = _collect_bundled_fonts(site_packages, prefix)
+    bundled_font_licenses = _collect_bundled_font_licenses(bundled_fonts)
     app_license_file = _stage_application_license(out_dir)
     license_files, license_texts = _stage_bundled_licenses(out_dir, licenses_src_dir)
 
@@ -1855,6 +1941,7 @@ def prepare_runtime(
         "bundled_cpython": bundled_cpython,
         "sqlcipher_runtime": sqlcipher_info,
         "bundled_fonts": bundled_fonts,
+        "bundled_font_licenses": bundled_font_licenses,
         "license_files": license_files,
         "corresponding_source": _corresponding_source_manifest(),
         "qt_runtime": {
@@ -2272,6 +2359,7 @@ def verify_installed_runtime(
                         )
 
     # 2b. Verify THIRD_PARTY_NOTICES.txt identity (SBOM SHA-256 + byte length) and embedded full license texts.
+    notices_text: str | None = None
     if not notices_path.is_file() or notices_path.stat().st_size == 0:
         errors.append(f"Missing or empty THIRD_PARTY_NOTICES.txt at {notices_path}")
     else:
@@ -2480,8 +2568,103 @@ def verify_installed_runtime(
                 f"actual={sorted(actual_qml_modules)}"
             )
 
-        # Verify bundled font SHA-256 digests when recorded.
-        _verify_hashed_entries(sbom.get("bundled_fonts", []), "font", require_non_empty=False)
+        # Bidirectional verification of bundled fonts and their license texts under napos/ui/fonts/.
+        fonts_dir = sp / "napos" / "ui" / "fonts"
+        recorded_font_paths = _verify_hashed_entries(sbom.get("bundled_fonts", []), "font", require_non_empty=False)
+        expected_font_license_paths: set[str] = set()
+        recorded_fonts_raw = sbom.get("bundled_fonts", [])
+        if isinstance(recorded_fonts_raw, list):
+            for font_entry in recorded_fonts_raw:
+                if not isinstance(font_entry, dict):
+                    continue
+                font_name = font_entry.get("name")
+                if not isinstance(font_name, str) or font_name not in BUNDLED_FONT_CATALOG:
+                    errors.append(f"Uncatalogued bundled font recorded in SBOM.json: {font_name!r}")
+                    continue
+                meta = BUNDLED_FONT_CATALOG[font_name]
+                for field in ("license", "source_url"):
+                    if font_entry.get(field) != meta[field]:
+                        errors.append(
+                            f"SBOM.json bundled font metadata mismatch for {font_name} ({field}): "
+                            f"recorded={font_entry.get(field)!r}, expected={meta[field]!r}"
+                        )
+                expected_lic_rel = (fonts_dir / meta["license_file"]).relative_to(prefix).as_posix()
+                expected_font_license_paths.add(expected_lic_rel)
+                rec_lic_rel = font_entry.get("license_file")
+                rec_lic_sha = font_entry.get("license_sha256")
+                if rec_lic_rel != expected_lic_rel:
+                    errors.append(
+                        f"SBOM.json bundled font license_file mismatch for {font_name}: "
+                        f"recorded={rec_lic_rel!r}, expected={expected_lic_rel!r}"
+                    )
+                lic_disk_path = prefix / expected_lic_rel
+                if not lic_disk_path.is_file():
+                    errors.append(f"Bundled font license file missing on disk for {font_name}: {expected_lic_rel}")
+                elif not isinstance(rec_lic_sha, str) or _sha256_file(lic_disk_path) != rec_lic_sha:
+                    errors.append(f"SBOM.json SHA-256 mismatch for font license {expected_lic_rel} ({font_name})")
+
+        recorded_font_license_paths = _verify_hashed_entries(
+            sbom.get("bundled_font_licenses", []),
+            "font license",
+            require_non_empty=bool(recorded_font_paths),
+        )
+        missing_recorded_font_licenses = sorted(expected_font_license_paths - recorded_font_license_paths)
+        if missing_recorded_font_licenses:
+            errors.append(
+                f"Required bundled font license files missing from SBOM.json bundled_font_licenses: "
+                f"{missing_recorded_font_licenses}"
+            )
+        extra_recorded_font_licenses = sorted(recorded_font_license_paths - expected_font_license_paths)
+        if extra_recorded_font_licenses:
+            errors.append(
+                f"Orphaned/unexpected bundled font license files recorded in SBOM.json bundled_font_licenses: "
+                f"{extra_recorded_font_licenses}"
+            )
+
+        actual_font_paths: set[str] = set()
+        actual_font_license_paths: set[str] = set()
+        unexpected_font_dir_files: list[str] = []
+        if fonts_dir.is_dir():
+            for item in sorted(fonts_dir.rglob("*"), key=lambda p: p.relative_to(fonts_dir).as_posix()):
+                if not item.is_file():
+                    continue
+                rel = item.relative_to(prefix).as_posix()
+                if item.suffix.lower() in SUPPORTED_FONT_EXTENSIONS:
+                    actual_font_paths.add(rel)
+                    if item.parent != fonts_dir or item.name not in BUNDLED_FONT_CATALOG:
+                        errors.append(f"Uncatalogued bundled font present on disk: {rel}")
+                elif item.parent == fonts_dir and item.name in BUNDLED_FONT_LICENSE_FILES:
+                    actual_font_license_paths.add(rel)
+                else:
+                    unexpected_font_dir_files.append(rel)
+
+        unrecorded_fonts = sorted(actual_font_paths - recorded_font_paths)
+        if unrecorded_fonts:
+            errors.append(f"Installed bundled fonts missing from SBOM.json: {unrecorded_fonts}")
+        orphaned_font_licenses = sorted(actual_font_license_paths - expected_font_license_paths)
+        if orphaned_font_licenses:
+            errors.append(f"Orphaned/unrecorded bundled font license files present on disk: {orphaned_font_licenses}")
+        unrecorded_font_licenses = sorted(
+            (actual_font_license_paths & expected_font_license_paths) - recorded_font_license_paths
+        )
+        if unrecorded_font_licenses:
+            errors.append(f"Installed bundled font license files missing from SBOM.json: {unrecorded_font_licenses}")
+        if unexpected_font_dir_files:
+            errors.append(
+                f"Unexpected non-font files present in bundled fonts directory: {sorted(unexpected_font_dir_files)}"
+            )
+
+        if notices_text is not None:
+            for lic_rel in sorted(recorded_font_license_paths):
+                lic_disk_path = prefix / lic_rel
+                if lic_disk_path.is_file():
+                    expected_lic_text = lic_disk_path.read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+                    if not expected_lic_text:
+                        errors.append(f"Bundled font license file is empty on disk: {lic_rel}")
+                    elif expected_lic_text not in notices_text:
+                        errors.append(
+                            f"THIRD_PARTY_NOTICES.txt does not embed the verbatim bundled font license text from {lic_rel}"
+                        )
 
         # Exact bidirectional verification of installed Python package metadata (name, version, license, source).
         actual_pkgs_list = _collect_python_packages(sp)
@@ -2562,6 +2745,8 @@ def verify_installed_runtime(
         "sbom": str(sbom_path),
         "notices": str(notices_path),
         "license_files_verified": len(verified_license_texts),
+        "bundled_fonts_verified": len(sbom.get("bundled_fonts", [])),
+        "bundled_font_licenses_verified": len(sbom.get("bundled_font_licenses", [])),
         "shared_libraries_verified": len(sbom.get("qt_runtime", {}).get("shared_libraries", [])),
         "plugins_verified": len(sbom.get("qt_runtime", {}).get("plugins", [])),
         "bindings_verified": len(sbom.get("qt_runtime", {}).get("binding_files", [])),
