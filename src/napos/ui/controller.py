@@ -2833,19 +2833,18 @@ class Controller(QObject):
         """Commit administrative batches only between clerk sessions."""
         return (
             self._screen == "start"
-            and self._lock is None
-            and self._drawer_action is None
-            and self._naming is None
-            and not self._elevated
-            and not self._clerk
-            and not self.till.pending
-            and not self.sale.lines
+            and all(x is None for x in (self._lock, self._drawer_action, self._naming))
+            and not any((self._elevated, self._clerk, self.till.pending, self.sale.lines))
         )
 
     def note_web_changes_applied(self) -> None:
         """Drop stale basket undo state and refresh views after a web catalogue batch."""
-        # Undo can restore a removed line at its previous catalogue price.
-        self._undo = None
+        self._undo = None  # Undo can restore a removed line at its previous catalogue price.
+        self.note_web_changes_queued()
+
+    def note_web_changes_queued(self) -> None:
+        """Refresh pending review state without clearing an active clerk's basket undo."""
+        self._agent_ctrl.pollAgent()
         self._emit()
 
     def _navigation_view(self) -> dict[str, Any]:
@@ -3897,7 +3896,8 @@ class Controller(QObject):
             "customers": f"{active_customers} active" if active_customers else "No customers yet",
             "payouts": "Pay out, and what was paid",
             "reports": f"Last close {last:%b} {last.day}" if last else "Not closed yet",
-            "settings": "No backup set up" if self._backups.warning() else "Staff, shop, devices, backups",
+            "shop": f"{self.till.shop_profile.name or 'Shop identity'} · {resolve_theme(self.till.branding.theme).name}",
+            "settings": "No backup set up" if self._backups.warning() else "Tax, staff, devices, security, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
         }
