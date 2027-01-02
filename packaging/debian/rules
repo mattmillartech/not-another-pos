@@ -13,6 +13,8 @@ override_dh_auto_install:
 		debian/not-another-pos/usr/lib/systemd/user/napos-kiosk.service
 	install -Dm644 packaging/linux/napos.desktop \
 		debian/not-another-pos/usr/share/applications/napos.desktop
+	install -Dm644 packaging/THIRD_PARTY_COMPLIANCE.md \
+		debian/not-another-pos/opt/napos/THIRD_PARTY_COMPLIANCE.md
 
 # The vendored binaries ship as their publishers built them. The libraries they load from
 # the system are listed by hand in control and checked on a clean install.
