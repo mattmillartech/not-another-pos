@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,16 @@ from napos.services.access import hash_passcode
 from napos.ui import importing
 from napos.ui.controller import Controller
 from napos.ui.window import make_view
+
+NOON = datetime(2026, 3, 11, 12, 0)  # a Wednesday, by this computer's clock
+
+
+def _pin_clock(controller: Controller, at: datetime = NOON) -> None:
+    ts = at.timestamp()
+    iso = at.astimezone(UTC).isoformat(timespec="seconds")
+    controller.now = lambda: ts
+    controller.till.store.clock = lambda: iso
+    controller._reports.first = controller._reports.last = at.date()
 
 
 def sell(controller: Controller, *keys: str, vouchers: int = 0, cheese: str = "") -> None:
@@ -54,6 +65,7 @@ def wait(controller: Controller) -> None:
 def screen(app, qt_messages: list[str], monkeypatch, tmp_path):
     monkeypatch.setattr(importing, "_usb_roots", list)
     controller = Controller()
+    _pin_clock(controller)
     qt_messages.clear()
     view = make_view(controller)
     view.show()
@@ -170,7 +182,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
         sell(controller, "jam", vouchers=1)
     controller.go("reports")
     enter(controller)
-    tap(384, 92)  # Voucher claim
+    tap(257, 92)  # Voucher claim
     tap(300, 728)
     r = reports(controller)
     assert (r["title"], len(r["rows"]), r["pages"]) == ("Voucher claim sheet", 9, 2)
@@ -178,7 +190,7 @@ def test_claim_sheet_and_payouts_have_their_own_tabs_and_pages(screen) -> None:
     tap(410, 728)  # Next
     assert [row["cells"][0] for row in reports(controller)["rows"]] == ["10", "11"]
     tap(96, 28)  # Back to the report setup
-    tap(511, 92)  # Payouts
+    tap(426, 92)  # Payouts
     tap(185, 510)  # Every payout
     tap(300, 728)
     assert reports(controller)["title"] == "Every payout" and reports(controller)["rows"] == []
@@ -258,6 +270,7 @@ def test_a_trial_keeps_its_layouts_and_reports_after_a_restart(app, tmp_path: Pa
         if not start:
             till.keep([till.admins()[0].__class__("Admin", True, hash_passcode("1234"))])
         controller = Controller(till)
+        _pin_clock(controller)
         controller.start("Alex")
         sell(controller, "bread")
         controller.go("reports")
@@ -292,6 +305,7 @@ def test_sales_by_hour_is_chosen_and_shown_by_touch(screen) -> None:
     tap(300, 728)  # Show report
     r = reports(controller)
     hour = controller._reports.now().hour
+    assert hour == NOON.hour
     assert (r["mode"], r["title"]) == ("table", "Sales by hour")
     assert r["heads"][0] == "Hour"
     assert r["rows"] == [

@@ -19,10 +19,11 @@ from .payouts import CASH as FROM_DRAWER
 from .payouts import PayeeTotal, Payout, Period, period
 from .refunds import CARDS, CASH, GIFT_CARD, INVOICE
 from .sale import CUSTOM_GROUP, CUSTOM_LABEL, NO_SUPPLIER
+from .stocktake import StocktakeSession, StocktakeSummary, format_qty, format_signed_money, format_signed_qty
 from .stored_value import StoredValueSummary
 from .tax import tax_on
 
-SALES, VOUCHERS, PAYOUTS, CLOSES = "sales", "vouchers", "payouts", "closes"
+SALES, VOUCHERS, PAYOUTS, CLOSES, STOCKTAKES = "sales", "vouchers", "payouts", "closes", "stocktakes"
 REPORTS = (SALES, VOUCHERS, PAYOUTS)
 
 SINCE_CLOSE, DATES = "close", "dates"
@@ -916,6 +917,151 @@ def closes_table(
         sum(row[12] for row in records),
     )
     return Table("Day closes", heads, entries, total)
+
+
+def stocktakes_table(
+    sessions: Sequence[StocktakeSummary],
+    at: Callable[[str], datetime],
+) -> Table:
+    """Completed stocktake sessions, newest first, for the Stocktakes tab and CSV export."""
+    heads = (
+        Column("Date", "time"),
+        Column("Session"),
+        Column("Scope"),
+        Column("Admin"),
+        Column("Reason"),
+        Column("Counted", "count"),
+        Column("Changed", "count"),
+        Column("Cost impact", "money"),
+    )
+    entries = tuple(
+        (
+            at(s.committed_at),
+            f"#{s.id}",
+            s.scope_label,
+            s.committed_by or s.started_by,
+            s.reason,
+            f"{s.counted_lines} / {s.total_lines}",
+            s.changed_lines,
+            s.net_cost_impact,
+        )
+        for s in sessions
+    )
+    count_label = f"{len(sessions)} stocktake" if len(sessions) == 1 else f"{len(sessions)} stocktakes"
+    total_changed = sum(s.changed_lines for s in sessions)
+    total_cost = sum(s.net_cost_impact for s in sessions)
+    missing_cost = sum(s.missing_cost_lines for s in sessions)
+    notes: list[str] = []
+    if missing_cost:
+        notes.append(
+            f"{missing_cost} adjusted item{'s' if missing_cost != 1 else ''} had no unit cost and "
+            f"{'are' if missing_cost != 1 else 'is'} excluded from cost impact."
+        )
+    total = (
+        f"Total ({count_label})",
+        None,
+        None,
+        None,
+        None,
+        None,
+        total_changed,
+        total_cost,
+    )
+    return Table("Stocktakes", heads, entries, total, notes=tuple(notes))
+
+
+def stocktake_detail_table(
+    session: StocktakeSession,
+    at: Callable[[str], datetime],
+) -> Table:
+    """Line-by-line variance report for one completed stocktake session."""
+    heads = (
+        Column("Product"),
+        Column("Category", "text", "file"),
+        Column("Supplier", "text", "file"),
+        Column("Expected"),
+        Column("Counted"),
+        Column("Variance"),
+        Column("Unit cost", "optional_money", "file"),
+        Column("Cost impact", "optional_money"),
+    )
+    rows: list[tuple[Any, ...]] = []
+    changed_count = 0
+    total_cost = 0
+    missing_cost = 0
+    uncounted_count = 0
+    net_by_unit: dict[str, int] = {}
+
+    for line in session.lines:
+        expected_qty = line.committed_expected_qty if line.committed_expected_qty is not None else line.snapshot_qty
+        if line.counted_qty is None:
+            uncounted_count += 1
+            rows.append(
+                (
+                    line.product_name,
+                    line.category,
+                    line.supplier,
+                    format_qty(expected_qty, line.unit),
+                    "\u2014",
+                    "\u2014",
+                    line.unit_cost,
+                    None,
+                )
+            )
+            continue
+        variance_qty = line.variance_qty if line.variance_qty is not None else (line.counted_qty - expected_qty)
+        if variance_qty != 0:
+            changed_count += 1
+            net_by_unit[line.unit] = net_by_unit.get(line.unit, 0) + variance_qty
+            if line.cost_impact is None:
+                missing_cost += 1
+            else:
+                total_cost += line.cost_impact
+        rows.append(
+            (
+                line.product_name,
+                line.category,
+                line.supplier,
+                format_qty(expected_qty, line.unit),
+                format_qty(line.counted_qty, line.unit),
+                format_signed_qty(variance_qty, line.unit),
+                line.unit_cost,
+                line.cost_impact,
+            )
+        )
+
+    net_parts = [format_signed_qty(net_by_unit[u], u) for u in sorted(net_by_unit) if net_by_unit[u]]
+    net_variance_text = " + ".join(net_parts) or "0"
+    notes: list[str] = []
+    if session.committed_at:
+        when = at(session.committed_at)
+        by = f" by {session.committed_by}" if session.committed_by else ""
+        notes.append(f"Committed {when:%b} {when.day}, {when.year}, {when:%H:%M}{by} ({session.reason}).")
+    if uncounted_count:
+        notes.append(f"{uncounted_count} uncounted item{'s' if uncounted_count != 1 else ''} left unchanged.")
+    if missing_cost:
+        notes.append(
+            f"{missing_cost} changed item{'s' if missing_cost != 1 else ''} had no unit cost and "
+            f"{'are' if missing_cost != 1 else 'is'} excluded from cost impact."
+        )
+
+    total = (
+        f"Total ({changed_count} changed)",
+        None,
+        None,
+        None,
+        None,
+        net_variance_text,
+        None,
+        total_cost,
+    )
+    lines = (("Net cost impact", total_cost),)
+    title = f"Stocktake #{session.id} \u2014 {session.scope_label}"
+    return Table(title, heads, tuple(rows), total, lines=lines, notes=tuple(notes))
+
+
+def format_stocktake_cost(cents: int) -> str:
+    return format_signed_money(cents)
 
 
 # ----- on the screen, and in a file -----

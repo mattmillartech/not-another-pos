@@ -21,6 +21,13 @@ from ..domain.refunds import Plan, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
+from ..domain.stocktake import (
+    SCOPE_ALL,
+    StocktakeCommitResult,
+    StocktakeLine,
+    StocktakeSession,
+    StocktakeSummary,
+)
 from ..domain.stored_value import StoredValueSummary
 from ..domain.tax import TaxRate, TaxSettings
 from .catalog import CatalogDecision, CatalogStore, _audit_product, _marked, _marks
@@ -44,6 +51,7 @@ from .sales import (
     SavedRefundReceipt,
 )
 from .staff import StaffStore
+from .stocktake import StocktakeStore
 from .stored_value import StoredValueStore
 
 __all__ = [
@@ -73,6 +81,7 @@ __all__ = [
     "SavedReceipt",
     "SavedRefundReceipt",
     "StaffStore",
+    "StocktakeStore",
     "Store",
     "_audit_product",
     "_marked",
@@ -263,6 +272,7 @@ class Store:
 
         self.stored_value = StoredValueStore(connection, _clock)
         self.catalog = CatalogStore(connection, _clock)
+        self.stocktake = StocktakeStore(connection, _clock)
         self.staff = StaffStore(connection, _clock)
         self.customers = CustomerStore(self)
         self.invoices = InvoiceStore(self)
@@ -318,6 +328,45 @@ class Store:
 
     def _movement(self, key: str, kind: str, quantity: int, sale_id: int | None, note: str = "") -> int:
         return self.catalog._movement(key, kind, quantity, sale_id, note)
+
+    # ----- stocktake sessions (delegated to StocktakeStore) -----
+
+    def stocktake_drafts(self) -> list[StocktakeSummary]:
+        return self.stocktake.list_drafts()
+
+    def stocktake_session(self, session_id: int) -> StocktakeSession | None:
+        return self.stocktake.get_session(session_id)
+
+    def start_stocktake(
+        self,
+        scope_kind: str = SCOPE_ALL,
+        scope_value: str = "",
+        started_by: str = "",
+    ) -> StocktakeSession:
+        return self.stocktake.create_session(scope_kind, scope_value, started_by)
+
+    def set_stocktake_count(self, session_id: int, product_key: str, counted_qty: int | None) -> StocktakeLine:
+        return self.stocktake.set_line_count(session_id, product_key, counted_qty)
+
+    def increment_stocktake_count(self, session_id: int, product_key: str, delta: int) -> StocktakeLine:
+        return self.stocktake.increment_line_count(session_id, product_key, delta)
+
+    def discard_stocktake(self, session_id: int) -> None:
+        self.stocktake.discard_draft(session_id)
+
+    def commit_stocktake(self, session_id: int, reason: str, committed_by: str = "") -> StocktakeCommitResult:
+        return self.stocktake.commit_session(session_id, reason, committed_by)
+
+    def completed_stocktakes(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[StocktakeSummary], int]:
+        return self.stocktake.list_completed(limit=limit, offset=offset)
+
+    def completed_stocktake_summary(self) -> tuple[int, int]:
+        return self.stocktake.completed_summary()
 
     # ----- staff, setup, and passcode/discount controls (delegated to StaffStore) -----
 

@@ -142,6 +142,7 @@ from .state import (
     Naming,
     SellPanel,
 )
+from .stocktake import StocktakeController
 from .tax_ctrl import TaxController
 from .workers import DaemonPool
 
@@ -523,6 +524,23 @@ class Controller(QObject):
             set_sell_panel=self._set_sell_panel,
             parent=self,
         )
+        self._stocktake_ctrl = StocktakeController(
+            self._shell,
+            products=lambda: self.products,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            get_message=lambda: self._message,
+            save=self._save,
+            open_picker=lambda purpose: self._picker_ctrl.openPicker(purpose),
+            picker_view=lambda: self._picker_ctrl.picker_view(),
+            is_busy_overlay=lambda: (
+                self._lock is not None
+                or self._naming is not None
+                or self._drawer_action is not None
+                or self._picker_ctrl._choosing is not None
+            ),
+            parent=self,
+        )
         self._saved: dict[str, Any] = {}
         self._past_reprint: dict[str, Any] = {}
         self._receipt_preview: dict[str, Any] = {}
@@ -575,6 +593,8 @@ class Controller(QObject):
             get_bulk_supplier=lambda: self._bulk_supplier,
             set_bulk_supplier=self._set_bulk_supplier,
             clear_bulk_confirming=self._clear_bulk_confirming,
+            get_stocktake_scope=lambda: self._stocktake_ctrl.scope(),
+            apply_stocktake_scope=lambda kind, val: self._stocktake_ctrl.apply_scope(kind, val),
             parent=self,
         )
         self._picture_for = ""
@@ -802,6 +822,7 @@ class Controller(QObject):
         self.changed.connect(self._payouts_ctrl.changed)
         self.changed.connect(self._picker_ctrl.changed)
         self.changed.connect(self._gift_cards_ctrl.changed)
+        self.changed.connect(self._stocktake_ctrl.changed)
         self.changed.connect(self._import_ctrl.changed)
         self.changed.connect(self._tax_ctrl.changed)
         self.changed.connect(self._shop_ctrl.changed)
@@ -912,6 +933,9 @@ class Controller(QObject):
         def giftCards(self) -> GiftCardController: ...
 
         @property
+        def stocktake(self) -> StocktakeController: ...
+
+        @property
         def agent(self) -> AgentController: ...
 
         @property
@@ -993,6 +1017,10 @@ class Controller(QObject):
         def giftCards(self) -> GiftCardController:
             return self._gift_cards_ctrl
 
+        @Property(StocktakeController, constant=True)
+        def stocktake(self) -> StocktakeController:
+            return self._stocktake_ctrl
+
         @Property(AgentController, constant=True)
         def agent(self) -> AgentController:
             return self._agent_ctrl
@@ -1046,6 +1074,7 @@ class Controller(QObject):
         "_payouts_ctrl",
         "_picker_ctrl",
         "_gift_cards_ctrl",
+        "_stocktake_ctrl",
         "_agent_ctrl",
         "_import_ctrl",
         "_tax_ctrl",
@@ -3069,6 +3098,7 @@ class Controller(QObject):
                 else {}
             ),
             "reports": self._reports_ctrl.build_view() if self._screen == "reports" and self._elevated else {},
+            "stocktake": self._stocktake_ctrl.build_view() if self._screen == "stocktake" and self._elevated else {},
             "invoices": self._invoices_ctrl.build_view() if self._screen == "invoices" and self._elevated else {},
             "customers": self._customers_ctrl.build_view() if self._screen == "customers" and self._elevated else {},
             "methods": self._methods_ctrl.build_view() if self._screen == "methods" and self._elevated else {},
@@ -3900,6 +3930,7 @@ class Controller(QObject):
             "settings": "No backup set up" if self._backups.warning() else "Tax, staff, devices, security, backups",
             "agent": f"{waiting} to review" if waiting else "Nothing waiting",
             "gift_cards": f"{money(liability)} liability" if liability else "No active balance",
+            "stocktake": self._stocktake_ctrl.home_status(),
         }
 
     def _admin_view(self) -> dict[str, Any]:
@@ -4349,6 +4380,8 @@ class Controller(QObject):
             self._staff_ctrl.reset()
         if screen == "import" and self._screen != "import" and not self._importer.busy:
             self._importer.reset()
+        if screen == "stocktake" and self._screen != "stocktake":
+            self._stocktake_ctrl.reset_screen()
         self._admin_notice = ""
         self._screen = screen
         self._emit(" ".join(marks))
@@ -4982,6 +5015,8 @@ class Controller(QObject):
             product = self.products.get(self._admin)
         elif self._screen == "payouts":
             product = self.products.get(self._payouts.counting)
+        elif self._screen == "stocktake":
+            product = self.products.get(self._stocktake_ctrl.selected_key)
         elif self._screen == "refund" and self._desk.typing is not None and self._desk.past is not None:
             return 2 if self._desk.past.decimals[self._desk.typing] else 3
         return 2 if product is not None and product.decimals else 3
@@ -5036,6 +5071,7 @@ class Controller(QObject):
                     or self._screen == "refund"
                     or (self._screen == "payouts" and self._payouts.wants_quantity)
                     or self._admin_panel in ADMIN_QUANTITY_PANELS
+                    or self._stocktake_ctrl.keypad_active()
                 )
                 places = self._quantity_places() if quantity else 2
                 try:
@@ -6130,6 +6166,8 @@ class Controller(QObject):
             return False
         if screen == "methods":
             return self._methods_ctrl.desk.pricing
+        if screen == "stocktake":
+            return self._stocktake_ctrl.keypad_active()
         return False
 
     @property
@@ -6157,7 +6195,7 @@ class Controller(QObject):
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search", "refund_search")
+            return self._naming.purpose in ("search", "admin_search", "refund_search", "stocktake_scan")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -6401,7 +6439,8 @@ class Controller(QObject):
             self._admin_notice = message
             self._emit()
         elif (
-            self._admin_home_scan_active()
+            self._stocktake_ctrl.scan_active()
+            or self._admin_home_scan_active()
             or self._refund_scan_active()
             or self._refund_sale_scan_active()
             or (self._screen in ("sell", "pay", "saved") and not (self._lock or self._naming or self._drawer_action))
@@ -6424,6 +6463,9 @@ class Controller(QObject):
         if self._naming and self._naming.purpose == "barcode" and self._elevated and not self._lock:
             self._naming.text, self._naming.message = code, self._code_taken(code)  # saved only by OK
             self._emit()
+            return
+        if self._stocktake_ctrl.scan_active():
+            self._stocktake_ctrl.on_scan(code)
             return
         if self._admin_home_scan_active():
             if is_sample_receipt_barcode(code):

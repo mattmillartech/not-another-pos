@@ -51,6 +51,13 @@ from ..domain.refunds import CARDS, Method, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
+from ..domain.stocktake import (
+    SCOPE_ALL,
+    StocktakeCommitResult,
+    StocktakeLine,
+    StocktakeSession,
+    StocktakeSummary,
+)
 from ..domain.stored_value import CardSummary, StoredValueCard, StoredValueEntry
 from ..domain.tax import NO_TAX, TaxSettings
 from .access import Attempt, check, hash_passcode
@@ -661,6 +668,53 @@ class Till:
     def stock_history(self, key: str, *, limit: int = 50, offset: int = 0) -> tuple[list[StockMovement], int]:
         """Paged stock movements for a product, newest first, with running balances."""
         return self.store.stock_history(key, limit=limit, offset=offset)
+
+    # ----- stocktake sessions -----
+
+    def stocktake_drafts(self) -> list[StocktakeSummary]:
+        return self.store.stocktake_drafts()
+
+    def stocktake_session(self, session_id: int) -> StocktakeSession | None:
+        return self.store.stocktake_session(session_id)
+
+    def start_stocktake(
+        self,
+        scope_kind: str = SCOPE_ALL,
+        scope_value: str = "",
+        started_by: str = "",
+    ) -> StocktakeSession:
+        with writing():
+            return self.store.start_stocktake(scope_kind, scope_value, started_by)
+
+    def set_stocktake_count(self, session_id: int, product_key: str, counted_qty: int | None) -> StocktakeLine:
+        with writing():
+            return self.store.set_stocktake_count(session_id, product_key, counted_qty)
+
+    def increment_stocktake_count(self, session_id: int, product_key: str, delta: int) -> StocktakeLine:
+        with writing():
+            return self.store.increment_stocktake_count(session_id, product_key, delta)
+
+    def discard_stocktake(self, session_id: int) -> None:
+        with writing():
+            self.store.discard_stocktake(session_id)
+
+    def commit_stocktake(self, session_id: int, reason: str, committed_by: str = "") -> StocktakeCommitResult:
+        with writing():
+            result = self.store.commit_stocktake(session_id, reason, committed_by)
+        if result.affected_keys:
+            self._reload(result.affected_keys)
+        return result
+
+    def completed_stocktakes(
+        self,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> tuple[list[StocktakeSummary], int]:
+        return self.store.completed_stocktakes(limit=limit, offset=offset)
+
+    def completed_stocktake_summary(self) -> tuple[int, int]:
+        return self.store.completed_stocktake_summary()
 
     def set_tax(self, settings: TaxSettings) -> None:
         with writing():

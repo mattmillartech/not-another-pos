@@ -84,6 +84,7 @@ ADMIN_SCREENS = (
     "backups",
     "config",
     "gift_cards",
+    "stocktake",
 )
 
 

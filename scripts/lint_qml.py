@@ -43,6 +43,7 @@ CONTROLLER_SOURCES = (
     "src/napos/ui/setup_ctrl.py",
     "src/napos/ui/shop_ctrl.py",
     "src/napos/ui/staff.py",
+    "src/napos/ui/stocktake.py",
     "src/napos/ui/tax_ctrl.py",
 )
 
@@ -68,6 +69,7 @@ REGISTERED_CLASSES = (
     "SetupController",
     "ShopController",
     "StaffController",
+    "StocktakeController",
     "TaxController",
     "TileListModel",
     "Controller",
