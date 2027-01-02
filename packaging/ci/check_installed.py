@@ -26,8 +26,9 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -3333,6 +3334,29 @@ def check_devices() -> None:
     print("ok: simulated printer and scale pathways work")
 
 
+def _wait_for_qt_condition(
+    app: Any,
+    predicate: Callable[[], object],
+    *,
+    timeout_s: float = 5.0,
+    poll_interval_s: float = 0.01,
+) -> bool:
+    """Process Qt events until `predicate()` is truthy or `timeout_s` elapses."""
+    from PySide6.QtCore import QEventLoop
+
+    if predicate():
+        return True
+    deadline = time.monotonic() + timeout_s
+    while True:
+        app.processEvents(QEventLoop.ProcessEventsFlag.AllEvents, 50)
+        if predicate():
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(poll_interval_s, remaining))
+
+
 def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = None) -> None:
     from PySide6.QtCore import QUrl
     from PySide6.QtQml import QQmlComponent
@@ -3407,15 +3431,81 @@ def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = Non
             f"Catalog/cart workflow failed: total={controller.sale.total}, lines={len(controller.sale.lines)}",
         )
 
-        # 3. Tender exact cash and verify simulated receipt printer output.
+        # 3. Tender exact cash and verify persisted sale + async simulated receipt emission.
+        expected_total = controller.sale.total
+        expected_product_name = controller.products[product_key].name
         controller.go("pay")
         controller.payMode("cash")
-        controller.quickCash(controller.sale.total)
+        controller.quickCash(expected_total)
         controller.acceptCash()
-        app.processEvents()
+
+        def read_view(ctrl: Any = controller) -> dict[str, Any]:
+            return dict(ctrl.view)
+
+        view_state = read_view()
+        saved = dict(view_state.get("saved", {}))
         require(
-            len(printer.printed) >= 1,
-            "Cash tender workflow did not produce a simulated receipt",
+            view_state.get("screen") == "saved",
+            f"Cash tender workflow did not reach saved screen "
+            f"(screen={view_state.get('screen')!r}, message={view_state.get('message')!r})",
+        )
+        receipt_no = str(saved.get("receipt", ""))
+        require(
+            receipt_no.isdigit() and int(receipt_no) > 0,
+            f"Cash tender workflow did not assign a receipt number (saved={saved!r})",
+        )
+        # Receipt printing runs off the Qt UI thread via DaemonPool and completes via a queued Qt signal.
+        print_finished = _wait_for_qt_condition(
+            app,
+            lambda: not bool(read_view().get("saved", {}).get("printing")),
+            timeout_s=5.0,
+        )
+        saved = dict(read_view().get("saved", {}))
+        require(
+            print_finished,
+            f"Cash tender receipt print job did not finish within 5.0s "
+            f"(printed={len(printer.printed)}, printing={saved.get('printing')!r}, "
+            f"printerAlert={saved.get('printerAlert')!r})",
+        )
+        require(
+            not saved.get("printerAlert"),
+            f"Cash tender receipt reported printer alert: {saved.get('printerAlert')!r}",
+        )
+        require(
+            len(printer.printed) == 1,
+            f"Cash tender workflow did not produce a simulated receipt "
+            f"(printed={len(printer.printed)}, printing={saved.get('printing')!r}, "
+            f"printerAlert={saved.get('printerAlert')!r})",
+        )
+        printed_receipt = printer.printed[0]
+        require(
+            not printed_receipt.reprint,
+            "Cash tender simulated receipt was unexpectedly marked as a reprint",
+        )
+        require(
+            bool(printed_receipt.barcode),
+            "Cash tender simulated receipt did not include a receipt barcode",
+        )
+        receipt_text = printed_receipt.text
+        expected_total_text = str(saved.get("total", ""))
+        require(
+            f"Receipt #{receipt_no}" in receipt_text
+            and "Alex" in receipt_text
+            and expected_product_name in receipt_text
+            and expected_total_text in receipt_text
+            and "Cash" in receipt_text,
+            f"Cash tender simulated receipt missing expected content: {printed_receipt.lines!r}",
+        )
+        persisted = controller.till.sale_receipt(int(receipt_no))
+        require(
+            persisted.number == int(receipt_no)
+            and persisted.clerk == "Alex"
+            and persisted.total == expected_total
+            and len(persisted.lines) == 1
+            and any(payment.method == "Cash" and payment.applied == expected_total for payment in persisted.payments),
+            f"Cash tender sale #{receipt_no} did not persist expected data: "
+            f"total={persisted.total}, expected_total={expected_total}, "
+            f"clerk={persisted.clerk!r}, lines={len(persisted.lines)}, payments={persisted.payments!r}",
         )
 
         # 4. Simulated serial scale workflow.
