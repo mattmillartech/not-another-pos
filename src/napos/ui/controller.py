@@ -93,6 +93,7 @@ from .closing import CloseController, DrawerAction
 from .configuring import ConfigController
 from .correcting import CorrectionController
 from .customers import CustomerController
+from .delivery import DeliveryController
 from .devices import (
     ScaleLifecycle,
     build_gift_receipt,
@@ -575,6 +576,21 @@ class Controller(QObject):
             get_bulk_supplier=lambda: self._bulk_supplier,
             set_bulk_supplier=self._set_bulk_supplier,
             clear_bulk_confirming=self._clear_bulk_confirming,
+            get_delivery_supplier=lambda: self._delivery_ctrl.supplier,
+            set_delivery_supplier=lambda value: self._delivery_ctrl.set_supplier(value),
+            can_change_delivery_supplier=lambda: self._delivery_ctrl.can_change_supplier,
+            parent=self,
+        )
+        self._delivery_ctrl = DeliveryController(
+            self._shell,
+            products=lambda: self.products,
+            get_entry=lambda: self._entry,
+            set_entry=self._set_entry,
+            typed_cents=self._typed_cents,
+            is_export_open=lambda: self._admin_export_picker is not None,
+            set_admin_panel=self._set_admin_panel,
+            save=self._save,
+            open_payout=self._open_delivery_payout,
             parent=self,
         )
         self._picture_for = ""
@@ -801,6 +817,7 @@ class Controller(QObject):
         self.changed.connect(self._customers_ctrl.changed)
         self.changed.connect(self._payouts_ctrl.changed)
         self.changed.connect(self._picker_ctrl.changed)
+        self.changed.connect(self._delivery_ctrl.changed)
         self.changed.connect(self._gift_cards_ctrl.changed)
         self.changed.connect(self._import_ctrl.changed)
         self.changed.connect(self._tax_ctrl.changed)
@@ -909,6 +926,9 @@ class Controller(QObject):
         def picker(self) -> PickerController: ...
 
         @property
+        def delivery(self) -> DeliveryController: ...
+
+        @property
         def giftCards(self) -> GiftCardController: ...
 
         @property
@@ -989,6 +1009,10 @@ class Controller(QObject):
         def picker(self) -> PickerController:
             return self._picker_ctrl
 
+        @Property(DeliveryController, constant=True)
+        def delivery(self) -> DeliveryController:
+            return self._delivery_ctrl
+
         @Property(GiftCardController, constant=True)
         def giftCards(self) -> GiftCardController:
             return self._gift_cards_ctrl
@@ -1045,6 +1069,7 @@ class Controller(QObject):
         "_customers_ctrl",
         "_payouts_ctrl",
         "_picker_ctrl",
+        "_delivery_ctrl",
         "_gift_cards_ctrl",
         "_agent_ctrl",
         "_import_ctrl",
@@ -2381,6 +2406,7 @@ class Controller(QObject):
         auto_upper = not naming.cursor and naming.purpose not in (
             "search",
             "admin_search",
+            "delivery_search",
             "pick_search",
             "barcode",
             "unit",
@@ -4018,6 +4044,7 @@ class Controller(QObject):
             "exportFiles": self._admin_export_picker.folder_view() if self._admin_export_picker is not None else None,
             "exportKind": self._admin_export_kind,
             "exportFileName": self._admin_export_file_name(),
+            "delivery": self._delivery_ctrl.delivery_view(),
             "entry": "" if self._discounting == "code" else self._entry,
             "adminNotice": self._admin_notice,
         }
@@ -4289,6 +4316,7 @@ class Controller(QObject):
         self._editing_payout_limit = ""
         self._naming, self._new_name, self._new_barcode = None, "", ""
         self._admin_export_picker, self._admin_export_kind = None, ""
+        self._delivery_ctrl.reset()
         self._drawer_action = None
         self._receipt_preview = {}
         self._clear_admin_home_scan()
@@ -4967,6 +4995,8 @@ class Controller(QObject):
         if self._screen == "sell" and self._line is not None:
             product = self._weighing_product()
             return product is not None and not product.weighed and not product.decimals
+        if self._screen == "admin" and self._delivery_ctrl.keypad_active():
+            return self._delivery_ctrl.integer_only()
         if self._screen == "admin" and self._admin_panel == AdminPanel.SELLING:
             return self._pack_field == "size"
         if self._screen == "refund":
@@ -4979,7 +5009,8 @@ class Controller(QObject):
         if self._screen == "sell":
             product = self._weighing_product()
         elif self._screen == "admin":
-            product = self.products.get(self._admin)
+            key = self._delivery_ctrl.edit_key if self._delivery_ctrl.keypad_active() else self._admin
+            product = self.products.get(key)
         elif self._screen == "payouts":
             product = self.products.get(self._payouts.counting)
         elif self._screen == "refund" and self._desk.typing is not None and self._desk.past is not None:
@@ -5035,7 +5066,8 @@ class Controller(QObject):
                     self._sell_panel == SellPanel.WEIGH
                     or self._screen == "refund"
                     or (self._screen == "payouts" and self._payouts.wants_quantity)
-                    or self._admin_panel in ADMIN_QUANTITY_PANELS
+                    or (self._delivery_ctrl.keypad_active() and self._delivery_ctrl.edit_field == "qty")
+                    or (not self._delivery_ctrl.is_open and self._admin_panel in ADMIN_QUANTITY_PANELS)
                 )
                 places = self._quantity_places() if quantity else 2
                 try:
@@ -6105,7 +6137,9 @@ class Controller(QObject):
         if screen == "close":
             return True
         if screen == "admin":
-            return self._admin_panel in ADMIN_KEYPAD_PANELS
+            return self._delivery_ctrl.keypad_active() or (
+                not self._delivery_ctrl.is_open and self._admin_panel in ADMIN_KEYPAD_PANELS
+            )
         if screen == "settings":
             return self._new_code is not None
         if screen == "tax":
@@ -6157,7 +6191,7 @@ class Controller(QObject):
         if self._lock is not None:
             return False
         if self._naming is not None:
-            return self._naming.purpose in ("search", "admin_search", "refund_search")
+            return self._naming.purpose in ("search", "admin_search", "delivery_search", "refund_search")
         return self._drawer_action is None and self._typing_code()
 
     def scan_field(self, code: str | None) -> None:
@@ -6216,6 +6250,7 @@ class Controller(QObject):
             self._screen == "admin"
             and self._elevated
             and not self._bulk_mode
+            and not self._delivery_ctrl.is_open
             and self._lock is None
             and self._naming is None
             and self._drawer_action is None
@@ -7710,6 +7745,11 @@ class Controller(QObject):
             self._naming = None
             self._emit()
             return
+        if naming.purpose == "delivery_search":
+            self._delivery_ctrl.set_search(name)
+            self._naming = None
+            self._emit()
+            return
         if naming.purpose == "category":
             if not name:
                 naming.message = "Type a category name."
@@ -8101,6 +8141,14 @@ class Controller(QObject):
         if self._save(lambda: self.till.receive_stock(self._admin, quantity)):
             self._set_admin_panel(AdminPanel.DETAIL)
             self._emit()
+
+    def _open_delivery_payout(self, supplier: str, movement_ids: list[int], total_cents: int | None) -> None:
+        self._delivery_ctrl.reset()
+        self._payouts_ctrl.reset()
+        self._payouts.prepare_delivery_payout(supplier, movement_ids, total_cents)
+        self._screen = "payouts"
+        self._entry = self._payouts.typed
+        self._emit()
 
     @Slot()
     def startCorrection(self) -> None:

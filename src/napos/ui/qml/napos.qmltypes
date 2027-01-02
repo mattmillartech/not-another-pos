@@ -355,11 +355,20 @@ Module {
             isPropertyConstant: true
         }
         Property {
+            name: "delivery"
+            type: "DeliveryController"
+            isPointer: true
+            read: "delivery"
+            index: 11
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
             name: "giftCards"
             type: "GiftCardController"
             isPointer: true
             read: "giftCards"
-            index: 11
+            index: 12
             isReadonly: true
             isPropertyConstant: true
         }
@@ -368,7 +377,7 @@ Module {
             type: "AgentController"
             isPointer: true
             read: "agent"
-            index: 12
+            index: 13
             isReadonly: true
             isPropertyConstant: true
         }
@@ -377,7 +386,7 @@ Module {
             type: "ImportController"
             isPointer: true
             read: "importing"
-            index: 13
+            index: 14
             isReadonly: true
             isPropertyConstant: true
         }
@@ -386,7 +395,7 @@ Module {
             type: "TaxController"
             isPointer: true
             read: "taxSettings"
-            index: 14
+            index: 15
             isReadonly: true
             isPropertyConstant: true
         }
@@ -395,7 +404,7 @@ Module {
             type: "ShopController"
             isPointer: true
             read: "shop"
-            index: 15
+            index: 16
             isReadonly: true
             isPropertyConstant: true
         }
@@ -404,7 +413,7 @@ Module {
             type: "DevicesController"
             isPointer: true
             read: "devices"
-            index: 16
+            index: 17
             isReadonly: true
             isPropertyConstant: true
         }
@@ -413,7 +422,7 @@ Module {
             type: "RefundController"
             isPointer: true
             read: "refunds"
-            index: 17
+            index: 18
             isReadonly: true
             isPropertyConstant: true
         }
@@ -422,7 +431,7 @@ Module {
             type: "CloseController"
             isPointer: true
             read: "closing"
-            index: 18
+            index: 19
             isReadonly: true
             isPropertyConstant: true
         }
@@ -431,7 +440,7 @@ Module {
             type: "SetupController"
             isPointer: true
             read: "setup"
-            index: 19
+            index: 20
             isReadonly: true
             isPropertyConstant: true
         }
@@ -440,7 +449,7 @@ Module {
             type: "TileListModel"
             isPointer: true
             read: "tileModel"
-            index: 20
+            index: 21
             isReadonly: true
             isPropertyConstant: true
         }
@@ -449,7 +458,7 @@ Module {
             type: "CartListModel"
             isPointer: true
             read: "cartModel"
-            index: 21
+            index: 22
             isReadonly: true
             isPropertyConstant: true
         }
@@ -458,7 +467,7 @@ Module {
             type: "CategoryListModel"
             isPointer: true
             read: "categoryModel"
-            index: 22
+            index: 23
             isReadonly: true
             isPropertyConstant: true
         }
@@ -466,7 +475,7 @@ Module {
             name: "doubleClickInterval"
             type: "int"
             read: "doubleClickInterval"
-            index: 23
+            index: 24
             isReadonly: true
             isPropertyConstant: true
         }
@@ -475,7 +484,7 @@ Module {
             type: "QVariantMap"
             read: "customer"
             notify: "customerChanged"
-            index: 24
+            index: 25
             isReadonly: true
         }
         Property {
@@ -483,7 +492,7 @@ Module {
             type: "QVariantMap"
             read: "weighing"
             notify: "weighingChanged"
-            index: 25
+            index: 26
             isReadonly: true
         }
         Property {
@@ -491,7 +500,7 @@ Module {
             type: "QVariantMap"
             read: "navigation"
             notify: "navigationChanged"
-            index: 26
+            index: 27
             isReadonly: true
         }
         Property {
@@ -499,7 +508,7 @@ Module {
             type: "QVariantMap"
             read: "status"
             notify: "statusChanged"
-            index: 27
+            index: 28
             isReadonly: true
         }
         Property {
@@ -507,7 +516,7 @@ Module {
             type: "QVariantMap"
             read: "cart"
             notify: "cartChanged"
-            index: 28
+            index: 29
             isReadonly: true
         }
         Property {
@@ -515,7 +524,7 @@ Module {
             type: "QVariantMap"
             read: "sell"
             notify: "sellChanged"
-            index: 29
+            index: 30
             isReadonly: true
         }
         Property {
@@ -523,7 +532,7 @@ Module {
             type: "QVariantMap"
             read: "pay"
             notify: "payChanged"
-            index: 30
+            index: 31
             isReadonly: true
         }
         Property {
@@ -531,7 +540,7 @@ Module {
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 31
+            index: 32
             isReadonly: true
         }
         Property {
@@ -539,7 +548,7 @@ Module {
             type: "QVariantMap"
             read: "theme"
             notify: "themeChanged"
-            index: 32
+            index: 33
             isReadonly: true
         }
         Property {
@@ -547,7 +556,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 33
+            index: 34
             isReadonly: true
         }
         Property {
@@ -555,7 +564,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 34
+            index: 35
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -1062,6 +1071,50 @@ Module {
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "sellCustomerSaveNew" }
+    }
+    Component {
+        file: "src/napos/ui/delivery.py"
+        lineNumber: 0
+        name: "DeliveryController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/DeliveryController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Signal { name: "changed" }
+        Method { name: "openDelivery" }
+        Method { name: "closeDelivery" }
+        Method { name: "openDeliverySearch" }
+        Method { name: "toggleDeliveryLowStock" }
+        Method { name: "clearDeliveryFilters" }
+        Method {
+            name: "turnDeliveryProducts"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "turnDeliveryBatch"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "editDeliveryQty"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "editDeliveryCost"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "cancelDeliveryEntry" }
+        Method { name: "saveDeliveryEntry" }
+        Method {
+            name: "removeDeliveryLine"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "clearDeliveryBatch" }
+        Method {
+            name: "receiveDeliveryBatch"
+            Parameter { name: "a1"; type: "bool" }
+        }
+        Method { name: "deliveryRecordPayout" }
     }
     Component {
         file: "src/napos/ui/devices_ctrl.py"

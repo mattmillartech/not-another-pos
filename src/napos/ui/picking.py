@@ -47,6 +47,7 @@ TITLES = {
     "bulk_category": "Category for bulk edit",
     "filter_category": "Show one category",
     "supplier": "Supplier of {}",
+    "delivery_supplier": "Supplier for delivery",
     "bulk_supplier": "Supplier for bulk edit",
     "group": "Group for {}",
     "filter_group": "Show one group",
@@ -58,12 +59,20 @@ BESIDE = {
     "bulk_category": ("No change", "New category"),
     "filter_category": ("All categories", ""),
     "supplier": ("No supplier", "New supplier"),
+    "delivery_supplier": ("All suppliers", ""),
     "bulk_supplier": ("No supplier", "New supplier"),
     "group": ("No group", "New group"),
     "filter_group": ("All groups", ""),
     "groups": ("", "New group"),
 }
-NO_KEY = ("filter_category", "filter_group", "groups", "bulk_category", "bulk_supplier")  # not about one product
+NO_KEY = (
+    "filter_category",
+    "filter_group",
+    "groups",
+    "delivery_supplier",
+    "bulk_category",
+    "bulk_supplier",
+)  # not about one product
 
 
 def counted(number: int) -> str:
@@ -108,6 +117,9 @@ class PickerController(QObject):
         get_bulk_supplier: Callable[[], str | None] = lambda: None,
         set_bulk_supplier: Callable[[str | None], None] = lambda _: None,
         clear_bulk_confirming: Callable[[], None] = lambda: None,
+        get_delivery_supplier: Callable[[], str] = lambda: "",
+        set_delivery_supplier: Callable[[str], bool] = lambda _: True,
+        can_change_delivery_supplier: Callable[[], bool] = lambda: True,
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -135,6 +147,9 @@ class PickerController(QObject):
         self._get_bulk_supplier = get_bulk_supplier
         self._set_bulk_supplier = set_bulk_supplier
         self._clear_bulk_confirming = clear_bulk_confirming
+        self._get_delivery_supplier = get_delivery_supplier
+        self._set_delivery_supplier = set_delivery_supplier
+        self._can_change_delivery_supplier = can_change_delivery_supplier
         self._choosing: Picking | None = None
 
     def _in_products(self) -> bool:
@@ -167,7 +182,7 @@ class PickerController(QObject):
             found = [(name, name, "") for name in self._category_names()]
         elif picking.purpose == "filter_category":
             found = [(name, name, "") for name in alphabetical(p.category for p in self._products().values())]
-        elif picking.purpose in ("supplier", "bulk_supplier"):
+        elif picking.purpose in ("supplier", "delivery_supplier", "bulk_supplier"):
             found = [(name, name, "") for name in alphabetical(self._supplier_names())]
         else:
             groups = self._groups_by_key()
@@ -185,6 +200,8 @@ class PickerController(QObject):
             return self._get_admin_category()
         if picking.purpose == "filter_group":
             return self._get_admin_group()
+        if picking.purpose == "delivery_supplier":
+            return self._get_delivery_supplier()
         if picking.purpose == "bulk_category":
             return self._get_bulk_category() or ""
         if picking.purpose == "bulk_supplier":
@@ -199,6 +216,9 @@ class PickerController(QObject):
     def openPicker(self, purpose: str) -> None:
         if not self._in_products() or purpose not in TITLES:
             return
+        if purpose == "delivery_supplier" and not self._can_change_delivery_supplier():
+            self._host.emit("Clear the batch or cancel the current entry before changing supplier.")
+            return
         key = "" if purpose in NO_KEY else self._get_admin()
         if purpose not in NO_KEY and key not in self._products():
             return
@@ -209,7 +229,7 @@ class PickerController(QObject):
         chosen = self._chosen(picking).casefold()
         at = next((i for i, c in enumerate(self._choices(picking)) if c[0].casefold() == chosen), 0)
         picking.page = at // CHOICES
-        if picking.purpose in ("filter_category", "filter_group"):
+        if picking.purpose in ("filter_category", "filter_group", "delivery_supplier"):
             if self._get_admin_panel() == AdminPanel.PICKER:
                 return
             picking.covered = self._get_admin_panel()
@@ -252,6 +272,10 @@ class PickerController(QObject):
         elif picking.purpose == "filter_group":
             self._set_admin_group(value)
             self._reset_admin_page()
+        elif picking.purpose == "delivery_supplier":
+            if not self._set_delivery_supplier(value):
+                self._host.emit("Clear the batch or cancel the current entry before changing supplier.")
+                return
         elif picking.purpose == "bulk_category":
             if not value:
                 self._set_bulk_category(None)

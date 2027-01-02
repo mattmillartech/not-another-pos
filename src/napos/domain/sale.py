@@ -125,6 +125,15 @@ class Product:
         return self.weighed == weighed and (not weighed or self.unit == unit)
 
 
+@dataclass(frozen=True)
+class DeliveryLine:
+    """One counted product line in a multi-item supplier delivery batch."""
+
+    key: str
+    quantity: int  # thousandths of the unit, must be above zero
+    cost: int | None = None  # new unit cost in cents when updated; None leaves product.cost unchanged
+
+
 def part_of_a_piece(quantity: int, weighed: bool, decimals: bool = False) -> bool:
     """Whether this quantity, in thousandths, is finer than the product is sold in."""
     return quantity % quantity_step(weighed, decimals) != 0

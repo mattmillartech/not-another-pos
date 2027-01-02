@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import date, datetime
 from typing import Any
@@ -265,6 +265,10 @@ class PayoutDesk:
         self.note = ""
         self.received: dict[str, int] = {}
         self.receipts: set[int] = set()
+        self._delivery_receipts: set[int] = set()
+        self._pending_receipts: set[int] = set()
+        self._pending_amount_cents: int | None = None
+        self._amount_prefilled = False
         self.stock_mode = "now"  # "now", or "before" for lots already received
         self.counting = ""  # the product whose quantity is being typed
         self.reviewing = False
@@ -314,6 +318,8 @@ class PayoutDesk:
 
     def _go(self, stage: str) -> None:
         if self.stage == "amount":
+            if self.typed != self.amount_text:
+                self._amount_prefilled = False
             self.amount_text = self.typed
         self.stage, self.counting = stage, ""
         self.typed = self.amount_text if stage == "amount" else ""
@@ -328,6 +334,8 @@ class PayoutDesk:
         self.finish()
         if self.tab == "pay":  # what was entered waits there, to be reviewed again
             if self.stage == "amount" and not self.reviewing:
+                if self.typed != self.amount_text:
+                    self._amount_prefilled = False
                 self.amount_text = self.typed
             self.reviewing, self.counting = False, ""
         self.tab = tab
@@ -351,9 +359,69 @@ class PayoutDesk:
             if old is None or old.kind_id != payee.kind_id:  # other rates, and perhaps no stock
                 self.rate, self.by_hand, self.amount_text, self.typed = None, False, "", ""
                 self.received, self.receipts = {}, set()
+                self._amount_prefilled = False
             if not self._rates():
                 self.by_hand = True
+            if self._pending_receipts and self._brings_stock():
+                self.receipts = set(self._pending_receipts)
+                self._delivery_receipts = set(self._pending_receipts)
+                self.stock_mode = "before"
+                self._pending_receipts = set()
+                if self._pending_amount_cents is not None and self._pending_amount_cents > 0:
+                    self.rate = None
+                    self.by_hand = True
+                    self.amount_text = f"{self._pending_amount_cents / 100:.2f}"
+                    self._amount_prefilled = True
+                self._pending_amount_cents = None
+                self._go("stock")
+                return
         self._go("amount")
+
+    def prepare_delivery_payout(
+        self, supplier: str, movement_ids: Sequence[int], total_cents: int | None = None
+    ) -> None:
+        """Pre-fill a new payout from a just-received delivery batch with receipts ready to link.
+
+        Auto-selects a payee only when exactly one active stock-bringing payee matches ``supplier``.
+        Prefills the amount only when ``total_cents`` is a positive complete valuation; when
+        ``total_cents`` is ``None`` (incomplete valuation) or non-positive, leaves the amount blank
+        so the user must enter a deliberate amount.
+        """
+        self.done = None
+        self.trouble = ""
+        self.tab = "pay"
+        self._blank()
+        ids = set(movement_ids)
+        wanted = supplier.strip().casefold()
+        matches: list[Payee] = []
+        if wanted:
+            for payee in self.service.payees.values():
+                if not payee.active:
+                    continue
+                kind = self.service.kinds.get(payee.kind_id)
+                if kind is not None and kind.active and kind.brings_stock and payee.name.casefold() == wanted:
+                    matches.append(payee)
+        matched = matches[0] if len(matches) == 1 else None
+        prefill_cents = total_cents if total_cents is not None and total_cents > 0 else None
+        if matched is not None:
+            self.choose_payee(matched.id)
+            self.receipts = set(ids)
+            self._delivery_receipts = set(ids)
+            self.stock_mode = "before"
+            if prefill_cents is not None:
+                self.rate = None
+                self.by_hand = True
+                self.amount_text = f"{prefill_cents / 100:.2f}"
+                self.typed = self.amount_text
+                self._amount_prefilled = True
+            self._go("stock")
+            return
+        stock_kind = next((k for k in self._kinds() if k.brings_stock), None)
+        if stock_kind is not None:
+            self.kind = stock_kind.id
+            self.pages["payees"] = 0
+        self._pending_receipts = ids
+        self._pending_amount_cents = prefill_cents
 
     def change_payee(self) -> None:
         if self._open():
@@ -363,9 +431,14 @@ class PayoutDesk:
         """Pay by a saved rate, or 0 to type the amount."""
         if not self._open() or self.stage != "amount" or (number and number not in self.service.rates):
             return
+        new_rate = number or None
+        new_by_hand = not number
+        if new_rate == self.rate and new_by_hand == self.by_hand:
+            return
         if bool(number) != (self.rate is not None):  # hours are not dollars
             self.typed = ""
-        self.rate, self.by_hand = number or None, not number
+        self.rate, self.by_hand = new_rate, new_by_hand
+        self._amount_prefilled = False
 
     def pay_from(self, source: str) -> None:
         if self._open() and source in SOURCES:
@@ -404,16 +477,23 @@ class PayoutDesk:
         product = self.service.till.products[self.counting]
         if part_of_a_piece(quantity, product.weighed, product.decimals):
             return "Use at most two decimal places." if product.decimals else "Receive whole items."
+        before = self.received.get(product.key)
         if quantity:
             self.received[product.key] = quantity
         else:  # nothing came after all
             self.received.pop(product.key, None)
+        if self.received.get(product.key) != before and self._amount_prefilled:
+            self.amount_text = ""
+            self._amount_prefilled = False
         self.counting, self.typed = "", ""
         return ""
 
     def toggle_receipt(self, number: int) -> None:
         if self._open() and self.stage == "stock":
             self.receipts ^= {number}
+            if self._amount_prefilled:
+                self.amount_text = ""
+                self._amount_prefilled = False
 
     # ----- review and pay -----
 
@@ -915,7 +995,7 @@ class PayoutDesk:
             unit = f" {products[key].unit}" if products[key].unit else ""
             lines.append(f"Receive now: {quantity_text(quantity)}{unit} \u00d7 {products[key].name}")
         if self.receipts:
-            for receipt in self.service.book.unpaid_receipts():
+            for receipt in self.service.book.unpaid_receipts(include=self.receipts):
                 if receipt.id in self.receipts:
                     lines.append(f"Already received: {self._receipt_text(receipt)}")
         return lines
@@ -942,7 +1022,7 @@ class PayoutDesk:
                     "detail": f"{_when(receipt.at)}{'  ' if receipt.note else ''}{receipt.note}",
                     "on": receipt.id in self.receipts,
                 }
-                for receipt in self.service.book.unpaid_receipts()
+                for receipt in self.service.book.unpaid_receipts(include=self.receipts | self._delivery_receipts)
             ]
         page = self._page("stock", len(rows), STOCK_ROWS)
         product = self.service.till.products.get(self.counting)
