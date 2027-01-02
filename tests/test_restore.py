@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import stat
@@ -18,7 +19,7 @@ from napos import demo
 from napos.__main__ import main
 from napos.data import keys
 from napos.data.database import MIGRATIONS, backup
-from napos.data.keys import read_key, recovery_text
+from napos.data.keys import inspect_key_protection, read_key, recovery_text
 from napos.data.lock import TillInUse
 from napos.domain.sale import Sale
 from napos.services import restore
@@ -935,9 +936,13 @@ def test_health_reports_counts_without_files_or_secrets(shop, capsys) -> None:
     (logs / "crash.log").write_text("private trace")
     before = {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
     assert main(["--health", str(folder)]) == 0
-    assert (
-        capsys.readouterr().out.strip() == '{"status": "ok", "log_counts": {"WARNING": 0, "ERROR": 1, "CRITICAL": 0}}'
-    )
+    payload = json.loads(capsys.readouterr().out.strip())
+    assert payload == {
+        "status": "ok",
+        "log_counts": {"WARNING": 0, "ERROR": 1, "CRITICAL": 0},
+        "key_protection": inspect_key_protection(folder / "till.key"),
+    }
+    assert payload["key_protection"] in ("dpapi", "systemd-creds", "raw", "legacy-raw")
     assert before == {p: p.read_bytes() for p in folder.rglob("*") if p.is_file()}
 
 
@@ -1166,7 +1171,11 @@ def test_health_rejects_source_changed_during_copy(shop, monkeypatch) -> None:
             changed.write(b"changed")
 
     monkeypatch.setattr(restore.shutil, "copyfileobj", modify)
-    assert check_health(folder) == ("database or key check failed", None)
+    assert check_health(folder) == (
+        "database or key check failed",
+        None,
+        inspect_key_protection(folder / "till.key"),
+    )
 
 
 def test_rotation_reports_committed_switch_on_unlock_error(shop, monkeypatch) -> None:

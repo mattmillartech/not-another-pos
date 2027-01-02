@@ -44,13 +44,22 @@ from .diagnostics import bootstrap_diagnostics, fallback_log_dir
 from .domain.money import money
 from .domain.scale import ScaleSimulator
 from .services.health import check_health
-from .services.restore import Finished, RestoreError, Unfinished, restore, resume_pending, rotate_key, verify_backup
+from .services.restore import (
+    Finished,
+    RestoreError,
+    Unfinished,
+    restore,
+    resume_pending,
+    rotate_key,
+    seal_till_key,
+    verify_backup,
+)
 from .services.till import Till, open_trial
 from .ui.controller import Controller, demo_till
 from .ui.paying_out import add_sample_payouts, demo_payouts
 from .ui.window import make_customer_view, make_view, present_clerk_window, use_bundled_font
 
-RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume"]
+RunMode = Literal["demo", "trial", "verify", "rotate", "health", "resume", "seal"]
 
 
 COULD_NOT_START = 3  # the till said why and gave up; the kiosk supervisor does not start it again
@@ -161,6 +170,7 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
     )
     mode.add_argument("--resume", type=Path, metavar="DIR", help="finish only a pending restore or key change")
     mode.add_argument("--rotate-key", type=Path, metavar="DIR", help="change a closed till's database key")
+    mode.add_argument("--seal-key", type=Path, metavar="DIR", help="seal a closed till's database key with the host OS")
     mode.add_argument("--verify-backup", type=Path, metavar="FILE", help="check a backup with its recovery key")
     mode.add_argument("--demo", action="store_true", help="made-up products, nothing saved")
     mode.add_argument("--trial", type=Path, metavar="DIR", help="save sales in an encrypted database in DIR")
@@ -196,6 +206,10 @@ def parse_args(arguments: list[str]) -> LaunchOptions:
         if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
             parser.error("--rotate-key takes only the till directory")
         return LaunchOptions(mode="rotate", trial_dir=chosen.rotate_key)
+    if chosen.seal_key is not None:
+        if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
+            parser.error("--seal-key takes only the till directory")
+        return LaunchOptions(mode="seal", trial_dir=chosen.seal_key)
     if chosen.verify_backup is not None:
         if chosen.fullscreen or chosen.agent_dir is not None or chosen.restore is not None or chosen.sample_payouts:
             parser.error("--verify-backup takes only a backup file")
@@ -346,9 +360,21 @@ def main(argv: list[str] | None = None) -> int:
         return put_back(None, options.trial_dir)
     if options.mode == "health":
         assert options.trial_dir is not None
-        status, counts = check_health(options.trial_dir)
-        print(json.dumps({"status": status, "log_counts": counts}))
+        status, counts, key_protection = check_health(options.trial_dir)
+        print(json.dumps({"status": status, "log_counts": counts, "key_protection": key_protection}))
         return int(status != "ok")
+    if options.mode == "seal":
+        assert options.trial_dir is not None
+        try:
+            protection = seal_till_key(options.trial_dir)
+        except Finished as error:
+            print(f"Warning: {error}", file=sys.stderr)
+            return 1
+        except (TillInUse, RestoreError, Unfinished, OSError, ValueError) as error:
+            print(f"Key sealing failed. {error}", file=sys.stderr)
+            return 1
+        print(f"Key sealed with {protection}.")
+        return 0
     if options.mode == "rotate":
         assert options.trial_dir is not None
         if not in_terminal(sys.stdin) or not in_terminal(sys.stderr):

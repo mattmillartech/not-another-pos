@@ -80,13 +80,16 @@ Rules for the data:
 
 ## Encryption key
 
-The till has to start without anyone typing a long key.
+The till has to start without anyone typing a long key. `till.key` stores the 32-byte database key in a versioned binary envelope inside an account-only file:
 
-- Planned (not yet built): where the computer has a working TPM 2.0, seal the database key to it.
-- Currently, the till always stores the database key in an account-only `till.key` file that only the till's account can read. That protects backups and a removed copy of the database, but not a stolen computer. On Windows the file is only as private as the folder it is in, so keep it in the till account's own folder.
-- A recovery key is shown once, at setup, to be written down and kept somewhere else.
+- On Windows 10 and Windows 11, `till.key` is sealed to the till's Windows account with Windows DPAPI (`dpapi`). Another account or another machine cannot unseal it.
+- On Linux (Ubuntu 24.04 LTS, Arch Linux and Fedora) where `systemd-creds` is available, `till.key` is sealed with `systemd-creds` (`systemd-creds`). Unprivileged kiosk accounts use `--user` (systemd 256+, binding to the user credential secret and TPM 2.0 when available) or `--with-key=tpm2` on older systemd releases when TPM 2.0 is accessible to the account; root accounts use system `host+tpm2`/`host` scope. Raw key bytes are passed only over pipes.
+- Where no native sealer is available for the account (such as minimal containers, CI environments, or unprivileged Linux accounts without `--user` or TPM 2.0 access), `till.key` falls back to a versioned unsealed `raw` envelope in an account-only file and logs a warning without leaking key material. Operational sealing failures (such as timeouts) abort rather than silently downgrading protection. That protects backups and a removed copy of the database, but not a stolen whole computer.
+- Legacy 32-byte plaintext `till.key` files (`legacy-raw`) continue to open and can be upgraded offline with `napos --seal-key DIR` without leaving a spare plaintext key on disk.
+- `napos --health DIR` reports `key_protection` (`dpapi`, `systemd-creds`, `raw`, or `legacy-raw`) alongside `status` and `log_counts` while remaining strictly read-only, and reports `"sealed key cannot unseal; recreate till.key from recovery key"` when a sealed `till.key` cannot unseal on the host.
+- A 64-hex recovery key is shown once, at setup, to be written down and kept somewhere else. On replacement hardware or after an OS credential failure, `restore_key` and `napos --restore` recreate and reseal `till.key` to the new host from that written recovery key.
 
-The documentation will say plainly what each choice protects against.
+The documentation says plainly what each choice protects against.
 
 ## Backups
 

@@ -25,7 +25,19 @@ from tempfile import TemporaryDirectory
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.database import MIGRATIONS, WrongKey, _statements, check_copy, open_encrypted, transaction
-from ..data.keys import create_key, key_from_recovery, read_key, recovery_text, restore_key, sync_folder
+from ..data.keys import (
+    KeyBackend,
+    KeyReplaceSyncError,
+    _reject_multiply_linked_key,
+    create_key,
+    inspect_key_protection,
+    key_from_recovery,
+    read_key,
+    recovery_text,
+    replace_key_sealed,
+    restore_key,
+    sync_folder,
+)
 from ..data.lock import FolderLock
 from ..data.permissions import owned_by_another_windows_user, try_to_restrict, windows_is_admin
 from ..data.store import CHANGE
@@ -446,6 +458,7 @@ def rotate_key(folder: Path, confirm: Callable[[str], str]) -> Path | None:
         _refuse_unfinished_backup(source)
         if source.is_symlink() or source.with_name(source.name + "-journal").exists():
             raise RestoreError("Close the till cleanly first.")
+        old_protection = inspect_key_protection(folder / KEY)
         old = read_key(folder / KEY, repair_permissions=False)
         part = folder / PREPARING
         if part.is_symlink() or part.is_junction():
@@ -479,7 +492,7 @@ def rotate_key(folder: Path, confirm: Callable[[str], str]) -> Path | None:
             if not has_till_schema(staged, old, version):
                 raise RestoreError("Incomplete or inconsistent till schema.")
             expected = _figures(staged, old)
-            new = create_key(part / KEY)
+            new = create_key(part / KEY, require_sealed=old_protection in ("dpapi", "systemd-creds"))
             before_confirm = _source_info(staged)
             if not secrets.compare_digest(_from_recovery(confirm(recovery_text(new))), new):
                 raise RestoreError("The new recovery key was not confirmed.")
@@ -683,3 +696,79 @@ def _resume(folder: Path) -> Restored:
             ) from error
         raise _finished(folder, kept, error) from error
     return Restored(*figures, kept, resumed=True, rotated=rotated)
+
+
+def seal_till_key(folder: Path) -> KeyBackend:
+    """Upgrade a closed till's `till.key` to the host's native sealed envelope atomically."""
+    _reject_working_path(folder / DATABASE)
+    _refuse_another_account(folder)
+    if not folder.is_dir() or folder.is_symlink() or folder.is_junction():
+        raise RestoreError("Choose the existing till folder.")
+    files = (folder / DATABASE, folder / KEY)
+    if not (folder / RESTORING).exists() and not all(path.is_file() for path in files):
+        raise RestoreError("Choose an existing till with a database and key.")
+    committed_backend: KeyBackend | None = None
+    sync_error: KeyReplaceSyncError | None = None
+    result: KeyBackend | None = None
+    lock = FolderLock(folder)
+    try:
+        if _pending_switch(folder):
+            raise Unfinished("Run napos --resume DIR. Keep all staged files in place.")
+        if any(path.is_symlink() or not path.is_file() for path in files):
+            raise RestoreError("Choose an existing till with a database and key.")
+        source = folder / DATABASE
+        _refuse_unfinished_backup(source)
+        for suffix in ("-wal", "-journal"):
+            sidecar = folder / (DATABASE + suffix)
+            if sidecar.is_symlink() or (sidecar.exists() and sidecar.stat().st_size):
+                raise RestoreError("Close the till cleanly first.")
+        key_file = folder / KEY
+        _reject_multiply_linked_key(key_file)
+        protection = inspect_key_protection(key_file)
+        key = read_key(key_file, repair_permissions=False)
+        with TemporaryDirectory() as work:
+            staged = Path(work) / DATABASE
+            _copy_private(source, staged)
+            try:
+                version, _ = check_copy(staged, key)
+            except (WrongKey, RuntimeError, sqlcipher.DatabaseError) as error:
+                raise RestoreError("The current till.key does not open till.db.") from error
+            if not has_till_schema(staged, key, version):
+                raise RestoreError("Incomplete or inconsistent till schema.")
+        if protection in ("dpapi", "systemd-creds"):
+            result = protection
+        else:
+            try:
+                committed_backend = replace_key_sealed(key_file, key)
+                result = committed_backend
+            except KeyReplaceSyncError as error:
+                committed_backend = error.backend
+                sync_error = error
+    except BaseException as error:
+        try:
+            lock.release()
+        except (OSError, RuntimeError, KeyboardInterrupt) as cleanup:
+            error.add_note(f"Could not release the till lock: {cleanup}")
+        raise
+    try:
+        lock.release()
+    except BaseException as error:
+        if committed_backend is not None:
+            if sync_error is not None:
+                raise Finished(
+                    f"Key sealed with {committed_backend}, but syncing the till folder and releasing the till lock "
+                    "failed. Check the disk, close the maintenance tool, and run napos --health DIR before reopening "
+                    "the till."
+                ) from error
+            raise Finished(
+                f"Key sealed with {committed_backend}, but releasing the till lock failed. "
+                "Close the maintenance tool and run napos --health DIR before reopening the till."
+            ) from error
+        raise
+    if sync_error is not None:
+        raise Finished(
+            f"Key sealed with {committed_backend}, but syncing the till folder failed. "
+            "Check the disk and run napos --health DIR before reopening the till."
+        ) from sync_error
+    assert result is not None
+    return result
