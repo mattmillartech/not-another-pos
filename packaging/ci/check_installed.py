@@ -38,26 +38,53 @@ APPLICATION_VERSION = "0.0.2"
 APPLICATION_LICENSE = "BUSL-1.1"
 APPLICATION_CHANGE_LICENSE = "GPL-3.0-or-later"
 APPLICATION_LICENSOR = "Matt Millar, carrying on business as Matt Millar Technology Solutions"
-BUSL_CHANGE_DATE_PLACEHOLDER = "TBD — set to fixed date <= 4 years from first public 0.0.2 distribution at release cut"
-BUSL_DISTRIBUTION_DATE_PLACEHOLDER = "TBD — set at first public 0.0.2 release cut"
+APPLICATION_FIRST_DISTRIBUTION_DATE = "2027-01-02"
+APPLICATION_CHANGE_DATE = "2031-01-01"
 BUSL_MAX_CONVERSION_YEARS = 4
-BUSL_REQUIRED_MARKERS: tuple[str, ...] = (
-    "Business Source License 1.1",
-    "License text copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved.",
-    f"Licensor:             {APPLICATION_LICENSOR}",
-    "Not Another POS (NAPOS)",
-    "Additional Use Grant:",
+CANONICAL_BUSL_HEADER = (
+    "Business Source License 1.1 License text copyright \u00a9 2017 MariaDB Corporation Ab, All Rights Reserved. "
+    '"Business Source License" is a trademark of MariaDB Corporation Ab.'
+)
+CANONICAL_BUSL_HEADER_SHA256 = "b03bae71f835cbfee40907babd8e4f4cd6dbadf049c1752901f2b735723027e4"
+CANONICAL_BUSL_BODY = (
+    "Terms The Licensor hereby grants you the right to copy, modify, create derivative works, redistribute, and make "
+    "non-production use of the Licensed Work. The Licensor may make an Additional Use Grant, above, permitting "
+    "limited production use. Effective on the Change Date, or the fourth anniversary of the first publicly available "
+    "distribution of a specific version of the Licensed Work under this License, whichever comes first, the Licensor "
+    "hereby grants you rights under the terms of the Change License, and the rights granted in the paragraph above "
+    "terminate. If your use of the Licensed Work does not comply with the requirements currently in effect as "
+    "described in this License, you must purchase a commercial license from the Licensor, its affiliated entities, or "
+    "authorized resellers, or you must refrain from using the Licensed Work. All copies of the original and modified "
+    "Licensed Work, and derivative works of the Licensed Work, are subject to this License. This License applies "
+    "separately for each version of the Licensed Work and the Change Date may vary for each version of the Licensed "
+    "Work released by Licensor. You must conspicuously display this License on each original or modified copy of the "
+    "Licensed Work. If you receive the Licensed Work in original or modified form from a third party, the terms and "
+    "conditions set forth in this License apply to your use of that work. Any use of the Licensed Work in violation "
+    "of this License will automatically terminate your rights under this License for the current and all other "
+    "versions of the Licensed Work. This License does not grant you any right in any trademark or logo of Licensor or "
+    "its affiliates (provided that you may use a trademark or logo of Licensor as expressly required by this "
+    "License). TO THE EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSED WORK IS PROVIDED ON AN \u201cAS IS\u201d "
+    "BASIS. LICENSOR HEREBY DISCLAIMS ALL WARRANTIES AND CONDITIONS, EXPRESS OR IMPLIED, INCLUDING (WITHOUT "
+    "LIMITATION) WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE, NON-INFRINGEMENT, AND TITLE. "
+    "MariaDB hereby grants you permission to use this License\u2019s text to license your works, and to refer to it "
+    "using the trademark \u201cBusiness Source License\u201d, as long as you comply with the Covenants of Licensor "
+    "below. Covenants of Licensor In consideration of the right to use this License\u2019s text and the "
+    "\u201cBusiness Source License\u201d name and trademark, Licensor covenants to MariaDB, and to all other "
+    "recipients of the licensed work to be provided by Licensor: 1. To specify as the Change License the GPL Version "
+    "2.0 or any later version, or a license that is compatible with GPL Version 2.0 or a later version, where "
+    "\u201ccompatible\u201d means that software provided under the Change License can be included in a program with "
+    "software provided under GPL Version 2.0 or a later version. Licensor may specify additional Change Licenses "
+    "without limitation. 2. To either: (a) specify an additional grant of rights to use that does not impose any "
+    "additional restriction on the right granted in this License, as the Additional Use Grant; or (b) insert the text "
+    "\u201cNone\u201d. 3. To specify a Change Date. 4. Not to modify this License in any other way."
+)
+CANONICAL_BUSL_BODY_SHA256 = "504949d2b3f3a4589d32644a6996c4b75d6b83d11a1ab47ee26052b429c5ef41"
+BUSL_REQUIRED_GRANT_MARKERS: tuple[str, ...] = (
     "two (2) Active Sales Tills",
     "common control",
     "commercial preinstallation or hardware bundle",
     "no fee is imposed merely for copying or redistribution",
     "checkout lockout or customer data lockout",
-    "Change Date:",
-    "Change License:       GNU General Public License v3.0 or later (GPL-3.0-or-later)",
-    "The Licensor hereby grants you the right to copy, modify, create derivative works,",
-    "Effective on the Change Date, or the fourth anniversary of the first publicly",
-    "Covenants of MariaDB Corporation Ab found at",
-    "https://mariadb.com/bsl-faq-adopting/",
 )
 FORBIDDEN_LEGAL_OVERCLAIM_PHRASES: tuple[str, ...] = (
     "counsel-reviewed",
@@ -1024,8 +1051,9 @@ def _collect_python_packages(site_packages: Path) -> list[dict[str, Any]]:
             or "see package metadata"
         )
         # Prefer catalog license for PySide6-Essentials / shiboken6 (pruned to LGPL-3.0-only runtime subset)
-        # and for packages whose wheel metadata lacks a License-Expression (e.g. sqlcipher3).
-        effective_license = catalog.get("license") or meta_license
+        # and for third-party packages whose wheel metadata lacks a License-Expression (e.g. sqlcipher3).
+        # Never mask the application package's own wheel metadata with the static catalog entry.
+        effective_license = meta_license if norm == "not-another-pos" else (catalog.get("license") or meta_license)
         entry: dict[str, Any] = {
             "name": raw_name,
             "normalized_name": norm,
@@ -1152,32 +1180,130 @@ def _add_calendar_years(start: date, years: int) -> date:
         return start.replace(year=target_year, day=28)
 
 
-def validate_busl_license_text(license_text: str) -> list[str]:
-    """Validate unmodified BUSL-1.1 text, Licensor, Additional Use Grant, and Change Date format."""
+def _verify_installed_application_distribution(site_packages: Path) -> list[str]:
+    """Fail closed if installed not-another-pos distribution is missing, duplicated, or mismatched."""
+    errors: list[str] = []
+    app_dists = [
+        dist
+        for dist in importlib.metadata.distributions(path=[str(site_packages)])
+        if _normalize_dist_name(dist.metadata.get("Name") or "") == "not-another-pos"
+    ]
+    if not app_dists:
+        return [f"Installed not-another-pos distribution metadata is missing under {site_packages}"]
+    if len(app_dists) > 1:
+        versions = [f"{d.version} ({getattr(d, '_path', 'unknown')})" for d in app_dists]
+        return [f"Duplicate not-another-pos distributions found under {site_packages}: {', '.join(versions)}"]
+
+    dist = app_dists[0]
+    if dist.version != APPLICATION_VERSION:
+        errors.append(
+            f"Installed not-another-pos distribution version mismatch: expected {APPLICATION_VERSION!r}, "
+            f"got {dist.version!r}"
+        )
+    raw_license = (dist.metadata.get("License-Expression") or dist.metadata.get("License") or "").strip()
+    if raw_license != APPLICATION_LICENSE:
+        errors.append(
+            f"Installed not-another-pos wheel license metadata mismatch: expected {APPLICATION_LICENSE!r}, "
+            f"got {raw_license!r}"
+        )
+    return errors
+
+
+def validate_busl_license_text(
+    license_text: str,
+    *,
+    expected_change_date: str | None = APPLICATION_CHANGE_DATE,
+) -> list[str]:
+    """Validate canonical unmodified SPDX/MariaDB BUSL-1.1 text, parameters, and fixed Change Date."""
     errors: list[str] = []
     normalized = license_text.replace("\r\n", "\n")
-    for marker in BUSL_REQUIRED_MARKERS:
-        if marker not in normalized:
-            errors.append(f"LICENSE is missing required BUSL-1.1 marker: {marker!r}")
 
     lower = normalized.lower()
     for phrase in FORBIDDEN_LEGAL_OVERCLAIM_PHRASES:
         if phrase in lower:
             errors.append(f"LICENSE contains prohibited legal-clearance phrase: {phrase!r}")
 
-    change_date_match = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", normalized)
+    if "\nParameters\n" not in normalized or "\nTerms\n" not in normalized:
+        errors.append("LICENSE must contain canonical 'Parameters' and 'Terms' sections")
+        return errors
+
+    header_raw, after_params = normalized.split("\nParameters\n", 1)
+    if "\nTerms\n" not in after_params:
+        errors.append("LICENSE 'Terms' section must follow 'Parameters'")
+        return errors
+    params_raw, body_after_terms = after_params.split("\nTerms\n", 1)
+
+    norm_header = " ".join(header_raw.split())
+    header_sha = hashlib.sha256(norm_header.encode("utf-8")).hexdigest()
+    if norm_header != CANONICAL_BUSL_HEADER or header_sha != CANONICAL_BUSL_HEADER_SHA256:
+        errors.append(
+            "LICENSE header does not match canonical SPDX/MariaDB BUSL-1.1 header "
+            f"(expected sha256={CANONICAL_BUSL_HEADER_SHA256}, got {header_sha})"
+        )
+
+    norm_body = " ".join(("Terms\n" + body_after_terms).split())
+    body_sha = hashlib.sha256(norm_body.encode("utf-8")).hexdigest()
+    if norm_body != CANONICAL_BUSL_BODY or body_sha != CANONICAL_BUSL_BODY_SHA256:
+        errors.append(
+            "LICENSE Terms and Covenants of Licensor body does not match canonical unmodified SPDX/MariaDB BUSL-1.1 "
+            f"(expected sha256={CANONICAL_BUSL_BODY_SHA256}, got {body_sha})"
+        )
+
+    licensor_match = re.search(r"(?m)^Licensor:\s*(.+?)\s*$", params_raw)
+    if not licensor_match or licensor_match.group(1).strip() != APPLICATION_LICENSOR:
+        errors.append(f"LICENSE Licensor must be {APPLICATION_LICENSOR!r}")
+
+    work_match = re.search(r"(?m)^Licensed Work:\s*(.+?)\s*$", params_raw)
+    if (
+        not work_match
+        or "Not Another POS (NAPOS)" not in work_match.group(1)
+        or APPLICATION_VERSION not in work_match.group(1)
+    ):
+        errors.append(f"LICENSE Licensed Work must identify Not Another POS (NAPOS) version {APPLICATION_VERSION}")
+
+    grant_match = re.search(r"(?m)^Additional Use Grant:\s*(.+?)\s*$", params_raw)
+    if not grant_match:
+        errors.append("LICENSE is missing an 'Additional Use Grant:' parameter line")
+    else:
+        grant_val = grant_match.group(1)
+        for marker in BUSL_REQUIRED_GRANT_MARKERS:
+            if marker not in grant_val:
+                errors.append(f"LICENSE Additional Use Grant is missing required clause: {marker!r}")
+
+    change_lic_match = re.search(r"(?m)^Change License:\s*(.+?)\s*$", params_raw)
+    expected_change_lic = f"GNU General Public License v3.0 or later ({APPLICATION_CHANGE_LICENSE})"
+    if not change_lic_match or change_lic_match.group(1).strip() != expected_change_lic:
+        errors.append(f"LICENSE Change License must be {expected_change_lic!r}")
+
+    change_date_match = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", params_raw)
     if not change_date_match:
         errors.append("LICENSE is missing a 'Change Date:' parameter line")
     else:
         change_date_val = change_date_match.group(1).strip()
-        if change_date_val != BUSL_CHANGE_DATE_PLACEHOLDER:
+        if "tbd" in change_date_val.lower():
+            errors.append(f"LICENSE Change Date must be a fixed ISO YYYY-MM-DD date, never TBD: {change_date_val!r}")
+        else:
             try:
-                date.fromisoformat(change_date_val)
+                parsed_cd = date.fromisoformat(change_date_val)
             except ValueError:
-                errors.append(
-                    "LICENSE Change Date must be either the explicit release-cut placeholder "
-                    f"{BUSL_CHANGE_DATE_PLACEHOLDER!r} or an ISO YYYY-MM-DD calendar date; got {change_date_val!r}"
-                )
+                errors.append(f"LICENSE Change Date must be a valid fixed ISO YYYY-MM-DD date; got {change_date_val!r}")
+            else:
+                first_dist = date.fromisoformat(APPLICATION_FIRST_DISTRIBUTION_DATE)
+                max_cd = _add_calendar_years(first_dist, BUSL_MAX_CONVERSION_YEARS)
+                if parsed_cd <= first_dist:
+                    errors.append(
+                        f"LICENSE Change Date ({parsed_cd}) must be after first public distribution ({first_dist})"
+                    )
+                elif parsed_cd > max_cd:
+                    errors.append(
+                        f"LICENSE Change Date ({parsed_cd}) exceeds the 4-year BUSL-1.1 ceiling ({max_cd}) "
+                        f"from first public distribution ({first_dist})"
+                    )
+                if expected_change_date is not None and change_date_val != expected_change_date:
+                    errors.append(
+                        f"LICENSE Change Date ({change_date_val!r}) does not match expected version Change Date "
+                        f"({expected_change_date!r})"
+                    )
     return errors
 
 
@@ -1597,6 +1723,12 @@ def prepare_runtime(
     out_dir = (output_dir or prefix).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    app_dist_errors = _verify_installed_application_distribution(site_packages)
+    if app_dist_errors:
+        raise RuntimeError(
+            "Staged not-another-pos distribution failed compliance validation:\n- " + "\n- ".join(app_dist_errors)
+        )
+
     pruned = prune_qt_runtime(site_packages, platform_name)
     python_packages = _collect_python_packages(site_packages)
     sqlcipher_info = _query_sqlcipher_runtime(site_packages)
@@ -1883,6 +2015,7 @@ def verify_installed_runtime(
             errors.append(f"Invalid JSON in {sbom_path}: {exc}")
 
     # 2a. Verify installed application BUSL-1.1 LICENSE exists, is valid, and matches SBOM.json.
+    errors.extend(_verify_installed_application_distribution(sp))
     app_license_path = notices_root / "LICENSE"
     if not app_license_path.is_file() or app_license_path.stat().st_size == 0:
         errors.append(f"Missing or empty installed BUSL-1.1 LICENSE at {app_license_path}")
@@ -2334,6 +2467,25 @@ def verify_installed_runtime(
                         f"recorded={recorded_pkg.get('corresponding_source_url')!r}, "
                         f"actual={actual_pkg.get('corresponding_source_url')!r}"
                     )
+            recorded_app = recorded_pkgs_by_norm.get("not-another-pos")
+            if recorded_app is None:
+                errors.append("SBOM.json python_packages is missing required 'not-another-pos' entry")
+            else:
+                if recorded_app.get("version") != APPLICATION_VERSION:
+                    errors.append(
+                        f"SBOM.json not-another-pos version must be {APPLICATION_VERSION!r}, "
+                        f"got {recorded_app.get('version')!r}"
+                    )
+                if recorded_app.get("license") != APPLICATION_LICENSE:
+                    errors.append(
+                        f"SBOM.json not-another-pos license must be {APPLICATION_LICENSE!r}, "
+                        f"got {recorded_app.get('license')!r}"
+                    )
+                if recorded_app.get("wheel_license_metadata") != APPLICATION_LICENSE:
+                    errors.append(
+                        f"SBOM.json not-another-pos wheel_license_metadata must be {APPLICATION_LICENSE!r}, "
+                        f"got {recorded_app.get('wheel_license_metadata')!r}"
+                    )
 
     # 4. Verify dynamic library relinking/replacement compliance.
     errors.extend(_verify_dynamic_linking(sp, is_windows))
@@ -2770,14 +2922,10 @@ def verify_repository_license_consistency(
         ver_tuple = (0, 0, 0)
 
     if ver_tuple < _parse_semver_tuple(APPLICATION_VERSION):
-        rerun_note = (
-            f" (blocked legacy workflow replay: event={event_name or 'unknown'}, run_attempt={run_attempt})"
-            if run_attempt > 1 or event_name == "push"
-            else ""
-        )
         errors.append(
             f"Refusing to package legacy version {version!r} (< {APPLICATION_VERSION!r}); "
-            f"official binary publication requires BUSL-1.1 version >= {APPLICATION_VERSION}{rerun_note}"
+            f"official binary publication requires BUSL-1.1 version >= {APPLICATION_VERSION} "
+            f"(event={event_name or 'unknown'}, run_attempt={run_attempt})"
         )
 
     if pkg_license != APPLICATION_LICENSE:
@@ -2839,16 +2987,19 @@ def verify_repository_license_consistency(
         else:
             dist_raw = current_row.group(1).strip().strip("`")
             change_raw = current_row.group(2).strip().strip("`")
-            if dist_raw == BUSL_DISTRIBUTION_DATE_PLACEHOLDER and change_raw == BUSL_CHANGE_DATE_PLACEHOLDER:
-                pass
+            if "tbd" in dist_raw.lower() or "tbd" in change_raw.lower():
+                errors.append(
+                    f"CHANGE_DATES.md `{version}` must record fixed ISO YYYY-MM-DD dates, never TBD: "
+                    f"dist={dist_raw!r}, change={change_raw!r}"
+                )
             else:
                 try:
                     dist_date = date.fromisoformat(dist_raw)
                     change_date = date.fromisoformat(change_raw)
                 except ValueError:
                     errors.append(
-                        f"CHANGE_DATES.md `{version}` dates must either both use the explicit TBD release-cut "
-                        f"placeholders or both be valid ISO YYYY-MM-DD dates; got dist={dist_raw!r}, change={change_raw!r}"
+                        f"CHANGE_DATES.md `{version}` dates must both be valid fixed ISO YYYY-MM-DD dates; "
+                        f"got dist={dist_raw!r}, change={change_raw!r}"
                     )
                 else:
                     max_change_date = _add_calendar_years(dist_date, BUSL_MAX_CONVERSION_YEARS)
@@ -2861,6 +3012,11 @@ def verify_repository_license_consistency(
                         errors.append(
                             f"CHANGE_DATES.md `{version}` Change Date ({change_date}) exceeds the 4-year BUSL-1.1 "
                             f"ceiling ({max_change_date}) from first public distribution ({dist_date})"
+                        )
+                    if change_raw != APPLICATION_CHANGE_DATE:
+                        errors.append(
+                            f"CHANGE_DATES.md `{version}` Change Date ({change_raw!r}) does not match "
+                            f"expected Change Date ({APPLICATION_CHANGE_DATE!r})"
                         )
                     if license_path.is_file():
                         lic_cd = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", license_path.read_text(encoding="utf-8"))

@@ -9,9 +9,9 @@ Item {
 
     Column {
         x: 32
-        y: 80
+        y: 76
         width: 556
-        spacing: 16
+        spacing: 12
         Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "Write down your recovery key" }
         Label {
             width: 556
@@ -21,7 +21,7 @@ Item {
         }
         Rectangle {
             width: 556
-            height: 168
+            height: 156
             radius: Theme.radiusMd
             color: Theme.surface
             border.color: Theme.selected
@@ -39,7 +39,7 @@ Item {
         }
         Btn {
             width: 556
-            height: 72
+            height: 64
             size: 20
             selected: !!setup.s.confirmed
             enabled: !setup.s.busy
@@ -48,11 +48,11 @@ Item {
         }
         Column {
             width: 556
-            spacing: 10
+            spacing: 8
             Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name & cash rounding" }
             SettingRow {
                 objectName: "setupShopNameTile"
-                height: 56
+                height: 54
                 radius: Theme.radiusMd
                 padX: 16
                 labelWidth: 140
@@ -65,9 +65,9 @@ Item {
             }
             Row {
                 spacing: 11
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 1; enabled: !setup.s.busy; text: "Off (1\u00a2)"; onTapped: setup.app.setup.setupCashStep(1) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 5; enabled: !setup.s.busy; text: "5\u00a2"; onTapped: setup.app.setup.setupCashStep(5) }
-                Btn { width: 178; height: 52; selected: setup.s.cashStep === 10; enabled: !setup.s.busy; text: "10\u00a2"; onTapped: setup.app.setup.setupCashStep(10) }
+                Btn { width: 178; height: 50; selected: setup.s.cashStep === 1; enabled: !setup.s.busy; text: "Off (1\u00a2)"; onTapped: setup.app.setup.setupCashStep(1) }
+                Btn { width: 178; height: 50; selected: setup.s.cashStep === 5; enabled: !setup.s.busy; text: "5\u00a2"; onTapped: setup.app.setup.setupCashStep(5) }
+                Btn { width: 178; height: 50; selected: setup.s.cashStep === 10; enabled: !setup.s.busy; text: "10\u00a2"; onTapped: setup.app.setup.setupCashStep(10) }
             }
             Label {
                 width: 556
@@ -75,6 +75,27 @@ Item {
                 font.pixelSize: Theme.fontSm
                 color: Theme.textMuted
                 text: "Confirm the recovery key, set your shop details if you wish, then choose the admin passcode on the right."
+            }
+        }
+        Rectangle {
+            objectName: "setupPreinstallNotice"
+            width: 556
+            height: noticeLabel.implicitHeight + 16
+            radius: Theme.radiusSm
+            color: Theme.surface
+            border.color: Theme.border
+            border.width: 1
+            Label {
+                id: noticeLabel
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.leftMargin: 12
+                anchors.rightMargin: 12
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: "Pre-installed on POS hardware? Ask your supplier to confirm its NAPOS production rights, or see LICENSE. This reminder never blocks setup, checkout, or access to your data."
             }
         }
     }

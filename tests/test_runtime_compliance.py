@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import importlib.util
 import json
 import os
@@ -348,7 +349,7 @@ def test_prepare_and_verify_on_real_venv_pyside6_copy(tmp_path: Path) -> None:
     shutil.copytree(site_packages_src / "shiboken6", prefix / "shiboken6", symlinks=True)
     for dist_info in site_packages_src.glob("*.dist-info"):
         if dist_info.name.lower().startswith(
-            ("pyside6", "shiboken6", "sqlcipher3", "pyserial", "argon2", "cffi", "pycparser")
+            ("not_another_pos", "pyside6", "shiboken6", "sqlcipher3", "pyserial", "argon2", "cffi", "pycparser")
         ):
             shutil.copytree(dist_info, prefix / dist_info.name)
 
@@ -1160,17 +1161,49 @@ def test_busl_license_declarations_and_release_gate_consistency(tmp_path: Path) 
         rc.verify_repository_license_consistency(fake_repo)
     (fake_repo / "pyproject.toml").write_text(orig_pyproject, encoding="utf-8")
 
-    # 2. Change Date more than 4 years after first distribution date must fail closed.
+    # 2. TBD Change Date in LICENSE or CHANGE_DATES.md must fail closed.
     orig_license = (fake_repo / "LICENSE").read_text(encoding="utf-8")
     orig_change_dates = (fake_repo / "CHANGE_DATES.md").read_text(encoding="utf-8")
+    assert "TBD" not in orig_license
+    assert "| `0.0.2` | `BUSL-1.1` | `2027-01-02` | `2031-01-01` | `GPL-3.0-or-later` |" in orig_change_dates
     (fake_repo / "LICENSE").write_text(
-        orig_license.replace(rc.BUSL_CHANGE_DATE_PLACEHOLDER, "2031-05-01"),
+        orig_license.replace(rc.APPLICATION_CHANGE_DATE, "TBD"),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match=r"never TBD"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "LICENSE").write_text(orig_license, encoding="utf-8")
+
+    (fake_repo / "CHANGE_DATES.md").write_text(
+        orig_change_dates.replace(rc.APPLICATION_CHANGE_DATE, "TBD"),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match=r"never TBD"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "CHANGE_DATES.md").write_text(orig_change_dates, encoding="utf-8")
+
+    # 3. Mutated BUSL-1.1 canonical body (e.g. altering conversion sentence or omitting Covenants) must fail closed.
+    mutated_conversion = orig_license.replace(
+        "and the rights granted in the paragraph\nabove terminate.",
+        "and the limitations in the paragraph\nabove continue forever.",
+    )
+    assert mutated_conversion != orig_license
+    assert any(
+        "does not match canonical unmodified SPDX/MariaDB BUSL-1.1" in e
+        for e in rc.validate_busl_license_text(mutated_conversion)
+    )
+    (fake_repo / "LICENSE").write_text(mutated_conversion, encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"does not match canonical unmodified SPDX/MariaDB BUSL-1\.1"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "LICENSE").write_text(orig_license, encoding="utf-8")
+
+    # 4. Change Date more than 4 years after first distribution date (or inconsistent with expected date) must fail closed.
+    (fake_repo / "LICENSE").write_text(
+        orig_license.replace(rc.APPLICATION_CHANGE_DATE, "2031-05-01"),
         encoding="utf-8",
     )
     (fake_repo / "CHANGE_DATES.md").write_text(
-        orig_change_dates.replace(rc.BUSL_DISTRIBUTION_DATE_PLACEHOLDER, "2026-06-01").replace(
-            rc.BUSL_CHANGE_DATE_PLACEHOLDER, "2031-05-01"
-        ),
+        orig_change_dates.replace(rc.APPLICATION_CHANGE_DATE, "2031-05-01"),
         encoding="utf-8",
     )
     with pytest.raises(RuntimeError, match=r"exceeds the 4-year BUSL-1\.1 ceiling"):
@@ -1178,7 +1211,7 @@ def test_busl_license_declarations_and_release_gate_consistency(tmp_path: Path) 
     (fake_repo / "LICENSE").write_text(orig_license, encoding="utf-8")
     (fake_repo / "CHANGE_DATES.md").write_text(orig_change_dates, encoding="utf-8")
 
-    # 3. Forbidden legal-overclaim language in docs/license must fail closed.
+    # 5. Forbidden legal-overclaim language in docs/license must fail closed.
     orig_readme = (fake_repo / "README.md").read_text(encoding="utf-8")
     (fake_repo / "README.md").write_text(
         orig_readme + "\nThis license is attorney-approved.\n",
@@ -1353,9 +1386,106 @@ def test_verify_enforces_canonical_license_texts_notices_and_corresponding_sourc
     with pytest.raises(RuntimeError, match=r"Missing or empty installed BUSL-1\.1 LICENSE"):
         rc.verify_installed_runtime(prefix=prefix)
     app_license_path.write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3\n", encoding="utf-8")
-    with pytest.raises(RuntimeError, match=r"LICENSE is missing required BUSL-1\.1 marker"):
+    with pytest.raises(RuntimeError, match=r"canonical 'Parameters' and 'Terms' sections"):
         rc.verify_installed_runtime(prefix=prefix)
     app_license_path.write_bytes(original_app_license)
+
+
+def test_installed_app_metadata_and_forged_sbom_rejected(tmp_path: Path) -> None:
+    """Adversarial checks: wrong/missing/duplicate app wheel metadata and rehashed mutated LICENSE must fail closed."""
+    rc = _load_compliance_module()
+
+    # 1. prepare_runtime must reject a staged runtime whose not-another-pos wheel declares GPL-3.0-or-later.
+    prefix_bad_prep, sp_bad_prep, py_root_bad_prep = _create_synthetic_windows_prefix(tmp_path / "bad-prep")
+    app_meta = sp_bad_prep / "not_another_pos-0.0.2.dist-info" / "METADATA"
+    app_meta.write_text(
+        app_meta.read_text(encoding="utf-8").replace(
+            "License-Expression: BUSL-1.1", "License-Expression: GPL-3.0-or-later"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(
+        RuntimeError, match=r"wheel license metadata mismatch: expected 'BUSL-1\.1', got 'GPL-3\.0-or-later'"
+    ):
+        rc.prepare_runtime(
+            platform_name="windows",
+            prefix=prefix_bad_prep,
+            site_packages=sp_bad_prep,
+            python_root=py_root_bad_prep,
+        )
+
+    # Prepare a valid baseline runtime for verify_installed_runtime adversarial tests.
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path / "adv-verify")
+    rc.prepare_runtime(platform_name="windows", prefix=prefix, site_packages=sp, python_root=py_root)
+    sbom_path = prefix / "SBOM.json"
+    notices_path = prefix / "THIRD_PARTY_NOTICES.txt"
+    app_license_path = prefix / "LICENSE"
+    app_dist_dir = sp / "not_another_pos-0.0.2.dist-info"
+    app_meta_path = app_dist_dir / "METADATA"
+
+    orig_sbom = sbom_path.read_bytes()
+    orig_notices = notices_path.read_bytes()
+    orig_license = app_license_path.read_bytes()
+    orig_meta = app_meta_path.read_text(encoding="utf-8")
+
+    # 2. Forged consistent SBOM + wrong app wheel license (both say GPL-3.0-or-later) must fail closed.
+    app_meta_path.write_text(
+        orig_meta.replace("License-Expression: BUSL-1.1", "License-Expression: GPL-3.0-or-later"),
+        encoding="utf-8",
+    )
+    forged = json.loads(orig_sbom.decode("utf-8"))
+    for pkg in forged["python_packages"]:
+        if pkg["normalized_name"] == "not-another-pos":
+            pkg["license"] = "GPL-3.0-or-later"
+            pkg["wheel_license_metadata"] = "GPL-3.0-or-later"
+    sbom_path.write_text(json.dumps(forged), encoding="utf-8")
+    with pytest.raises(
+        RuntimeError, match=r"wheel license metadata mismatch: expected 'BUSL-1\.1', got 'GPL-3\.0-or-later'"
+    ):
+        rc.verify_installed_runtime(prefix=prefix)
+    app_meta_path.write_text(orig_meta, encoding="utf-8")
+    sbom_path.write_bytes(orig_sbom)
+
+    # 3. Absent not-another-pos dist-info must fail closed even if SBOM omits it.
+    backup_dist = tmp_path / "backup_app_dist"
+    shutil.move(str(app_dist_dir), str(backup_dist))
+    forged_no_app = json.loads(orig_sbom.decode("utf-8"))
+    forged_no_app["python_packages"] = [
+        pkg for pkg in forged_no_app["python_packages"] if pkg["normalized_name"] != "not-another-pos"
+    ]
+    sbom_path.write_text(json.dumps(forged_no_app), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Installed not-another-pos distribution metadata is missing"):
+        rc.verify_installed_runtime(prefix=prefix)
+    shutil.move(str(backup_dist), str(app_dist_dir))
+    sbom_path.write_bytes(orig_sbom)
+
+    # 4. Duplicate not-another-pos dist-info must fail closed in both prepare and verify.
+    dup_dir = sp / "not_another_pos-0.0.1.dist-info"
+    dup_dir.mkdir()
+    (dup_dir / "METADATA").write_text(
+        "Metadata-Version: 2.3\nName: not-another-pos\nVersion: 0.0.1\nLicense-Expression: GPL-3.0-or-later\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match=r"Duplicate not-another-pos distributions found"):
+        rc.verify_installed_runtime(prefix=prefix)
+    shutil.rmtree(dup_dir)
+
+    # 5. Altered LICENSE (mutated body) WITH rehashed SBOM.json and THIRD_PARTY_NOTICES.txt must fail closed.
+    mutated_lic = orig_license.decode("utf-8").replace(
+        "and the rights granted in the paragraph\nabove terminate.",
+        "and the limitations in the paragraph\nabove continue forever.",
+    )
+    app_license_path.write_text(mutated_lic, encoding="utf-8")
+    forged_lic_sbom = json.loads(orig_sbom.decode("utf-8"))
+    forged_lic_sbom["application_license_file"]["sha256"] = rc._sha256_file(app_license_path)
+    forged_lic_sbom["application_license_file"]["size_bytes"] = app_license_path.stat().st_size
+    forged_lic_sbom["notices_file"]["sha256"] = rc._sha256_file(notices_path)
+    forged_lic_sbom["notices_file"]["size_bytes"] = len(orig_notices)
+    sbom_path.write_text(json.dumps(forged_lic_sbom), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"does not match canonical unmodified SPDX/MariaDB BUSL-1\.1"):
+        rc.verify_installed_runtime(prefix=prefix)
+    app_license_path.write_bytes(orig_license)
+    sbom_path.write_bytes(orig_sbom)
 
 
 def test_corresponding_source_release_retention_guard() -> None:
@@ -1410,8 +1540,91 @@ def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     assert "Written Offer" in compliance_doc
 
 
+def _b64_pyproject(version: str, license_expr: str) -> dict[str, str]:
+    raw = f'[project]\nname = "not-another-pos"\nversion = "{version}"\nlicense = "{license_expr}"\n'.encode()
+    return {"encoding": "base64", "content": base64.b64encode(raw).decode("ascii")}
+
+
 def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) -> None:
     retire = _load_retirement_module()
+    repo = "mattmillartech/not-another-pos"
+    bsl_sha = "a" * 40
+    legacy_sha = "b" * 40
+    qualified_run_id = "24607854831"
+
+    def _make_live_api(
+        *,
+        run_status: str = "completed",
+        run_conclusion: str = "success",
+        run_branch: str = "main",
+        run_version: str = "0.0.2",
+        run_license: str = "BUSL-1.1",
+        missing_job: str | None = None,
+        failed_job: str | None = None,
+        live_release_tag: str = "v0.0.1",
+        live_release_assets: list[str] | None = None,
+        live_release_version: str = "0.0.1",
+        live_release_license: str = "GPL-3.0-or-later",
+        live_artifact_name: str = "package-deb",
+        live_artifact_run_id: int = 999001,
+        live_artifact_expired: bool = False,
+        live_artifact_version: str = "0.0.1",
+        live_artifact_license: str = "GPL-3.0-or-later",
+    ) -> object:
+        jobs = [
+            {
+                "name": name,
+                "status": "completed",
+                "conclusion": "failure" if name == failed_job else "success",
+            }
+            for name in sorted(retire.REQUIRED_QUALIFIED_JOBS)
+            if name != missing_job
+        ]
+        routes: dict[str, dict[str, object]] = {
+            f"https://api.github.com/repos/{repo}/actions/runs/{qualified_run_id}": {
+                "id": int(qualified_run_id),
+                "status": run_status,
+                "conclusion": run_conclusion,
+                "head_branch": run_branch,
+                "head_sha": bsl_sha,
+            },
+            f"https://api.github.com/repos/{repo}/actions/runs/{qualified_run_id}/jobs?per_page=100": {
+                "jobs": jobs,
+            },
+            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref={bsl_sha}": _b64_pyproject(
+                run_version, run_license
+            ),
+            f"https://api.github.com/repos/{repo}/releases/1002": {
+                "id": 1002,
+                "tag_name": live_release_tag,
+                "target_commitish": "legacy-release-ref",
+                "assets": [
+                    {"name": a}
+                    for a in (
+                        ["not-another-pos_0.0.1-1_amd64.deb"] if live_release_assets is None else live_release_assets
+                    )
+                ],
+            },
+            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref=legacy-release-ref": _b64_pyproject(
+                live_release_version, live_release_license
+            ),
+            f"https://api.github.com/repos/{repo}/actions/artifacts/2001": {
+                "id": 2001,
+                "name": live_artifact_name,
+                "expired": live_artifact_expired,
+                "workflow_run": {"id": live_artifact_run_id, "head_sha": legacy_sha},
+            },
+            f"https://api.github.com/repos/{repo}/contents/pyproject.toml?ref={legacy_sha}": _b64_pyproject(
+                live_artifact_version, live_artifact_license
+            ),
+        }
+
+        def _get(url: str) -> dict[str, object]:
+            if url not in routes:
+                raise RuntimeError(f"Unexpected GitHub API GET {url}")
+            return routes[url]
+
+        return _get
 
     safe_inventory = {
         "releases": [
@@ -1491,28 +1704,119 @@ def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) ->
     assert deleted_releases == []
     assert deleted_artifacts == []
 
-    # Execute mode without a numeric --bsl-qualified-run-id must fail closed.
+    # Execute mode without a numeric --bsl-qualified-run-id or --repo must fail closed.
     with pytest.raises(RuntimeError, match=r"without a valid numeric --bsl-qualified-run-id"):
         retire.execute_retirement_plan(
             plan,
             execute=True,
             bsl_qualified_run_id="",
+            repo=repo,
+            github_get=_make_live_api(),
             delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
             delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
         )
 
-    # Execute mode with a valid BSL-qualified run ID retires ONLY legacy 0.0.1 items.
+    # Execute mode with a live-verified green 0.0.2/BUSL-1.1 main run retires ONLY verified legacy 0.0.1 items.
     exec_report = retire.execute_retirement_plan(
         plan,
         execute=True,
-        bsl_qualified_run_id="24607854831",
+        bsl_qualified_run_id=qualified_run_id,
+        repo=repo,
+        github_get=_make_live_api(),
         delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
         delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
     )
     assert exec_report["mode"] == "execute"
     assert exec_report["executed"] is True
+    assert exec_report["bsl_qualified_run_evidence"]["verified_jobs"] == len(retire.REQUIRED_QUALIFIED_JOBS)
     assert deleted_releases == ["v0.0.1"]
     assert deleted_artifacts == [2001]
+
+    # Adversarial planning: unknown-version generic package-windows + unknown v9.0.0 release must fail closed.
+    with pytest.raises(RuntimeError, match=r"explicit approved legacy version"):
+        retire.plan_legacy_binary_retirement(
+            {
+                "artifacts": [{"id": 111, "name": "package-windows"}],
+                "releases": [{"id": 222, "tag": "v9.0.0", "retire": True, "assets": []}],
+            }
+        )
+
+    # Generic package-windows without retire=True or without explicit 0.0.1/GPL metadata is NEVER planned.
+    unmarked_plan = retire.plan_legacy_binary_retirement(
+        {"artifacts": [{"id": 111, "name": "package-windows"}], "releases": []}
+    )
+    assert unmarked_plan["artifacts_to_retire"] == []
+    assert unmarked_plan["preserved_artifacts"][0]["name"] == "package-windows"
+
+    with pytest.raises(RuntimeError, match=r"protected, unknown-version, or non-legacy artifact"):
+        retire.plan_legacy_binary_retirement(
+            {"artifacts": [{"id": 111, "name": "package-windows", "retire": True}], "releases": []}
+        )
+
+    # Adversarial live execution checks: wrong/failed/missing BSL run, spoofed IDs, stale inventory, BSL drift.
+    live_failure_cases = [
+        ("non-main branch", _make_live_api(run_branch="feature/test"), r"must be on 'main'"),
+        ("failed run", _make_live_api(run_conclusion="failure"), r"is not green"),
+        (
+            "legacy run version",
+            _make_live_api(run_version="0.0.1", run_license="GPL-3.0-or-later"),
+            r"is not 0\.0\.2\+ / BUSL-1\.1",
+        ),
+        ("missing required job", _make_live_api(missing_job="install (windows)"), r"missing required CI job"),
+        ("failed required job", _make_live_api(failed_job="package (deb)"), r"non-green required CI job"),
+        ("spoofed release tag", _make_live_api(live_release_tag="v0.0.2"), r"Stale/spoofed release inventory"),
+        (
+            "stale release with protected asset",
+            _make_live_api(live_release_assets=["qt-everywhere-src-6.12.1.tar.xz"]),
+            r"contains protected corresponding-source asset",
+        ),
+        (
+            "release commit is BUSL-1.1",
+            _make_live_api(live_release_version="0.0.2", live_release_license="BUSL-1.1"),
+            r"is not approved legacy 0\.0\.1",
+        ),
+        (
+            "spoofed artifact name",
+            _make_live_api(live_artifact_name="package-windows"),
+            r"Stale/spoofed artifact inventory",
+        ),
+        (
+            "spoofed artifact run id",
+            _make_live_api(live_artifact_run_id=888888),
+            r"Stale/spoofed artifact workflow_run_id",
+        ),
+        ("expired artifact", _make_live_api(live_artifact_expired=True), r"is already expired"),
+        (
+            "current BSL artifact with same generic name",
+            _make_live_api(live_artifact_version="0.0.2", live_artifact_license="BUSL-1.1"),
+            r"is not approved legacy 0\.0\.1",
+        ),
+    ]
+    for label, mock_get, expected_err in live_failure_cases:
+        mutated: list[object] = []
+        with pytest.raises(RuntimeError, match=expected_err):
+            retire.execute_retirement_plan(
+                plan,
+                execute=True,
+                bsl_qualified_run_id=qualified_run_id,
+                repo=repo,
+                github_get=mock_get,
+                delete_release=mutated.append,
+                delete_artifact=mutated.append,
+            )
+        if label.startswith(
+            (
+                "non-main",
+                "failed run",
+                "legacy run",
+                "missing required",
+                "failed required",
+                "spoofed release",
+                "stale release",
+                "release commit",
+            )
+        ):
+            assert mutated == [], f"Unexpected deletion occurred for {label}"
 
     # Fail closed if protected third-party-source-qt-6.12.1 release is marked for retirement.
     bad_source_release = {
@@ -1542,9 +1846,20 @@ def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) ->
     # Fail closed if a 0.0.2 / BUSL-1.1 artifact is marked for retirement.
     bad_bsl_artifact = {
         "releases": [],
-        "artifacts": [{"id": 2002, "name": "package-deb", "version": "0.0.2", "license": "BUSL-1.1", "retire": True}],
+        "artifacts": [
+            {
+                "id": 2002,
+                "name": "package-deb",
+                "workflow_run_id": 999002,
+                "version": "0.0.2",
+                "license": "BUSL-1.1",
+                "retire": True,
+            }
+        ],
     }
-    with pytest.raises(RuntimeError, match=r"Retention guard blocked retirement of protected or non-legacy artifact"):
+    with pytest.raises(
+        RuntimeError, match=r"Retention guard blocked retirement of protected, unknown-version, or non-legacy artifact"
+    ):
         retire.plan_legacy_binary_retirement(bad_bsl_artifact)
 
     # Fail closed if retention period is below 3 years.
