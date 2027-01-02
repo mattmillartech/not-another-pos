@@ -66,6 +66,37 @@ class CloseRecord:
 
 
 @dataclass(frozen=True)
+class AuditRecord:
+    """One immutable drawer, payment reversal, or payment correction audit event."""
+
+    id: int
+    at: str
+    category: str  # "drawer", "reversal", or "correction"
+    kind: str  # "no_sale", "cash_drop", "float_top_up", "payment_reversal", or "payment_correction"
+    clerk: str
+    authorised_by: str
+    amount: int  # signed cents: 0 for no_sale, negative for cash_drop/reversal, positive for top-up, new_amount for correction
+    reason: str = ""
+    method: str = ""
+    sale_id: int = 0
+    old_method: str = ""
+    old_amount: int = 0
+    new_method: str = ""
+    new_amount: int = 0
+    reference: str = ""
+
+
+@dataclass(frozen=True)
+class AuditSummary:
+    """Summary counts and totals for audit events matching active filters."""
+
+    count: int
+    no_sale_count: int
+    net_drawer: int
+    reversals_total: int
+
+
+@dataclass(frozen=True)
 class PayoutSummary:
     """Totals for payouts in a reach, computed in SQL without loading individual rows."""
 
@@ -562,6 +593,155 @@ class ReportStore:
             params.append(offset)
         rows = self.db.execute(sql, tuple(params)).fetchall()
         return [Payout(*row) for row in rows]
+
+    # ----- audit log -----
+
+    @staticmethod
+    def _audit_where(alias: str, seconds: tuple[int, int] | None, clerk: str) -> tuple[str, list[object]]:
+        clauses: list[str] = []
+        params: list[object] = []
+        if seconds is not None:
+            clauses.append(_between(alias))
+            params.extend(seconds)
+        if clerk:
+            clauses.append(f"{alias}.clerk = ?")
+            params.append(clerk)
+        where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+        return where, params
+
+    def audit_clerks(self) -> list[str]:
+        """Distinct clerk names recorded across all audit event tables, sorted case-insensitively."""
+        rows = self.db.execute(
+            "SELECT clerk FROM ("
+            " SELECT DISTINCT clerk FROM cash_drawer_event WHERE clerk <> ''"
+            " UNION"
+            " SELECT DISTINCT clerk FROM payment_reversal WHERE clerk <> ''"
+            " UNION"
+            " SELECT DISTINCT clerk FROM payment_correction WHERE clerk <> ''"
+            ") ORDER BY clerk COLLATE CASEFOLD"
+        ).fetchall()
+        return [str(row[0]) for row in rows]
+
+    def audit_summary(
+        self,
+        seconds: tuple[int, int] | None = None,
+        event_type: str = "all",
+        clerk: str = "",
+    ) -> AuditSummary:
+        """Return matching event count, no-sale count, net cash drawer movement, and total reversed amount."""
+        count = 0
+        no_sale_count = 0
+        net_drawer = 0
+        reversals_total = 0
+
+        if event_type in ("all", "drawer"):
+            where, params = self._audit_where("d", seconds, clerk)
+            row = self.db.execute(
+                "SELECT count(*), coalesce(sum(CASE WHEN d.kind = 'no_sale' THEN 1 ELSE 0 END), 0),"
+                f" coalesce(sum(d.amount), 0) FROM cash_drawer_event d{where}",
+                tuple(params),
+            ).fetchone()
+            count += int(row[0])
+            no_sale_count += int(row[1])
+            net_drawer += int(row[2])
+
+        if event_type in ("all", "reversals"):
+            where, params = self._audit_where("v", seconds, clerk)
+            row = self.db.execute(
+                f"SELECT count(*), coalesce(sum(v.amount), 0) FROM payment_reversal v{where}",
+                tuple(params),
+            ).fetchone()
+            count += int(row[0])
+            reversals_total += int(row[1])
+
+        if event_type in ("all", "corrections"):
+            where, params = self._audit_where("c", seconds, clerk)
+            row = self.db.execute(
+                f"SELECT count(*) FROM payment_correction c{where}",
+                tuple(params),
+            ).fetchone()
+            count += int(row[0])
+
+        return AuditSummary(count, no_sale_count, net_drawer, reversals_total)
+
+    def audit_events(
+        self,
+        seconds: tuple[int, int] | None = None,
+        event_type: str = "all",
+        clerk: str = "",
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> list[AuditRecord]:
+        """Merged cash drawer, payment reversal, and payment correction events, newest first."""
+        branches: list[str] = []
+        params: list[object] = []
+
+        if event_type in ("all", "drawer"):
+            where, branch_params = self._audit_where("d", seconds, clerk)
+            branches.append(
+                "SELECT d.id AS id, d.at AS at, 'drawer' AS category, d.kind AS kind, d.clerk AS clerk,"
+                " d.authorised_by AS authorised_by, d.amount AS amount, d.reason AS reason, '' AS method,"
+                " 0 AS sale_id, '' AS old_method, 0 AS old_amount, '' AS new_method, 0 AS new_amount,"
+                " '' AS reference, CAST(strftime('%s', d.at) AS INTEGER) AS epoch, 1 AS source_order"
+                f" FROM cash_drawer_event d{where}"
+            )
+            params.extend(branch_params)
+
+        if event_type in ("all", "reversals"):
+            where, branch_params = self._audit_where("v", seconds, clerk)
+            branches.append(
+                "SELECT v.id AS id, v.at AS at, 'reversal' AS category, 'payment_reversal' AS kind,"
+                " v.clerk AS clerk, v.authorised_by AS authorised_by, -v.amount AS amount, '' AS reason,"
+                " v.method AS method, 0 AS sale_id, '' AS old_method, 0 AS old_amount, '' AS new_method,"
+                " 0 AS new_amount, v.checkout AS reference, CAST(strftime('%s', v.at) AS INTEGER) AS epoch,"
+                f" 2 AS source_order FROM payment_reversal v{where}"
+            )
+            params.extend(branch_params)
+
+        if event_type in ("all", "corrections"):
+            where, branch_params = self._audit_where("c", seconds, clerk)
+            branches.append(
+                "SELECT c.id AS id, c.at AS at, 'correction' AS category, 'payment_correction' AS kind,"
+                " c.clerk AS clerk, c.authorised_by AS authorised_by, c.new_amount AS amount, c.reason AS reason,"
+                " '' AS method, c.sale_id AS sale_id, c.old_method AS old_method, c.old_amount AS old_amount,"
+                " c.new_method AS new_method, c.new_amount AS new_amount,"
+                " ('Sale #' || c.sale_id) AS reference, CAST(strftime('%s', c.at) AS INTEGER) AS epoch,"
+                f" 3 AS source_order FROM payment_correction c{where}"
+            )
+            params.extend(branch_params)
+
+        if not branches:
+            return []
+
+        sql = " UNION ALL ".join(branches) + " ORDER BY epoch DESC, source_order DESC, id DESC"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend((limit, offset))
+        elif offset:
+            sql += " LIMIT -1 OFFSET ?"
+            params.append(offset)
+
+        rows = self.db.execute(sql, tuple(params)).fetchall()
+        return [
+            AuditRecord(
+                id=int(row[0]),
+                at=str(row[1]),
+                category=str(row[2]),
+                kind=str(row[3]),
+                clerk=str(row[4]),
+                authorised_by=str(row[5]),
+                amount=int(row[6]),
+                reason=str(row[7]),
+                method=str(row[8]),
+                sale_id=int(row[9]),
+                old_method=str(row[10]),
+                old_amount=int(row[11]),
+                new_method=str(row[12]),
+                new_amount=int(row[13]),
+                reference=str(row[14]),
+            )
+            for row in rows
+        ]
 
     # ----- layouts -----
 

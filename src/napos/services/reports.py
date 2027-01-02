@@ -11,10 +11,11 @@ from typing import Any
 
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
-from ..data.reports import CloseRecord, Reach, ReportStore, local
+from ..data.reports import AuditRecord, AuditSummary, CloseRecord, Reach, ReportStore, local
 from ..domain.money import money
-from ..domain.payouts import NAME_LENGTH, tidy
+from ..domain.payouts import NAME_LENGTH, Period, tidy
 from ..domain.reports import (
+    AUDIT,
     BY_METHOD,
     CLOSES,
     COLUMNS,
@@ -29,6 +30,12 @@ from ..domain.reports import (
     Column,
     Layout,
     Table,
+    audit_amount_kind,
+    audit_authorised_by,
+    audit_detail,
+    audit_event_label,
+    audit_signed_amount,
+    audit_table,
     calendar_period,
     closes_table,
     columns_for,
@@ -52,6 +59,9 @@ from .till import Till, writing
 ROWS = 9  # report rows on one page
 CLOSES_ROWS = 7  # day-close history rows on one page
 CLOSES_DATE_PRESETS = ("all", "today", "7d", "30d")
+AUDIT_ROWS = 6  # audit log rows on one page (two-line rows)
+AUDIT_DATE_PRESETS = ("all", "today", "7d", "30d")
+AUDIT_EVENT_TYPES = ("all", "drawer", "reversals", "corrections")
 LINES = 8  # amounts under the total at once
 LAYOUTS = 5  # saved layouts on one page
 EARLIEST = date(2000, 1, 1)
@@ -92,12 +102,19 @@ class ReportDesk:
         self.closes_net_variance = 0
         self.closes_date_preset = "all"
         self.closes_variance_only = False
+        self.audit_records: list[AuditRecord] = []
+        self.audit_summary = AuditSummary(0, 0, 0, 0)
+        self.audit_clerks: list[str] = []
+        self.audit_date_preset = "all"
+        self.audit_event_type = "all"
+        self.audit_clerk = ""
+        self._audit_bounds: tuple[int, int] | None = None
         self.label = ""
         self.file_name = ""  # for the report on screen, before a number is added to keep apart from another
 
     @property
     def can_export(self) -> bool:
-        return self.report == CLOSES or self.table is not None
+        return self.report in (CLOSES, AUDIT) or self.table is not None
 
     # ----- choosing -----
 
@@ -111,19 +128,38 @@ class ReportDesk:
             self.page, self.line_page = 0, 0
             self.closes_date_preset = "all"
             self.closes_variance_only = False
+            self._audit_bounds = None
             self.refresh_closes()
+        elif report == AUDIT:
+            self.report = AUDIT
+            self.table = None
+            self._paged_total_rows = None
+            self._report_reach = None
+            self.picked, self.removing = 0, False
+            self.page, self.line_page = 0, 0
+            self.audit_date_preset = "all"
+            self.audit_event_type = "all"
+            self.audit_clerk = ""
+            self.refresh_audit()
         elif report in GROUPS:
             self._new(report)
 
-    def _closes_seconds(self) -> tuple[int, int] | None:
-        today = self.now().date()
-        if self.closes_date_preset == "today":
-            return dates(today, today).bounds()
-        if self.closes_date_preset == "7d":
-            return dates(today - timedelta(days=6), today).bounds()
-        if self.closes_date_preset == "30d":
-            return dates(today - timedelta(days=29), today).bounds()
+    def _preset_period(self, preset: str, today: date | None = None) -> Period | None:
+        day = self.now().date() if today is None else today
+        if preset == "today":
+            return dates(day, day)
+        if preset == "7d":
+            return dates(day - timedelta(days=6), day)
+        if preset == "30d":
+            return dates(day - timedelta(days=29), day)
         return None
+
+    def _preset_seconds(self, preset: str, today: date | None = None) -> tuple[int, int] | None:
+        chosen = self._preset_period(preset, today)
+        return None if chosen is None else chosen.bounds()
+
+    def _closes_seconds(self) -> tuple[int, int] | None:
+        return self._preset_seconds(self.closes_date_preset)
 
     def refresh_closes(self) -> None:
         """Load the current page and summary of day_close history newest first."""
@@ -179,13 +215,103 @@ class ReportDesk:
             self.page = 0
             self._apply_closes_filters()
 
+    def refresh_audit(self) -> None:
+        """Load the current page, clerk choices, and summary of audit events newest first."""
+        self.audit_clerks = self.book.audit_clerks()
+        if self.audit_clerk and self.audit_clerk not in self.audit_clerks:
+            self.audit_clerk = ""
+        self._apply_audit_filters()
+
+    def _apply_audit_filters(self) -> None:
+        today = self.now().date()
+        chosen = self._preset_period(self.audit_date_preset, today)
+        seconds = None if chosen is None else chosen.bounds()
+        self._audit_bounds = seconds
+        self.audit_summary = self.book.audit_summary(
+            seconds=seconds,
+            event_type=self.audit_event_type,
+            clerk=self.audit_clerk,
+        )
+        self.page = min(self.page, _pages(self.audit_summary.count, AUDIT_ROWS) - 1)
+        if self.audit_summary.count:
+            self.audit_records = self.book.audit_events(
+                seconds=seconds,
+                event_type=self.audit_event_type,
+                clerk=self.audit_clerk,
+                limit=AUDIT_ROWS,
+                offset=self.page * AUDIT_ROWS,
+            )
+        else:
+            self.audit_records = []
+        self.table = None
+        preset_labels = {
+            "all": "All recorded audit events, newest first",
+            "today": "Today",
+            "7d": "Last 7 days",
+            "30d": "Last 30 days",
+        }
+        type_labels = {
+            "drawer": "Drawer",
+            "reversals": "Reversals",
+            "corrections": "Corrections",
+        }
+        period_label = preset_labels[self.audit_date_preset]
+        if chosen is not None:
+            period_label = f"{period_label}: {chosen.label}"
+        parts = [period_label]
+        if self.audit_event_type != "all":
+            parts.append(type_labels[self.audit_event_type])
+        if self.audit_clerk:
+            parts.append(f"Clerk: {self.audit_clerk}")
+        self.label = " \u00b7 ".join(parts)
+        self.file_name = f"audit-log-{today:%Y-%m-%d}.csv"
+
+    def set_audit_date_preset(self, preset: str) -> None:
+        if self.report == AUDIT and preset in AUDIT_DATE_PRESETS:
+            self.audit_date_preset = preset
+            self.page = 0
+            self._apply_audit_filters()
+
+    def set_audit_event_type(self, event_type: str) -> None:
+        if self.report == AUDIT and event_type in AUDIT_EVENT_TYPES:
+            self.audit_event_type = event_type
+            self.page = 0
+            self._apply_audit_filters()
+
+    def cycle_audit_clerk(self) -> None:
+        if self.report != AUDIT:
+            return
+        self.audit_clerks = self.book.audit_clerks()
+        if not self.audit_clerks:
+            self.audit_clerk = ""
+        elif not self.audit_clerk or self.audit_clerk not in self.audit_clerks:
+            self.audit_clerk = self.audit_clerks[0]
+        else:
+            idx = self.audit_clerks.index(self.audit_clerk) + 1
+            self.audit_clerk = self.audit_clerks[idx] if idx < len(self.audit_clerks) else ""
+        self.page = 0
+        self._apply_audit_filters()
+
+    def reset_audit_filters(self) -> None:
+        if self.report == AUDIT:
+            self.audit_date_preset = "all"
+            self.audit_event_type = "all"
+            self.audit_clerk = ""
+            self.page = 0
+            self._apply_audit_filters()
+
     def choose_period(self, name: str) -> None:
-        if self.report != CLOSES and name in PERIODS and self.table is None:
+        if self.report not in (CLOSES, AUDIT) and name in PERIODS and self.table is None:
             self.period, self.back, self.removing, self.calendar_which = name, 0, False, ""
 
     def open_calendar(self, which: str) -> None:
         """Open the inline month grid for picking either the first or last custom date."""
-        if self.report == CLOSES or self.period != DATES or self.table is not None or which not in ("first", "last"):
+        if (
+            self.report in (CLOSES, AUDIT)
+            or self.period != DATES
+            or self.table is not None
+            or which not in ("first", "last")
+        ):
             return
         target = self.first if which == "first" else self.last
         self.calendar_which = which
@@ -197,7 +323,7 @@ class ReportDesk:
 
     def calendar_step_month(self, by: int) -> None:
         """Move the displayed calendar month, clamped between EARLIEST and today's month."""
-        if self.report == CLOSES or self.period != DATES or self.table is not None or not self.calendar_which:
+        if self.report in (CLOSES, AUDIT) or self.period != DATES or self.table is not None or not self.calendar_which:
             return
         today = self.now().date()
         earliest_month = date(EARLIEST.year, EARLIEST.month, 1)
@@ -207,7 +333,7 @@ class ReportDesk:
 
     def pick_date(self, chosen: date | str) -> None:
         """Pick one day from the calendar grid, clamping the opposite bound if crossed."""
-        if self.report == CLOSES or self.period != DATES or self.table is not None or not self.calendar_which:
+        if self.report in (CLOSES, AUDIT) or self.period != DATES or self.table is not None or not self.calendar_which:
             return
         if isinstance(chosen, str):
             try:
@@ -231,11 +357,11 @@ class ReportDesk:
 
     def look_back(self, by: int) -> None:
         """Go through the days that were closed, one close at a time."""
-        if self.report != CLOSES and self.period == SINCE_CLOSE and self.table is None:
+        if self.report not in (CLOSES, AUDIT) and self.period == SINCE_CLOSE and self.table is None:
             self.back = max(0, min(self.back + by, self.book.closes()))
 
     def choose_group(self, group: str) -> None:
-        if self.report != CLOSES and group in GROUPS[self.report] and self.table is None:
+        if self.report not in (CLOSES, AUDIT) and group in GROUPS[self.report] and self.table is None:
             self.group, self.removing = group, False
             if self.report == SALES and not self.columns & set(columns_for(group)):
                 self.columns |= set(columns_for(group))  # none of those chosen goes with these rows
@@ -273,7 +399,7 @@ class ReportDesk:
         return saved is not None and replace(saved, id=0, name="") != self._layout()
 
     def pick_layout(self, number: int) -> None:
-        if self.report == CLOSES or self.table is not None:
+        if self.report in (CLOSES, AUDIT) or self.table is not None:
             return
         saved = next((layout for layout in self.layouts if layout.id == number), None)
         if saved is None or saved.report != self.report:
@@ -338,7 +464,7 @@ class ReportDesk:
 
     def show(self) -> None:
         """Make the report from what is saved now."""
-        if self.report == CLOSES:
+        if self.report in (CLOSES, AUDIT):
             return
         try:
             self._make()
@@ -412,6 +538,17 @@ class ReportDesk:
                     limit=CLOSES_ROWS,
                     offset=self.page * CLOSES_ROWS,
                 )
+        elif self.report == AUDIT:
+            new_page = max(0, min(self.page + by, _pages(self.audit_summary.count, AUDIT_ROWS) - 1))
+            if new_page != self.page:
+                self.page = new_page
+                self.audit_records = self.book.audit_events(
+                    seconds=self._audit_bounds,
+                    event_type=self.audit_event_type,
+                    clerk=self.audit_clerk,
+                    limit=AUDIT_ROWS,
+                    offset=self.page * AUDIT_ROWS,
+                )
         elif self.table is None:
             self.layout_page = max(0, min(self.layout_page + by, _pages(len(self._mine()), LAYOUTS) - 1))
         elif self._paged_total_rows is not None:
@@ -453,12 +590,35 @@ class ReportDesk:
         ]
         return closes_table(raw, local)
 
+    @staticmethod
+    def _audit_table_from(records: list[AuditRecord], method_name: Callable[[str], str]) -> Table:
+        raw = [
+            (
+                r.at,
+                r.category,
+                r.kind,
+                r.clerk,
+                r.authorised_by,
+                r.amount,
+                r.reason,
+                r.method,
+                r.sale_id,
+                r.old_method,
+                r.old_amount,
+                r.new_method,
+                r.new_amount,
+                r.reference,
+            )
+            for r in records
+        ]
+        return audit_table(raw, local, method_name)
+
     def export(self) -> tuple[str, str]:
         return self.prepare_export()()
 
     def prepare_export(self) -> Callable[[], tuple[str, str]]:
         """Validate readiness, snapshot metadata on the UI thread, and return a worker callable to build the CSV."""
-        if self.report != CLOSES and self.table is None:
+        if self.report not in (CLOSES, AUDIT) and self.table is None:
             raise ValueError("there is no report to export")
         file_name = self.file_name
         label = self.label
@@ -496,6 +656,37 @@ class ReportDesk:
                 return file_name, export_csv(table, build_about(table.title))
 
             return build_closes
+
+        if self.report == AUDIT:
+            seconds = self._audit_bounds
+            event_type = self.audit_event_type
+            clerk = self.audit_clerk
+            till = self.till
+            method_names = {key: self.method_name(key) for key in till.others}
+
+            def resolve_method(key: str) -> str:
+                return method_names.get(key, key)
+
+            audit_snapshot: list[AuditRecord] | None = (
+                self.book.audit_events(seconds=seconds, event_type=event_type, clerk=clerk)
+                if till.backups is None
+                else None
+            )
+
+            def build_audit() -> tuple[str, str]:
+                if audit_snapshot is not None:
+                    records = audit_snapshot
+                else:
+                    with till.open_readonly_store() as store:
+                        records = ReportStore(store).audit_events(
+                            seconds=seconds,
+                            event_type=event_type,
+                            clerk=clerk,
+                        )
+                table = self._audit_table_from(records, resolve_method)
+                return file_name, export_csv(table, build_about(table.title))
+
+            return build_audit
 
         if self._paged_total_rows is not None:
             reach = self._report_reach
@@ -551,8 +742,57 @@ class ReportDesk:
     def view(self) -> dict[str, Any]:
         if self.report == CLOSES:
             return {"report": CLOSES, "mode": "closes"} | self._closes_view()
+        if self.report == AUDIT:
+            return {"report": AUDIT, "mode": "audit"} | self._audit_view()
         view: dict[str, Any] = {"report": self.report, "mode": "setup" if self.table is None else "table"}
         return view | (self._setup_view() if self.table is None else self._table_view(self.table))
+
+    def _audit_view(self) -> dict[str, Any]:
+        summary = self.audit_summary
+        count = summary.count
+        no_sales = summary.no_sale_count
+        events_text = "1 event" if count == 1 else f"{count} events"
+        no_sales_text = "1 no-sale open" if no_sales == 1 else f"{no_sales} no-sale opens"
+        net_drawer_text = f"+{money(summary.net_drawer)}" if summary.net_drawer > 0 else money(summary.net_drawer)
+        reversals_text = money(summary.reversals_total)
+        summary_line = f"{events_text} \u00b7 {no_sales_text} \u00b7 Net drawer {net_drawer_text} \u00b7 Reversals {reversals_text}"
+        return {
+            "rows": [
+                {
+                    "when": _moment(r.at),
+                    "event": audit_event_label(r.kind),
+                    "authorisedBy": audit_authorised_by(r.authorised_by),
+                    "detail": audit_detail(
+                        r.kind,
+                        reason=r.reason,
+                        method=r.method,
+                        sale_id=r.sale_id,
+                        old_method=r.old_method,
+                        old_amount=r.old_amount,
+                        new_method=r.new_method,
+                        new_amount=r.new_amount,
+                        method_name=self.method_name,
+                    ),
+                    "clerk": r.clerk,
+                    "amount": audit_signed_amount(r.kind, r.amount),
+                    "amountKind": audit_amount_kind(r.kind, r.amount),
+                }
+                for r in self.audit_records
+            ],
+            "summary": summary_line,
+            "count": count,
+            "noSaleCount": no_sales,
+            "netDrawer": net_drawer_text,
+            "reversalsTotal": reversals_text,
+            "page": self.page,
+            "pages": _pages(count, AUDIT_ROWS),
+            "datePreset": self.audit_date_preset,
+            "eventType": self.audit_event_type,
+            "clerk": self.audit_clerk,
+            "clerkLabel": f"Clerk: {self.audit_clerk}" if self.audit_clerk else "Clerk: All",
+            "hasClerks": bool(self.audit_clerks),
+            "filtered": self.audit_date_preset != "all" or self.audit_event_type != "all" or bool(self.audit_clerk),
+        }
 
     def _closes_view(self) -> dict[str, Any]:
         net_variance = self.closes_net_variance

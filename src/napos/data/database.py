@@ -1139,6 +1139,10 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
     BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
     """,
+    # 50: epoch-second expression index on cash_drawer_event for offset-agnostic audit log date filters.
+    """
+    CREATE INDEX cash_drawer_event_by_epoch ON cash_drawer_event(CAST(strftime('%s', at) AS INTEGER));
+    """,
 )
 
 

@@ -192,6 +192,22 @@ class ReportController(QObject):
     def reportClosesResetFilters(self) -> None:
         self._report_does(self.desk.reset_closes_filters)
 
+    @Slot(str)
+    def reportAuditDatePreset(self, preset: str) -> None:
+        self._report_does(lambda: self.desk.set_audit_date_preset(preset))
+
+    @Slot(str)
+    def reportAuditEventType(self, event_type: str) -> None:
+        self._report_does(lambda: self.desk.set_audit_event_type(event_type))
+
+    @Slot()
+    def reportAuditCycleClerk(self) -> None:
+        self._report_does(self.desk.cycle_audit_clerk)
+
+    @Slot()
+    def reportAuditResetFilters(self) -> None:
+        self._report_does(self.desk.reset_audit_filters)
+
     # ----- exporting it -----
 
     @Slot()

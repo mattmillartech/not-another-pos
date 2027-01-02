@@ -6,6 +6,7 @@ Item {
     Component { id: reportSetupComponent; ReportSetup { app: screen.app } }
     Component { id: reportTableComponent; ReportTable { app: screen.app } }
     Component { id: reportClosesComponent; ReportCloses { app: screen.app } }
+    Component { id: reportAuditComponent; ReportAudit { app: screen.app } }
     id: screen
     property var r: screen.app.reports.view
     property var st: screen.app.status
@@ -17,7 +18,7 @@ Item {
         admin: true
         section: true
         title: "Reports"
-        backText: screen.mode === "table" ? "Report setup" : screen.mode === "files" ? (screen.r.report === "closes" ? "Day closes" : "Report") : "Admin"
+        backText: screen.mode === "table" ? "Report setup" : screen.mode === "files" ? (screen.r.report === "closes" ? "Day closes" : screen.r.report === "audit" ? "Audit log" : "Report") : "Admin"
         navEnabled: !(screen.r.files && screen.r.files.busy)
         onBack: {
             if (screen.mode === "table") screen.app.reports.reportChange()
@@ -29,12 +30,12 @@ Item {
         x: 8
         y: 64
         spacing: 8
-        visible: screen.mode === "setup" || screen.mode === "closes"
+        visible: screen.mode === "setup" || screen.mode === "closes" || screen.mode === "audit"
         Repeater {
-            model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["closes", "Day closes"], ["close", "Close day"]]
+            model: [["sales", "Sales"], ["vouchers", "Voucher claim"], ["payouts", "Payouts"], ["closes", "Day closes"], ["audit", "Audit log"], ["close", "Close day"]]
             Btn {
                 required property var modelData
-                width: 195
+                width: 161
                 selected: screen.r.report === modelData[0]
                 text: modelData[1]
                 onTapped: modelData[0] === "close" ? screen.app.go("close") : screen.app.reports.reportTab(modelData[0])
@@ -43,7 +44,7 @@ Item {
     }
     Loader {
         anchors.fill: parent
-        sourceComponent: screen.mode === "setup" ? reportSetupComponent : screen.mode === "table" ? reportTableComponent : screen.mode === "closes" ? reportClosesComponent : null
+        sourceComponent: screen.mode === "setup" ? reportSetupComponent : screen.mode === "table" ? reportTableComponent : screen.mode === "closes" ? reportClosesComponent : screen.mode === "audit" ? reportAuditComponent : null
     }
 
     // ----- where to save it -----

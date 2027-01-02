@@ -2349,6 +2349,16 @@ Module {
         }
         Method { name: "reportClosesVarianceOnly" }
         Method { name: "reportClosesResetFilters" }
+        Method {
+            name: "reportAuditDatePreset"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "reportAuditEventType"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "reportAuditCycleClerk" }
+        Method { name: "reportAuditResetFilters" }
         Method { name: "reportExport" }
         Method {
             name: "reportBrowse"

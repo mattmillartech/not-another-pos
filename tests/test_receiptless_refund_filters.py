@@ -462,7 +462,7 @@ def test_migration_49_preserves_legacy_sales_and_snapshot_immutability(
 ) -> None:
     path = tmp_path / "upgrade_snapshot.db"
     key = bytes(range(32))
-    prior_version = len(MIGRATIONS) - 1
+    prior_version = next(i for i, sql in enumerate(MIGRATIONS) if "sale_line_product_snapshot" in sql)
 
     # 1. Seed a legacy sale before migration #49 (no sale_line_product_snapshot table)
     with monkeypatch.context() as old:
