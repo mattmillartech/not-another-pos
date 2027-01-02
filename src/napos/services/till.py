@@ -34,6 +34,7 @@ from ..data.store import (
     Handover,
     PastSale,
     Quote,
+    SaleListContext,
     SavedReceipt,
     SavedRefundReceipt,
     Store,
@@ -48,7 +49,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import currency_spec, money, set_active_currency
-from ..domain.refunds import CARDS, Method
+from ..domain.refunds import CARDS, Method, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
@@ -1281,19 +1282,32 @@ class Till:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> int:
-        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys, filters=filters)
 
     def recent_sales(
         self,
         limit: int,
-        offset: int,
+        offset: int = 0,
         *,
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> list[tuple[int, str, str, int, int, bool, str]]:
-        return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.recent_sales(
+            limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
+        )
+
+    def sale_list_context(self, sale_ids: Sequence[int]) -> dict[int, SaleListContext]:
+        return self.store.sale_list_context(sale_ids)
+
+    def historical_sale_clerks(self) -> tuple[str, ...]:
+        return self.store.historical_sale_clerks()
+
+    def historical_sale_methods(self) -> tuple[str, ...]:
+        return self.store.historical_sale_methods()
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)

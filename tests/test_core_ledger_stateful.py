@@ -1292,12 +1292,19 @@ def test_negative_control_corrupted_sale_line_trips_invariant(column: str, delta
         machine.check_refund_bounds()
 
         # Drop the append-only guard on the test DB to simulate a persistence bug in sale_line.
+        # Temporarily suspend foreign_keys strictly around the synthetic corruption UPDATE so
+        # dependent companion snapshot rows (FOREIGN KEY (sale_id, position)) do not block
+        # injecting the corrupted sale_line.position tested by check_refund_bounds().
         machine.store.db.execute("DROP TRIGGER sale_line_no_update")
-        machine.store.db.execute(
-            f"UPDATE sale_line SET {column} = {column} + ? WHERE sale_id = ? AND position = 0",
-            (delta, sale_id),
-        )
-        machine.store.db.commit()
+        machine.store.db.execute("PRAGMA foreign_keys = OFF")
+        try:
+            machine.store.db.execute(
+                f"UPDATE sale_line SET {column} = {column} + ? WHERE sale_id = ? AND position = 0",
+                (delta, sale_id),
+            )
+            machine.store.db.commit()
+        finally:
+            machine.store.db.execute("PRAGMA foreign_keys = ON")
 
         with pytest.raises(AssertionError):
             machine.check_refund_bounds()

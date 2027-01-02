@@ -1120,7 +1120,26 @@ MIGRATIONS = (
         SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
     END;
     """,
-    # 49: immutable currency recorded per sale and refund so historical reprints keep the currency
+    # 49: immutable companion snapshot of historical product code and barcode at the time of sale.
+    # Kept in a companion table so legacy sale_line rows remain untouched with unknown (absent) historical codes.
+    """
+    CREATE TABLE sale_line_product_snapshot (
+        sale_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        code TEXT NOT NULL DEFAULT '',
+        barcode TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (sale_id, position),
+        FOREIGN KEY (sale_id, position) REFERENCES sale_line(sale_id, position)
+    );
+    CREATE TRIGGER sale_line_product_snapshot_no_update BEFORE UPDATE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never changed'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_delete BEFORE DELETE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never deleted'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_replace BEFORE INSERT ON sale_line_product_snapshot
+    WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
+    """,
+    # 50: immutable currency recorded per sale and refund so historical reprints keep the currency
     # in effect when each transaction was recorded. Legacy rows without an explicit currency inherit
     # the shop's configured currency at upgrade time, defaulting to USD.
     """
@@ -1154,7 +1173,7 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM refund_currency WHERE refund_id = NEW.refund_id)
     BEGIN SELECT RAISE(ABORT, 'refund currency is never replaced'); END;
     """,
-    # 50: immutable currency recorded per day_close so historical Z-reports and close history
+    # 51: immutable currency recorded per day_close so historical Z-reports and close history
     # keep the currency in effect when each day was closed. Legacy rows inherit shop.currency
     # at upgrade time, defaulting to USD.
     """

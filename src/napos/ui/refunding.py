@@ -210,6 +210,119 @@ class RefundController(QObject):
     def refundResetFilters(self) -> None:
         self._desk_does(self.desk.reset_filters)
 
+    @Slot(str, str)
+    def refundSetDateRange(self, date_from: str, date_to: str) -> None:
+        self._desk_does(lambda: self.desk.set_date_range(date_from, date_to))
+
+    @Slot(str, str)
+    def refundSetTimeRange(self, time_from: str, time_to: str) -> None:
+        self._desk_does(lambda: self.desk.set_time_range(time_from, time_to))
+
+    @Slot(str)
+    def refundSetItemQuery(self, value: str) -> None:
+        self._desk_does(lambda: self.desk.set_item_query(value))
+
+    @Slot(str)
+    def refundSetClerkFilter(self, clerk: str) -> None:
+        self._desk_does(lambda: self.desk.set_clerk_filter(clerk))
+
+    @Slot(str)
+    def refundSetCustomerFilter(self, customer: str) -> None:
+        self._desk_does(lambda: self.desk.set_customer_filter(customer))
+
+    @Slot(str)
+    def refundSetPaymentMethod(self, method: str) -> None:
+        self._desk_does(lambda: self.desk.set_payment_method(method))
+
+    @Slot(str, str)
+    def refundSetAmountRange(self, min_text: str, max_text: str) -> None:
+        self._desk_does(lambda: self.desk.set_amount_range(min_text, max_text))
+
+    @Slot(str)
+    def refundSetAmountExact(self, value: str) -> None:
+        self._desk_does(lambda: self.desk.set_amount_exact(value))
+
+    @Slot(str)
+    def refundClearFilter(self, field: str) -> None:
+        self._desk_does(lambda: self.desk.clear_filter(field))
+
+    @Slot(str)
+    def refundEditFilter(self, field: str) -> None:
+        if not (self._host.refund_allowed() and self._host.screen() == "refund" and self.desk.number is None):
+            return
+        min_text = f"{self.desk.amount_min / 100:.2f}" if self.desk.amount_min is not None else ""
+        max_text = f"{self.desk.amount_max / 100:.2f}" if self.desk.amount_max is not None else ""
+        exact_text = (
+            min_text if self.desk.amount_min is not None and self.desk.amount_min == self.desk.amount_max else ""
+        )
+        specs: dict[str, tuple[str, str, str, Callable[[str], str]]] = {
+            "date_from": (
+                self.desk.date_from,
+                "Start date",
+                "Local date in YYYY-MM-DD (for example, 2026-06-15). Leave blank to clear.",
+                self.desk.set_date_from,
+            ),
+            "date_to": (
+                self.desk.date_to,
+                "End date",
+                "Local date in YYYY-MM-DD (for example, 2026-06-15). Leave blank to clear.",
+                self.desk.set_date_to,
+            ),
+            "time_from": (
+                self.desk.time_from,
+                "Start time",
+                "Local 24-hour time in HH:MM (for example, 09:00). Leave blank to clear.",
+                self.desk.set_time_from,
+            ),
+            "time_to": (
+                self.desk.time_to,
+                "End time",
+                "Local 24-hour time in HH:MM (for example, 17:30). Leave blank to clear.",
+                self.desk.set_time_to,
+            ),
+            "item": (
+                self.desk.item_query,
+                "Filter by product or code",
+                "Historical sold item name, product key, code, or barcode. Leave blank to clear.",
+                self.desk.set_item_query,
+            ),
+            "customer": (
+                self.desk.customer_filter,
+                "Filter by customer",
+                "Customer name, phone, or email. Leave blank to clear.",
+                self.desk.set_customer_filter,
+            ),
+            "amount_min": (
+                min_text,
+                "Minimum sale total",
+                "Minimum amount in dollars (for example, 10.00). Leave blank to clear.",
+                self.desk.set_amount_min,
+            ),
+            "amount_max": (
+                max_text,
+                "Maximum sale total",
+                "Maximum amount in dollars (for example, 25.00). Leave blank to clear.",
+                self.desk.set_amount_max,
+            ),
+            "amount_exact": (
+                exact_text,
+                "Exact sale total",
+                "Exact amount in dollars (for example, 12.50). Leave blank to clear.",
+                self.desk.set_amount_exact,
+            ),
+        }
+        spec = specs.get(field)
+        if spec is None:
+            return
+        initial, title, hint, handler = spec
+        self._host.open_naming(
+            f"refund_filter_{field}",
+            initial,
+            title=title,
+            hint=hint,
+            done=handler,
+        )
+
     @Slot(int)
     def refundTurn(self, by: int) -> None:
         self._desk_does(lambda: self.desk.turn(by))
