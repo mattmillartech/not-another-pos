@@ -57,6 +57,7 @@ QtObject {
     property color border: "#6b7580"
     property color borderSubtle: "#c3cad1"
     property color divider: "#d8dee4"
+    property color scrollbarThumb: "#6b7580"
     property color focusRing: "#0b57d0"
     property color focusRingOnDark: "#ffd76a"
 

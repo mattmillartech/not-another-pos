@@ -25,7 +25,7 @@ from ..domain.stored_value import StoredValueSummary
 from ..domain.tax import TaxRate, TaxSettings
 from .catalog import CatalogDecision, CatalogStore, _audit_product, _marked, _marks
 from .customers import CustomerStore
-from .database import Connection, transaction
+from .database import Connection, maintain_database, transaction
 from .invoices import STANDING, InvoiceStore
 from .sales import (
     CHANGE,
@@ -431,6 +431,11 @@ class Store:
             before = self.shop_profile()
             for name, value in (
                 ("shop.name", clean.name),
+                ("shop.short_name", clean.short_name),
+                ("shop.phone", clean.phone),
+                ("shop.website", clean.website),
+                ("shop.address", clean.address),
+                ("shop.social", clean.social),
                 ("shop.receipt_header", clean.receipt_header),
                 ("shop.receipt_footer", clean.receipt_footer),
                 ("cash.step", str(clean.cash_step)),
@@ -454,6 +459,11 @@ class Store:
         values = dict(self.db.execute("SELECT name, value FROM setting WHERE name LIKE 'shop.%'").fetchall())
         return ShopProfile(
             name=values.get("shop.name", ""),
+            short_name=values.get("shop.short_name", ""),
+            phone=values.get("shop.phone", ""),
+            website=values.get("shop.website", ""),
+            address=values.get("shop.address", ""),
+            social=values.get("shop.social", ""),
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
@@ -470,6 +480,7 @@ class Store:
             for name, value in (
                 ("branding.theme", clean.theme),
                 ("branding.receipt_logo", "1" if clean.receipt_logo else "0"),
+                ("branding.header_logo", "1" if clean.header_logo else "0"),
                 ("branding.logo_png", encoded_logo),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
@@ -489,6 +500,7 @@ class Store:
             theme=values.get("branding.theme", DEFAULT_THEME_KEY),
             logo_png=logo_png,
             receipt_logo=values.get("branding.receipt_logo") == "1",
+            header_logo=values.get("branding.header_logo") == "1",
         ).normalized()
 
     # ----- weighing settings -----
@@ -955,4 +967,5 @@ class Store:
                  denoms_json, confirmed.last_stored_value_entry),
             )  # fmt: skip
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
+        maintain_database(self.db)
         return DayClose(at, closed_by, expected, counted, normalized)

@@ -133,7 +133,16 @@ class Lock:
 
 
 NO_AUTO_UPPER_PURPOSES = frozenset(
-    {"search", "admin_search", "pick_search", "barcode", "unit", "pack_name", "network_printer"}
+    {
+        "search",
+        "admin_search",
+        "pick_search",
+        "barcode",
+        "unit",
+        "pack_name",
+        "shop_profile_lower",
+        "network_printer",
+    }
 )
 
 
@@ -151,6 +160,7 @@ class Naming:
     done: Callable[[str], str] | None = None  # takes the text on OK, and says what is wrong with it, if anything
     max_length: int = 0  # 0 falls back to NAME_LENGTH
     after: int = 0  # characters to the right of the cursor, so text put in whole leaves it at the end
+    tokens: tuple[dict[str, Any], ...] = ()
 
     @property
     def cursor(self) -> int:
@@ -163,6 +173,29 @@ class Naming:
     def move_to(self, position: int) -> None:
         self.after = len(self.text) - min(max(position, 0), len(self.text))
 
+    def insert_token(self, token: str, *, default_limit: int) -> bool:
+        """Insert an explicitly allowlisted identity token at the cursor within max_length."""
+        allowed = {str(item.get("token", "")) for item in self.tokens}
+        if not token or token not in allowed:
+            return False
+        at = self.cursor
+        before = self.text[:at]
+        after = self.text[at:]
+        prefix = ""
+        if before and before.endswith("}"):
+            prefix = " \u00b7 "
+        elif before and not before[-1].isspace() and before[-1] not in ("(", "/"):
+            prefix = " "
+        inserted = f"{prefix}{token}"
+        limit = self.max_length or default_limit
+        if len(self.text) + len(inserted) > limit:
+            self.message = f"Line is limited to {limit} characters."
+            return False
+        self.text = before + inserted + after
+        self.shift = False
+        self.message = ""
+        return True
+
 
 class ShellHost(Protocol):
     """Shared shell capabilities exposed by Controller to composed QObject sub-controllers."""
@@ -174,6 +207,7 @@ class ShellHost(Protocol):
     def monotonic(self) -> float: ...
     def screen(self) -> str: ...
     def elevated(self) -> bool: ...
+    def refund_allowed(self) -> bool: ...
     def admin_actor(self) -> str: ...
     def clerk(self) -> str: ...
     def emit(self, message: str = "") -> None: ...
@@ -186,6 +220,7 @@ class ShellHost(Protocol):
         hint: str = "",
         done: Callable[[str], str] | None = None,
         max_length: int = 0,
+        tokens: tuple[dict[str, Any], ...] = (),
     ) -> None: ...
     def ask_admin(
         self,

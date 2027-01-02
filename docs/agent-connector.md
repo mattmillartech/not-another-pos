@@ -62,21 +62,27 @@ From the root of a source checkout, install the optional SDK extra with uv.
 uv sync --locked --extra agent
 ```
 
-Use the connector executable in the checkout’s virtual environment. The till can run without
-this extra. The default exchange is the `agent` subfolder of the till's data directory.
-To choose a dedicated directory, start the till with
+To run the connector directly from the checkout, use:
+
+```sh
+uv run --locked --extra agent napos-mcp --dir /path/to/exchange
+```
+
+The till can run without this extra. The default exchange is the `agent` subfolder of the
+till's data directory. To choose a dedicated directory, start the till with
 `napos --trial /path/to/data --agent-dir /path/to/exchange`.
 
-In an MCP client that takes an `mcpServers` configuration, set the command below and use
-the same absolute exchange path as the till. On Windows use an absolute path to
-`napos-mcp.exe` and escape backslashes in JSON. Use a local filesystem that supports file
-locking and atomic replacements, such as NTFS on Windows.
+In an MCP client that takes an `mcpServers` configuration, point `command` to the absolute
+path of the connector executable in the checkout's virtual environment (`.venv/bin/napos-mcp`
+on Linux or `.venv\Scripts\napos-mcp.exe` on Windows) and use the same absolute exchange path
+as the till. On Windows, escape backslashes in JSON. Use a local filesystem that supports
+file locking and atomic replacements, such as NTFS on Windows.
 
 ```json
 {
   "mcpServers": {
     "napos": {
-      "command": "/path/to/bin/napos-mcp",
+      "command": "/path/to/checkout/.venv/bin/napos-mcp",
       "args": ["--dir", "/path/to/exchange"]
     }
   }

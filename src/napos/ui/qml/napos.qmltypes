@@ -804,6 +804,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "removeLogo" }
+        Method { name: "toggleHeaderLogo" }
         Method { name: "toggleReceiptLogo" }
         Method { name: "addAdminHomeScanToSale" }
         Method { name: "findAdminHomeScanInProducts" }
@@ -869,6 +870,10 @@ Module {
             name: "nameKey"
             Parameter { name: "a1"; type: "QString" }
         }
+        Method {
+            name: "nameInsert"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "nameBack" }
         Method { name: "nameClear" }
         Method {
@@ -919,6 +924,7 @@ Module {
         Method { name: "editCorrectionReason" }
         Method { name: "saveCorrection" }
         Method { name: "editStaffDiscountLimit" }
+        Method { name: "editOwnStaffDiscountLimit" }
         Method { name: "cancelStaffDiscountLimit" }
         Method { name: "saveStaffDiscountLimit" }
         Method { name: "openClerkPayouts" }
@@ -2360,7 +2366,16 @@ Module {
             isReadonly: true
         }
         Signal { name: "changed" }
+        Method {
+            name: "setSection"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "editShopName" }
+        Method { name: "editShortName" }
+        Method { name: "editPhone" }
+        Method { name: "editWebsite" }
+        Method { name: "editAddress" }
+        Method { name: "editSocial" }
         Method {
             name: "editReceiptHeader"
             Parameter { name: "a1"; type: "int" }
@@ -2404,6 +2419,8 @@ Module {
         }
         Method { name: "add" }
         Method { name: "rename" }
+        Method { name: "shareOwnStaffDiscountLimit" }
+        Method { name: "toggleClerkRefund" }
         Method { name: "toggleActive" }
     }
     Component {
