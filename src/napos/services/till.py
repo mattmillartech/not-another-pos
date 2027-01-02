@@ -32,6 +32,7 @@ from ..data.store import (
     Handover,
     PastSale,
     Quote,
+    SaleListContext,
     SavedReceipt,
     SavedRefundReceipt,
     Store,
@@ -43,10 +44,10 @@ from ..domain.access import MAX_WAIT, NAME_LENGTH, Person, tidy_name, usable, wa
 from ..domain.branding import BrandingSettings
 from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
-from ..domain.discount import Discount
+from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import money
-from ..domain.refunds import CARDS, Method
+from ..domain.refunds import CARDS, Method, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
@@ -343,7 +344,7 @@ class Till:
         self.parked = [held, *rest] if held else rest
         cart, gone = cart.checked(self.codes, by)
         sale = cart.sale
-        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit)
+        staff_discounts_cleared = sale.clear_excess_staff_discounts(self.staff_discount_limit_for_sale(sale))
         if staff_discounts_cleared:
             cart = replace(cart, lines=tuple(sale.lines), discount=sale.discount)
         return Resumed(cart, held, tuple(gone), staff_discounts_cleared), attempt, problem
@@ -700,6 +701,42 @@ class Till:
         with writing():
             self.store.put_setting("payouts.clerk_own", json.dumps(own))
 
+    def own_staff_discount_limit(self, name: str) -> int | None:
+        """This clerk's own staff discount limit in percent points, or None for everyone's."""
+        own = json.loads(self.store.setting("staff_discount.own") or "{}").get(name)
+        return int(own) if own is not None else None
+
+    def staff_discount_limit_for(self, name: str) -> int:
+        """The staff discount limit that applies to this clerk."""
+        own = self.own_staff_discount_limit(name)
+        return own if own is not None else self.staff_discount_limit
+
+    def set_own_staff_discount_limit(self, name: str, limit: int | None) -> None:
+        """Give one clerk their own staff discount limit, or with None everyone's."""
+        if limit is not None and not 0 <= limit <= 10000:
+            raise ValueError("the staff discount limit must be from 0 to 100 percent")
+        own = json.loads(self.store.setting("staff_discount.own") or "{}")
+        if limit is None:
+            own.pop(name, None)
+        else:
+            own[name] = limit
+        with writing():
+            self.store.put_setting("staff_discount.own", json.dumps(own))
+
+    def staff_discount_limit_for_sale(self, sale: Sale) -> int:
+        """The widest staff limit covering the clerks named in a sale's discount labels."""
+        return self.store.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
+
+    def clerk_can_refund(self, name: str) -> bool:
+        """Whether this clerk may open Sales & refunds and refund without an admin."""
+        return name in json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+
+    def set_clerk_can_refund(self, name: str, allowed: bool) -> None:
+        names = json.loads(self.store.setting("refunds.clerk_allow") or "[]")
+        names = [one for one in names if one != name] + ([name] if allowed else [])
+        with writing():
+            self.store.put_setting("refunds.clerk_allow", json.dumps(names))
+
     def set_custom_passcode(self, required: bool) -> None:
         with writing():
             self.store.put_custom_amount_passcode(required)
@@ -727,11 +764,64 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
-    def set_shop_profile(self, profile: ShopProfile) -> None:
+    def shop_profile_revision(self) -> str:
+        """Deterministic 32-hex revision token covering every field on the current shop profile."""
+        import hashlib
+        from dataclasses import asdict
+
+        payload = json.dumps(
+            asdict(self.shop_profile),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def product_revision(self, key: str) -> str:
+        """Deterministic 32-hex revision token for a product, stable across restarts."""
+        import hashlib
+        import json
+
+        product = self.products.get(key)
+        if product is None:
+            return ""
+        payload = json.dumps(
+            {
+                "key": product.key,
+                "name": product.name,
+                "price": product.price,
+                "category": product.category,
+                "weighed": product.weighed,
+                "unit": product.unit,
+                "barcode": product.barcode,
+                "code": product.code,
+                "hidden": product.hidden,
+                "size_label": product.size_label,
+                "group_name": product.group_name,
+                "pack_name": product.pack_name,
+                "pack_size": product.pack_size,
+                "pack_price": product.pack_price,
+                "decimals": product.decimals,
+                "picture": hashlib.sha256(product.picture).hexdigest() if product.picture else "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def set_shop_profile(
+        self,
+        profile: ShopProfile,
+        *,
+        actor: str = "",
+        proposal: CatalogDecision | None = None,
+    ) -> None:
         profile.check()
         clean = profile.normalized()
         with writing():
-            self.store.put_shop_profile(clean)
+            if actor or proposal is not None:
+                self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
+            else:
+                self.store.put_shop_profile(clean)
         self.shop_profile = clean
 
     @property
@@ -1024,7 +1114,25 @@ class Till:
                 raise ValueError(f"There is already someone named {existing}.")
         with writing():
             self.store.rename_person(old_name, cleaned)
-        self.parked = [replace(cart, clerk=cleaned) if cart.clerk == old_name else cart for cart in self.parked]
+
+        def relabelled(cart: ParkedCart) -> ParkedCart:
+            lines = tuple(
+                replace(line, discount_label=STAFF + cleaned) if line.discount_label == STAFF + old_name else line
+                for line in cart.lines
+            )
+            discount = (
+                replace(cart.discount, label=STAFF + cleaned)
+                if cart.discount and cart.discount.label == STAFF + old_name
+                else cart.discount
+            )
+            return replace(
+                cart, clerk=cleaned if cart.clerk == old_name else cart.clerk, lines=lines, discount=discount
+            )
+
+        self.parked = [relabelled(cart) for cart in self.parked]
+        if self.pending is not None:
+            # Another clerk's unfinished checkout may carry this clerk's discount.
+            self.pending.sale.relabel_staff_discount(old_name, cleaned)
         updated = replace(person, name=cleaned)
         self.people = {
             (cleaned if key == old_name else key): (updated if key == old_name else value)
@@ -1104,19 +1212,32 @@ class Till:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> int:
-        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys, filters=filters)
 
     def recent_sales(
         self,
         limit: int,
-        offset: int,
+        offset: int = 0,
         *,
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> list[tuple[int, str, str, int, int, bool]]:
-        return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.recent_sales(
+            limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
+        )
+
+    def sale_list_context(self, sale_ids: Sequence[int]) -> dict[int, SaleListContext]:
+        return self.store.sale_list_context(sale_ids)
+
+    def historical_sale_clerks(self) -> tuple[str, ...]:
+        return self.store.historical_sale_clerks()
+
+    def historical_sale_methods(self) -> tuple[str, ...]:
+        return self.store.historical_sale_methods()
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)

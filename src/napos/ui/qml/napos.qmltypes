@@ -33,6 +33,10 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method {
+            name: "setSourceFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
             name: "reviewAgentProposal"
             Parameter { name: "a1"; type: "QString" }
             Parameter { name: "a2"; type: "bool" }
@@ -804,6 +808,7 @@ Module {
             Parameter { name: "a1"; type: "int" }
         }
         Method { name: "removeLogo" }
+        Method { name: "toggleHeaderLogo" }
         Method { name: "toggleReceiptLogo" }
         Method { name: "addAdminHomeScanToSale" }
         Method { name: "findAdminHomeScanInProducts" }
@@ -869,6 +874,10 @@ Module {
             name: "nameKey"
             Parameter { name: "a1"; type: "QString" }
         }
+        Method {
+            name: "nameInsert"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "nameBack" }
         Method { name: "nameClear" }
         Method {
@@ -919,6 +928,7 @@ Module {
         Method { name: "editCorrectionReason" }
         Method { name: "saveCorrection" }
         Method { name: "editStaffDiscountLimit" }
+        Method { name: "editOwnStaffDiscountLimit" }
         Method { name: "cancelStaffDiscountLimit" }
         Method { name: "saveStaffDiscountLimit" }
         Method { name: "openClerkPayouts" }
@@ -2166,6 +2176,49 @@ Module {
         Method { name: "refundSearch" }
         Method { name: "refundResetFilters" }
         Method {
+            name: "refundSetDateRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetTimeRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetItemQuery"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetClerkFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetCustomerFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetPaymentMethod"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundSetAmountRange"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "refundSetAmountExact"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundClearFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "refundEditFilter"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
             name: "refundTurn"
             Parameter { name: "a1"; type: "int" }
         }
@@ -2369,7 +2422,16 @@ Module {
             isReadonly: true
         }
         Signal { name: "changed" }
+        Method {
+            name: "setSection"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method { name: "editShopName" }
+        Method { name: "editShortName" }
+        Method { name: "editPhone" }
+        Method { name: "editWebsite" }
+        Method { name: "editAddress" }
+        Method { name: "editSocial" }
         Method {
             name: "editReceiptHeader"
             Parameter { name: "a1"; type: "int" }
@@ -2413,6 +2475,8 @@ Module {
         }
         Method { name: "add" }
         Method { name: "rename" }
+        Method { name: "shareOwnStaffDiscountLimit" }
+        Method { name: "toggleClerkRefund" }
         Method { name: "toggleActive" }
     }
     Component {

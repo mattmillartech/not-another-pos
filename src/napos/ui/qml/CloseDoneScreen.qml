@@ -5,6 +5,8 @@ Item {
     required property Controller app
     id: screen
     property var d: screen.app.closing.doneView
+    readonly property string breakdownSummary: (d && d.denominationSummary) || ""
+    onBreakdownSummaryChanged: breakdownScroll.resetScroll()
     readonly property string backTarget: topBar.backText
     // A fresh close has neither Back nor Exit: Done is the way out, and it signs the clerk out.
     Header {
@@ -194,13 +196,13 @@ Item {
             // Closer together when there are rows that most days lack, so that all stay in the card.
             readonly property int extraRows: (screen.d.invoiceCash ? 1 : 0) + (screen.d.cashCorrections ? 1 : 0)
             readonly property bool hasBreakdown: !!(screen.d.denominationSummary)
-            property int rowHeight: hasBreakdown ? (extraRows > 0 ? 30 : 35) : (extraRows > 0 ? 36 : 44)
-            readonly property int expectedHeight: hasBreakdown ? 38 : 46
+            property int rowHeight: hasBreakdown ? (extraRows > 0 ? 27 : 31) : (extraRows > 0 ? 36 : 44)
+            readonly property int expectedHeight: hasBreakdown ? 34 : 46
 
             id: drawer
             Column {
                 id: drawerRows
-                y: 38
+                y: drawer.hasBreakdown ? 30 : 38
                 width: 400
                 spacing: 0
                 Repeater {
@@ -244,50 +246,39 @@ Item {
                     color: Theme.textMuted
                     text: "Cash breakdown"
                 }
-                Flickable {
+                TouchScrollArea {
                     id: breakdownScroll
-                    objectName: "closeDoneDenominationScroll"
+                    flickableObjectName: "closeDoneDenominationScroll"
+                    thumbObjectName: "closeDoneDenominationThumb"
+                    subject: "Cash"
+                    showLocalControls: true
+                    controlHeight: 48
+                    controlTopMargin: 4
+                    thumbWidth: 6
+                    thumbRightMargin: 0
+                    thumbTrackPadding: 4
+                    viewportRightPadding: overflowing ? 10 : 0
                     anchors.top: breakdownHeading.bottom
                     anchors.topMargin: 2
                     anchors.left: parent.left
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
-                    contentWidth: width
                     contentHeight: breakdownText.implicitHeight
-                    clip: true
-                    boundsBehavior: Flickable.StopAtBounds
 
                     Label {
                         id: breakdownText
                         objectName: "closeDoneDenominationSummary"
-                        width: breakdownScroll.width - 8
+                        width: breakdownScroll.viewport.width
                         wrapMode: Text.WordWrap
                         font.pixelSize: Theme.fontSm
                         color: Theme.textPrimary
                         text: screen.d.denominationSummary || ""
                     }
                 }
-                Rectangle {
-                    visible: breakdownScroll.contentHeight > breakdownScroll.height && breakdownScroll.height > 0
-                    anchors.right: parent.right
-                    y: breakdownScroll.y + breakdownScroll.visibleArea.yPosition * breakdownScroll.height
-                    width: 4
-                    height: Math.max(16, breakdownScroll.visibleArea.heightRatio * breakdownScroll.height)
-                    radius: 2
-                    color: Theme.borderSubtle
-                }
             }
         }
     }
 
-    ScrollButtons {
-        x: 12
-        y: 688
-        height: 64
-        width: parent.width - 24
-        subject: "Cash"
-        viewport: breakdownScroll
-    }
     // Bottom primary actions
     Row {
         visible: !screen.listing

@@ -141,19 +141,21 @@ class _PlanSpy:
         return self._db.execute(sql, params)
 
 
-def test_migration_49_adds_cash_drawer_event_epoch_index_and_audit_queries_use_epoch_indexes(
+def test_migration_50_adds_cash_drawer_event_epoch_index_and_audit_queries_use_epoch_indexes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     key = create_key(tmp_path / "till.key")
     db_path = tmp_path / "till.db"
 
-    # Build a pre-migration-49 database with existing cash_drawer_event rows
-    before_drawer_epoch_index = 48
+    # Build a pre-migration-50 database with existing cash_drawer_event rows
+    before_drawer_epoch_index = 49
     with monkeypatch.context() as old:
         old.setattr(database, "MIGRATIONS", database.MIGRATIONS[:before_drawer_epoch_index])
         db = database.connect(db_path, key)
         assert db.execute("PRAGMA user_version").fetchone()[0] == before_drawer_epoch_index
         _seed_drawer(db, "d-old", "2026-06-15T10:00:00+00:00", "no_sale", 0, "Sam", "Change for customer")
+        for day in range(1, 21):
+            _seed_drawer(db, f"d-hist-{day}", f"2026-05-{day:02d}T10:00:00+00:00", "no_sale", 0, "Sam", "Prior day")
         assert (
             db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'cash_drawer_event_by_epoch'"

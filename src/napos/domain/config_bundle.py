@@ -22,7 +22,12 @@ from .methods import MAX_FACE, NAME_LENGTH, OtherMethod
 from .money import CASH_STEPS
 from .reports import COLUMNS, GROUPS, PERIODS, REPORTS, Layout
 from .scale import WeighSettings
-from .shop import ShopProfile
+from .shop import (
+    LEGACY_MAX_HEADER_TEXT_LEN,
+    LEGACY_MAX_SHOP_TEXT_LEN,
+    SHOP_FIELD_MAX_LENGTHS,
+    ShopProfile,
+)
 from .tax import TaxRate, TaxSettings
 
 CONFIG_SCHEMA = "napos.profile_config"
@@ -32,8 +37,8 @@ MAX_CONFIG_BUNDLE_BYTES = 2 * 1024 * 1024  # 2 MiB hard cap for offline till saf
 CONFIG_FILE_SUFFIX = ".napos-config.json"
 
 VALID_WEIGH_UNITS: tuple[str, ...] = ("kg", "lb", "g", "oz")
-MAX_SHOP_TEXT_LEN = 160
-MAX_HEADER_TEXT_LEN = 320
+MAX_SHOP_TEXT_LEN = LEGACY_MAX_SHOP_TEXT_LEN
+MAX_HEADER_TEXT_LEN = LEGACY_MAX_HEADER_TEXT_LEN
 MAX_DEVICE_HINT_LEN = 160
 MAX_PAYOUT_LIMIT_CENTS = 100_000_000
 MAX_TAX_RATES = 16
@@ -63,8 +68,21 @@ _CONFIG_SECTION_KEYS = frozenset(
         "report_layouts",
     }
 )
-_SHOP_KEYS = frozenset({"name", "receipt_header", "receipt_footer", "cash_step", "currency_precision"})
-_BRANDING_KEYS = frozenset({"theme", "receipt_logo", "logo_png_base64"})
+_SHOP_KEYS = frozenset(
+    {
+        "name",
+        "short_name",
+        "phone",
+        "website",
+        "address",
+        "social",
+        "receipt_header",
+        "receipt_footer",
+        "cash_step",
+        "currency_precision",
+    }
+)
+_BRANDING_KEYS = frozenset({"theme", "receipt_logo", "header_logo", "logo_png_base64"})
 _PREFERENCES_KEYS = frozenset(
     {
         "manual_weight_admin",
@@ -399,6 +417,11 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
         "config": {
             "shop": {
                 "name": clean_shop.name,
+                "short_name": clean_shop.short_name,
+                "phone": clean_shop.phone,
+                "website": clean_shop.website,
+                "address": clean_shop.address,
+                "social": clean_shop.social,
                 "receipt_header": clean_shop.receipt_header,
                 "receipt_footer": clean_shop.receipt_footer,
                 "cash_step": clean_shop.cash_step,
@@ -407,6 +430,7 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
             "branding": {
                 "theme": clean_branding.theme,
                 "receipt_logo": clean_branding.receipt_logo,
+                "header_logo": clean_branding.header_logo,
                 "logo_png_base64": encoded_logo,
             },
             "preferences": {
@@ -524,14 +548,26 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
     if "shop" not in config:
         raise ConfigValidationError("Missing required 'config.shop' section.")
     shop_raw = _require_mapping(config["shop"], "config.shop", _SHOP_KEYS)
-    shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS["name"])
     _reject_path_traversal_or_host_path(shop_name, "config.shop.name")
+    identity_fields: dict[str, str] = {}
+    for field_key in ("short_name", "phone", "website", "address", "social"):
+        if field_key in shop_raw:
+            field_val = _require_str(
+                shop_raw, field_key, section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS[field_key]
+            )
+            _reject_path_traversal_or_host_path(field_val.strip(), f"config.shop.{field_key}")
+            identity_fields[field_key] = field_val
+        else:
+            identity_fields[field_key] = ""
     receipt_header = _require_str(
         shop_raw, "receipt_header", section="config.shop", max_len=MAX_HEADER_TEXT_LEN, allow_newlines=True
     )
     for line in receipt_header.splitlines():
         _reject_path_traversal_or_host_path(line.strip(), "config.shop.receipt_header")
-    receipt_footer = _require_str(shop_raw, "receipt_footer", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+    receipt_footer = _require_str(
+        shop_raw, "receipt_footer", section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS["receipt_footer"]
+    )
     _reject_path_traversal_or_host_path(receipt_footer.strip(), "config.shop.receipt_footer")
     cash_step = _require_int(shop_raw, "cash_step", section="config.shop", minimum=1, maximum=100)
     if cash_step not in CASH_STEPS:
@@ -544,6 +580,11 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         )
     shop = ShopProfile(
         name=shop_name,
+        short_name=identity_fields["short_name"],
+        phone=identity_fields["phone"],
+        website=identity_fields["website"],
+        address=identity_fields["address"],
+        social=identity_fields["social"],
         receipt_header=receipt_header,
         receipt_footer=receipt_footer,
         cash_step=cash_step,
@@ -564,6 +605,11 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         raise ConfigValidationError(f"Unknown theme preset: {theme_raw!r}.")
     theme = canonical_theme_key(theme_raw)
     receipt_logo = _require_bool(branding_raw, "receipt_logo", section="config.branding")
+    header_logo = (
+        _require_bool(branding_raw, "header_logo", section="config.branding")
+        if "header_logo" in branding_raw
+        else False
+    )
     logo_b64 = _require_str(
         branding_raw,
         "logo_png_base64",
@@ -582,7 +628,12 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         if not decoded.startswith(_PNG_SIGNATURE):
             raise ConfigValidationError("Embedded merchant logo must be a valid PNG image.")
         logo_png = decoded
-    branding = BrandingSettings(theme=theme, logo_png=logo_png, receipt_logo=receipt_logo).normalized()
+    branding = BrandingSettings(
+        theme=theme,
+        logo_png=logo_png,
+        receipt_logo=receipt_logo,
+        header_logo=header_logo,
+    ).normalized()
     try:
         branding.check()
     except (TypeError, ValueError) as error:
