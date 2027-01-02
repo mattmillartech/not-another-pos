@@ -7,7 +7,7 @@
 AppId={{8E0B9C54-4D1B-4C0A-9D61-2F6D3A7B5E90}
 AppName=Not Another POS
 AppVersion={#AppVersion}
-AppPublisher=Not Another POS
+AppPublisher=Matt Millar Technology Solutions
 AppPublisherURL=https://github.com/mattmillartech/not-another-pos
 DefaultDirName={localappdata}\Programs\Not Another POS
 DisableProgramGroupPage=yes

@@ -26,12 +26,44 @@ import struct
 import subprocess
 import sys
 import tempfile
+import tomllib
 from collections.abc import Iterable, Mapping
+from datetime import date
 from pathlib import Path
 from typing import Any
 
 SCHEMA_VERSION = "1.0"
 QT_VERSION = "6.12.1"
+APPLICATION_VERSION = "0.0.2"
+APPLICATION_LICENSE = "BUSL-1.1"
+APPLICATION_CHANGE_LICENSE = "GPL-3.0-or-later"
+APPLICATION_LICENSOR = "Matt Millar, carrying on business as Matt Millar Technology Solutions"
+BUSL_CHANGE_DATE_PLACEHOLDER = "TBD — set to fixed date <= 4 years from first public 0.0.2 distribution at release cut"
+BUSL_DISTRIBUTION_DATE_PLACEHOLDER = "TBD — set at first public 0.0.2 release cut"
+BUSL_MAX_CONVERSION_YEARS = 4
+BUSL_REQUIRED_MARKERS: tuple[str, ...] = (
+    "Business Source License 1.1",
+    "License text copyright (c) 2017 MariaDB Corporation Ab, All Rights Reserved.",
+    f"Licensor:             {APPLICATION_LICENSOR}",
+    "Not Another POS (NAPOS)",
+    "Additional Use Grant:",
+    "two (2) Active Sales Tills",
+    "common control",
+    "commercial preinstallation or hardware bundle",
+    "no fee is imposed merely for copying or redistribution",
+    "checkout lockout or customer data lockout",
+    "Change Date:",
+    "Change License:       GNU General Public License v3.0 or later (GPL-3.0-or-later)",
+    "The Licensor hereby grants you the right to copy, modify, create derivative works,",
+    "Effective on the Change Date, or the fourth anniversary of the first publicly",
+    "Covenants of MariaDB Corporation Ab found at",
+    "https://mariadb.com/bsl-faq-adopting/",
+)
+FORBIDDEN_LEGAL_OVERCLAIM_PHRASES: tuple[str, ...] = (
+    "counsel-reviewed",
+    "attorney-approved",
+    "legally guaranteed",
+)
 NAPOS_SOURCE_URL = "https://github.com/mattmillartech/not-another-pos"
 NAPOS_ISSUES_URL = "https://github.com/mattmillartech/not-another-pos/issues"
 NAPOS_RELEASES_URL = "https://github.com/mattmillartech/not-another-pos/releases"
@@ -94,7 +126,10 @@ REQUIRED_BUNDLED_LICENSES: dict[str, dict[str, Any]] = {
         "id": "GPL-3.0-only",
         "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
         "size_bytes": 35149,
-        "applies_to": "Not Another POS (GPL-3.0-or-later) and required companion text for LGPL-3.0-only Section 4(c)",
+        "applies_to": (
+            "BUSL-1.1 Change License text (GPL-3.0-or-later), legacy 0.0.1 application line, "
+            "and required companion text for LGPL-3.0-only Section 4(c)"
+        ),
     },
     "LGPL-3.0-only.txt": {
         "id": "LGPL-3.0-only",
@@ -309,9 +344,12 @@ DENIED_QT_RELATIVE_SUBTREES: tuple[tuple[str, ...], ...] = (
 
 UPSTREAM_PACKAGE_CATALOG: dict[str, dict[str, str]] = {
     "not-another-pos": {
-        "license": "GPL-3.0-or-later",
+        "license": APPLICATION_LICENSE,
         "source_url": NAPOS_SOURCE_URL,
-        "notes": "Application package (license unchanged in Issue #480).",
+        "notes": (
+            "Source-available application package under unmodified BUSL-1.1 (converts to "
+            "GPL-3.0-or-later on each version's fixed Change Date; see installed LICENSE)."
+        ),
     },
     "pyside6-essentials": {
         "license": "LGPL-3.0-only",
@@ -1100,8 +1138,71 @@ def _corresponding_source_manifest() -> dict[str, Any]:
             f"and {CORRESPONDING_SOURCE_CHECKSUMS_FILENAME} are hosted under distributor control in the "
             f"source-only release {CORRESPONDING_SOURCE_RELEASE_URL}, alongside the 3-year written offer via "
             f"{NAPOS_ISSUES_URL}. Keep this source-only release intact when retiring old application installers. "
-            "No application licence change or final legal qualification is claimed here."
+            "Third-party components remain under their independent licenses and are never relicensed."
         ),
+    }
+
+
+def _add_calendar_years(start: date, years: int) -> date:
+    """Return *start* plus *years* calendar years (clamping Feb 29 to Feb 28 in non-leap years)."""
+    target_year = start.year + years
+    try:
+        return start.replace(year=target_year)
+    except ValueError:
+        return start.replace(year=target_year, day=28)
+
+
+def validate_busl_license_text(license_text: str) -> list[str]:
+    """Validate unmodified BUSL-1.1 text, Licensor, Additional Use Grant, and Change Date format."""
+    errors: list[str] = []
+    normalized = license_text.replace("\r\n", "\n")
+    for marker in BUSL_REQUIRED_MARKERS:
+        if marker not in normalized:
+            errors.append(f"LICENSE is missing required BUSL-1.1 marker: {marker!r}")
+
+    lower = normalized.lower()
+    for phrase in FORBIDDEN_LEGAL_OVERCLAIM_PHRASES:
+        if phrase in lower:
+            errors.append(f"LICENSE contains prohibited legal-clearance phrase: {phrase!r}")
+
+    change_date_match = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", normalized)
+    if not change_date_match:
+        errors.append("LICENSE is missing a 'Change Date:' parameter line")
+    else:
+        change_date_val = change_date_match.group(1).strip()
+        if change_date_val != BUSL_CHANGE_DATE_PLACEHOLDER:
+            try:
+                date.fromisoformat(change_date_val)
+            except ValueError:
+                errors.append(
+                    "LICENSE Change Date must be either the explicit release-cut placeholder "
+                    f"{BUSL_CHANGE_DATE_PLACEHOLDER!r} or an ISO YYYY-MM-DD calendar date; got {change_date_val!r}"
+                )
+    return errors
+
+
+def _stage_application_license(
+    out_dir: Path,
+    license_src_path: Path | None = None,
+) -> dict[str, Any]:
+    """Copy the repository BUSL-1.1 LICENSE into <out_dir>/LICENSE, validate it, and return SBOM metadata."""
+    src_path = (license_src_path or Path(__file__).resolve().parent.parent.parent / "LICENSE").resolve()
+    if not src_path.is_file():
+        raise RuntimeError(f"Application LICENSE file not found: {src_path}")
+    raw_bytes = src_path.read_bytes().replace(b"\r\n", b"\n")
+    text = raw_bytes.decode("utf-8")
+    lic_errors = validate_busl_license_text(text)
+    if lic_errors:
+        raise RuntimeError("Application LICENSE failed BUSL-1.1 validation:\n- " + "\n- ".join(lic_errors))
+    dest_file = out_dir / "LICENSE"
+    dest_file.write_bytes(raw_bytes)
+    return {
+        "path": "LICENSE",
+        "license": APPLICATION_LICENSE,
+        "licensor": APPLICATION_LICENSOR,
+        "change_license": APPLICATION_CHANGE_LICENSE,
+        "sha256": _sha256_file(dest_file),
+        "size_bytes": dest_file.stat().st_size,
     }
 
 
@@ -1187,6 +1288,7 @@ def _relinking_instructions_for(platform_name: str) -> list[str]:
         return [
             "Debian/Ubuntu (.deb, installed under /opt/napos):",
             "  1. User-accessible license & notice files are installed at:",
+            "       /opt/napos/LICENSE",
             "       /opt/napos/THIRD_PARTY_NOTICES.txt",
             "       /opt/napos/SBOM.json",
             "       /opt/napos/THIRD_PARTY_COMPLIANCE.md",
@@ -1215,6 +1317,7 @@ def _relinking_instructions_for(platform_name: str) -> list[str]:
         return [
             f"Linux ({platform_name}, installed under /usr/lib/napos-runtime):",
             "  1. User-accessible license & notice files are installed at:",
+            "       /usr/lib/napos-runtime/LICENSE",
             "       /usr/lib/napos-runtime/THIRD_PARTY_NOTICES.txt",
             "       /usr/lib/napos-runtime/SBOM.json",
             "       /usr/lib/napos-runtime/licenses/LGPL-3.0-only.txt",
@@ -1233,6 +1336,7 @@ def _relinking_instructions_for(platform_name: str) -> list[str]:
     return [
         "Windows (per-user installer under %LOCALAPPDATA%\\Programs\\Not Another POS):",
         "  1. User-accessible license & notice files are installed at:",
+        "       %LOCALAPPDATA%\\Programs\\Not Another POS\\LICENSE",
         "       %LOCALAPPDATA%\\Programs\\Not Another POS\\THIRD_PARTY_NOTICES.txt",
         "       %LOCALAPPDATA%\\Programs\\Not Another POS\\SBOM.json",
         "       %LOCALAPPDATA%\\Programs\\Not Another POS\\THIRD_PARTY_COMPLIANCE.md",
@@ -1261,7 +1365,8 @@ def _render_third_party_notices(
         "",
         f"Platform: {sbom['platform']}",
         f"Architecture: {sbom['architecture']}",
-        f"Application License: {sbom['application_license']} (unchanged)",
+        f"Application License: {sbom['application_license']} (source-available; converts to {APPLICATION_CHANGE_LICENSE} on Change Date — see LICENSE)",
+        f"Application Licensor: {APPLICATION_LICENSOR}",
         f"Application Source: {NAPOS_SOURCE_URL}",
         "",
         "PROMINENT LGPL-3.0-ONLY NOTICE & USER RIGHTS",
@@ -1496,6 +1601,7 @@ def prepare_runtime(
     python_packages = _collect_python_packages(site_packages)
     sqlcipher_info = _query_sqlcipher_runtime(site_packages)
     bundled_fonts = _collect_bundled_fonts(site_packages, prefix)
+    app_license_file = _stage_application_license(out_dir)
     license_files, license_texts = _stage_bundled_licenses(out_dir, licenses_src_dir)
 
     bundled_cpython: dict[str, str] | None = None
@@ -1548,7 +1654,8 @@ def prepare_runtime(
         "platform": platform_name,
         "architecture": py_platform.machine(),
         "application": "not-another-pos",
-        "application_license": "GPL-3.0-or-later",
+        "application_license": APPLICATION_LICENSE,
+        "application_license_file": app_license_file,
         "python_packages": python_packages,
         "bundled_cpython": bundled_cpython,
         "sqlcipher_runtime": sqlcipher_info,
@@ -1775,7 +1882,39 @@ def verify_installed_runtime(
         except json.JSONDecodeError as exc:
             errors.append(f"Invalid JSON in {sbom_path}: {exc}")
 
-    # 2a. Verify every required unmodified canonical license file exists under licenses/ with exact SHA-256 and size.
+    # 2a. Verify installed application BUSL-1.1 LICENSE exists, is valid, and matches SBOM.json.
+    app_license_path = notices_root / "LICENSE"
+    if not app_license_path.is_file() or app_license_path.stat().st_size == 0:
+        errors.append(f"Missing or empty installed BUSL-1.1 LICENSE at {app_license_path}")
+    else:
+        app_license_text = app_license_path.read_text(encoding="utf-8", errors="replace")
+        for lic_err in validate_busl_license_text(app_license_text):
+            errors.append(f"Installed {app_license_path} validation error: {lic_err}")
+        if sbom:
+            if sbom.get("application_license") != APPLICATION_LICENSE:
+                errors.append(
+                    f"SBOM.json application_license mismatch: expected {APPLICATION_LICENSE!r}, "
+                    f"got {sbom.get('application_license')!r}"
+                )
+            app_lic_meta = sbom.get("application_license_file")
+            if not isinstance(app_lic_meta, dict):
+                errors.append("SBOM.json application_license_file section is missing or invalid")
+            else:
+                actual_app_lic_sha = _sha256_file(app_license_path)
+                actual_app_lic_size = app_license_path.stat().st_size
+                if (
+                    app_lic_meta.get("path") != "LICENSE"
+                    or app_lic_meta.get("license") != APPLICATION_LICENSE
+                    or app_lic_meta.get("sha256") != actual_app_lic_sha
+                    or app_lic_meta.get("size_bytes") != actual_app_lic_size
+                ):
+                    errors.append(
+                        "Installed LICENSE does not match SBOM.json application_license_file identity "
+                        f"(recorded sha256={app_lic_meta.get('sha256')}, size={app_lic_meta.get('size_bytes')}; "
+                        f"actual sha256={actual_app_lic_sha}, size={actual_app_lic_size})"
+                    )
+
+    # 2b. Verify every required unmodified canonical license file exists under licenses/ with exact SHA-256 and size.
     verified_license_texts: dict[str, str] = {}
     for filename, spec in sorted(REQUIRED_BUNDLED_LICENSES.items()):
         lic_path = licenses_dir / filename
@@ -2598,8 +2737,203 @@ def check_no_system_qt_fallback(prefix: Path) -> None:
     print(f"ok: zero system-provided Qt libraries or paths loaded outside {resolved_prefix}")
 
 
+def _parse_semver_tuple(version: str) -> tuple[int, ...]:
+    parts = version.strip().split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        raise ValueError(f"Non-numeric version string: {version!r}")
+    return tuple(int(part) for part in parts)
+
+
+def verify_repository_license_consistency(
+    repo_root: Path,
+    *,
+    run_attempt: int = 1,
+    event_name: str = "",
+) -> dict[str, Any]:
+    """Fail-closed repository consistency & legacy-rerun gate for BUSL-1.1 (0.0.2+) packaging."""
+    repo_root = repo_root.resolve()
+    errors: list[str] = []
+
+    pyproject_path = repo_root / "pyproject.toml"
+    if not pyproject_path.is_file():
+        raise RuntimeError(f"Missing pyproject.toml at {pyproject_path}")
+    pyproject = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    project = pyproject.get("project", {})
+    version = str(project.get("version", "")).strip()
+    pkg_license = str(project.get("license", "")).strip()
+    description = str(project.get("description", "")).strip()
+
+    try:
+        ver_tuple = _parse_semver_tuple(version)
+    except ValueError as exc:
+        errors.append(f"pyproject.toml has invalid version: {exc}")
+        ver_tuple = (0, 0, 0)
+
+    if ver_tuple < _parse_semver_tuple(APPLICATION_VERSION):
+        rerun_note = (
+            f" (blocked legacy workflow replay: event={event_name or 'unknown'}, run_attempt={run_attempt})"
+            if run_attempt > 1 or event_name == "push"
+            else ""
+        )
+        errors.append(
+            f"Refusing to package legacy version {version!r} (< {APPLICATION_VERSION!r}); "
+            f"official binary publication requires BUSL-1.1 version >= {APPLICATION_VERSION}{rerun_note}"
+        )
+
+    if pkg_license != APPLICATION_LICENSE:
+        errors.append(f"pyproject.toml project.license must be {APPLICATION_LICENSE!r}, got {pkg_license!r}")
+
+    if "open-source" in description.lower() or "open source" in description.lower():
+        errors.append(f"pyproject.toml description must not mislabel BUSL-1.1 as open source: {description!r}")
+
+    # 1. Verify root LICENSE file.
+    license_path = repo_root / "LICENSE"
+    if not license_path.is_file():
+        errors.append(f"Missing root LICENSE file at {license_path}")
+    else:
+        license_text = license_path.read_text(encoding="utf-8")
+        errors.extend(validate_busl_license_text(license_text))
+
+    # 2. Verify uv.lock records matching not-another-pos version.
+    lock_path = repo_root / "uv.lock"
+    if not lock_path.is_file():
+        errors.append(f"Missing uv.lock at {lock_path}")
+    else:
+        lock_data = tomllib.loads(lock_path.read_text(encoding="utf-8"))
+        lock_pkgs = [pkg for pkg in lock_data.get("package", []) if pkg.get("name") == "not-another-pos"]
+        if len(lock_pkgs) != 1:
+            errors.append(f"Expected exactly one not-another-pos entry in uv.lock, found {len(lock_pkgs)}")
+        elif str(lock_pkgs[0].get("version", "")) != version:
+            errors.append(
+                f"uv.lock not-another-pos version ({lock_pkgs[0].get('version')!r}) "
+                f"does not match pyproject.toml ({version!r})"
+            )
+
+    # 3. Verify CHANGE_DATES.md records legacy 0.0.1 GPL and current BUSL-1.1 version with valid <=4y Change Date.
+    ledger_path = repo_root / "CHANGE_DATES.md"
+    if not ledger_path.is_file():
+        errors.append(f"Missing version-specific Change Date ledger at {ledger_path}")
+    else:
+        ledger_text = ledger_path.read_text(encoding="utf-8")
+        if APPLICATION_LICENSOR not in ledger_text:
+            errors.append(f"CHANGE_DATES.md is missing Licensor {APPLICATION_LICENSOR!r}")
+        for phrase in FORBIDDEN_LEGAL_OVERCLAIM_PHRASES:
+            if phrase in ledger_text.lower():
+                errors.append(f"CHANGE_DATES.md contains prohibited legal-clearance phrase: {phrase!r}")
+
+        legacy_row = re.search(
+            r"(?m)^\|\s*`0\.0\.1`\s*\|\s*`GPL-3\.0-or-later`\s*\|",
+            ledger_text,
+        )
+        if not legacy_row:
+            errors.append("CHANGE_DATES.md is missing the preserved legacy `0.0.1` (`GPL-3.0-or-later`) entry")
+
+        current_row = re.search(
+            rf"(?m)^\|\s*`{re.escape(version)}`\s*\|\s*`{re.escape(APPLICATION_LICENSE)}`\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*`{re.escape(APPLICATION_CHANGE_LICENSE)}`\s*\|",
+            ledger_text,
+        )
+        if not current_row:
+            errors.append(
+                f"CHANGE_DATES.md is missing a valid `{version}` | `{APPLICATION_LICENSE}` | ... | `{APPLICATION_CHANGE_LICENSE}` row"
+            )
+        else:
+            dist_raw = current_row.group(1).strip().strip("`")
+            change_raw = current_row.group(2).strip().strip("`")
+            if dist_raw == BUSL_DISTRIBUTION_DATE_PLACEHOLDER and change_raw == BUSL_CHANGE_DATE_PLACEHOLDER:
+                pass
+            else:
+                try:
+                    dist_date = date.fromisoformat(dist_raw)
+                    change_date = date.fromisoformat(change_raw)
+                except ValueError:
+                    errors.append(
+                        f"CHANGE_DATES.md `{version}` dates must either both use the explicit TBD release-cut "
+                        f"placeholders or both be valid ISO YYYY-MM-DD dates; got dist={dist_raw!r}, change={change_raw!r}"
+                    )
+                else:
+                    max_change_date = _add_calendar_years(dist_date, BUSL_MAX_CONVERSION_YEARS)
+                    if change_date <= dist_date:
+                        errors.append(
+                            f"CHANGE_DATES.md `{version}` Change Date ({change_date}) must be after first public "
+                            f"distribution date ({dist_date})"
+                        )
+                    elif change_date > max_change_date:
+                        errors.append(
+                            f"CHANGE_DATES.md `{version}` Change Date ({change_date}) exceeds the 4-year BUSL-1.1 "
+                            f"ceiling ({max_change_date}) from first public distribution ({dist_date})"
+                        )
+                    if license_path.is_file():
+                        lic_cd = re.search(r"(?m)^Change Date:\s*(.+?)\s*$", license_path.read_text(encoding="utf-8"))
+                        if lic_cd and lic_cd.group(1).strip() != change_raw:
+                            errors.append(
+                                f"LICENSE Change Date ({lic_cd.group(1).strip()!r}) does not match "
+                                f"CHANGE_DATES.md ({change_raw!r})"
+                            )
+
+    # 4. Verify all 4 packaging manifests align on version and BUSL-1.1.
+    pkgbuild_path = repo_root / "packaging" / "arch" / "PKGBUILD"
+    if pkgbuild_path.is_file():
+        pkgbuild = pkgbuild_path.read_text(encoding="utf-8")
+        if f"pkgver={version}" not in pkgbuild:
+            errors.append(f"packaging/arch/PKGBUILD pkgver does not match {version!r}")
+        if f"license=('{APPLICATION_LICENSE}')" not in pkgbuild:
+            errors.append(f"packaging/arch/PKGBUILD license must be ({APPLICATION_LICENSE!r})")
+    else:
+        errors.append(f"Missing {pkgbuild_path}")
+
+    spec_path = repo_root / "packaging" / "fedora" / "not-another-pos.spec"
+    if spec_path.is_file():
+        spec_text = spec_path.read_text(encoding="utf-8")
+        if not re.search(rf"(?m)^Version:\s*{re.escape(version)}\s*$", spec_text):
+            errors.append(f"packaging/fedora/not-another-pos.spec Version does not match {version!r}")
+        if not re.search(rf"(?m)^License:\s*{re.escape(APPLICATION_LICENSE)}\s*$", spec_text):
+            errors.append(f"packaging/fedora/not-another-pos.spec License must be {APPLICATION_LICENSE!r}")
+    else:
+        errors.append(f"Missing {spec_path}")
+
+    deb_changelog_path = repo_root / "packaging" / "debian" / "changelog"
+    if deb_changelog_path.is_file():
+        first_line = (
+            deb_changelog_path.read_text(encoding="utf-8").splitlines()[0] if deb_changelog_path.stat().st_size else ""
+        )
+        if not first_line.startswith(f"not-another-pos ({version}-"):
+            errors.append(f"packaging/debian/changelog top entry ({first_line!r}) does not match version {version!r}")
+    else:
+        errors.append(f"Missing {deb_changelog_path}")
+
+    deb_copyright_path = repo_root / "packaging" / "debian" / "copyright"
+    if deb_copyright_path.is_file():
+        deb_copyright = deb_copyright_path.read_text(encoding="utf-8")
+        if f"License: {APPLICATION_LICENSE}" not in deb_copyright:
+            errors.append(f"packaging/debian/copyright missing 'License: {APPLICATION_LICENSE}'")
+        if APPLICATION_LICENSOR not in deb_copyright:
+            errors.append(f"packaging/debian/copyright missing Licensor {APPLICATION_LICENSOR!r}")
+    else:
+        errors.append(f"Missing {deb_copyright_path}")
+
+    for doc_rel in ("README.md", "CHANGE_DATES.md", "packaging/THIRD_PARTY_COMPLIANCE.md"):
+        doc_path = repo_root / doc_rel
+        if doc_path.is_file():
+            doc_lower = doc_path.read_text(encoding="utf-8").lower()
+            for phrase in FORBIDDEN_LEGAL_OVERCLAIM_PHRASES:
+                if phrase in doc_lower:
+                    errors.append(f"{doc_rel} contains prohibited legal-clearance phrase: {phrase!r}")
+
+    if errors:
+        raise RuntimeError("Release license/version gate failed:\n- " + "\n- ".join(errors))
+
+    return {
+        "version": version,
+        "license": APPLICATION_LICENSE,
+        "licensor": APPLICATION_LICENSOR,
+        "change_license": APPLICATION_CHANGE_LICENSE,
+    }
+
+
 def _build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Prepare and verify LGPL-compatible Qt runtime compliance.")
+    parser = argparse.ArgumentParser(
+        description="Prepare and verify LGPL-compatible Qt runtime and BUSL-1.1 compliance."
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     prep = sub.add_parser("prepare", help="Prune staged Qt runtime and generate SBOM.json + THIRD_PARTY_NOTICES.txt.")
@@ -2609,10 +2943,18 @@ def _build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--python-root", type=Path, default=None)
     prep.add_argument("--output-dir", type=Path, default=None)
 
-    ver = sub.add_parser("verify", help="Verify an installed package prefix for LGPL Qt runtime compliance.")
+    ver = sub.add_parser(
+        "verify", help="Verify an installed package prefix for LGPL Qt runtime and BUSL-1.1 compliance."
+    )
     ver.add_argument("--prefix", required=True, type=Path)
     ver.add_argument("--site-packages", type=Path, default=None)
     ver.add_argument("--notice-dir", type=Path, default=None)
+
+    gate = sub.add_parser(
+        "verify-release-gate",
+        help="Verify repository BUSL-1.1 license/version/ledger consistency and block legacy 0.0.1 binary replays.",
+    )
+    gate.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent.parent)
     return parser
 
 
@@ -2640,8 +2982,21 @@ def compliance_main(argv: list[str] | None = None) -> int:
             notice_dir=args.notice_dir,
         )
         print(
-            f"ok: verified LGPL Qt runtime compliance at {result['prefix']} "
+            f"ok: verified LGPL Qt runtime and BUSL-1.1 compliance at {result['prefix']} "
             f"({result['shared_libraries_verified']} dynamic shared libraries verified, zero denied GPL-only Qt files)"
+        )
+        return 0
+    if args.command == "verify-release-gate":
+        run_attempt = int(os.environ.get("GITHUB_RUN_ATTEMPT", "1") or "1")
+        event_name = os.environ.get("GITHUB_EVENT_NAME", "")
+        summary = verify_repository_license_consistency(
+            args.repo_root,
+            run_attempt=run_attempt,
+            event_name=event_name,
+        )
+        print(
+            f"ok: release license/version gate passed "
+            f"(version={summary['version']}, license={summary['license']}, change_license={summary['change_license']})"
         )
         return 0
     raise SystemExit(2)
@@ -2973,7 +3328,7 @@ def _run_trace_verify(prefix: Path, extra_args: list[str]) -> None:
 
 
 def main(arguments: list[str]) -> None:
-    if arguments and arguments[0] in {"prepare", "verify", "-h", "--help"}:
+    if arguments and arguments[0] in {"prepare", "verify", "verify-release-gate", "-h", "--help"}:
         raise SystemExit(compliance_main(arguments))
     prefix, mode = Path(arguments[0]), arguments[1]
     if mode == "trace-verify":

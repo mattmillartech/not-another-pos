@@ -281,7 +281,7 @@ def _create_synthetic_windows_prefix(tmp_path: Path) -> tuple[Path, Path, Path]:
 
     # Minimal dist-info metadata
     for dist_name, version, lic in (
-        ("not_another_pos", "0.0.1", "GPL-3.0-or-later"),
+        ("not_another_pos", "0.0.2", "BUSL-1.1"),
         ("pyside6_essentials", "6.12.1", "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"),
         ("shiboken6", "6.12.1", "LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only"),
     ):
@@ -513,7 +513,14 @@ def test_all_four_platforms_wire_runtime_compliance_and_docs() -> None:
     compliance_doc = ROOT / "packaging" / "THIRD_PARTY_COMPLIANCE.md"
     assert compliance_doc.is_file()
     doc_text = compliance_doc.read_text(encoding="utf-8")
-    for required in ("GPL-3.0-or-later", "LGPL-3.0-only", "LD_LIBRARY_PATH", "SBOM.json", "THIRD_PARTY_NOTICES.txt"):
+    for required in (
+        "BUSL-1.1",
+        "GPL-3.0-or-later",
+        "LGPL-3.0-only",
+        "LD_LIBRARY_PATH",
+        "SBOM.json",
+        "THIRD_PARTY_NOTICES.txt",
+    ):
         assert required in doc_text
 
     install_runtime = (ROOT / "packaging" / "linux" / "install-runtime.sh").read_text(encoding="utf-8")
@@ -1086,16 +1093,100 @@ def test_validate_qt_trace_allows_linux_non_qt_os_libs_but_rejects_system_qt() -
         rc.validate_qt_trace(system_plugin_trace, prefix, expected_platform_plugin="libqwayland.so", is_windows=False)
 
 
-def test_gpl_license_declarations_remain_untouched() -> None:
-    """Strict boundary for Issue #480: NAPOS remains GPL-3.0-or-later everywhere."""
-    assert "GNU GENERAL PUBLIC LICENSE" in (ROOT / "LICENSE").read_text(encoding="utf-8")
+def _load_retirement_module() -> ModuleType:
+    path = ROOT / "packaging" / "ci" / "retire_legacy_binaries.py"
+    spec = importlib.util.spec_from_file_location("napos_retire_legacy_binaries_test", str(path))
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_busl_license_declarations_and_release_gate_consistency(tmp_path: Path) -> None:
+    """Verify Issue #479 BUSL-1.1 / 0.0.2 metadata consistency across root, lockfile, and all 4 targets."""
+    rc = _load_compliance_module()
+    summary = rc.verify_repository_license_consistency(ROOT)
+    assert summary["version"] == "0.0.2"
+    assert summary["license"] == "BUSL-1.1"
+    assert summary["change_license"] == "GPL-3.0-or-later"
+    assert summary["licensor"] == "Matt Millar, carrying on business as Matt Millar Technology Solutions"
+
     pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert pyproject["project"]["license"] == "GPL-3.0-or-later"
-    assert "license=('GPL-3.0-or-later')" in (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
-    assert "License:        GPL-3.0-or-later" in (ROOT / "packaging" / "fedora" / "not-another-pos.spec").read_text(
+    assert pyproject["project"]["version"] == "0.0.2"
+    assert pyproject["project"]["license"] == "BUSL-1.1"
+    assert "license=('BUSL-1.1')" in (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
+    assert "License:        BUSL-1.1" in (ROOT / "packaging" / "fedora" / "not-another-pos.spec").read_text(
         encoding="utf-8"
     )
-    assert "License: GPL-3.0-or-later" in (ROOT / "packaging" / "debian" / "copyright").read_text(encoding="utf-8")
+    assert "License: BUSL-1.1" in (ROOT / "packaging" / "debian" / "copyright").read_text(encoding="utf-8")
+    assert (ROOT / "CHANGE_DATES.md").is_file()
+
+    # CI workflow must enforce verify-release-gate in test and all four package-* jobs.
+    ci_text = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci_text.count("check_installed.py verify-release-gate") >= 5
+
+    # Build a minimal temporary repo copy to test fail-closed negative cases.
+    fake_repo = tmp_path / "repo"
+    for rel in (
+        "LICENSE",
+        "CHANGE_DATES.md",
+        "README.md",
+        "pyproject.toml",
+        "uv.lock",
+        "packaging/arch/PKGBUILD",
+        "packaging/fedora/not-another-pos.spec",
+        "packaging/debian/changelog",
+        "packaging/debian/copyright",
+        "packaging/THIRD_PARTY_COMPLIANCE.md",
+    ):
+        src = ROOT / rel
+        dst = fake_repo / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dst)
+
+    assert rc.verify_repository_license_consistency(fake_repo)["version"] == "0.0.2"
+
+    # 1. Legacy 0.0.1 / GPL-3.0-or-later metadata must be blocked by the release gate.
+    orig_pyproject = (fake_repo / "pyproject.toml").read_text(encoding="utf-8")
+    (fake_repo / "pyproject.toml").write_text(
+        orig_pyproject.replace('version = "0.0.2"', 'version = "0.0.1"'), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match=r"Refusing to package legacy version '0\.0\.1'"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "pyproject.toml").write_text(
+        orig_pyproject.replace('license = "BUSL-1.1"', 'license = "GPL-3.0-or-later"'), encoding="utf-8"
+    )
+    with pytest.raises(RuntimeError, match=r"pyproject\.toml project\.license must be 'BUSL-1\.1'"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "pyproject.toml").write_text(orig_pyproject, encoding="utf-8")
+
+    # 2. Change Date more than 4 years after first distribution date must fail closed.
+    orig_license = (fake_repo / "LICENSE").read_text(encoding="utf-8")
+    orig_change_dates = (fake_repo / "CHANGE_DATES.md").read_text(encoding="utf-8")
+    (fake_repo / "LICENSE").write_text(
+        orig_license.replace(rc.BUSL_CHANGE_DATE_PLACEHOLDER, "2031-05-01"),
+        encoding="utf-8",
+    )
+    (fake_repo / "CHANGE_DATES.md").write_text(
+        orig_change_dates.replace(rc.BUSL_DISTRIBUTION_DATE_PLACEHOLDER, "2026-06-01").replace(
+            rc.BUSL_CHANGE_DATE_PLACEHOLDER, "2031-05-01"
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match=r"exceeds the 4-year BUSL-1\.1 ceiling"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "LICENSE").write_text(orig_license, encoding="utf-8")
+    (fake_repo / "CHANGE_DATES.md").write_text(orig_change_dates, encoding="utf-8")
+
+    # 3. Forbidden legal-overclaim language in docs/license must fail closed.
+    orig_readme = (fake_repo / "README.md").read_text(encoding="utf-8")
+    (fake_repo / "README.md").write_text(
+        orig_readme + "\nThis license is attorney-approved.\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError, match=r"prohibited legal-clearance phrase"):
+        rc.verify_repository_license_consistency(fake_repo)
+    (fake_repo / "README.md").write_text(orig_readme, encoding="utf-8")
 
 
 def test_canonical_bundled_license_files_match_immutable_digests() -> None:
@@ -1103,11 +1194,8 @@ def test_canonical_bundled_license_files_match_immutable_digests() -> None:
     licenses_dir = ROOT / "packaging" / "licenses"
     assert licenses_dir.is_dir()
 
-    # GPL-3.0-only.txt must be byte-for-byte identical to the repository's canonical GNU GPLv3 LICENSE.
-    gpl_repo = (ROOT / "LICENSE").read_bytes().replace(b"\r\n", b"\n")
-    gpl_bundled = (licenses_dir / "GPL-3.0-only.txt").read_bytes().replace(b"\r\n", b"\n")
-    assert gpl_bundled == gpl_repo
-
+    # All five canonical third-party license texts (including GPL-3.0-only.txt and LGPL-3.0-only.txt)
+    # must remain byte-for-byte identical to their immutable SHA-256 digests.
     for filename, spec in rc.REQUIRED_BUNDLED_LICENSES.items():
         path = licenses_dir / filename
         assert path.is_file(), f"Missing canonical license file {path}"
@@ -1258,6 +1346,17 @@ def test_verify_enforces_canonical_license_texts_notices_and_corresponding_sourc
         rc.verify_installed_runtime(prefix=prefix)
     sbom_path.write_bytes(original_sbom)
 
+    # 9. Missing or tampered installed application BUSL-1.1 LICENSE must fail closed.
+    app_license_path = prefix / "LICENSE"
+    original_app_license = app_license_path.read_bytes()
+    app_license_path.unlink()
+    with pytest.raises(RuntimeError, match=r"Missing or empty installed BUSL-1\.1 LICENSE"):
+        rc.verify_installed_runtime(prefix=prefix)
+    app_license_path.write_text("GNU GENERAL PUBLIC LICENSE\nVersion 3\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"LICENSE is missing required BUSL-1\.1 marker"):
+        rc.verify_installed_runtime(prefix=prefix)
+    app_license_path.write_bytes(original_app_license)
+
 
 def test_corresponding_source_release_retention_guard() -> None:
     rc = _load_compliance_module()
@@ -1309,3 +1408,167 @@ def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     assert "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300" in compliance_doc
     assert "Retention Guard" in compliance_doc
     assert "Written Offer" in compliance_doc
+
+
+def test_retire_legacy_binaries_guard_dry_run_and_fail_closed(tmp_path: Path) -> None:
+    retire = _load_retirement_module()
+
+    safe_inventory = {
+        "releases": [
+            {
+                "id": 1001,
+                "tag": "third-party-source-qt-6.12.1",
+                "assets": [
+                    "qt-everywhere-src-6.12.1.tar.xz",
+                    "pyside-setup-everywhere-src-6.12.1.tar.xz",
+                    "vendor-SHA256SUMS",
+                ],
+                "retire": False,
+            },
+            {
+                "id": 1002,
+                "tag": "v0.0.1",
+                "version": "0.0.1",
+                "license": "GPL-3.0-or-later",
+                "assets": ["not-another-pos_0.0.1-1_amd64.deb"],
+                "retire": True,
+            },
+            {
+                "id": 1003,
+                "tag": "v0.0.2",
+                "version": "0.0.2",
+                "license": "BUSL-1.1",
+                "assets": ["not-another-pos_0.0.2-1_amd64.deb"],
+                "retire": False,
+            },
+        ],
+        "artifacts": [
+            {
+                "id": 2001,
+                "name": "package-deb",
+                "workflow_run_id": 999001,
+                "version": "0.0.1",
+                "license": "GPL-3.0-or-later",
+                "retire": True,
+            },
+            {
+                "id": 2002,
+                "name": "package-windows",
+                "workflow_run_id": 999002,
+                "version": "0.0.2",
+                "license": "BUSL-1.1",
+                "retire": False,
+            },
+            {
+                "id": 2003,
+                "name": "install-windows-setup-logs",
+                "workflow_run_id": 999001,
+                "version": "0.0.1",
+                "license": "GPL-3.0-or-later",
+                "retire": False,
+            },
+        ],
+    }
+
+    plan = retire.plan_legacy_binary_retirement(safe_inventory)
+    assert plan["minimum_retention_years"] >= 3
+    assert [r["tag"] for r in plan["releases_to_retire"]] == ["v0.0.1"]
+    assert [a["name"] for a in plan["artifacts_to_retire"]] == ["package-deb"]
+    preserved_tags = {r["tag"] for r in plan["preserved_releases"]}
+    assert "third-party-source-qt-6.12.1" in preserved_tags
+    assert "v0.0.2" in preserved_tags
+
+    # Default execution mode is dry-run: zero deletions occur.
+    deleted_releases: list[str] = []
+    deleted_artifacts: list[int] = []
+    dry_report = retire.execute_retirement_plan(
+        plan,
+        delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
+        delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
+    )
+    assert dry_report["mode"] == "dry-run"
+    assert dry_report["executed"] is False
+    assert deleted_releases == []
+    assert deleted_artifacts == []
+
+    # Execute mode without a numeric --bsl-qualified-run-id must fail closed.
+    with pytest.raises(RuntimeError, match=r"without a valid numeric --bsl-qualified-run-id"):
+        retire.execute_retirement_plan(
+            plan,
+            execute=True,
+            bsl_qualified_run_id="",
+            delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
+            delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
+        )
+
+    # Execute mode with a valid BSL-qualified run ID retires ONLY legacy 0.0.1 items.
+    exec_report = retire.execute_retirement_plan(
+        plan,
+        execute=True,
+        bsl_qualified_run_id="24607854831",
+        delete_release=lambda entry: deleted_releases.append(str(entry["tag"])),
+        delete_artifact=lambda entry: deleted_artifacts.append(int(entry["id"])),
+    )
+    assert exec_report["mode"] == "execute"
+    assert exec_report["executed"] is True
+    assert deleted_releases == ["v0.0.1"]
+    assert deleted_artifacts == [2001]
+
+    # Fail closed if protected third-party-source-qt-6.12.1 release is marked for retirement.
+    bad_source_release = {
+        "releases": [{"id": 1001, "tag": "third-party-source-qt-6.12.1", "assets": [], "retire": True}],
+        "artifacts": [],
+    }
+    with pytest.raises(RuntimeError, match=r"Retention guard blocked retirement.*third-party-source-qt-6\.12\.1"):
+        retire.plan_legacy_binary_retirement(bad_source_release)
+
+    # Fail closed if a non-protected release tag contains corresponding-source assets.
+    bad_asset_release = {
+        "releases": [
+            {
+                "id": 1004,
+                "tag": "v0.0.1",
+                "version": "0.0.1",
+                "license": "GPL-3.0-or-later",
+                "assets": ["qt-everywhere-src-6.12.1.tar.xz"],
+                "retire": True,
+            }
+        ],
+        "artifacts": [],
+    }
+    with pytest.raises(RuntimeError, match=r"contains protected corresponding-source asset"):
+        retire.plan_legacy_binary_retirement(bad_asset_release)
+
+    # Fail closed if a 0.0.2 / BUSL-1.1 artifact is marked for retirement.
+    bad_bsl_artifact = {
+        "releases": [],
+        "artifacts": [{"id": 2002, "name": "package-deb", "version": "0.0.2", "license": "BUSL-1.1", "retire": True}],
+    }
+    with pytest.raises(RuntimeError, match=r"Retention guard blocked retirement of protected or non-legacy artifact"):
+        retire.plan_legacy_binary_retirement(bad_bsl_artifact)
+
+    # Fail closed if retention period is below 3 years.
+    with pytest.raises(RuntimeError, match=r"min_retention_years >= 3"):
+        retire.plan_legacy_binary_retirement(safe_inventory, min_retention_years=2)
+
+    # CLI dry-run smoke test via subprocess.
+    inv_path = tmp_path / "inventory.json"
+    out_path = tmp_path / "report.json"
+    inv_path.write_text(json.dumps(safe_inventory), encoding="utf-8")
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(ROOT / "packaging" / "ci" / "retire_legacy_binaries.py"),
+            "--inventory",
+            str(inv_path),
+            "--output",
+            str(out_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    cli_report = json.loads(proc.stdout)
+    assert cli_report["mode"] == "dry-run"
+    assert cli_report["executed"] is False
+    assert out_path.is_file()
