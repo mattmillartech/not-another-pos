@@ -3364,6 +3364,8 @@ def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = Non
     from PySide6.QtWidgets import QApplication
 
     from napos.devices import ReceiptPrinterSimulator
+    from napos.domain.money import money
+    from napos.domain.receipt import receipt_barcode
     from napos.domain.scale import ScaleSimulator
     from napos.ui.controller import Controller, demo_till
     from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider
@@ -3477,25 +3479,6 @@ def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = Non
             f"(printed={len(printer.printed)}, printing={saved.get('printing')!r}, "
             f"printerAlert={saved.get('printerAlert')!r})",
         )
-        printed_receipt = printer.printed[0]
-        require(
-            not printed_receipt.reprint,
-            "Cash tender simulated receipt was unexpectedly marked as a reprint",
-        )
-        require(
-            bool(printed_receipt.barcode),
-            "Cash tender simulated receipt did not include a receipt barcode",
-        )
-        receipt_text = printed_receipt.text
-        expected_total_text = str(saved.get("total", ""))
-        require(
-            f"Receipt #{receipt_no}" in receipt_text
-            and "Alex" in receipt_text
-            and expected_product_name in receipt_text
-            and expected_total_text in receipt_text
-            and "Cash" in receipt_text,
-            f"Cash tender simulated receipt missing expected content: {printed_receipt.lines!r}",
-        )
         persisted = controller.till.sale_receipt(int(receipt_no))
         require(
             persisted.number == int(receipt_no)
@@ -3506,6 +3489,32 @@ def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = Non
             f"Cash tender sale #{receipt_no} did not persist expected data: "
             f"total={persisted.total}, expected_total={expected_total}, "
             f"clerk={persisted.clerk!r}, lines={len(persisted.lines)}, payments={persisted.payments!r}",
+        )
+        printed_receipt = printer.printed[0]
+        require(
+            not printed_receipt.reprint,
+            "Cash tender simulated receipt was unexpectedly marked as a reprint",
+        )
+        expected_barcode = receipt_barcode(persisted.number)
+        require(
+            printed_receipt.barcode == expected_barcode,
+            f"Cash tender simulated receipt barcode mismatch: "
+            f"got={printed_receipt.barcode!r}, expected={expected_barcode!r}",
+        )
+        expected_total_text = money(expected_total)
+        saved_total_text = str(saved.get("total", ""))
+        require(
+            bool(expected_total_text) and saved_total_text == expected_total_text,
+            f"Cash tender saved total display mismatch: saved={saved_total_text!r}, expected={expected_total_text!r}",
+        )
+        receipt_text = printed_receipt.text
+        require(
+            f"Receipt #{receipt_no}" in receipt_text
+            and "Alex" in receipt_text
+            and expected_product_name in receipt_text
+            and expected_total_text in receipt_text
+            and "Cash" in receipt_text,
+            f"Cash tender simulated receipt missing expected content: {printed_receipt.lines!r}",
         )
 
         # 4. Simulated serial scale workflow.
