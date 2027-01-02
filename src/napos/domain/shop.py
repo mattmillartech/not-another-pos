@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from .money import CASH_STEPS
+from .money import DEFAULT_CURRENCY, currency_spec
 
 MAX_HEADER_LINES = 2
 MAX_SHOP_NAME_LEN = 80
@@ -239,12 +239,13 @@ def resolve_identity_text(template: str, profile: ShopProfile) -> str:
 
 @dataclass(frozen=True)
 class ShopProfile:
-    """The shop's structured identity, receipt header/footer text, and cash rounding rule."""
+    """The shop's structured identity, receipt header/footer text, cash rounding rule, and currency."""
 
     name: str = ""
     receipt_header: str = ""
     receipt_footer: str = ""
     cash_step: int = 1
+    currency_code: str = DEFAULT_CURRENCY
     short_name: str = ""
     phone: str = ""
     website: str = ""
@@ -289,11 +290,13 @@ class ShopProfile:
     def normalized(self) -> ShopProfile:
         """Return a copy with whitespace cleaned and empty header lines omitted."""
         lines = self.header_lines
+        code = self.currency_code.strip().upper() or DEFAULT_CURRENCY
         return ShopProfile(
             name=" ".join(self.name.split()),
             receipt_header="\n".join(lines),
             receipt_footer=" ".join(self.receipt_footer.split()),
             cash_step=self.cash_step,
+            currency_code=code,
             short_name=" ".join(self.short_name.split()),
             phone=" ".join(self.phone.split()),
             website=" ".join(self.website.split()),
@@ -302,8 +305,9 @@ class ShopProfile:
         )
 
     def check(self) -> None:
-        if isinstance(self.cash_step, bool) or self.cash_step not in CASH_STEPS:
-            raise ValueError(f"cash rounding step must be one of {CASH_STEPS}")
+        spec = currency_spec(self.currency_code)
+        if isinstance(self.cash_step, bool) or self.cash_step not in spec.cash_steps:
+            raise ValueError(f"cash rounding step must be one of {spec.cash_steps}")
         for field_key, label, value in (
             ("name", "shop name", self.name),
             ("short_name", "short name", self.short_name),

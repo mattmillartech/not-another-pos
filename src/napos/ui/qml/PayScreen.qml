@@ -52,17 +52,17 @@ Item {
                 spacing: 8
                 Btn { width: 108; height: 72; text: "Exact"; onTapped: componentRoot.app.quickCash(0) }
                 Repeater {
-                    model: [500, 1000, 2000, 5000, 10000]
-                    Btn { required property var modelData; width: 108; height: 72; size: 22; text: "$" + (modelData / 100); onTapped: componentRoot.app.quickCash(modelData) }
+                    model: (componentRoot.p.currency && componentRoot.p.currency.quickCash) || []
+                    Btn { required property var modelData; width: 108; height: 72; size: 22; text: modelData.label; onTapped: componentRoot.app.quickCash(modelData.amount) }
                 }
             }
-            Keypad { app: componentRoot.app; x: 240 }
+            Keypad { app: componentRoot.app; x: 240; allowDecimal: !!(componentRoot.p.currency && componentRoot.p.currency.allowDecimal) }
             Label { y: 336; text: "Received" }
             Label { y: 360; font.pixelSize: Theme.fontDisplaySm; text: componentRoot.p.received }
             Label { objectName: "payCashRightTitle"; x: 240; y: 336; text: componentRoot.p.part ? "Remaining due" : "Change" }
             Label { objectName: "payCashRightValue"; x: 240; y: 360; font.pixelSize: Theme.fontDisplaySm; font.bold: true; text: componentRoot.p.part ? componentRoot.p.partRemaining : componentRoot.p.change }
             Btn { objectName: "payOtherMethodsBtn"; y: 444; width: 224; height: 64; size: 20; text: "Other payment methods"; onTapped: componentRoot.app.payMode("others") }
-            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: componentRoot.p.nothingDue ? "Finish: nothing to pay" : componentRoot.p.zeroCashDue ? "Finish: $0.00 cash due" : "Accept cash"; enabled: componentRoot.p.canAccept; reason: componentRoot.p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
+            Btn { objectName: "payAcceptCashBtn"; x: 240; y: 444; width: 360; height: 64; primary: true; size: 24; text: componentRoot.p.nothingDue ? "Finish: nothing to pay" : componentRoot.p.zeroCashDue ? "Finish: " + ((componentRoot.p.currency && componentRoot.p.currency.zero) || "") + " cash due" : "Accept cash"; enabled: componentRoot.p.canAccept; reason: componentRoot.p.hint ? "Check cash amount" : "Enter cash amount"; onTapped: componentRoot.app.acceptCash() }
         }
 
         Item {
@@ -148,7 +148,7 @@ Item {
                 }
             }
 
-            Keypad { app: componentRoot.app; x: 272 }
+            Keypad { app: componentRoot.app; x: 272; allowDecimal: !!(componentRoot.p.currency && componentRoot.p.currency.allowDecimal) }
 
             Label {
                 objectName: "paySplitGuidance"

@@ -10,9 +10,10 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..domain.access import DIGITS, usable
-from ..domain.money import CASH_STEPS
+from ..domain.money import CURRENCIES, cash_step_label, currency_spec
 from ..services.access import hash_passcode
 from ..services.till import SaveFailed
+from .currency import currency_picker_view, currency_summary
 from .state import ShellHost
 from .workers import DaemonPool
 
@@ -35,6 +36,7 @@ class SetupController(QObject):
         clear_locked_monotonic: Callable[[], None],
         apply_cash_step: Callable[[], None],
         set_screen: Callable[[str], None],
+        reset_close_denominations: Callable[[], None] = lambda: None,
         hash_passcode_fn: Callable[[str], str] = hash_passcode,
         parent: QObject | None = None,
     ) -> None:
@@ -44,6 +46,7 @@ class SetupController(QObject):
         self._clear_locked_monotonic = clear_locked_monotonic
         self._apply_cash_step = apply_cash_step
         self._set_screen = set_screen
+        self._reset_close_denominations = reset_close_denominations
         self._hash_passcode = hash_passcode_fn
         self.confirmed = False
         self.first = ""
@@ -51,6 +54,9 @@ class SetupController(QObject):
         self.message = ""
         self.shop_name = host.till.shop_profile.name
         self.cash_step = host.till.shop_profile.cash_step
+        self.currency_code = host.till.shop_profile.currency_code
+        self.currency_picker_open = False
+        self.currency_picker_page = 0
         self.busy = False
         self.token = 0
 
@@ -58,13 +64,20 @@ class SetupController(QObject):
         if not self._host.till.needs_setup:
             return {}
         groups = self._host.till.recovery_key.split()
+        spec = currency_spec(self.currency_code)
         digit_count = len(self.entry)
         return {
             "recoveryKey": "\n".join("   ".join(groups[at : at + 4]) for at in range(0, len(groups), 4)),
             "confirmed": self.confirmed,
             "confirming": bool(self.first),
             "shopName": self.shop_name,
+            "currencyCode": spec.code,
+            "currencySummary": currency_summary(spec.code),
+            "currencyPicker": currency_picker_view(
+                spec.code, self.currency_picker_page, is_open=self.currency_picker_open, locked=False
+            ),
             "cashStep": self.cash_step,
+            "cashSteps": [{"step": s, "label": cash_step_label(s, spec)} for s in spec.cash_steps],
             "prompt": "Type the admin passcode again" if self.first else "Choose an admin passcode (4 to 8 digits)",
             "dots": "\u25cf " * digit_count,
             "digitCount": digit_count,
@@ -95,9 +108,50 @@ class SetupController(QObject):
             done=done,
         )
 
+    @Slot()
+    def openCurrencyPicker(self) -> None:
+        if not self._host.till.needs_setup or self.busy:
+            return
+        codes = list(CURRENCIES)
+        idx = codes.index(self.currency_code) if self.currency_code in codes else 0
+        self.currency_picker_page = idx // 6
+        self.currency_picker_open = True
+        self._host.emit()
+
+    @Slot()
+    def closeCurrencyPicker(self) -> None:
+        if not self.currency_picker_open:
+            return
+        self.currency_picker_open = False
+        self._host.emit()
+
+    @Slot(int)
+    def turnCurrencyPicker(self, by: int) -> None:
+        if not self.currency_picker_open:
+            return
+        pages = max((len(CURRENCIES) - 1) // 6 + 1, 1)
+        self.currency_picker_page = max(0, min(self.currency_picker_page + by, pages - 1))
+        self._host.emit()
+
+    @Slot(str)
+    def chooseCurrency(self, code: str) -> None:
+        if not self._host.till.needs_setup or self.busy:
+            return
+        try:
+            spec = currency_spec(code)
+        except ValueError:
+            return
+        self.currency_code = spec.code
+        if self.cash_step not in spec.cash_steps:
+            self.cash_step = spec.cash_steps[0]
+        self.currency_picker_open = False
+        self.message = ""
+        self._host.emit()
+
     @Slot(int)
     def setupCashStep(self, step: int) -> None:
-        if not self._host.till.needs_setup or self.busy or step not in CASH_STEPS:
+        spec = currency_spec(self.currency_code)
+        if not self._host.till.needs_setup or self.busy or step not in spec.cash_steps:
             return
         self.cash_step = step
         self.message = ""
@@ -175,6 +229,7 @@ class SetupController(QObject):
             self._host.till.shop_profile,
             name=self.shop_name,
             cash_step=self.cash_step,
+            currency_code=self.currency_code,
         )
         self.busy = True
         self.token += 1
@@ -203,6 +258,8 @@ class SetupController(QObject):
             self.first = ""
             self.message = ""
             self._apply_cash_step()
+            self._reset_close_denominations()
+            self.currency_picker_open = False
             self._set_screen("start")
             self._host.emit()
 

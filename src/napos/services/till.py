@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+import weakref
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
@@ -46,7 +48,7 @@ from ..domain.catalog_csv import MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
-from ..domain.money import money
+from ..domain.money import currency_spec, money, set_active_currency
 from ..domain.refunds import CARDS, Method, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement, supplier_problem
 from ..domain.scale import WeighSettings
@@ -110,6 +112,10 @@ def writing() -> Iterator[None]:
         raise SaveFailed(_plain_save_error(error)) from error
 
 
+_active_till_lock = threading.Lock()
+_active_till: weakref.ref[Till] | None = None
+
+
 class Till:
     """What the screens act on, kept in an encrypted database.
 
@@ -125,6 +131,38 @@ class Till:
         lock: FolderLock | None = None,
         agent_dir: Path | None = None,
         backups: Backups | None = None,
+    ) -> None:
+        global _active_till
+        self._closed = False
+        with _active_till_lock:
+            existing = _active_till() if _active_till is not None else None
+            if existing is not None and not existing._closed:
+                raise RuntimeError(
+                    "only one open Till instance is allowed per process; close the existing till before opening another"
+                )
+            _active_till = weakref.ref(self)
+        try:
+            self._init_state(store, saves, drawer, recovery_key, lock, agent_dir, backups)
+        except BaseException:
+            self._release_active_till()
+            raise
+
+    def _release_active_till(self) -> None:
+        global _active_till
+        self._closed = True
+        with _active_till_lock:
+            if _active_till is not None and _active_till() is self:
+                _active_till = None
+
+    def _init_state(
+        self,
+        store: Store,
+        saves: bool,
+        drawer: CashDrawer | None,
+        recovery_key: str,
+        lock: FolderLock | None,
+        agent_dir: Path | None,
+        backups: Backups | None,
     ) -> None:
         self.store = store
         self.backups = backups  # None where nothing is saved
@@ -143,6 +181,7 @@ class Till:
         self.weigh = store.weigh_settings()
         self.devices = store.device_settings()
         self.shop_profile = store.shop_profile()
+        set_active_currency(self.shop_profile.currency_code)
         self.branding = store.branding()
         self._sync_local_logo(self.branding.logo_png)
         self.people = {person.name: person for person in store.people()}
@@ -177,8 +216,11 @@ class Till:
                 if before_unlock:
                     before_unlock()
             finally:
-                if self._lock:
-                    self._lock.release()
+                try:
+                    if self._lock:
+                        self._lock.release()
+                finally:
+                    self._release_active_till()
 
     @contextmanager
     def open_readonly_store(self) -> Iterator[Store]:
@@ -212,6 +254,7 @@ class Till:
         self.people[admin.name] = admin
         if clean_shop is not None:
             self.shop_profile = clean_shop
+            set_active_currency(clean_shop.currency_code)
         self.recovery_key = ""
 
     # ----- ways of paying the owner sets up -----
@@ -602,7 +645,7 @@ class Till:
                 raise ValueError(f"{product.display_name} would exceed {money(MAX_PRICE)}.")
             if (percent_factor is not None or price_delta_cents is not None) and new_price <= 0:
                 raise ValueError(
-                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                    f"{product.display_name} would drop to {money(new_price)}. Prices must stay above {money(0)}."
                 )
             updated = replace(
                 product,
@@ -764,6 +807,18 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
+    @property
+    def currency_precision_locked(self) -> bool:
+        """Whether decimal-place changes are locked because products or monetary records already exist."""
+        return not self.needs_setup and self.store.has_sales_or_products()
+
+    @property
+    def currency_switch_blocked_reason(self) -> str:
+        """Reason why changing currency is currently blocked (open-day activity, float, stored-value balances, or unpaid invoices), or ''."""
+        if self.needs_setup:
+            return ""
+        return self.store.open_day_currency_switch_block()
+
     def shop_profile_revision(self) -> str:
         """Deterministic 32-hex revision token covering every field on the current shop profile."""
         import hashlib
@@ -817,12 +872,22 @@ class Till:
     ) -> None:
         profile.check()
         clean = profile.normalized()
+        current_spec = currency_spec(self.shop_profile.currency_code)
+        target_spec = currency_spec(clean.currency_code)
+        if target_spec.decimals != current_spec.decimals and self.currency_precision_locked:
+            raise ValueError(
+                "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
+                "Start a new till database to change decimal places."
+            )
+        if clean.currency_code != self.shop_profile.currency_code and (reason := self.currency_switch_blocked_reason):
+            raise ValueError(reason)
         with writing():
             if actor or proposal is not None:
                 self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
             else:
                 self.store.put_shop_profile(clean)
         self.shop_profile = clean
+        set_active_currency(clean.currency_code)
 
     @property
     def branding_logo_path(self) -> Path | None:
@@ -1045,6 +1110,11 @@ class Till:
         with writing():
             self.store.put_drawer_count(count)
 
+    def clear_drawer_count(self) -> None:
+        """Remove any persisted open-day drawer count."""
+        with writing():
+            self.store.clear_drawer_count()
+
     def close_day(
         self,
         admin: str,
@@ -1225,7 +1295,7 @@ class Till:
         query: str = "",
         method_keys: Sequence[str] = (),
         filters: SaleFilter | None = None,
-    ) -> list[tuple[int, str, str, int, int, bool]]:
+    ) -> list[tuple[int, str, str, int, int, bool, str]]:
         return self.store.recent_sales(
             limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
         )

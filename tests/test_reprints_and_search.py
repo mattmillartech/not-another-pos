@@ -873,9 +873,9 @@ def test_reprint_past_keeps_printer_and_gate_paired_on_reentrant_device_change(
         dispatched: list[tuple[object, object]] = []
         original_send = app._send_receipt
 
-        def record_send(printer, gate, lines, *, reprint=False, barcode=""):
+        def record_send(printer, gate, lines, *, reprint=False, barcode="", currency=None):
             dispatched.append((printer, gate))
-            return original_send(printer, gate, lines, reprint=reprint, barcode=barcode)
+            return original_send(printer, gate, lines, reprint=reprint, barcode=barcode, currency=currency)
 
         monkeypatch.setattr(app, "_send_receipt", record_send)
 

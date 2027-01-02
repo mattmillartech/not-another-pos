@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from ..domain.discount import Discount, code_in
 from ..domain.invoices import WAYS
-from ..domain.money import CASH_STEPS, line_total, money, round_cash
+from ..domain.money import CASH_STEPS, CURRENCIES, DEFAULT_CURRENCY, active_currency, line_total, money, round_cash
 from ..domain.receipt import ReceiptLine
 from ..domain.refunds import (
     CARDS,
@@ -20,6 +20,7 @@ from ..domain.refunds import (
     Method,
     MethodReturn,
     Plan,
+    RefundBlocked,
     Refunded,
     SaleFilter,
     SoldLine,
@@ -35,6 +36,26 @@ from .database import Connection, like_pattern, transaction
 from .invoices import STANDING, InvoiceStore
 from .staff import StaffStore
 from .stored_value import StoredValueStore
+
+_CURRENCY_SYMBOLS: tuple[str, ...] = tuple(sorted({spec.symbol for spec in CURRENCIES.values()}, key=len, reverse=True))
+
+
+def _strip_currency_symbols(text: str) -> str:
+    """Strip a leading or trailing supported currency symbol for numeric sale-total search."""
+    result = text.strip()
+    sign = ""
+    if result.startswith("-"):
+        sign = "-"
+        result = result[1:].strip()
+    for symbol in _CURRENCY_SYMBOLS:
+        if result.startswith(symbol):
+            result = result[len(symbol) :].strip()
+            break
+        if result.endswith(symbol):
+            result = result[: -len(symbol)].strip()
+            break
+    return f"{sign}{result}".replace(",", "").strip()
+
 
 # The columns that hold a line of an unfinished basket, in parked_line and in pending_line.
 LINE_COLUMNS = (
@@ -93,6 +114,7 @@ class Quote:
     quantities: tuple[int, ...]
     choice: Choice
     handover: Handover
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -129,6 +151,7 @@ class SavedReceipt:
     tax_exempt_reason: str = ""
     tax_exempt_ref: str = ""
     tax_exempt_by: str = ""
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -147,6 +170,7 @@ class SavedRefundReceipt:
     voucher_method: str = ""
     voucher_denomination: int = 0
     voucher_amount: int = 0  # what the vouchers settled, which can be less than their face value
+    currency_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -187,6 +211,7 @@ class PastSale:
     note: str = ""
     notes: list[str] = field(default_factory=list)
     decimals: list[bool] = field(default_factory=list)  # sold in amounts with decimals
+    currency_code: str = ""
 
     def weighed(self, position: int) -> bool:
         """Whether the line was sold by weight. A line sold by piece can have a unit too, such as a bunch."""
@@ -220,6 +245,7 @@ class _RefundContext:
     paid_before: int  # cash handed over, after rounding
     payment_codes: dict[int, str] = field(default_factory=dict)  # payment position -> gift card code
     line_codes: dict[int, str] = field(default_factory=dict)  # line position -> the card it loaded
+    shop_currency: str = DEFAULT_CURRENCY
 
 
 class SaleStore:
@@ -243,6 +269,10 @@ class SaleStore:
         self.stored_value = stored_value
         self.customers = customers
         self.invoices = invoices
+        self._has_currency_tables = (
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sale_currency'").fetchone()
+            is not None
+        )
         self._has_line_product_snapshot = (
             self.db.execute(
                 "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'sale_line_product_snapshot'"
@@ -254,6 +284,12 @@ class SaleStore:
         limit = self.staff.staff_discount_limit_for_labels(sale.staff_discount_labels())
         if not sale.staff_discounts_fit(limit):
             raise ValueError("Staff discounts exceed the current limit.")
+
+    def _sale_currency(self, sale_id: int) -> str:
+        if not self._has_currency_tables:
+            return ""
+        row = self.db.execute("SELECT currency FROM sale_currency WHERE sale_id = ?", (sale_id,)).fetchone()
+        return str(row[0]).strip().upper() if row and row[0] else ""
 
     # ----- sales -----
 
@@ -299,6 +335,12 @@ class SaleStore:
                  sale.cash_step, sale.note, customer_id, customer_name,
                  sale.tax_exempt, sale.tax_exempt_reason, sale.tax_exempt_ref, sale.tax_exempt_by),
             ).lastrowid  # fmt: skip
+            if self._has_currency_tables:
+                self.db.execute(
+                    "INSERT INTO sale_currency (sale_id, currency)"
+                    " VALUES (?, coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?))",
+                    (number, DEFAULT_CURRENCY),
+                )
             for position, line in enumerate(sale.priced()):
                 p = line.product
                 self.db.execute(
@@ -564,9 +606,13 @@ class SaleStore:
                     f"EXISTS (SELECT 1 FROM standing_payment p WHERE p.sale_id = s.id AND p.method IN ({marks}))"
                 )
                 params.extend(method_keys)
-            amount_text = cleaned.replace("$", "").replace(",", "").strip()
+            spec = active_currency()
+            amount_text = _strip_currency_symbols(cleaned)
             if amount_text and any(ch.isdigit() for ch in amount_text):
-                or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
+                if spec.decimals == 0:
+                    or_parts.append("CAST(s.total AS TEXT) LIKE ? ESCAPE '\\'")
+                else:
+                    or_parts.append("printf('%.2f', s.total / 100.0) LIKE ? ESCAPE '\\'")
                 params.append(like_pattern(amount_text))
             clauses.append("(" + " OR ".join(or_parts) + ")")
         where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
@@ -600,9 +646,31 @@ class SaleStore:
         query: str = "",
         method_keys: Sequence[str] = (),
         filters: SaleFilter | None = None,
-    ) -> list[tuple[int, str, str, int, int, bool]]:
-        """Newest first: receipt number, time, clerk, total, refund count, and whether it was corrected."""
+    ) -> list[tuple[int, str, str, int, int, bool, str]]:
+        """Newest first: receipt number, time, clerk, total, refund count, whether it was corrected, and currency code."""
         where, params = self._sales_where(bounds, query, method_keys, filters)
+        if self._has_currency_tables:
+            rows = self.db.execute(
+                "SELECT s.id, s.at, s.clerk, s.total,"
+                " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
+                " EXISTS (SELECT 1 FROM payment_correction c WHERE c.sale_id = s.id),"
+                " coalesce(sc.currency, '')"
+                f" FROM sale s LEFT JOIN sale_currency sc ON sc.sale_id = s.id{where}"
+                " ORDER BY s.id DESC LIMIT ? OFFSET ?",
+                (*params, limit, offset),
+            ).fetchall()
+            return [
+                (
+                    int(n),
+                    at,
+                    clerk,
+                    int(total),
+                    int(refunds),
+                    bool(corrected),
+                    str(currency or "").strip().upper(),
+                )
+                for n, at, clerk, total, refunds, corrected, currency in rows
+            ]
         rows = self.db.execute(
             "SELECT s.id, s.at, s.clerk, s.total,"
             " (SELECT count(*) FROM refund r WHERE r.sale_id = s.id),"
@@ -611,7 +679,7 @@ class SaleStore:
             (*params, limit, offset),
         ).fetchall()
         return [
-            (int(n), at, clerk, int(total), int(refunds), bool(corrected))
+            (int(n), at, clerk, int(total), int(refunds), bool(corrected), "")
             for n, at, clerk, total, refunds, corrected in rows
         ]
 
@@ -679,6 +747,8 @@ class SaleStore:
         ).fetchone()
         if not sale:
             raise KeyError(number)
+        tx_currency = self._sale_currency(number)
+        money_currency = tx_currency or None
         line_rows = self.db.execute(
             "SELECT name, unit, quantity, net, typed_weight, tax, discount_cents,"
             " gross_weight, tare_weight, tare_source, note, tax_exempt, tax_exempt_reason, tax_exempt_ref, gift_card_code,"
@@ -701,7 +771,7 @@ class SaleStore:
                 tax_exempt_reason=line_exempt_reason if bool(line_tax_exempt) and not whole_exempt else "",
                 tax_exempt_ref=line_exempt_ref if bool(line_tax_exempt) and not whole_exempt else "",
                 detail=(
-                    f"Card {mask_code(gc_code)}  \u00b7  Balance {money(self.stored_value.balance_after(gc_code, sale_id=number))}"
+                    f"Card {mask_code(gc_code)}  \u00b7  Balance {money(self.stored_value.balance_after(gc_code, sale_id=number), money_currency)}"
                     if gc_code
                     else ""
                 ),
@@ -750,7 +820,7 @@ class SaleStore:
                     inv_note
                     if method == INVOICE
                     else (
-                        f"Card {mask_code(gc_code)}  \u00b7  Remaining {money(self.stored_value.balance_after(gc_code, sale_id=number, checkout=self._checkout_of(number)))}"
+                        f"Card {mask_code(gc_code)}  \u00b7  Remaining {money(self.stored_value.balance_after(gc_code, sale_id=number, checkout=self._checkout_of(number)), money_currency)}"
                         if method == GIFT_CARD and gc_code
                         else ""
                     )
@@ -778,6 +848,7 @@ class SaleStore:
             tax_exempt_reason=sale[9],
             tax_exempt_ref=sale[10],
             tax_exempt_by=sale[11],
+            currency_code=tx_currency,
         )
 
     def refund_id_for_request(self, request: str) -> int | None:
@@ -844,6 +915,12 @@ class SaleStore:
                 (refund_id,),
             ).fetchone()
             voucher_amount = int(settled[0])
+        cur_row = (
+            self.db.execute("SELECT currency FROM refund_currency WHERE refund_id = ?", (refund_id,)).fetchone()
+            if self._has_currency_tables
+            else None
+        )
+        tx_currency = str(cur_row[0]).strip().upper() if cur_row and cur_row[0] else self._sale_currency(sale_number)
         return SavedRefundReceipt(
             refund_id=int(row[0]),
             sale_number=sale_number,
@@ -857,14 +934,31 @@ class SaleStore:
             voucher_method=voucher_method,
             voucher_denomination=voucher_denomination,
             voucher_amount=voucher_amount,
+            currency_code=tx_currency,
         )
 
     # ----- refunds -----
 
     def _load_past_sale(self, number: int) -> _RefundContext:
-        sale = self.db.execute(f"SELECT {ROUNDING}, cash_step, note FROM sale WHERE id = ?", (number,)).fetchone()
+        if self._has_currency_tables:
+            sale = self.db.execute(
+                f"SELECT {ROUNDING}, sale.cash_step, sale.note, coalesce(sc.currency, ''),"
+                " coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?)"
+                " FROM sale LEFT JOIN sale_currency sc ON sc.sale_id = sale.id WHERE sale.id = ?",
+                (DEFAULT_CURRENCY, number),
+            ).fetchone()
+        else:
+            row = self.db.execute(
+                f"SELECT {ROUNDING}, cash_step, note,"
+                " coalesce(nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''), ?)"
+                " FROM sale WHERE id = ?",
+                (DEFAULT_CURRENCY, number),
+            ).fetchone()
+            sale = (row[0], row[1], row[2], "", row[3]) if row else None
         if not sale:
             raise KeyError(number)
+        sale_currency = str(sale[3] or "").strip().upper()
+        shop_currency = str(sale[4] or DEFAULT_CURRENCY).strip().upper() or DEFAULT_CURRENCY
         rows = self.db.execute(
             "SELECT position, product_key, name, net, quantity, eligible, unit, gross_weight, tare_weight,"
             " tare_source, tax, cost, note, gift_card_code, price, discount_kind, pack_size, pack_price, decimals"
@@ -964,6 +1058,7 @@ class SaleStore:
             note=sale[2],
             notes=[r[12] for r in rows],
             decimals=[bool(r[18]) for r in rows],
+            currency_code=sale_currency,
         )
         return _RefundContext(
             past,
@@ -976,6 +1071,7 @@ class SaleStore:
             paid_before,
             payment_codes,
             {position: str(r[13]) for position, r in enumerate(rows) if r[13]},
+            shop_currency,
         )
 
     def past_sale(self, number: int) -> PastSale:
@@ -1021,6 +1117,28 @@ class SaleStore:
                         " so it cannot be refunded."
                     )
 
+    @staticmethod
+    def _has_stored_value_credit(handover: Handover) -> bool:
+        return any(back.method == GIFT_CARD and back.amount > 0 for back in handover.other)
+
+    @staticmethod
+    def _check_refund_currency(context: _RefundContext, handover: Handover) -> None:
+        """Block cash or stored-value refund credits when the sale currency differs from the active shop currency."""
+        past = context.past
+        current_currency = context.shop_currency
+        if not past.currency_code or past.currency_code == current_currency:
+            return
+        if handover.cash > 0:
+            raise RefundBlocked(
+                f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
+                f" while the till is in {current_currency}."
+            )
+        if SaleStore._has_stored_value_credit(handover):
+            raise RefundBlocked(
+                f"This sale was paid in {past.currency_code}, so it cannot be refunded to store credit"
+                f" or a gift card while the till is in {current_currency}."
+            )
+
     def quotes(
         self,
         number: int,
@@ -1036,14 +1154,41 @@ class SaleStore:
         plan = plan_refund(past.lines, past.tenders, quantities, past.refunds, past.rounding)
         code = validate_code(store_credit_code) if to_store_credit and store_credit_code.strip() else ""
         self._check_gift_lines(context, quantities)
-        return [
+        built = [
             Quote(
                 tuple(quantities),
                 choice,
                 self._hand(context, choice, quantities, cash_instead_of_card, to_store_credit, code),
+                past.currency_code,
             )
             for choice in plan.choices
         ]
+        current_currency = context.shop_currency
+        if past.currency_code and past.currency_code != current_currency:
+            compatible = [
+                quote
+                for quote in built
+                if quote.handover.cash == 0 and not self._has_stored_value_credit(quote.handover)
+            ]
+            if not compatible:
+                has_cash = any(quote.handover.cash > 0 for quote in built)
+                has_stored_value = any(self._has_stored_value_credit(quote.handover) for quote in built)
+                if has_stored_value and not has_cash:
+                    raise RefundBlocked(
+                        f"This sale was paid in {past.currency_code}, so it cannot be refunded to store credit"
+                        f" or a gift card while the till is in {current_currency}."
+                    )
+                if has_stored_value and has_cash:
+                    raise RefundBlocked(
+                        f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash,"
+                        f" store credit, or a gift card while the till is in {current_currency}."
+                    )
+                raise RefundBlocked(
+                    f"This sale was paid in {past.currency_code}, so it cannot be refunded in cash"
+                    f" while the till is in {current_currency}."
+                )
+            return compatible
+        return built
 
     @staticmethod
     def _given_by(method: str, cash_instead_of_card: bool) -> str:
@@ -1271,9 +1416,12 @@ class SaleStore:
                 raise RefundChanged("this sale has changed; look at the refund again") from error
             if confirmed.choice not in plan.choices:
                 raise RefundChanged("this sale has changed; look at the refund again")
+            if confirmed.currency_code and past.currency_code and confirmed.currency_code != past.currency_code:
+                raise RefundChanged("this sale has changed; look at the refund again")
             handover = self._hand(context, confirmed.choice, quantities, cash_instead_of_card, to_store_credit, code)
             if handover != confirmed.handover:
                 raise RefundChanged("the amounts have changed; look at the refund again")
+            self._check_refund_currency(context, handover)
             for back in handover.other:
                 if back.method == GIFT_CARD and back.amount > 0 and not back.gift_card_code:
                     raise ValueError("A store credit code is required.")
@@ -1289,6 +1437,15 @@ class SaleStore:
                  confirmed.choice.money - confirmed.choice.rounding, handover.cash,
                  _handover_text(handover)),
             ).lastrowid  # fmt: skip
+            if self._has_currency_tables:
+                self.db.execute(
+                    "INSERT INTO refund_currency (refund_id, currency)"
+                    " VALUES (?, coalesce("
+                    "(SELECT currency FROM sale_currency WHERE sale_id = ?),"
+                    " nullif(trim((SELECT value FROM setting WHERE name = 'shop.currency')), ''),"
+                    " ?))",
+                    (refund_id, number, DEFAULT_CURRENCY),
+                )
             for position, (quantity, amount) in enumerate(zip(quantities, plan.line_amounts, strict=True)):
                 if not quantity:
                     continue

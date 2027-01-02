@@ -391,3 +391,73 @@ def test_mapping_a_column_by_hand_keeps_the_rules_of_the_file() -> None:
 def test_favourites_is_refused_as_a_category() -> None:
     result = dry_run("key,name,price,category\nk1,Item,5.00,FAVOURITES\n", {})
     assert not result.can_commit
+
+
+def test_jpy_zero_decimal_csv_round_trip_and_validation_hints() -> None:
+    from napos.domain.money import set_active_currency
+
+    set_active_currency("JPY")
+    try:
+        item = Product(
+            "ramen",
+            "Ramen bowl",
+            500,
+            "Food",
+            cost=250,
+            pack_name="Tray",
+            pack_size=6,
+            pack_price=2800,
+        )
+        exported = export_catalog_csv([item])
+        parsed = parse_csv_bytes(exported.encode("utf-8"))
+        assert parsed.rows[0]["price"] == "500"
+        assert parsed.rows[0]["cost"] == "250"
+        assert parsed.rows[0]["pack_price"] == "2800"
+
+        # Round-trip into an empty catalogue and into an existing catalogue.
+        added = dry_run(exported, {})
+        assert not added.errors
+        assert len(added.new_products) == 1
+        assert added.new_products[0].price == 500
+        assert added.new_products[0].cost == 250
+        assert added.new_products[0].pack_price == 2800
+
+        reimported = dry_run(exported, {item.key: item})
+        assert not reimported.errors
+        assert reimported.unchanged_count == 1
+
+        # Decimal inputs are rejected under JPY with whole-number hints (not "at most two decimal places").
+        bad_csv = "key,name,price,cost,pack_name,pack_size,pack_price\nramen,Ramen bowl,5.00,2.50,Tray,6,28.00\n"
+        bad = dry_run(bad_csv, {})
+        assert not bad.can_commit
+        by_col = {err.column: err for err in bad.errors}
+        assert {"price", "cost", "pack_price"} <= set(by_col)
+        for col in ("price", "cost", "pack_price"):
+            assert "two decimal places" not in by_col[col].fix
+            assert "whole" in by_col[col].fix.lower()
+    finally:
+        set_active_currency("USD")
+
+
+@pytest.mark.parametrize("code", ["USD", "EUR", "GBP"])
+def test_two_decimal_currencies_csv_round_trip(code: str) -> None:
+    from napos.domain.money import set_active_currency
+
+    set_active_currency(code)
+    try:
+        item = Product("loaf", "Country loaf", 650, "Food", cost=325, pack_name="Box", pack_size=4, pack_price=2400)
+        exported = export_catalog_csv([item])
+        parsed = parse_csv_bytes(exported.encode("utf-8"))
+        assert parsed.rows[0]["price"] == "6.50"
+        assert parsed.rows[0]["cost"] == "3.25"
+        assert parsed.rows[0]["pack_price"] == "24.00"
+
+        reimported = dry_run(exported, {item.key: item})
+        assert not reimported.errors
+        assert reimported.unchanged_count == 1
+
+        bad = dry_run("key,name,price\nloaf,Country loaf,6.505\n", {})
+        assert bad.errors
+        assert "at most two decimal places" in bad.errors[0].fix
+    finally:
+        set_active_currency("USD")

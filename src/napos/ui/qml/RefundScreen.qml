@@ -498,7 +498,7 @@ Item {
                 Label { width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.textMuted; text: screen.r.paid || "" }
                 Label { visible: !!screen.r.saleNote; width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.r.saleNote ? "Note: " + screen.r.saleNote : "" }
                 Label { font.pixelSize: Theme.fontHeading; text: "Give back" }
-                Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: "$0.00" }
+                Label { visible: !screen.r.gives || screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayLg; font.bold: true; text: (screen.app.currency && screen.app.currency.zero) || "" }
                 Repeater {
                     model: screen.brief ? [] : screen.given
                     Column {
@@ -588,7 +588,6 @@ Item {
     Item {
         anchors.fill: parent
         visible: screen.mode === "done"
-
         TouchScrollArea {
             id: doneScroll
             flickableObjectName: "refundDoneFlickable"
@@ -616,7 +615,7 @@ Item {
                 bottomPadding: 16
                 spacing: 12
                 Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
-                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: "$0.00" }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: (screen.app.currency && screen.app.currency.zero) || "" }
                 Repeater {
                     model: screen.mode === "done" ? screen.given : []
                     Grid {

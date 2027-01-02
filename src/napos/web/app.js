@@ -69,8 +69,11 @@ function validateRow(row) {
     }
     let priceMessage = "";
     if (row.edited && priceChanged) {
-        if (parsedCents === null) priceMessage = "Enter whole cents";
-        else if (parsedCents < 1 || parsedCents > MAX_PRICE) priceMessage = "Enter whole cents (1-" + MAX_PRICE + ")";
+        const unitDesc = initial && initial.currency && initial.currency.code
+            ? (initial.currency.decimals === 0 ? "whole " + initial.currency.code : "whole " + initial.currency.code + " minor units")
+            : "whole minor units";
+        if (parsedCents === null) priceMessage = "Enter " + unitDesc;
+        else if (parsedCents < 1 || parsedCents > MAX_PRICE) priceMessage = "Enter " + unitDesc + " (1-" + MAX_PRICE + ")";
     }
     row.nameInvalid = Boolean(nameMessage);
     row.priceInvalid = Boolean(priceMessage);
@@ -150,12 +153,13 @@ function add(product) {
     rowError.className = "field-error row-error";
     rowError.id = "err-row-" + index;
     rowError.setAttribute("role", "alert");
+    const priceAria = initial && initial.currency && initial.currency.priceAria ? initial.currency.priceAria : "Price";
     price.type = "number";
     price.min = product.cents === 0 ? "0" : "1";
     price.step = "1";
     price.inputMode = "numeric";
     price.value = String(product.cents);
-    price.setAttribute("aria-label", "Price in cents per " + product.unit + " for " + label);
+    price.setAttribute("aria-label", priceAria + " per " + product.unit + " for " + label);
     priceError.className = "field-error";
     priceError.id = "err-price-" + index;
     priceError.setAttribute("role", "alert");
@@ -163,7 +167,8 @@ function add(product) {
     el.insertCell().append([product.category, product.variant, product.key].filter(Boolean).join(" · "), rowError);
     el.insertCell().append(price, " per " + product.unit, priceError);
     if (product.packSize) {
-        el.cells[2].append(document.createElement("br"), "Pack unchanged: " + product.packSize + " for " + product.packCents + "¢");
+        const packText = product.packLabel || String(product.packCents);
+        el.cells[2].append(document.createElement("br"), "Pack unchanged: " + product.packSize + " for " + packText);
     }
     const row = {
         el, product, name, price, nameError, priceError, rowError,
@@ -236,6 +241,10 @@ function failure(error) {
 }
 async function load() {
     initial = await post("/catalogue");
+    const priceHeader = find("#price-header");
+    if (priceHeader && initial.currency && initial.currency.priceColumn) {
+        priceHeader.textContent = initial.currency.priceColumn;
+    }
     staleCatalogue = "";
     find("#shop").value = initial.shop;
     find("#footer").value = initial.footer;
@@ -256,7 +265,8 @@ review.onclick = async () => {
             key:r.product.key, revision:r.product.revision, name:r.name.value, cents:r.parsedCents
         }));
         const result = await post("/review", {
-            previous:[initial.shop, initial.footer], shop:find("#shop").value, footer:find("#footer").value, products
+            previous:[initial.shop, initial.footer, initial.currency ? initial.currency.code : ""],
+            shop:find("#shop").value, footer:find("#footer").value, products
         });
         token = result.token;
         find("ul").replaceChildren(...result.summary.map(text => {

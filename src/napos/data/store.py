@@ -15,7 +15,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import Discount
 from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
 from ..domain.methods import OtherMethod
-from ..domain.money import CASH_STEPS
+from ..domain.money import CASH_STEPS, DEFAULT_CURRENCY, currency_spec
 from ..domain.refunds import CASH as CASH_KEY
 from ..domain.refunds import Plan, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
@@ -227,6 +227,7 @@ class DayClose:
     expected: int
     counted: int
     denominations: dict[int, int] | None = None
+    currency_code: str = ""
 
     @property
     def difference(self) -> int:
@@ -274,6 +275,9 @@ class Store:
             stored_value=self.stored_value,
             customers=self.customers,
             invoices=self.invoices,
+        )
+        self._has_day_close_currency = bool(
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='day_close_currency'").fetchone()
         )
 
     # ----- catalogue and stock (delegated to CatalogStore) -----
@@ -446,9 +450,12 @@ class Store:
                 ("shop.social", clean.social),
                 ("shop.receipt_header", clean.receipt_header),
                 ("shop.receipt_footer", clean.receipt_footer),
+                ("shop.currency", clean.currency_code),
                 ("cash.step", str(clean.cash_step)),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
+            if clean.currency_code != before.currency_code:
+                self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
             if actor and (proposal is not None or before != clean):
                 # Same durable audit as catalogue edits, in the same
                 # transaction, so a settings-only change is attributed too.
@@ -504,7 +511,74 @@ class Store:
             receipt_header=values.get("shop.receipt_header", ""),
             receipt_footer=values.get("shop.receipt_footer", ""),
             cash_step=self.cash_step(),
+            currency_code=values.get("shop.currency", "") or DEFAULT_CURRENCY,
         ).normalized()
+
+    def has_sales_or_products(self) -> bool:
+        """Whether any persisted monetary ledger, catalog, or payout-limit data exists, locking decimal precision changes."""
+        row = self.db.execute(
+            "SELECT EXISTS(SELECT 1 FROM sale LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM product LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM cash_drawer_event WHERE amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout_rate LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM day_close LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_card LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_entry LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_reversal LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM parked_cart LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM pending_checkout LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM discount_code WHERE amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_method WHERE denomination > 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM setting"
+            " WHERE name IN ('payouts.clerk_limit', 'payouts.clerk_daily') AND CAST(value AS INTEGER) > 0 LIMIT 1)"
+        ).fetchone()
+        if row and row[0]:
+            return True
+        raw_own = self.setting("payouts.clerk_own")
+        if raw_own:
+            try:
+                own = json.loads(raw_own)
+            except (TypeError, ValueError):
+                own = None
+            if isinstance(own, dict):
+                for limits in own.values():
+                    if isinstance(limits, list | tuple) and any(
+                        isinstance(value, int) and not isinstance(value, bool) and value > 0 for value in limits
+                    ):
+                        return True
+        return False
+
+    def open_day_currency_switch_block(self) -> str:
+        """Return a reason string when open-day activity, float, held carts, stored-value balances, or unpaid invoices block changing currency, else ''."""
+        if self.db.execute("SELECT 1 FROM pending_checkout LIMIT 1").fetchone():
+            return "Settle the unfinished checkout before changing currency."
+        if self.db.execute("SELECT 1 FROM parked_cart LIMIT 1").fetchone():
+            return "Clear or complete parked carts before changing currency."
+        closed = self.db.execute(
+            "SELECT counted, last_sale, last_refund, last_event, last_payout, last_invoice_payment,"
+            " last_payment_correction, last_stored_value_entry FROM day_close ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        opening, sale, refund, event, payout, invoice, correction, sv_entry = closed or (0, 0, 0, 0, 0, 0, 0, 0)
+        if int(opening) != 0:
+            return "Close the day with a zero drawer balance before changing currency."
+        row = self.db.execute(
+            "SELECT EXISTS(SELECT 1 FROM sale WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM refund WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM cash_drawer_event WHERE id > ? AND amount <> 0 LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payout WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM invoice_payment WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM payment_correction WHERE id > ? LIMIT 1)"
+            " OR EXISTS(SELECT 1 FROM stored_value_entry WHERE id > ? LIMIT 1)",
+            (sale, refund, event, payout, invoice, correction, sv_entry),
+        ).fetchone()
+        if row and row[0]:
+            return "Close the day with a zero drawer balance before changing currency."
+        if self.stored_value.has_outstanding_balance():
+            return "Clear all gift-card and store-credit balances before changing currency."
+        if self.invoices.has_unpaid():
+            return "Settle all unpaid invoices before changing currency."
+        return ""
 
     # ----- branding & themes -----
 
@@ -619,8 +693,10 @@ class Store:
         return step
 
     def put_cash_step(self, step: int) -> None:
-        if isinstance(step, bool) or step not in CASH_STEPS:
-            raise ValueError(f"cash step must be one of {CASH_STEPS}")
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'shop.currency'").fetchone()
+        spec = currency_spec(row[0] if row and row[0] else DEFAULT_CURRENCY)
+        if isinstance(step, bool) or step not in spec.cash_steps:
+            raise ValueError(f"cash step must be one of {spec.cash_steps}")
         with transaction(self.db):
             self.db.execute(
                 "INSERT INTO setting VALUES ('cash.step', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
@@ -677,7 +753,7 @@ class Store:
         query: str = "",
         method_keys: Sequence[str] = (),
         filters: SaleFilter | None = None,
-    ) -> list[tuple[int, str, str, int, int, bool]]:
+    ) -> list[tuple[int, str, str, int, int, bool, str]]:
         return self.sales.recent_sales(
             limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
         )
@@ -867,16 +943,39 @@ class Store:
             " FROM payment_correction WHERE id > ? AND sale_id > ?",
             (CASH_KEY, CASH_KEY, correction, sale),
         ).fetchone()[0]
-        cash_back = self.db.execute(
-            "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
-        ).fetchone()[0]
-        # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
-        others = self.db.execute(
-            "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
-            " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
-            " ORDER BY min(rowid)",
-            (refund, CASH_KEY),
-        ).fetchall()
+        active_code = self.shop_profile().currency_code
+        has_refund_currency = (
+            self.db.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refund_currency'").fetchone()
+            is not None
+        )
+        if has_refund_currency:
+            cash_back = self.db.execute(
+                "SELECT coalesce(sum(r.money_paid), 0) FROM refund r"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = r.id"
+                " WHERE r.id > ? AND coalesce(rc.currency, ?) = ?",
+                (refund, active_code, active_code),
+            ).fetchone()[0]
+            # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+            others = self.db.execute(
+                "SELECT CASE WHEN m.held THEN m.method ELSE m.given_by END AS way, sum(m.amount)"
+                " FROM refund_method m"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = m.refund_id"
+                " WHERE m.refund_id > ? AND (m.held OR m.given_by <> ?)"
+                " AND coalesce(rc.currency, ?) = ?"
+                " GROUP BY way HAVING sum(m.amount) > 0 ORDER BY min(m.rowid)",
+                (refund, CASH_KEY, active_code, active_code),
+            ).fetchall()
+        else:
+            cash_back = self.db.execute(
+                "SELECT coalesce(sum(money_paid), 0) FROM refund WHERE id > ?", (refund,)
+            ).fetchone()[0]
+            # Cash is what was handed over, after rounding, so its unrounded parts are left out here.
+            others = self.db.execute(
+                "SELECT CASE WHEN held THEN method ELSE given_by END AS way, sum(amount) FROM refund_method"
+                " WHERE refund_id > ? AND (held OR given_by <> ?) GROUP BY way HAVING sum(amount) > 0"
+                " ORDER BY min(rowid)",
+                (refund, CASH_KEY),
+            ).fetchall()
         refunds = [(CASH_KEY, cash_back)] if cash_back else []
         top_ups, drops, events = self.db.execute(
             "SELECT coalesce(sum(max(amount, 0)), 0), coalesce(sum(max(-amount, 0)), 0), count(*)"
@@ -889,9 +988,17 @@ class Store:
         sale_tax = self.db.execute("SELECT coalesce(sum(tax), 0) FROM sale_line WHERE sale_id > ?", (sale,)).fetchone()[
             0
         ]
-        refund_tax = self.db.execute(
-            "SELECT coalesce(sum(tax), 0) FROM refund_line WHERE refund_id > ?", (refund,)
-        ).fetchone()[0]
+        if has_refund_currency:
+            refund_tax = self.db.execute(
+                "SELECT coalesce(sum(l.tax), 0) FROM refund_line l"
+                " LEFT JOIN refund_currency rc ON rc.refund_id = l.refund_id"
+                " WHERE l.refund_id > ? AND coalesce(rc.currency, ?) = ?",
+                (refund, active_code, active_code),
+            ).fetchone()[0]
+        else:
+            refund_tax = self.db.execute(
+                "SELECT coalesce(sum(tax), 0) FROM refund_line WHERE refund_id > ?", (refund,)
+            ).fetchone()[0]
 
         def last(table: str, before: int) -> int:
             return int(self.db.execute(f"SELECT max(coalesce(max(id), 0), ?) FROM {table}", (before,)).fetchone()[0])
@@ -974,6 +1081,11 @@ class Store:
                 (DRAWER_COUNT_SETTING, payload),
             )
 
+    def clear_drawer_count(self) -> None:
+        """Remove any saved open-day drawer count."""
+        with transaction(self.db):
+            self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
+
     def close_day(
         self,
         closed_by: str,
@@ -1004,7 +1116,8 @@ class Store:
             if self.day_totals() != confirmed:
                 raise ValueError("something was saved since the count; count again")
             at = self.clock()
-            self.db.execute(
+            close_currency = (self.setting("shop.currency") or "").strip().upper() or DEFAULT_CURRENCY
+            close_id = self.db.execute(
                 "INSERT INTO day_close (at, closed_by, opening_float, cash_sales, cash_refunds, top_ups, drops,"
                 " expected, counted, last_sale, last_refund, last_event, payouts, last_payout, invoice_cash,"
                 " last_invoice_payment, cash_corrections, last_payment_correction, denominations,"
@@ -1015,7 +1128,12 @@ class Store:
                  confirmed.last_event, confirmed.payouts, confirmed.last_payout, confirmed.invoice_cash,
                  confirmed.last_invoice_payment, confirmed.drawer_corrections, confirmed.last_payment_correction,
                  denoms_json, confirmed.last_stored_value_entry),
-            )  # fmt: skip
+            ).lastrowid  # fmt: skip
+            if self._has_day_close_currency:
+                self.db.execute(
+                    "INSERT INTO day_close_currency (close_id, currency) VALUES (?, ?)",
+                    (close_id, close_currency),
+                )
             self.db.execute("DELETE FROM setting WHERE name = ?", (DRAWER_COUNT_SETTING,))
         maintain_database(self.db)
-        return DayClose(at, closed_by, expected, counted, normalized)
+        return DayClose(at, closed_by, expected, counted, normalized, close_currency)

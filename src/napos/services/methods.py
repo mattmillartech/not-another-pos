@@ -7,7 +7,7 @@ from typing import Any
 from uuid import uuid4
 
 from ..domain.methods import MAX_FACE, OtherMethod
-from ..domain.money import money, parse_decimal
+from ..domain.money import active_currency, money, parse_decimal
 from ..domain.payouts import tidy
 from ..domain.reports import NO_CATEGORY
 from .till import Till
@@ -75,7 +75,7 @@ class MethodDesk:
         if not self.one or not self.pricing:
             return
         try:
-            face = parse_decimal(typed, 2)
+            face = parse_decimal(typed, active_currency().decimals)
         except ValueError:
             face = 0
         if not 0 < face <= MAX_FACE:

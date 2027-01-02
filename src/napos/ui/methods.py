@@ -8,6 +8,7 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
+from ..domain.money import active_currency, format_entry
 from ..domain.sale import Sale
 from ..services.methods import MethodDesk
 from ..services.till import SaveFailed
@@ -53,7 +54,14 @@ class MethodsController(QObject):
     def view(self) -> dict[str, Any]:
         if self._host.screen() != "methods" or not self._host.elevated():
             return {}
-        return {**self.build_view(), "entry": self._get_entry()}
+        spec = active_currency()
+        entry = self._get_entry()
+        return {
+            **self.build_view(),
+            "entry": entry,
+            "entryText": format_entry(entry, spec),
+            "allowDecimal": spec.decimals > 0,
+        }
 
     def sync_methods(self) -> None:
         self._sale().methods = self._host.till.methods  # what has been paid on it keeps the rules it had

@@ -19,7 +19,7 @@ from .devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
 from .discount import PERCENT_POINTS
 from .invoices import DEFAULT_TERM, TERM_DAYS
 from .methods import MAX_FACE, NAME_LENGTH, OtherMethod
-from .money import CASH_STEPS
+from .money import DEFAULT_CURRENCY, currency_spec
 from .reports import COLUMNS, GROUPS, PERIODS, REPORTS, Layout
 from .scale import WeighSettings
 from .shop import (
@@ -79,6 +79,7 @@ _SHOP_KEYS = frozenset(
         "receipt_header",
         "receipt_footer",
         "cash_step",
+        "currency_code",
         "currency_precision",
     }
 )
@@ -408,6 +409,12 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
     bundle.shop.check()
     bundle.branding.check()
     clean_shop = bundle.shop.normalized()
+    spec = currency_spec(clean_shop.currency_code)
+    if bundle.currency_precision != spec.decimals:
+        raise ConfigValidationError(
+            f"Incompatible currency_precision {bundle.currency_precision} for {spec.code}: "
+            f"expected {spec.decimals} decimal places."
+        )
     clean_branding = bundle.branding.normalized()
     encoded_logo = base64.b64encode(clean_branding.logo_png).decode("ascii") if clean_branding.logo_png else ""
     payload: dict[str, Any] = {
@@ -425,6 +432,7 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
                 "receipt_header": clean_shop.receipt_header,
                 "receipt_footer": clean_shop.receipt_footer,
                 "cash_step": clean_shop.cash_step,
+                "currency_code": clean_shop.currency_code,
                 "currency_precision": bundle.currency_precision,
             },
             "branding": {
@@ -569,14 +577,22 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         shop_raw, "receipt_footer", section="config.shop", max_len=SHOP_FIELD_MAX_LENGTHS["receipt_footer"]
     )
     _reject_path_traversal_or_host_path(receipt_footer.strip(), "config.shop.receipt_footer")
+    if "currency_code" in shop_raw:
+        raw_currency = _require_str(shop_raw, "currency_code", section="config.shop", max_len=8)
+        try:
+            spec = currency_spec(raw_currency)
+        except ValueError as error:
+            raise ConfigValidationError(f"Unsupported currency_code {raw_currency!r}.") from error
+    else:
+        spec = currency_spec(DEFAULT_CURRENCY)
     cash_step = _require_int(shop_raw, "cash_step", section="config.shop", minimum=1, maximum=100)
-    if cash_step not in CASH_STEPS:
-        raise ConfigValidationError(f"Unsupported cash_step {cash_step}. Allowed: {CASH_STEPS}.")
+    if cash_step not in spec.cash_steps:
+        raise ConfigValidationError(f"Unsupported cash_step {cash_step} for {spec.code}. Allowed: {spec.cash_steps}.")
     currency_precision = _require_int(shop_raw, "currency_precision", section="config.shop", minimum=0, maximum=6)
-    if currency_precision != CURRENCY_PRECISION:
+    if currency_precision != spec.decimals:
         raise ConfigValidationError(
-            f"Incompatible currency_precision {currency_precision}: NAPOS requires {CURRENCY_PRECISION} decimal places "
-            "(locked for integer-cent accounting)."
+            f"Incompatible currency_precision {currency_precision} for {spec.code}: "
+            f"expected {spec.decimals} decimal places."
         )
     shop = ShopProfile(
         name=shop_name,
@@ -588,6 +604,7 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         receipt_header=receipt_header,
         receipt_footer=receipt_footer,
         cash_step=cash_step,
+        currency_code=spec.code,
     )
     try:
         shop.check()

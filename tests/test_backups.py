@@ -517,6 +517,11 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
     later = threading.Timer(PUMP, released.set)  # rule20-signal: the event is also set in the finally block
     try:
         screens.app.backups.tick()
+        # rule20-signal: ends when the first copy starts; fails if nothing is left running to start it
+        while not started:
+            assert screens.app.backups.running, "the copy never started"
+            QCoreApplication.processEvents()
+            time.sleep(PUMP)
         sell(screens.app.till, 1)
         screens.clock += 60
         later.start()
@@ -524,6 +529,7 @@ def test_closing_waits_for_a_copy_in_progress_and_takes_another(
         assert len(started) == 2
         assert sales_in(copies(folder)[-1], screens.app.till) == 1
     finally:
+        later.cancel()
         released.set()
 
 

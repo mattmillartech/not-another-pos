@@ -1139,6 +1139,59 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
     BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
     """,
+    # 50: immutable currency recorded per sale and refund so historical reprints keep the currency
+    # in effect when each transaction was recorded. Legacy rows without an explicit currency inherit
+    # the shop's configured currency at upgrade time, defaulting to USD.
+    """
+    CREATE TABLE sale_currency (
+        sale_id INTEGER PRIMARY KEY REFERENCES sale(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO sale_currency (sale_id, currency)
+    SELECT id, coalesce(nullif((SELECT value FROM setting WHERE name = 'shop.currency'), ''), 'USD')
+    FROM sale;
+    CREATE TRIGGER sale_currency_no_update BEFORE UPDATE ON sale_currency
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never changed'); END;
+    CREATE TRIGGER sale_currency_no_delete BEFORE DELETE ON sale_currency
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never deleted'); END;
+    CREATE TRIGGER sale_currency_no_replace BEFORE INSERT ON sale_currency
+    WHEN EXISTS (SELECT 1 FROM sale_currency WHERE sale_id = NEW.sale_id)
+    BEGIN SELECT RAISE(ABORT, 'sale currency is never replaced'); END;
+
+    CREATE TABLE refund_currency (
+        refund_id INTEGER PRIMARY KEY REFERENCES refund(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO refund_currency (refund_id, currency)
+    SELECT r.id, coalesce((SELECT sc.currency FROM sale_currency sc WHERE sc.sale_id = r.sale_id), 'USD')
+    FROM refund r;
+    CREATE TRIGGER refund_currency_no_update BEFORE UPDATE ON refund_currency
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never changed'); END;
+    CREATE TRIGGER refund_currency_no_delete BEFORE DELETE ON refund_currency
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never deleted'); END;
+    CREATE TRIGGER refund_currency_no_replace BEFORE INSERT ON refund_currency
+    WHEN EXISTS (SELECT 1 FROM refund_currency WHERE refund_id = NEW.refund_id)
+    BEGIN SELECT RAISE(ABORT, 'refund currency is never replaced'); END;
+    """,
+    # 51: immutable currency recorded per day_close so historical Z-reports and close history
+    # keep the currency in effect when each day was closed. Legacy rows inherit shop.currency
+    # at upgrade time, defaulting to USD.
+    """
+    CREATE TABLE day_close_currency (
+        close_id INTEGER PRIMARY KEY REFERENCES day_close(id),
+        currency TEXT NOT NULL CHECK (currency <> '')
+    );
+    INSERT INTO day_close_currency (close_id, currency)
+    SELECT id, coalesce(nullif((SELECT value FROM setting WHERE name = 'shop.currency'), ''), 'USD')
+    FROM day_close;
+    CREATE TRIGGER day_close_currency_no_update BEFORE UPDATE ON day_close_currency
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never changed'); END;
+    CREATE TRIGGER day_close_currency_no_delete BEFORE DELETE ON day_close_currency
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never deleted'); END;
+    CREATE TRIGGER day_close_currency_no_replace BEFORE INSERT ON day_close_currency
+    WHEN EXISTS (SELECT 1 FROM day_close_currency WHERE close_id = NEW.close_id)
+    BEGIN SELECT RAISE(ABORT, 'day close currency is never replaced'); END;
+    """,
 )
 
 

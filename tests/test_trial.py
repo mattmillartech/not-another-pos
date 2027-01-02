@@ -252,6 +252,7 @@ def test_the_count_of_wrong_tries_survives_a_restart(tmp_path: Path) -> None:
     till, _ = open_past_setup(tmp_path)
     controller = Controller(till)
     controller.now = lambda: 1000.0
+    controller.monotonic = lambda: 50.0
     controller.start("Alex")
     admin(controller)
     controller.go("sell")

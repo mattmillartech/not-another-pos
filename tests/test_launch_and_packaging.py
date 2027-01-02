@@ -146,13 +146,15 @@ def test_parse_args_rejects_invalid_mode_combinations(arguments: list[str]) -> N
 
 
 def test_make_view_sets_mode_aware_window_title(qt_app: QGuiApplication, tmp_path: Path) -> None:
-    demo_view = make_view(Controller())
+    demo_controller = Controller()
+    demo_view = make_view(demo_controller)
     try:
         assert demo_view.title() == "Not Another POS (demo)"
         assert (demo_view.width(), demo_view.height()) == (1024, 768)
     finally:
         demo_view.setSource(QUrl())
         demo_view.close()
+        demo_controller.till.close()
 
     till, _ = open_past_setup(tmp_path)
     try:

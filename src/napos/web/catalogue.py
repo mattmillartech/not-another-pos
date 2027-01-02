@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, Proposal, mapping, text
 from ..data.database import transaction
+from ..domain.money import CurrencySpec, currency_spec, money
 from ..domain.sale import Product
 from ..domain.shop import SHOP_FIELD_MAX_LENGTHS, ShopProfile, has_control_char
 from ..services.agent import enqueue_web_proposals
@@ -59,6 +60,31 @@ class CatalogueError(ValueError):
         return payload
 
 
+def _web_amount(minor_units: int, spec: CurrencySpec) -> str:
+    if spec.decimals == 0 or not spec.minor_unit:
+        return money(minor_units, spec)
+    gap = " " if spec.minor_space else ""
+    return f"{minor_units}{gap}{spec.minor_unit}"
+
+
+def _currency_meta(spec: CurrencySpec) -> dict[str, object]:
+    if spec.decimals == 0:
+        return {
+            "code": spec.code,
+            "symbol": spec.symbol,
+            "decimals": spec.decimals,
+            "priceColumn": f"Price ({spec.code})",
+            "priceAria": f"Price in {spec.code}",
+        }
+    return {
+        "code": spec.code,
+        "symbol": spec.symbol,
+        "decimals": spec.decimals,
+        "priceColumn": f"Price ({spec.code} {spec.minor_unit})",
+        "priceAria": f"Price in {spec.code} minor units ({spec.minor_unit})",
+    }
+
+
 def _edited(value: object, original: str, label: str, *, optional: bool = False) -> str:
     if value == original:
         return original
@@ -95,6 +121,7 @@ class Catalogue:
     def snapshot(self, administrator: str | None = None) -> dict[str, object]:
         self._authorize(administrator)
         profile = self.till.shop_profile
+        spec = currency_spec(profile.currency_code)
         return {
             "shop": profile.name,
             "shortName": profile.short_name,
@@ -103,6 +130,7 @@ class Catalogue:
             "address": profile.address,
             "social": profile.social,
             "footer": profile.receipt_footer,
+            "currency": _currency_meta(spec),
             "products": [
                 {
                     "key": p.key,
@@ -112,6 +140,7 @@ class Catalogue:
                     "cents": p.price,
                     "packSize": p.pack_size,
                     "packCents": p.pack_price,
+                    "packLabel": _web_amount(p.pack_price, spec) if p.pack_size else "",
                     "unit": p.unit if p.weighed else "item",
                     "revision": self.till.catalog_revisions[p.key],
                 }
@@ -130,6 +159,7 @@ class Catalogue:
         has_identity_fields = any(raw_key in body for raw_key, _, _ in _IDENTITY_FIELDS)
         previous = body.get("previous")
         current_base = [current.name, current.receipt_footer]
+        current_base_currency = [current.name, current.receipt_footer, current.currency_code]
         current_full_list = [
             current.name,
             current.short_name,
@@ -139,6 +169,7 @@ class Catalogue:
             current.social,
             current.receipt_footer,
         ]
+        current_full_list_currency = [*current_full_list, current.currency_code]
         current_full_dict = {
             "shop": current.name,
             "shortName": current.short_name,
@@ -148,13 +179,19 @@ class Catalogue:
             "social": current.social,
             "footer": current.receipt_footer,
         }
+        current_full_dict_currency = {**current_full_dict, "currency": current.currency_code}
         if isinstance(previous, dict):
-            previous_ok = previous == current_full_dict
+            previous_ok = previous in (current_full_dict, current_full_dict_currency)
         elif isinstance(previous, list):
             if has_identity_fields:
-                previous_ok = previous == current_full_list
+                previous_ok = previous in (current_full_list, current_full_list_currency)
             else:
-                previous_ok = previous in (current_base, current_full_list)
+                previous_ok = previous in (
+                    current_base,
+                    current_base_currency,
+                    current_full_list,
+                    current_full_list_currency,
+                )
         else:
             previous_ok = False
         if not previous_ok:
@@ -205,6 +242,7 @@ class Catalogue:
         ):
             if before != after:
                 summary.append(f"{label} · {before} → {after}")
+        spec = currency_spec(current.currency_code)
         seen: set[str] = set()
         for row in rows:
             record = mapping(row)
@@ -223,8 +261,9 @@ class Catalogue:
             if old.hidden or record.get("revision") != self.till.catalog_revisions[key]:
                 raise CatalogueError(f"{label}: Product changed. Reload first.", code="stale_revision", key=key)
             if type(cents) is not int or not (1 <= cents <= MAX_PRICE or cents == old.price):
+                unit_desc = f"whole {spec.code}" if spec.decimals == 0 else f"whole {spec.code} minor units"
                 raise CatalogueError(
-                    f"{label}: Enter a positive price in whole cents.",
+                    f"{label}: Enter a positive price in {unit_desc}.",
                     code="invalid_input",
                     key=key,
                     field="price",
@@ -237,10 +276,14 @@ class Catalogue:
             if changed != old:
                 updates[key] = changed
                 unit = old.unit if old.weighed else "item"
-                pack = f" · Unchanged pack: {old.pack_size} for {old.pack_price}¢" if old.pack_size else ""
+                pack = (
+                    f" · Unchanged pack: {old.pack_size} for {_web_amount(old.pack_price, spec)}"
+                    if old.pack_size
+                    else ""
+                )
                 summary.append(
                     f"{key} · Size {old.size_label or '—'} · {old.name!r} "
-                    f"({old.price}¢ per {unit}) → {name!r} ({cents}¢ per {unit}){pack}"
+                    f"({_web_amount(old.price, spec)} per {unit}) → {name!r} ({_web_amount(cents, spec)} per {unit}){pack}"
                 )
         for key, updated in updates.items():
             if updated.name.casefold() == self.till.products[key].name.casefold():

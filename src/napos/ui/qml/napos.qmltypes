@@ -543,11 +543,19 @@ Module {
             isReadonly: true
         }
         Property {
+            name: "currency"
+            type: "QVariantMap"
+            read: "currency"
+            notify: "changed"
+            index: 33
+            isReadonly: true
+        }
+        Property {
             name: "view"
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 33
+            index: 34
             isReadonly: true
         }
         Property {
@@ -555,7 +563,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 34
+            index: 35
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -2381,6 +2389,16 @@ Module {
         }
         Signal { name: "changed" }
         Method { name: "setupEditShopName" }
+        Method { name: "openCurrencyPicker" }
+        Method { name: "closeCurrencyPicker" }
+        Method {
+            name: "turnCurrencyPicker"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "chooseCurrency"
+            Parameter { name: "a1"; type: "QString" }
+        }
         Method {
             name: "setupCashStep"
             Parameter { name: "a1"; type: "int" }
@@ -2414,6 +2432,16 @@ Module {
         Signal { name: "changed" }
         Method {
             name: "setSection"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "openCurrencyPicker" }
+        Method { name: "closeCurrencyPicker" }
+        Method {
+            name: "turnCurrencyPicker"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "chooseCurrency"
             Parameter { name: "a1"; type: "QString" }
         }
         Method { name: "editShopName" }

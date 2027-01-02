@@ -367,6 +367,35 @@ def test_a_full_day_with_both_warnings_fits_the_close(shop: Shop, corrected: boo
     shop.clear()
 
 
+def test_eur_close_denominations_fit_1024x768(shop: Shop) -> None:
+    """All 13 EUR denominations (including 2c) fit CloseScreen at 1024x768 with warnings and >=48px targets."""
+    from napos.domain.shop import ShopProfile
+
+    app = shop.app
+    app.till.set_shop_profile(ShopProfile(name=app.till.shop_profile.name, currency_code="EUR", cash_step=1))
+    app.tap("coffee")
+    app.holdCart()
+    shop.admin("close")
+    app.setCloseMode("denominations")
+    app.stepDenomination(2, 3)
+    app.saveCount()
+    # Create a sale after saving the count so the stale-count warning also renders alongside parked basket.
+    app.go("sell")
+    app.tap("coffee")
+    app.go("pay")
+    app.quickCash(0)
+    app.acceptCash()
+    app.newSale()
+    close = shop.admin("close")
+    app.setCloseMode("denominations")
+    assert close["stale"] and close["parkedCount"] == 1
+    labels = [d["label"] for d in app.view["close"]["denominations"]]
+    assert len(labels) == 13
+    assert "2c" in labels
+    shop.clear()
+    assert shop.read("2c \u00d7 0").at.bottom() <= 768
+
+
 @pytest.mark.parametrize("corrected", [False, True])
 @pytest.mark.parametrize("stale", [False, True])
 def test_a_full_day_with_stored_value_and_wrapped_invoices_fits_the_close(
@@ -1059,6 +1088,7 @@ def test_settings_with_five_tax_rates_and_hardware_clears_error_label(shop: Shop
 
 
 def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Path) -> None:
+    shop.app.till.close()
     till = demo_till()
     exchange = tmp_path / "exchange"
     till.agent_dir = exchange
@@ -1143,6 +1173,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
 def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
     shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    shop.app.till.close()
     till = demo_till()
     base_price = till.products["pie"].price
 
@@ -1247,6 +1278,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
 def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
     shop: Shop, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    shop.app.till.close()
     till = demo_till()
     exchange = tmp_path / "exchange"
     till.agent_dir = exchange
@@ -1397,6 +1429,7 @@ def test_a_long_supplier_fits_the_product_screen_and_its_report(shop: Shop) -> N
 
 
 def test_the_backup_warning_and_screen_fit(shop: Shop, tmp_path: Path) -> None:
+    shop.app.till.close()
     till, _ = open_past_setup(tmp_path / "till")
     shop.view.setSource(QUrl())
     shop.view.close()
@@ -1662,6 +1695,7 @@ def test_devices_screen_fit_rescan_print_progress_and_disabled_reasons(shop: Sho
         def ports(self) -> list[str]:
             return ["COM3"]
 
+    shop.app.till.close()
     till, _ = open_past_setup(tmp_path / "till")
     shop.view.setSource(QUrl())
     shop.view.close()
@@ -1955,6 +1989,7 @@ def test_every_corrected_way_can_be_read_at_the_close(shop: Shop) -> None:
 
 
 def test_the_corrections_button_and_a_backup_warning_share_the_header(shop: Shop, tmp_path: Path) -> None:
+    shop.app.till.close()
     till, _ = open_past_setup(tmp_path / "till")
     shop.view.setSource(QUrl())
     shop.view.close()
@@ -2013,6 +2048,7 @@ def test_backup_header_shortcuts_chooser_busy_and_error_message(
     from napos.services import backups
     from napos.ui.state import Good
 
+    shop.app.till.close()
     till, _ = open_past_setup(tmp_path / "till")
     shop.view.setSource(QUrl())
     shop.view.close()

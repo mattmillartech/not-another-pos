@@ -72,9 +72,18 @@ Item {
         x: 16
         y: 464
         spacing: 8
-        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: componentRoot.app.shop.setCashStep(1) }
-        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 5; text: "5\u00a2"; onTapped: componentRoot.app.shop.setCashStep(5) }
-        Btn { width: 156; height: 56; size: Theme.fontMd; selected: componentRoot.s.cashStep === 10; text: "10\u00a2"; onTapped: componentRoot.app.shop.setCashStep(10) }
+        Repeater {
+            model: componentRoot.s.cashSteps || []
+            Btn {
+                required property var modelData
+                width: 156
+                height: 56
+                size: Theme.fontMd
+                selected: componentRoot.s.cashStep === modelData.step
+                text: modelData.label
+                onTapped: componentRoot.app.shop.setCashStep(modelData.step)
+            }
+        }
     }
     Label { x: 16; y: 530; width: 484; text: "Default invoice payment terms" }
     Row {

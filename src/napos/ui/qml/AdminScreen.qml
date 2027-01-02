@@ -461,7 +461,7 @@ Item {
                             objectName: "bulkPriceFixedBtn"
                             width: 148; height: 48; size: 15
                             selected: componentRoot.a.bulkPriceMode === "fixed"
-                            text: "Fixed $"
+                            text: componentRoot.a.bulkPriceFixedLabel || ("Fixed " + componentRoot.a.currency.symbol)
                             onTapped: componentRoot.app.editBulkPrice("fixed", 0)
                         }
                     }
@@ -477,7 +477,7 @@ Item {
                             verticalAlignment: Text.AlignVCenter
                             font.pixelSize: Theme.fontSm
                             color: Theme.textMuted
-                            text: "Choose Percent % or Fixed $ to adjust prices"
+                            text: componentRoot.a.bulkPricePrompt || ("Choose Percent % or Fixed " + componentRoot.a.currency.symbol + " to adjust prices")
                         }
                         Row {
                             x: 8; y: 8; spacing: 6
@@ -485,14 +485,14 @@ Item {
                             Btn {
                                 objectName: "bulkPriceStepBigDown"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "-5%" : "-$1.00"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -5 : -100)
+                                text: componentRoot.a.bulkPriceStepBigDownLabel || "-5%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepBigDown || 0)
                             }
                             Btn {
                                 objectName: "bulkPriceStepSmallDown"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "-1%" : "-$0.25"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? -1 : -25)
+                                text: componentRoot.a.bulkPriceStepSmallDownLabel || "-1%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepSmallDown || 0)
                             }
                         }
                         Label {
@@ -511,23 +511,24 @@ Item {
                             Btn {
                                 objectName: "bulkPriceStepSmallUp"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "+1%" : "+$0.25"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 1 : 25)
+                                text: componentRoot.a.bulkPriceStepSmallUpLabel || "+1%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepSmallUp || 0)
                             }
                             Btn {
                                 objectName: "bulkPriceStepBigUp"
                                 width: 68; height: 48; size: 15
-                                text: componentRoot.a.bulkPriceMode === "percent" ? "+5%" : "+$1.00"
-                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceMode === "percent" ? 5 : 100)
+                                text: componentRoot.a.bulkPriceStepBigUpLabel || "+5%"
+                                onTapped: componentRoot.app.editBulkPrice(componentRoot.a.bulkPriceMode, componentRoot.a.bulkPriceStepBigUp || 0)
                             }
                         }
                     }
                     Label {
+                        objectName: "bulkPriceHint"
                         x: 10; y: 162; width: 460; height: 24
                         verticalAlignment: Text.AlignVCenter
                         font.pixelSize: Theme.fontSm
                         color: Theme.textMuted
-                        text: "Prices round to nearest cent and stay above $0.00"
+                        text: componentRoot.a.bulkPriceHint || ""
                     }
                 }
 
@@ -674,10 +675,10 @@ Item {
                             : componentRoot.a.receiving
                                 ? "Receive " + (componentRoot.a.entry || "0") + (componentRoot.a.unit ? " " + componentRoot.a.unit : "")
                                 : componentRoot.a.editingCost
-                                    ? "Unit cost $" + (componentRoot.a.entry || "0")
-                                    : "Price $" + (componentRoot.a.entry || "0")
+                                    ? "Unit cost " + ((componentRoot.a.currency && componentRoot.a.currency.entry) || "")
+                                    : "Price " + ((componentRoot.a.currency && componentRoot.a.currency.entry) || "")
                 }
-                Keypad { app: componentRoot.app; y: 52; keyHeight: 64 }
+                Keypad { app: componentRoot.app; y: 52; keyHeight: 64; allowDecimal: (componentRoot.a.activePanel === "pricing" || componentRoot.a.activePanel === "cost") ? !!(componentRoot.a.currency && componentRoot.a.currency.allowDecimal) : true }
                 Btn {
                     visible: componentRoot.a.activePanel !== "threshold"
                     x: 0; y: 348; width: componentRoot.a.activePanel === "cost" ? 116 : 128; height: 64; text: "Cancel"; onTapped: componentRoot.app.pick(componentRoot.a.key)
@@ -694,7 +695,7 @@ Item {
                     x: componentRoot.a.editingCost ? 260 : 136; y: 348; width: componentRoot.a.editingCost ? 204 : 328; height: 64; primary: true
                     text: componentRoot.a.editingTare ? "Save tare" : componentRoot.a.receiving ? "Receive stock" : componentRoot.a.editingCost ? "Save cost" : "Save price"
                     enabled: componentRoot.a.editingTare ? !!componentRoot.a.entry : componentRoot.a.receiving ? !!componentRoot.a.entry : componentRoot.a.editingCost ? !!componentRoot.a.canSaveCost : !!componentRoot.a.canSavePrice
-                    reason: componentRoot.a.editingTare ? "Enter a tare" : componentRoot.a.receiving ? "Enter a quantity" : componentRoot.a.editingCost ? "Enter a cost" : (componentRoot.a.priceHint ? "Price must be over $0" : "Enter a price")
+                    reason: componentRoot.a.editingTare ? "Enter a tare" : componentRoot.a.receiving ? "Enter a quantity" : componentRoot.a.editingCost ? "Enter a cost" : (componentRoot.a.priceHint ? "Price must be over " + ((componentRoot.a.currency && componentRoot.a.currency.zero) || "") : "Enter a price")
                     onTapped: componentRoot.a.editingTare ? componentRoot.app.saveTare() : componentRoot.a.receiving ? componentRoot.app.saveReceive() : componentRoot.a.editingCost ? componentRoot.app.saveCost() : componentRoot.app.savePrice()
                 }
                 Btn {
@@ -741,9 +742,9 @@ Item {
                     enabled: !componentRoot.a.decimals
                     Btn { width: 156; height: 56; size: 16; text: "Name: " + (componentRoot.a.packName || "none"); onTapped: componentRoot.app.editPackName() }
                     Btn { width: 156; height: 56; size: 16; selected: !componentRoot.a.decimals && componentRoot.a.packField === "size"; text: "Pieces: " + (componentRoot.a.packSize || "none"); onTapped: componentRoot.app.pickPackField("size") }
-                    Btn { width: 152; height: 56; size: 16; selected: !componentRoot.a.decimals && componentRoot.a.packField === "price"; text: "Price: $" + (componentRoot.a.packPrice || "0"); onTapped: componentRoot.app.pickPackField("price") }
+                    Btn { width: 152; height: 56; size: 16; selected: !componentRoot.a.decimals && componentRoot.a.packField === "price"; text: "Price: " + (componentRoot.a.packPriceDisplay || (componentRoot.a.currency && componentRoot.a.currency.zero) || ""); onTapped: componentRoot.app.pickPackField("price") }
                 }
-                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; enabled: !componentRoot.a.decimals; allowDecimal: componentRoot.a.packField === "price" }
+                Keypad { app: componentRoot.app; y: 188; keyHeight: 54; enabled: !componentRoot.a.decimals; allowDecimal: componentRoot.a.packField === "price" && !!(componentRoot.a.currency && componentRoot.a.currency.allowDecimal) }
                 Column {
                     x: 344
                     y: 188

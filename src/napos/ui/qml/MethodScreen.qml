@@ -76,8 +76,8 @@ Item {
         x: 532; y: 72
         visible: !!screen.m.pricing
         Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.one.name || "") + " is worth" }
-        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.m.entry || "0") }
-        Keypad { app: screen.app; y: 100; keyHeight: 64 }
+        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: screen.m.entryText || "" }
+        Keypad { app: screen.app; y: 100; keyHeight: 64; allowDecimal: !!screen.m.allowDecimal }
         Btn { x: 0; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.methods.methodPick(screen.m.key) }
         Btn { x: 136; y: 396; width: 328; height: 64; primary: true; text: "Save the value"; enabled: screen.m.entry !== ""; onTapped: screen.app.methods.methodSaveFace() }
     }

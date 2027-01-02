@@ -48,8 +48,8 @@ Item {
         x: 532; y: 128
         visible: !!screen.p.pricing
         Label { width: 480; font.pixelSize: Theme.fontHeading; font.bold: true; text: "What one " + (screen.p.newUnit || screen.one.unit || "") + " pays" }
-        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: "$" + (screen.p.entry || "0") }
-        Keypad { app: screen.app; y: 100; keyHeight: 64 }
+        Label { y: 40; font.pixelSize: Theme.fontDisplayMd; text: (screen.app.currency && screen.app.currency.entry) || "" }
+        Keypad { app: screen.app; y: 100; keyHeight: 64; allowDecimal: !!(screen.app.currency && screen.app.currency.allowDecimal) }
         Btn { x: 0; y: 396; width: 128; height: 64; text: "Cancel"; onTapped: screen.app.payouts.payoutPick(0) }
         Btn { x: 136; y: 396; width: 328; height: 64; primary: true; text: "Save rate"; enabled: (screen.p.entry || "") !== ""; onTapped: screen.app.payouts.payoutSavePrice() }
     }

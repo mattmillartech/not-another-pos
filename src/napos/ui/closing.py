@@ -20,7 +20,6 @@ from ..domain.reports import Corrected
 from ..domain.stored_value import StoredValueSummary
 from ..services.access import Attempt
 from ..services.day_close import (
-    DENOMINATIONS,
     DayCloseService,
     DaySummary,
     corrections_listed,
@@ -28,6 +27,7 @@ from ..services.day_close import (
     denomination_label,
     denomination_lines,
     denomination_total,
+    denominations_for,
     format_x_report,
     format_z_report,
 )
@@ -65,9 +65,9 @@ class DrawerAction:
     request: str = field(default_factory=lambda: uuid4().hex)  # so a retry cannot record it twice
 
 
-def _over_short(cents: int) -> str:
+def _over_short(cents: int, currency: str | None = None) -> str:
     """How far a count is from the cash expected, in words: a minus sign is easily missed."""
-    return money(abs(cents)) + (" over" if cents > 0 else " short" if cents < 0 else "")
+    return money(abs(cents), currency) + (" over" if cents > 0 else " short" if cents < 0 else "")
 
 
 QML_IMPORT_NAME = "Napos"
@@ -143,7 +143,7 @@ class CloseController(QObject):
         saved_denoms = self.day_close.denominations
         self.close_mode = "denominations" if saved_denoms is not None else "lump_sum"
         self.close_denominations: dict[int, int] = {
-            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in DENOMINATIONS
+            denom: (saved_denoms.get(denom, 0) if saved_denoms is not None else 0) for denom in denominations_for()
         }
         self.close_saved_counts = dict(self.close_denominations)
         self.close_typing = 0
@@ -155,6 +155,7 @@ class CloseController(QObject):
         self.x_report_printing = False
         self.close_done: dict[str, Any] = {}
         self.last_z_report: tuple[str, ...] = ()
+        self.last_z_report_currency: str = ""
         self.close_done_method_page = 0
         self.close_done_from_history = False
 
@@ -192,15 +193,17 @@ class CloseController(QObject):
         corrections: Sequence[tuple[str, int]],
         drawer_cash: int,
         entries: Sequence[Corrected] = (),
+        *,
+        currency: str | None = None,
     ) -> dict[str, Any]:
-        note, ways = corrections_listed(corrections, drawer_cash, self._method_name)
+        note, ways = corrections_listed(corrections, drawer_cash, self._method_name, currency=currency)
         items = [
             {
                 "sale": f"Sale {each.sale}",
                 "when": f"{each.at:%b} {each.at.day}, {each.at:%H:%M}",
                 "change": (
-                    f"{self._method_name(each.old_method)} {money(each.old_amount)}"
-                    f" to {self._method_name(each.new_method)} {money(each.new_amount)}"
+                    f"{self._method_name(each.old_method)} {money(each.old_amount, currency)}"
+                    f" to {self._method_name(each.new_method)} {money(each.new_amount, currency)}"
                 ),
                 "reason": each.reason,
                 "by": f"By {each.clerk}, allowed by {each.authorised_by}",
@@ -208,7 +211,7 @@ class CloseController(QObject):
             for each in reversed(entries)
         ]
         return {
-            "corrections": corrections_text(corrections, drawer_cash, self._method_name),
+            "corrections": corrections_text(corrections, drawer_cash, self._method_name, currency=currency),
             "correctionNote": note,
             "correctionWays": [{"way": way, "amount": amount} for way, amount in ways],
             "correctionEntries": items,
@@ -248,10 +251,10 @@ class CloseController(QObject):
             {
                 "cents": denom,
                 "label": denomination_label(denom),
-                "count": self.close_denominations[denom],
-                "subtotal": money(denom * self.close_denominations[denom]),
+                "count": self.close_denominations.get(denom, 0),
+                "subtotal": money(denom * self.close_denominations.get(denom, 0)),
             }
-            for denom in DENOMINATIONS
+            for denom in denominations_for()
         ]
         reports = self._reports()
         return {
@@ -558,10 +561,21 @@ class CloseController(QObject):
             self.close_confirm_clear = True
             self._host.emit()
             return
-        self.close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self.close_denominations = dict.fromkeys(denominations_for(), 0)
         self.reset_close_typing()
         self.confirming_close = False
         self._host.emit()
+
+    def reset_denominations(self) -> None:
+        self.close_denominations = dict.fromkeys(denominations_for(), 0)
+        self.close_saved_counts = dict(self.close_denominations)
+
+    def reconcile_after_currency_change(self) -> None:
+        """Reset in-memory close state after a currency switch atomically invalidated any persisted drawer count."""
+        self.day_close.reset_count()
+        self.reset_denominations()
+        self.reset_close_typing()
+        self.confirming_close = False
 
     def _close_unsaved(self) -> bool:
         """Whether something was counted or typed in the active mode since Save count."""
@@ -658,7 +672,8 @@ class CloseController(QObject):
         refunds_map = dict(day.totals.refunds_by_method)
         methods = dict.fromkeys([*sales_map, *refunds_map])
         by_method = [(self._method_name(m), sales_map.get(m, 0), refunds_map.get(m, 0)) for m in methods]
-        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in day.totals.invoices_by_way)
+        close_currency = closed.currency_code or self._host.till.shop_profile.currency_code
+        invoices_paid = ", ".join(f"{way} {money(paid, close_currency)}" for way, paid in day.totals.invoices_by_way)
         reports = self._reports()
         self._set_close_done(
             at=closed.at,
@@ -684,8 +699,9 @@ class CloseController(QObject):
             parked_count=parked,
             from_history=False,
             reprint=False,
+            currency_code=close_currency,
         )
-        self.close_denominations = dict.fromkeys(DENOMINATIONS, 0)
+        self.close_denominations = dict.fromkeys(denominations_for(), 0)
         self.close_saved_counts = dict(self.close_denominations)
         self.close_mode = "lump_sum"
         self.reset_close_typing()
@@ -698,15 +714,16 @@ class CloseController(QObject):
         record = reports.book.close_record(close_id)
         if record is None:
             return "That day close could not be found."
+        close_currency = record.currency_code or self._host.till.shop_profile.currency_code
         reach = reports.book.close_reach(close_id)
-        payments = reports.book.payments(reach)
+        payments = reports.book.payments(reach, currency_code=close_currency)
         by_method = [
             (self._method_name(way.method), way.taken, way.back) for way in payments.ways if way.taken or way.back
         ]
         cards = payments.stored_value
         total_sales = sum(sales for _, sales, _ in by_method) - cards.issued - cards.reloaded
         total_refunds = sum(refunds for _, _, refunds in by_method) - cards.refunded
-        invoices_paid = ", ".join(f"{way} {money(paid)}" for way, paid in payments.invoices)
+        invoices_paid = ", ".join(f"{way} {money(paid, close_currency)}" for way, paid in payments.invoices)
         self._set_close_done(
             at=record.at,
             closed_by=record.closed_by,
@@ -731,6 +748,7 @@ class CloseController(QObject):
             parked_count=0,
             from_history=True,
             reprint=True,
+            currency_code=close_currency,
         )
         self._set_screen("close_done")
         return ""
@@ -761,12 +779,15 @@ class CloseController(QObject):
         parked_count: int,
         from_history: bool,
         reprint: bool,
+        currency_code: str = "",
     ) -> None:
+        cur = currency_code or self._host.till.shop_profile.currency_code
         moment = local_time(at)
         when = f"{moment:%b} {moment.day}, {moment.year}  \u00b7  {moment:%H:%M}"
         diff = counted - expected
-        diff_words = _over_short(diff)
+        diff_words = _over_short(diff, cur)
         diff_text = f"Difference {diff_words}" if diff else "No difference"
+        self.last_z_report_currency = cur
         self.last_z_report = format_z_report(
             shop=self._host.till.shop_profile.name or demo.SHOP,
             when=when,
@@ -786,48 +807,50 @@ class CloseController(QObject):
             denominations=denominations,
             invoices_paid=invoices_paid,
             cash_corrections=cash_corrections,
-            corrections=corrections_text(corrections, cash_corrections, self._method_name),
+            corrections=corrections_text(corrections, cash_corrections, self._method_name, currency=cur),
             stored_value=stored_value,
             parked_count=parked_count,
             trial=self._has_hardware(),
+            currency=cur,
         )
         self.close_done_method_page = 0
         self.close_done_from_history = from_history
-        denom_lines = denomination_lines(denominations)
+        denom_lines = denomination_lines(denominations, currency=cur)
         self.close_done = {
             "token": uuid4().hex,
             "when": when,
             "closedBy": closed_by,
-            "counted": money(counted),
-            "expected": money(expected),
+            "counted": money(counted, cur),
+            "expected": money(expected, cur),
             "difference": diff_words,
             "differenceText": diff_text,
             "hasVariance": diff != 0,
-            "nextFloat": money(counted),
+            "nextFloat": money(counted, cur),
             "denominations": [
-                {"label": label, "count": qty, "subtotal": money(subtotal)} for label, qty, subtotal in denom_lines
+                {"label": label, "count": qty, "subtotal": money(subtotal, cur)} for label, qty, subtotal in denom_lines
             ],
             "denominationSummary": ", ".join(f"{label} \u00d7 {qty}" for label, qty, _ in denom_lines),
             "byMethod": [
-                {"method": name, "sales": money(sales), "refunds": money(refunds)} for name, sales, refunds in by_method
+                {"method": name, "sales": money(sales, cur), "refunds": money(refunds, cur)}
+                for name, sales, refunds in by_method
             ],
-            "totalSales": money(total_sales),
-            "totalRefunds": money(total_refunds),
+            "totalSales": money(total_sales, cur),
+            "totalRefunds": money(total_refunds, cur),
             "invoicesPaid": invoices_paid,
             "storedValue": (
-                f"Gift cards & store credit  \u00b7  Liability {money(stored_value.outstanding)}"
+                f"Gift cards & store credit  \u00b7  Liability {money(stored_value.outstanding, cur)}"
                 if stored_value is not None and stored_value.any_activity
                 else ""
             ),
-            "cashCorrections": money(cash_corrections) if cash_corrections else "",
-            **self._corrections_view(corrections, cash_corrections, correction_entries),
-            "float": money(opening_float),
-            "sales": money(cash_sales),
-            "invoiceCash": money(invoice_cash) if invoice_cash else "",
-            "topUps": money(top_ups),
-            "refunds": money(cash_refunds),
-            "payouts": money(payouts),
-            "drops": money(drops),
+            "cashCorrections": money(cash_corrections, cur) if cash_corrections else "",
+            **self._corrections_view(corrections, cash_corrections, correction_entries, currency=cur),
+            "float": money(opening_float, cur),
+            "sales": money(cash_sales, cur),
+            "invoiceCash": money(invoice_cash, cur) if invoice_cash else "",
+            "topUps": money(top_ups, cur),
+            "refunds": money(cash_refunds, cur),
+            "payouts": money(payouts, cur),
+            "drops": money(drops, cur),
             "parkedCount": parked_count,
             "fromHistory": from_history,
             "canPrint": self._printer() is not None,
@@ -956,6 +979,7 @@ class CloseController(QObject):
             fallback_problem="The Z-report did not print.",
             on_done=on_done,
             reprint=reprint,
+            currency=self.last_z_report_currency or None,
         )
 
     @Slot(int)
@@ -973,7 +997,12 @@ class CloseController(QObject):
         if not self._host.elevated() or self._host.screen() != "close_done":
             return
         if self.close_done_from_history:
-            self.close_done, self.last_z_report, self.close_done_method_page = {}, (), 0
+            self.close_done, self.last_z_report, self.last_z_report_currency, self.close_done_method_page = (
+                {},
+                (),
+                "",
+                0,
+            )
             self.close_done_from_history = False
             self._reports().refresh_closes()
             self._set_screen("reports")

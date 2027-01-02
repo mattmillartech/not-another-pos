@@ -47,7 +47,7 @@ Item {
                 font.pixelSize: Theme.fontH2
                 font.bold: true
                 color: Theme.primary
-                text: screen.g.totalLiability || "$0.00"
+                text: screen.g.totalLiability || (screen.app.currency && screen.app.currency.zero) || ""
             }
             Label {
                 anchors.right: parent.right
@@ -233,7 +233,7 @@ Item {
                 width: adjustBtn.visible ? Math.max(0, adjustBtn.x - x - 12) : parent.width - 32
                 font.pixelSize: Theme.fontMd
                 color: Theme.textMuted
-                text: "Initial value " + (screen.sel.initial || "$0.00")
+                text: "Initial value " + (screen.sel.initial || (screen.app.currency && screen.app.currency.zero) || "")
             }
             Label {
                 id: balanceLabel
@@ -244,7 +244,7 @@ Item {
                 font.pixelSize: Theme.fontDisplaySm
                 font.bold: true
                 color: Theme.primary
-                text: screen.sel.balance || "$0.00"
+                text: screen.sel.balance || (screen.app.currency && screen.app.currency.zero) || ""
             }
             Btn {
                 id: adjustBtn
@@ -403,7 +403,7 @@ Item {
                     minimumPixelSize: 14
                     font.bold: true
                     color: screen.adj.sign < 0 ? Theme.danger : Theme.primary
-                    text: (screen.adj.sign < 0 ? "-" : "+") + (screen.adj.amount || "$0.00")
+                    text: (screen.adj.sign < 0 ? "-" : "+") + (screen.adj.amount || (screen.app.currency && screen.app.currency.zero) || "")
                 }
                 Label {
                     objectName: "giftCardAdjustAfter"
@@ -414,7 +414,7 @@ Item {
                     fontSizeMode: Text.HorizontalFit
                     minimumPixelSize: 12
                     color: Theme.textMuted
-                    text: "New balance: " + (screen.adj.after || "$0.00")
+                    text: "New balance: " + (screen.adj.after || (screen.app.currency && screen.app.currency.zero) || "")
                 }
             }
 
@@ -438,7 +438,7 @@ Item {
                 text: screen.adj.problem || screen.st.message || ""
             }
 
-            Keypad { app: screen.app; x: 244; y: 36 }
+            Keypad { app: screen.app; x: 244; y: 36; allowDecimal: !!(screen.app.currency && screen.app.currency.allowDecimal) }
 
             Row {
                 y: 500

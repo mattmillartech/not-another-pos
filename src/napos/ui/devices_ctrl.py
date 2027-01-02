@@ -17,7 +17,8 @@ from ..devices.drawer import PrinterDrawer
 from ..devices.hardware import Hardware
 from ..devices.printer import EscposPrinter
 from ..domain.devices import PAPER_COLUMNS, SCALE_SPEEDS, DeviceSettings
-from .devices import TEST_SLIP, after, devices_view, run_test_print, scan_summary
+from ..domain.money import active_currency
+from .devices import after, devices_view, run_test_print, scan_summary, test_slip
 from .state import Good, ShellHost
 
 QML_IMPORT_NAME = "Napos"
@@ -46,7 +47,7 @@ class DevicesController(QObject):
         get_test_print: Callable[[], object | None],
         set_test_print: Callable[[object | None], None],
         printer_gate: Callable[[], Patience],
-        send_receipt: Callable[[ReceiptPrinter, Patience, tuple[str, ...]], None],
+        send_receipt: Callable[..., None],
         parent: QObject | None = None,
     ) -> None:
         super().__init__(parent)
@@ -243,9 +244,10 @@ class DevicesController(QObject):
             set_test_print=self._set_test_print,
             printer_gate=self._printer_gate,
             send_receipt=self._send_receipt,
-            lines_factory=lambda: TEST_SLIP,
+            lines_factory=test_slip,
             ok_message="Sent to the printer. Check the paper.",
             fail_message="The test slip did not print.",
+            currency=active_currency(),
             on_start=clear_probe,
             drawer=self._drawer(),
             refresh_readiness=True,

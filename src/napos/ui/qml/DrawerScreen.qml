@@ -48,8 +48,8 @@ Rectangle {
             spacing: 8
             visible: !!screen.d.needsAmount
             Label { text: screen.d.kind === "cash_drop" ? "Cash taken out of the drawer" : "Cash put in the drawer" }
-            Label { font.pixelSize: Theme.fontDisplayLg; text: "$" + (screen.d.entry || "0") }
-            Keypad { app: screen.app; }
+            Label { font.pixelSize: Theme.fontDisplayLg; text: (screen.app.currency && screen.app.currency.entry) || "" }
+            Keypad { app: screen.app; allowDecimal: !!(screen.app.currency && screen.app.currency.allowDecimal) }
         }
         Label {
             x: 620

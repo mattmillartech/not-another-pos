@@ -41,7 +41,7 @@ from hypothesis.stateful import (
 
 from napos.data.database import connect
 from napos.data.store import Store
-from napos.domain.money import CASH_STEPS, ONE
+from napos.domain.money import DEFAULT_CURRENCY, ONE, currency_spec
 from napos.domain.refunds import CARDS, CASH, GIFT_CARD
 from napos.domain.sale import Product, Sale
 from napos.domain.stored_value import (
@@ -431,7 +431,7 @@ class CoreLedgerStateMachine(RuleBasedStateMachine):
 
     # ----- cash rounding rules -----
 
-    @rule(step=st.sampled_from(CASH_STEPS))
+    @rule(step=st.sampled_from(currency_spec(DEFAULT_CURRENCY).cash_steps))
     def set_cash_step(self, step: int) -> None:
         self.store.put_cash_step(step)
         assert self.store.cash_step() == step

@@ -367,24 +367,27 @@ def test_full_round_trip_trial_to_fresh_production_with_migrated_catalog(tmp_pat
 
 def test_fresh_empty_target_applies_tax_from_bundle(tmp_path: Path) -> None:
     """When a fresh target has no products, sales, or tax rates, bundle tax settings apply."""
+    desired_tax = TaxSettings(
+        enabled=True,
+        included=True,
+        rates=(TaxRate("std", "Standard", 800),),
+        default="std",
+    )
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
     try:
-        desired_tax = TaxSettings(
-            enabled=True,
-            included=True,
-            rates=(TaxRate("std", "Standard", 800),),
-            default="std",
-        )
         src.set_tax(desired_tax)
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
+
+    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
+    try:
         preview = preview_config_import(dst, bundle, actor="Owner")
         assert any(item.field == "tax" for item in preview.changes)
         result = import_config(dst, bundle, actor="Owner")
         assert result.applied_changes >= 1
         assert dst.tax == desired_tax
     finally:
-        src.close()
         dst.close()
 
 
@@ -522,13 +525,16 @@ def test_corrupt_png_oversized_and_database_file_rejected(tmp_path: Path) -> Non
 def test_atomic_rollback_on_mid_transaction_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """If any write fails mid-import, the entire transaction rolls back leaving target unchanged."""
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
     try:
         src.set_shop_profile(ShopProfile(name="Updated Shop", cash_step=10))
         src.set_branding(BrandingSettings(theme="harbour_slate", logo_png=_synthetic_png(), receipt_logo=True))
         src.set_invoice_default_terms("net_30")
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
 
+    dst = _open_clean_trial(tmp_path / "dst", with_products=False)
+    try:
         before_shop = dst.store.shop_profile()
         before_branding = dst.store.branding()
         before_terms = dst.store.invoice_default_terms()
@@ -549,7 +555,6 @@ def test_atomic_rollback_on_mid_transaction_failure(tmp_path: Path, monkeypatch:
         assert dst.branding == before_branding
         assert not (tmp_path / "dst" / "branding" / "logo.png").exists()
     finally:
-        src.close()
         dst.close()
 
 
@@ -645,15 +650,18 @@ def test_demo_till_supports_config_preview_and_import() -> None:
 def test_stale_async_callbacks_ignored_on_cancel_reorder_and_session_transition(tmp_path: Path) -> None:
     """Canceled, reordered, or cross-session async callbacks must not mutate busy/preview/mode."""
     src_a = _open_clean_trial(tmp_path / "src_a", with_products=False)
-    src_b = _open_clean_trial(tmp_path / "src_b", with_products=False)
     try:
         src_a.set_shop_profile(ShopProfile(name="Shop Alpha", cash_step=5))
         _, path_a = export_config(src_a, actor="Owner", destination=tmp_path / "bundle_a.napos-config.json")
+    finally:
+        src_a.close()
+
+    src_b = _open_clean_trial(tmp_path / "src_b", with_products=False)
+    try:
         src_b.set_shop_profile(ShopProfile(name="Shop Beta", cash_step=10))
         _, path_b = export_config(src_b, actor="Owner", destination=tmp_path / "bundle_b.napos-config.json")
         assert path_a is not None and path_b is not None
     finally:
-        src_a.close()
         src_b.close()
 
     till, _ = open_past_setup(tmp_path / "target")
@@ -804,17 +812,20 @@ def test_logo_sidecar_failures_reported_and_recovered_on_retry_and_restart(
     logo_old = _synthetic_png(24, 12)
     logo_new = _synthetic_png(48, 24)
     src_with_logo = _open_clean_trial(tmp_path / "src_logo", with_products=False)
-    src_no_logo = _open_clean_trial(tmp_path / "src_nologo", with_products=False)
     try:
         src_with_logo.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
         bundle_with_logo, path_with_logo = export_config(
             src_with_logo, actor="Owner", destination=tmp_path / "with_logo.napos-config.json"
         )
-        src_no_logo.set_branding(BrandingSettings(theme="meadow_earth", logo_png=b"", receipt_logo=False))
-        bundle_no_logo, _ = export_config(src_no_logo, actor="Owner")
         assert path_with_logo is not None
     finally:
         src_with_logo.close()
+
+    src_no_logo = _open_clean_trial(tmp_path / "src_nologo", with_products=False)
+    try:
+        src_no_logo.set_branding(BrandingSettings(theme="meadow_earth", logo_png=b"", receipt_logo=False))
+        bundle_no_logo, _ = export_config(src_no_logo, actor="Owner")
+    finally:
         src_no_logo.close()
 
     # Case 1: Denied write on fresh target (no existing logo.png) + UI reports non-Good pending status
@@ -1076,14 +1087,17 @@ def test_crash_boundaries_preserve_transactions_and_db_logo_consistency(
     logo_old = _synthetic_png(24, 12)
     logo_new = _synthetic_png(48, 24)
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst_dir = tmp_path / "dst"
-    dst = _open_clean_trial(dst_dir, with_products=True)
     try:
         src.set_shop_profile(ShopProfile(name="North Star Goods", cash_step=10))
         src.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_new, receipt_logo=True))
         src.set_invoice_default_terms("net_30")
         bundle, _ = export_config(src, actor="Owner")
+    finally:
+        src.close()
 
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=True)
+    try:
         # Seed pre-existing branding logo, catalog/prices/tax, sale, refund, stock movement, and audit rows on target
         dst.set_branding(BrandingSettings(theme="default", logo_png=logo_old, receipt_logo=True))
         logo_file = dst_dir / "branding" / "logo.png"
@@ -1201,7 +1215,6 @@ def test_crash_boundaries_preserve_transactions_and_db_logo_consistency(
         ).fetchone()[0]
         assert audit_imports == 1
     finally:
-        src.close()
         dst.close()
 
 
@@ -1228,72 +1241,70 @@ def test_no_secret_or_host_path_leakage_in_export_preview_and_errors(tmp_path: P
         bundle, exported_path = export_config(till, actor="Owner", destination=tmp_path)
         assert exported_path is not None
         exported_text = exported_path.read_text(encoding="utf-8")
-
-        # Preview output against a clean target must also be free of secrets/host paths
-        target_till = _open_clean_trial(tmp_path / "clean_target", with_products=False)
-        try:
-            preview = preview_config_import(target_till, bundle, actor="Owner")
-            preview_text = json.dumps(
-                {
-                    "changes": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.changes
-                    ],
-                    "preserved": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.preserved
-                    ],
-                    "hardware": [
-                        (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.hardware_review
-                    ],
-                    "warnings": list(preview.warnings),
-                    "errors": list(preview.blocking_errors),
-                }
-            )
-        finally:
-            target_till.close()
-
-        secret_needles = [
-            str(tmp_path),
-            str(till_dir),
-            str(backup_dir),
-            "host_backup_vault",
-            "synthetic_secret_till",
-            fake_cert_marker,
-            "SYNTHETIC-MTLS-KEY-SECRET",
-            "SYNTHETIC-ACCESS-GRANT",
-            "till.key",
-            "access.json",
-            "argon2",
-            "code:999",
-        ]
-        if key_hex:
-            secret_needles.append(key_hex)
-        if owner_hash:
-            secret_needles.append(owner_hash)
-
-        for needle in secret_needles:
-            assert needle not in exported_text
-            assert needle not in preview_text
-
-        # Error messages from missing read/export paths must not leak host-specific absolute OS paths
-        missing_bundle = tmp_path / "nonexistent_dir_secret_name" / "missing.napos-config.json"
-        with pytest.raises(ConfigValidationError) as read_exc:
-            load_config_bundle(missing_bundle)
-        assert str(tmp_path) not in str(read_exc.value)
-        assert "nonexistent_dir_secret_name" not in str(read_exc.value)
-
-        missing_export = tmp_path / "nonexistent_export_host_dir" / "out.napos-config.json"
-        with pytest.raises(FileNotFoundError) as write_exc:
-            write_config_bundle(bundle, missing_export)
-        assert str(tmp_path) not in str(write_exc.value)
-        assert "nonexistent_export_host_dir" not in str(write_exc.value)
-
-        existing_export = tmp_path / "already_here.napos-config.json"
-        existing_export.write_text("{}", encoding="utf-8")
-        with pytest.raises(FileExistsError) as exists_exc:
-            write_config_bundle(bundle, existing_export)
-        assert str(tmp_path) not in str(exists_exc.value)
     finally:
         till.close()
+
+    # Preview output against a clean target must also be free of secrets/host paths
+    target_till = _open_clean_trial(tmp_path / "clean_target", with_products=False)
+    try:
+        preview = preview_config_import(target_till, bundle, actor="Owner")
+        preview_text = json.dumps(
+            {
+                "changes": [(i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.changes],
+                "preserved": [
+                    (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.preserved
+                ],
+                "hardware": [
+                    (i.section, i.field, i.current_value, i.incoming_value, i.note) for i in preview.hardware_review
+                ],
+                "warnings": list(preview.warnings),
+                "errors": list(preview.blocking_errors),
+            }
+        )
+    finally:
+        target_till.close()
+
+    secret_needles = [
+        str(tmp_path),
+        str(till_dir),
+        str(backup_dir),
+        "host_backup_vault",
+        "synthetic_secret_till",
+        fake_cert_marker,
+        "SYNTHETIC-MTLS-KEY-SECRET",
+        "SYNTHETIC-ACCESS-GRANT",
+        "till.key",
+        "access.json",
+        "argon2",
+        "code:999",
+    ]
+    if key_hex:
+        secret_needles.append(key_hex)
+    if owner_hash:
+        secret_needles.append(owner_hash)
+
+    for needle in secret_needles:
+        assert needle not in exported_text
+        assert needle not in preview_text
+
+    # Error messages from missing read/export paths must not leak host-specific absolute OS paths
+    missing_bundle = tmp_path / "nonexistent_dir_secret_name" / "missing.napos-config.json"
+    with pytest.raises(ConfigValidationError) as read_exc:
+        load_config_bundle(missing_bundle)
+    assert str(tmp_path) not in str(read_exc.value)
+    assert "nonexistent_dir_secret_name" not in str(read_exc.value)
+
+    missing_export = tmp_path / "nonexistent_export_host_dir" / "out.napos-config.json"
+    with pytest.raises(FileNotFoundError) as write_exc:
+        write_config_bundle(bundle, missing_export)
+    assert str(tmp_path) not in str(write_exc.value)
+    assert "nonexistent_export_host_dir" not in str(write_exc.value)
+
+    existing_export = tmp_path / "already_here.napos-config.json"
+    existing_export.write_text("{}", encoding="utf-8")
+    with pytest.raises(FileExistsError) as exists_exc:
+        write_config_bundle(bundle, existing_export)
+    assert str(tmp_path) not in str(exists_exc.value)
 
 
 @pytest.mark.parametrize(
@@ -1389,12 +1400,16 @@ def test_portable_logo_mirror_path_is_cross_platform(tmp_path: Path) -> None:
     """Portable embedded PNG logo imports cleanly and mirrors to relative `branding/logo.png`."""
     logo_png = _synthetic_png(36, 18)
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst_dir = tmp_path / "dst"
-    dst = _open_clean_trial(dst_dir, with_products=False)
     try:
         src.set_branding(BrandingSettings(theme="harbour_slate", logo_png=logo_png, receipt_logo=True))
         _, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "portable.napos-config.json")
         assert bundle_path is not None
+    finally:
+        src.close()
+
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=False)
+    try:
         loaded = load_config_bundle(bundle_path)
         result = import_config(dst, loaded, actor="Owner")
         assert result.logo_mirrored is True
@@ -1403,7 +1418,6 @@ def test_portable_logo_mirror_path_is_cross_platform(tmp_path: Path) -> None:
         assert dst.branding_logo_path.relative_to(dst_dir).as_posix() == "branding/logo.png"
         assert dst.branding_logo_path.read_bytes() == logo_png
     finally:
-        src.close()
         dst.close()
 
 
@@ -2079,12 +2093,239 @@ def test_export_hardlink_fallback_rejects_staged_substitution_before_internal_ls
         till.close()
 
 
+def test_config_bundle_currency_round_trips_and_legacy_v1_compat(tmp_path: Path) -> None:
+    """Export/load/preview/import preserve JPY, EUR, MXN(50), and SEK(100) currencies and stay compatible with legacy v1 bundles."""
+    from napos.domain.money import active_currency, set_active_currency
+
+    cases = [
+        ("JPY", 1, 0, 5000, "Off (¥1)", "¥5,000"),
+        ("EUR", 5, 2, 2500, "Nearest 5c", "€25.00"),
+        ("MXN", 50, 2, 15000, "Nearest 50¢", "MX$150.00"),
+        ("SEK", 100, 2, 20000, "Nearest 1 kr", "200.00 kr"),
+    ]
+    for idx, (code, step, expected_precision, payout_limit, expected_step_text, expected_limit_text) in enumerate(
+        cases
+    ):
+        src = _open_clean_trial(tmp_path / f"src_{code}_{idx}", with_products=False)
+        try:
+            src.set_shop_profile(ShopProfile(name=f"Shop {code}", currency_code=code, cash_step=step))
+            src.set_clerk_payout_limit(payout_limit)
+            export_path = tmp_path / f"bundle_{code}.napos-config.json"
+            bundle, written = export_config(src, actor="Owner", destination=export_path)
+            assert written == export_path
+            assert bundle.shop.currency_code == code
+            assert bundle.shop.cash_step == step
+            assert bundle.currency_precision == expected_precision
+
+            raw_json = json.loads(export_path.read_text(encoding="utf-8"))
+            assert raw_json["config"]["shop"]["currency_code"] == code
+            assert raw_json["config"]["shop"]["currency_precision"] == expected_precision
+            assert raw_json["config"]["shop"]["cash_step"] == step
+        finally:
+            src.close()
+
+        loaded = load_config_bundle(export_path)
+        assert loaded.shop.currency_code == code
+        assert loaded.shop.cash_step == step
+        assert loaded.currency_precision == expected_precision
+
+        dst = _open_clean_trial(tmp_path / f"dst_{code}_{idx}", with_products=False)
+        try:
+            assert dst.shop_profile.currency_code == "USD"
+            assert active_currency().code == "USD"
+            preview = preview_config_import(dst, loaded, actor="Owner")
+            assert preview.can_apply
+            by_field = {item.field: item for item in preview.changes}
+            assert "shop.currency" in by_field
+            assert by_field["shop.currency"].current_value == "USD ($)"
+            assert by_field["shop.currency"].incoming_value.startswith(f"{code} (")
+            if step != 1:
+                assert by_field["cash.step"].incoming_value == expected_step_text
+            assert by_field["payouts.clerk_limit"].incoming_value == expected_limit_text
+
+            import_config(dst, loaded, actor="Owner", expected_target_fingerprint=preview.target_fingerprint)
+            assert dst.shop_profile.currency_code == code
+            assert dst.shop_profile.cash_step == step
+            assert active_currency().code == code
+        finally:
+            dst.close()
+
+        # Verify restart persistence on the imported till.
+        reopened = _open_clean_trial(tmp_path / f"dst_{code}_{idx}", with_products=False)
+        try:
+            assert reopened.shop_profile.currency_code == code
+            assert reopened.shop_profile.cash_step == step
+            assert active_currency().code == code
+        finally:
+            reopened.close()
+
+    # Legacy v1 bundle omitting currency_code loads as USD with 2 decimals.
+    legacy_raw = json.loads((tmp_path / "bundle_EUR.napos-config.json").read_text(encoding="utf-8"))
+    del legacy_raw["config"]["shop"]["currency_code"]
+    legacy_raw["config"]["shop"]["cash_step"] = 5
+    legacy_raw["config"]["shop"]["currency_precision"] = 2
+    legacy_bundle = parse_config_bundle(json.dumps(legacy_raw))
+    assert legacy_bundle.shop.currency_code == "USD"
+    assert legacy_bundle.currency_precision == 2
+
+    # Invalid currency_code, mismatched precision, and invalid cash_step for the currency are rejected.
+    bad_code = json.loads(json.dumps(legacy_raw))
+    bad_code["config"]["shop"]["currency_code"] = "ZZZ"
+    with pytest.raises(ConfigValidationError, match="Unsupported currency_code"):
+        parse_config_bundle(json.dumps(bad_code))
+
+    bad_jpy_precision = json.loads((tmp_path / "bundle_JPY.napos-config.json").read_text(encoding="utf-8"))
+    bad_jpy_precision["config"]["shop"]["currency_precision"] = 2
+    with pytest.raises(ConfigValidationError, match="Incompatible currency_precision"):
+        parse_config_bundle(json.dumps(bad_jpy_precision))
+
+    bad_usd_step = json.loads(json.dumps(legacy_raw))
+    bad_usd_step["config"]["shop"]["currency_code"] = "USD"
+    bad_usd_step["config"]["shop"]["cash_step"] = 50
+    with pytest.raises(ConfigValidationError, match="Unsupported cash_step"):
+        parse_config_bundle(json.dumps(bad_usd_step))
+
+    bad_sek_step = json.loads((tmp_path / "bundle_SEK.napos-config.json").read_text(encoding="utf-8"))
+    bad_sek_step["config"]["shop"]["cash_step"] = 5
+    with pytest.raises(ConfigValidationError, match="Unsupported cash_step"):
+        parse_config_bundle(json.dumps(bad_sek_step))
+
+    set_active_currency("USD")
+
+
+def test_config_import_enforces_currency_precision_lock_and_open_day_guards(tmp_path: Path) -> None:
+    """Config import blocks 0<->2 decimal switches when precision-locked and blocks same-precision switches during open-day/parked-cart state."""
+    from napos.domain.money import active_currency, set_active_currency
+    from napos.domain.sale import ONE, Product
+
+    # Prepare a USD bundle and an EUR bundle.
+    usd_src = _open_clean_trial(tmp_path / "usd_src", with_products=False)
+    try:
+        usd_src.set_shop_profile(ShopProfile(name="USD Shop", currency_code="USD", cash_step=1))
+        usd_bundle, _ = export_config(usd_src, actor="Owner")
+    finally:
+        usd_src.close()
+
+    eur_src = _open_clean_trial(tmp_path / "eur_src", with_products=False)
+    try:
+        eur_src.set_shop_profile(ShopProfile(name="EUR Shop", currency_code="EUR", cash_step=5))
+        eur_bundle, _ = export_config(eur_src, actor="Owner")
+    finally:
+        eur_src.close()
+
+    # 1) Precision-locked JPY target till must block importing a USD bundle.
+    jpy_target = _open_clean_trial(tmp_path / "jpy_target", with_products=False)
+    try:
+        jpy_target.set_shop_profile(ShopProfile(name="Tokyo Cafe", currency_code="JPY", cash_step=1))
+        jpy_target.put_product(Product("matcha", "Matcha", 500, "Drinks"))
+        assert jpy_target.currency_precision_locked is True
+
+        preview = preview_config_import(jpy_target, usd_bundle, actor="Owner")
+        assert not preview.can_apply
+        assert any("0-decimal and 2-decimal" in err for err in preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="0-decimal and 2-decimal"):
+            import_config(jpy_target, usd_bundle, actor="Owner")
+
+        assert jpy_target.shop_profile.currency_code == "JPY"
+        assert jpy_target.store.shop_profile().currency_code == "JPY"
+        assert active_currency().code == "JPY"
+        assert jpy_target.products["matcha"].price == 500
+    finally:
+        jpy_target.close()
+
+    # 2) Same-precision USD -> EUR import must be blocked when a parked cart or open-day sale exists.
+    usd_target = _open_clean_trial(tmp_path / "usd_target", with_products=False)
+    try:
+        coffee = Product("coffee", "Coffee", 450, "Drinks")
+        usd_target.put_product(coffee)
+
+        # Held parked cart blocks USD -> EUR import.
+        sale = Sale(cash_step=1, tax=usd_target.tax, methods=usd_target.methods)
+        sale.add(coffee, ONE)
+        parked = usd_target.park("Alex", sale, "chk-parked-1")
+
+        parked_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert not parked_preview.can_apply
+        assert any("parked" in err.casefold() for err in parked_preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="parked"):
+            import_config(usd_target, eur_bundle, actor="Owner")
+        assert usd_target.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+
+        # Clear parked cart, complete a sale (open-day activity) -> still blocked.
+        usd_target.discard_parked(parked.id)
+        sale.pay_exact("Credit", 450)
+        usd_target.complete("chk-open-1", "Alex", sale)
+
+        open_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert not open_preview.can_apply
+        assert any("Close the day" in err for err in open_preview.blocking_errors)
+        with pytest.raises(ConfigValidationError, match="Close the day"):
+            import_config(usd_target, eur_bundle, actor="Owner")
+        assert usd_target.shop_profile.currency_code == "USD"
+
+        # Close day with zero drawer balance -> same-precision USD -> EUR import now succeeds.
+        usd_target.store.close_day("Owner", usd_target.store.day_totals(), 0, 0)
+        ready_preview = preview_config_import(usd_target, eur_bundle, actor="Owner")
+        assert ready_preview.can_apply
+        import_config(
+            usd_target, eur_bundle, actor="Owner", expected_target_fingerprint=ready_preview.target_fingerprint
+        )
+        assert usd_target.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+    finally:
+        usd_target.close()
+        set_active_currency("USD")
+
+
+def test_config_controller_import_reconciles_close_denominations_on_currency_change(tmp_path: Path) -> None:
+    """Applying a config bundle with a new currency via ConfigController reconciles close denominations and active currency."""
+    from napos.domain.money import active_currency, set_active_currency
+    from napos.services.day_close import denominations_for
+
+    eur_src = _open_clean_trial(tmp_path / "eur_ui_src", with_products=False)
+    try:
+        eur_src.set_shop_profile(ShopProfile(name="Euro Bistro", currency_code="EUR", cash_step=5))
+        bundle_path = tmp_path / "euro-bistro.napos-config.json"
+        export_config(eur_src, actor="Owner", destination=bundle_path)
+    finally:
+        eur_src.close()
+
+    till = _open_clean_trial(tmp_path / "usd_ui_target", with_products=False)
+    controller = Controller(till)
+    try:
+        assert till.shop_profile.currency_code == "USD"
+        assert active_currency().code == "USD"
+        assert list(controller._closing_ctrl.close_denominations.keys()) == list(denominations_for("USD"))
+        controller._closing_ctrl.close_denominations[25] = 4  # USD quarter count
+
+        controller._importer.default_folder = tmp_path
+        admin(controller, "settings")
+        controller.go("config")
+        controller.config.startImport()
+        controller.config.selectImportFile(str(bundle_path))
+        wait_for_background(controller)
+        assert controller.config.view["mode"] == "preview"
+        assert controller.config.view["preview"]["canApply"] is True
+
+        controller.config.applyImport()
+        assert till.shop_profile.currency_code == "EUR"
+        assert active_currency().code == "EUR"
+        assert list(controller._closing_ctrl.close_denominations.keys()) == list(denominations_for("EUR"))
+        assert all(qty == 0 for qty in controller._closing_ctrl.close_denominations.values())
+        assert controller._closing_ctrl.day_close.counted is None
+    finally:
+        controller._idle.stop()
+        controller._poll.stop()
+        controller.close()
+        till.close()
+        set_active_currency("USD")
+
+
 def test_config_bundle_header_logo_round_trip_and_legacy_default(tmp_path: Path) -> None:
     """header_logo round-trips independently of receipt_logo, and legacy bundles without it default to False."""
     logo_png = _synthetic_png(48, 24)
     src = _open_clean_trial(tmp_path / "src", with_products=False)
-    dst_dir = tmp_path / "dst"
-    dst = _open_clean_trial(dst_dir, with_products=False)
     try:
         src.set_branding(BrandingSettings(theme="berry_hut", logo_png=logo_png, receipt_logo=False, header_logo=True))
         bundle, bundle_path = export_config(src, actor="Owner", destination=tmp_path / "header-logo.napos-config.json")
@@ -2092,7 +2333,12 @@ def test_config_bundle_header_logo_round_trip_and_legacy_default(tmp_path: Path)
         raw = json.loads(bundle_path.read_text(encoding="utf-8"))
         assert raw["config"]["branding"]["header_logo"] is True
         assert raw["config"]["branding"]["receipt_logo"] is False
+    finally:
+        src.close()
 
+    dst_dir = tmp_path / "dst"
+    dst = _open_clean_trial(dst_dir, with_products=False)
+    try:
         loaded = load_config_bundle(bundle_path)
         preview = preview_config_import(dst, loaded, actor="Owner")
         header_diff = [item for item in preview.changes if item.field == "branding.header_logo"]
@@ -2119,5 +2365,4 @@ def test_config_bundle_header_logo_round_trip_and_legacy_default(tmp_path: Path)
         with pytest.raises(ConfigValidationError, match="header_logo"):
             parse_config_bundle(json.dumps(bad_payload))
     finally:
-        src.close()
         dst.close()

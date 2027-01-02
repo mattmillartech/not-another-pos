@@ -35,7 +35,7 @@ Item {
     // Left pane section switcher: Receipts & branding (default) and Shop identity.
     Row {
         x: 20
-        y: 68
+        y: 66
         width: 556
         spacing: 10
         Btn {
@@ -58,18 +58,18 @@ Item {
         }
     }
 
-    // Left pane (Receipts & branding): shop name, receipt text with field picker, theme & operational links.
+    // Left pane (Receipts & branding): shop name, currency, receipt text with field picker, theme & operational links.
     Column {
         visible: !screen.identityTab
         x: 20
-        y: 124
+        y: 120
         width: 556
-        spacing: 8
-
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Receipt text (supports inserted shop identity fields)" }
+        spacing: 5
 
         SettingRow {
-            height: 54
+            height: 48
+            padX: 16
+            labelWidth: 150
             label: "Shop name"
             value: screen.s.name || ""
             boldWhenSet: true
@@ -77,14 +77,64 @@ Item {
         }
 
         SettingRow {
-            height: 54
+            objectName: "shopCurrencyRow"
+            height: 48
+            padX: 16
+            labelWidth: 120
+            border.color: Theme.selected
+            border.width: 2
+            label: "Currency"
+            value: screen.s.currencySummary || ""
+            placeholder: ""
+            boldWhenSet: true
+            onClicked: screen.app.shop.openCurrencyPicker()
+        }
+
+        Row {
+            spacing: 8
+            Repeater {
+                model: screen.s.currencyPresets || []
+                Btn {
+                    required property var modelData
+                    width: 105
+                    height: 48
+                    size: 16
+                    selected: !!modelData.on
+                    enabled: !!modelData.enabled
+                    text: modelData.label
+                    onTapped: screen.app.shop.chooseCurrency(modelData.code)
+                }
+            }
+            Btn {
+                objectName: "moreCurrenciesBtn"
+                width: 104
+                height: 48
+                size: 16
+                text: "More..."
+                onTapped: screen.app.shop.openCurrencyPicker()
+            }
+        }
+
+        Label {
+            visible: !!screen.s.currencyLockNote
+            width: 556
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontXs
+            color: Theme.textMuted
+            text: screen.s.currencyLockNote || ""
+        }
+
+        SettingRow {
+            height: 48
+            padX: 16
             label: "Receipt header"
             value: screen.s.headerLine1 || ""
             onClicked: screen.app.shop.editReceiptHeader(0)
         }
 
         SettingRow {
-            height: 54
+            height: 48
+            padX: 16
             labelWidth: 210
             label: "Receipt header (line 2)"
             value: screen.s.headerLine2 || ""
@@ -93,7 +143,8 @@ Item {
         }
 
         SettingRow {
-            height: 54
+            height: 48
+            padX: 16
             label: "Receipt footer"
             value: screen.s.footer || ""
             onClicked: screen.app.shop.editReceiptFooter()
@@ -216,9 +267,9 @@ Item {
     // Right pane: compact clerk header preview, live thermal receipt preview, and test print action.
     Column {
         x: 604
-        y: 68
+        y: 66
         width: 400
-        spacing: 8
+        spacing: 6
 
         Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Clerk header preview (Short name or Full name)" }
 
@@ -305,7 +356,7 @@ Item {
 
         Rectangle {
             width: 400
-            height: 392
+            height: 348
             radius: Theme.radiusLg
             color: Theme.surface
             border.color: Theme.border
@@ -416,8 +467,18 @@ Item {
         }
 
         Label {
+            width: 400
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontSm
+            color: Theme.textMuted
+            text: screen.s.printerNote || ""
+        }
+
+        Label {
             visible: !screen.s.hasPrinter
             width: 400
+            horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
             font.pixelSize: Theme.fontSm
             color: Theme.textMuted
@@ -433,5 +494,13 @@ Item {
         color: screen.st.messageGood ? Theme.primary : Theme.danger
         font.bold: true
         text: screen.st.message
+    }
+
+    CurrencyPicker {
+        visible: !!(screen.s.currencyPicker && screen.s.currencyPicker.open)
+        p: screen.s.currencyPicker || ({})
+        onCancelled: screen.app.shop.closeCurrencyPicker()
+        onChosen: function(code) { screen.app.shop.chooseCurrency(code) }
+        onTurned: function(delta) { screen.app.shop.turnCurrencyPicker(delta) }
     }
 }

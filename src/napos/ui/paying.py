@@ -413,7 +413,7 @@ class PayingController(QObject):
             return code, 0, 0, f"Gift card {code} was not found."
         balance = summary.balance
         if balance <= 0:
-            return code, 0, 0, f"Gift card {code} has $0.00 remaining."
+            return code, 0, 0, f"Gift card {code} has {money(0)} remaining."
         entry = self._session.entry
         typed = self._session.typed_cents()
         applying = (typed if typed is not None else 0) if entry or self._gc_amount_edited else min(balance, sale.due)
@@ -427,13 +427,13 @@ class PayingController(QObject):
         if self._session.pay_mode != "giftcard":
             return {}
         code, balance, applying, problem = self._gift_card_offer()
-        found = bool(code) and (balance > 0 or problem.endswith("$0.00 remaining."))
+        found = bool(code) and (balance > 0 or problem.endswith(f"{money(0)} remaining."))
         ready = found and applying > 0 and not problem
         remaining = max(balance - applying, 0) if found else 0
         entry = self._session.entry
         typed_cents = self._session.typed_cents()
         typed_text = (
-            money(typed_cents) if typed_cents is not None else ("$0.00" if (entry or self._gc_amount_edited) else "")
+            money(typed_cents) if typed_cents is not None else (money(0) if (entry or self._gc_amount_edited) else "")
         )
         if ready:
             reason = ""

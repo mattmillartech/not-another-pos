@@ -33,8 +33,7 @@ from ..domain.branding import DEFAULT_THEME_KEY, BrandingSettings, resolve_theme
 from ..domain.catalog_csv import MAX_COUNT, MAX_PRICE
 from ..domain.devices import DeviceSettings
 from ..domain.discount import CODE, PERCENT_POINTS, STAFF, Discount, admin_discount_label
-from ..domain.invoices import WAYS
-from ..domain.money import CASH_STEPS, ONE, line_total, money, pack_text, parse_decimal, quantity_text
+from ..domain.money import ONE, CurrencySpec, line_total, money, pack_text, parse_decimal, quantity_text
 from ..domain.payouts import MAX_RATE, clock_minutes
 from ..domain.receipt import (
     ReceiptLine,
@@ -43,7 +42,6 @@ from ..domain.receipt import (
     format_receipt_line,
     format_receipt_line_parts,
     format_receipt_lines,
-    format_refund_receipt,
     is_sample_receipt_barcode,
     parse_receipt_barcode,
     receipt_barcode,
@@ -79,13 +77,11 @@ from ..domain.stored_value import mask_code
 from ..domain.tax import NO_TAX, TaxSettings, tax_on
 from ..services.access import Attempt, check, hash_passcode, in_use, length, lockout_remaining
 from ..services.catalog import filter_products
-from ..services.day_close import (
-    DayCloseService,
-    DaySummary,
-)
+from ..services.day_close import DayCloseService, DaySummary
 from ..services.names import unique
 from ..services.refunds import RefundDesk
 from ..services.till import Resumed, SaveFailed, Till, open_demo
+from . import currency as currency_ui
 from .agent_ctrl import AgentController
 from .backing_up import BackupController
 from .branding_view import build_branding_view
@@ -99,6 +95,7 @@ from .devices import (
     build_receipt_preview,
     build_saved_gift_receipt,
     build_saved_receipt,
+    build_saved_refund_receipt,
     receipt_preview_view,
     scale_line,
     send_receipt,
@@ -680,6 +677,7 @@ class Controller(QObject):
             default_folder=lambda: self._importer.default_folder,
             bg_executor=lambda: self._bg_executor,
             on_applied=self._on_config_applied,
+            reconcile_close=lambda: self._closing_ctrl.reconcile_after_currency_change(),
             parent=self,
         )
         self._tax_ctrl = TaxController(
@@ -687,7 +685,7 @@ class Controller(QObject):
             sale=lambda: self.sale,
             get_entry=lambda: self._entry,
             set_entry=self._set_entry,
-            typed_cents=self._typed_cents,
+            typed_cents=self._typed_percent,
             clear_new_code=self._clear_new_code,
             save=self._save,
             parent=self,
@@ -701,6 +699,9 @@ class Controller(QObject):
             printer_gate=self._printer_gate,
             send_receipt=self._send_receipt,
             apply_cash_step=self._apply_cash_step,
+            reconcile_close=lambda: self._closing_ctrl.reconcile_after_currency_change(),
+            setup_ctrl=lambda: self._setup_ctrl,
+            active_sale=lambda: (self.sale, self._unsaved),
             parent=self,
         )
         self._devices_ctrl = DevicesController(
@@ -775,6 +776,7 @@ class Controller(QObject):
             clear_locked_monotonic=self._locked_monotonic.clear,
             apply_cash_step=self._apply_cash_step,
             set_screen=self._set_screen,
+            reset_close_denominations=lambda: self._closing_ctrl.reset_denominations(),
             hash_passcode_fn=lambda code: hash_passcode(code),
             parent=self,
         )
@@ -2468,7 +2470,7 @@ class Controller(QObject):
 
     def _typed_discount(self) -> Discount | None:
         """The discount as typed so far, if it is one."""
-        typed = self._typed_cents()  # two decimals of a percent are hundredths of it
+        typed = self._typed_cents() if self._by_amount else self._typed_percent()
         if not typed:
             return None
         try:
@@ -2490,7 +2492,7 @@ class Controller(QObject):
 
     def _typed_line_discount(self) -> tuple[str, int] | None:
         """The admin's per-line discount or price override as typed so far, if valid."""
-        typed = self._typed_cents()
+        typed = self._typed_percent() if self._discount_kind == "percent" else self._typed_cents()
         if typed is None:
             return None
         if self._discount_kind == "percent":
@@ -2517,7 +2519,7 @@ class Controller(QObject):
         if label is not None and admin_discount_label(label):
             return None, "Ask the admin to change this discount.", "Admin required"
         limit = self.till.staff_discount_limit_for(self._clerk)
-        typed = self._typed_cents()
+        typed = self._typed_percent()
         if typed is None or typed <= 0:
             return None, "", ""
         if typed > limit:
@@ -2954,6 +2956,7 @@ class Controller(QObject):
             "custom": self._custom_view(),
             "taxExemptPanel": self._tax_exempt_view(),
             "giftCardSell": self._gift_cards_ctrl.sell_view(),
+            "currency": currency_ui.currency_view(self._entry),
             "notice": self._notice_view(),
             "ask": self.products[self._ask[0]].display_name if self._ask else "",
             "entry": "" if self._discounting == "code" else self._entry,
@@ -2997,6 +3000,10 @@ class Controller(QObject):
     @Property(dict, notify=themeChanged)
     def theme(self) -> dict[str, str]:
         return dict(resolve_theme(self._active_theme_key()).tokens)
+
+    @Property(dict, notify=changed)
+    def currency(self) -> dict[str, Any]:
+        return currency_ui.currency_view(self._entry)
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
@@ -3619,11 +3626,11 @@ class Controller(QObject):
             "saleTaxExempt": self.sale.tax_exempt,
         }
 
+    def _typed_percent(self) -> int | None:
+        return currency_ui.parse_typed_decimal(self._entry, 2)
+
     def _typed_cents(self) -> int | None:
-        try:
-            return parse_decimal(self._entry, 2)
-        except ValueError:
-            return None
+        return currency_ui.parse_typed_decimal(self._entry, currency_ui.active_currency().decimals)
 
     def _item_count(self) -> int:
         return item_count(self.sale.lines)
@@ -3777,6 +3784,7 @@ class Controller(QObject):
             "hasInvoice": sale.invoice is not None,
             "canAdmin": sale.frozen and sale.pending is None and self._unsaved is None,
             "pending": money(sale.pending.applied if sale.pending else 0),
+            "currency": currency_ui.currency_view(self._entry),
         }
 
     def _pinned_products(self) -> list[Product]:
@@ -3977,7 +3985,8 @@ class Controller(QObject):
             "hasPack": bool(p.pack_size),
             "packName": self._pack_name,
             "packSize": self._entry if self._pack_field == "size" else self._pack_size,
-            "packPrice": self._entry if self._pack_field == "price" else self._pack_price,
+            "packPrice": (pack_price := self._entry if self._pack_field == "price" else self._pack_price),
+            "packPriceDisplay": currency_ui.format_entry(pack_price),
             "packField": self._pack_field,
             "packDirty": self._pack_dirty(p),
             "packNotice": self._pack_notice,
@@ -4007,10 +4016,10 @@ class Controller(QObject):
             "cost": money(p.cost) if self._elevated and p.cost is not None else "",
             "editingCost": editing_cost,
             "canSaveCost": editing_cost and cost_typed is not None and cost_typed >= 0,
-            "costHint": "Unit cost must be $0.00 or more." if cost_invalid else "",
+            "costHint": f"Unit cost must be {money(0)} or more." if cost_invalid else "",
             "pictures": self._picture_view(),
             "canSavePrice": pricing and price_typed is not None and price_typed > 0,
-            "priceHint": "Price must be more than $0.00." if price_invalid else "",
+            "priceHint": f"Price must be more than {money(0)}." if price_invalid else "",
             "taxOn": self.tax.enabled,
             "taxChoice": "Tax: " + self._choice_name(p.tax),
             "counted": p.stock is not None,
@@ -4019,6 +4028,7 @@ class Controller(QObject):
             "exportKind": self._admin_export_kind,
             "exportFileName": self._admin_export_file_name(),
             "entry": "" if self._discounting == "code" else self._entry,
+            "currency": currency_ui.currency_view(self._entry),
             "adminNotice": self._admin_notice,
         }
 
@@ -5037,7 +5047,7 @@ class Controller(QObject):
                     or (self._screen == "payouts" and self._payouts.wants_quantity)
                     or self._admin_panel in ADMIN_QUANTITY_PANELS
                 )
-                places = self._quantity_places() if quantity else 2
+                places = self._quantity_places() if quantity else currency_ui.entry_places(self)
                 try:
                     parse_decimal(candidate if candidate != "." else "0.", places)
                 except ValueError:
@@ -5742,7 +5752,7 @@ class Controller(QObject):
     @Slot(int)
     def quickCash(self, cents: int) -> None:
         value = cents or self.sale.cash_due
-        self._entry = f"{value // 100}.{value % 100:02d}"
+        self._entry = currency_ui.quick_cash_entry(value)
         self._reversing = False
         self._emit()
 
@@ -5867,6 +5877,8 @@ class Controller(QObject):
             pool.shutdown(wait=True, timeout=remaining)
         self._backups.release()
         self._config.release()
+        if self.scanner is not None:
+            self.scanner.unsubscribe(self._on_scan)
         self._close_devices()
 
     def _close_devices(self) -> None:
@@ -6584,49 +6596,14 @@ class Controller(QObject):
 
     def _refund_receipt_for_saved(self, saved: SavedRefundReceipt) -> tuple[str, ...]:
         """Format a persisted refund receipt with the current shop header and method names."""
-        when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
-        tenders: list[tuple[str, int, str]] = []
-        # What the coins added or took off: the cash handed over, less what was owed in cash.
-        owed = saved.total - sum(back.amount for back in saved.handover.other) - saved.handover.forfeited
-        rounding = saved.handover.cash - (owed - saved.voucher_amount)
-        if 0 < abs(rounding) < max(CASH_STEPS):
-            tenders.append(("Cash rounding", rounding, ""))
-        if saved.handover.cash:
-            tenders.append(("Cash", saved.handover.cash, ""))
-        for back in saved.handover.other:
-            note = ""
-            if back.method == INVOICE:
-                label = "Take off the invoice"
-            elif back.method == GIFT_CARD:
-                label = "Store credit" if back.originally == 0 else "Back on gift card"
-                if back.gift_card_code:
-                    bal = self.till.store.stored_value.balance_after(back.gift_card_code, refund_id=saved.refund_id)
-                    note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal)}"
-            elif back.method in CARDS:
-                label = f"Back on {back.method}"
-            elif back.method in WAYS:
-                label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
-            else:
-                label = f"Back on {self._method_name(back.method)}"
-            tenders.append((label, back.amount, note))
-        if saved.handover.vouchers:
-            name = self._method_name(saved.voucher_method) if saved.voucher_method else "voucher"
-            face = saved.handover.vouchers * saved.voucher_denomination
-            note = f"Face value {money(face)}" if face > saved.voucher_amount else ""
-            tenders.append((f"{saved.handover.vouchers} \u00d7 {name}", saved.voucher_amount, note))
-        return format_refund_receipt(
+        return build_saved_refund_receipt(
             self.till.shop_profile,
-            refund_id=saved.refund_id,
-            sale_number=saved.sale_number,
-            clerk=saved.clerk,
-            when=when,
-            lines=[format_receipt_line(line) for line in saved.lines],
-            total=saved.total,
-            tenders=tenders,
-            tax_total=saved.tax_total,
-            forfeited=saved.handover.forfeited,
-            reason=saved.reason,
-            prefix=("TRIAL: not a real sale",) if self.hardware is not None else (),
+            saved,
+            method_name=self._method_name,
+            gift_card_balance=lambda code, refund_id: self.till.store.stored_value.balance_after(
+                code, refund_id=refund_id
+            ),
+            trial=self.hardware is not None,
         )
 
     def _clear_refund_print(self) -> None:
@@ -6650,21 +6627,20 @@ class Controller(QObject):
         mode: str,
         reprint: bool,
         token: object,
+        currency: CurrencySpec | str | None = None,
     ) -> None:
         def on_done(problem: str, unconfirmed: bool) -> None:
             status = (
                 ""
                 if problem
-                else (
-                    f"Refund receipt {'reprinted' if reprint else 'printed'}"
-                    f"  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
-                )
+                else f"Refund receipt {'reprinted' if reprint else 'printed'}  \u00b7  Refund #{refund_id} for Sale #{sale_number}"
             )
             current = self._refund_print.get("token") is token
-            if unconfirmed:
-                note = f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
-            else:
-                note = f"The refund receipt #{refund_id} did not print. The refund is saved."
+            note = (
+                f"Refund receipt #{refund_id} unconfirmed. Check the printer and its queue."
+                if unconfirmed
+                else f"The refund receipt #{refund_id} did not print. The refund is saved."
+            )
             if problem and not current:
                 self._emit(f"{self._message} {note}".strip())
             if current:
@@ -6683,7 +6659,6 @@ class Controller(QObject):
                 self._emit(message)
 
         barcode = receipt_barcode(sale_number) if sale_number > 0 else ""
-        logo = self._active_receipt_logo()
         self._dispatch_print(
             printer=printer,
             gate=gate,
@@ -6694,7 +6669,8 @@ class Controller(QObject):
             on_done=on_done,
             reprint=reprint,
             barcode=barcode,
-            logo=logo,
+            currency=currency,
+            logo=self._active_receipt_logo(),
         )
 
     def _clear_past_reprint(self) -> None:
@@ -6806,6 +6782,7 @@ class Controller(QObject):
             on_done=on_done,
             reprint=reprint_flag,
             barcode=barcode,
+            currency=saved.currency_code or None,
             logo=logo,
         )
 
@@ -6825,9 +6802,10 @@ class Controller(QObject):
         *,
         reprint: bool = False,
         barcode: str = "",
+        currency: CurrencySpec | str | None = None,
         logo: bytes = b"",
     ) -> None:
-        send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode, logo=logo, wait=PRINTER_WAIT)
+        send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode, currency=currency, logo=logo)
 
     def _dispatch_print(
         self,
@@ -6841,6 +6819,7 @@ class Controller(QObject):
         device_error_suffix: str = "",
         reprint: bool = False,
         barcode: str | None = None,
+        currency: CurrencySpec | str | None = None,
         logo: bytes = b"",
     ) -> None:
         def done(_: Any, error: Exception | None) -> None:
@@ -6853,11 +6832,11 @@ class Controller(QObject):
                 unconfirmed = code in _UNCONFIRMED_PRINT_CODES
             on_done(problem, unconfirmed)
 
+        captured = currency_ui.active_currency() if currency is None else currency
+
         def send() -> None:
-            if logo:
-                self._send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode or "", logo=logo)
-            else:
-                self._send_receipt(printer, gate, lines, reprint=reprint, barcode=barcode or "")
+            kw: dict[str, Any] = {"reprint": reprint, "barcode": barcode or "", "currency": captured}
+            self._send_receipt(printer, gate, lines, **({**kw, "logo": logo} if logo else kw))
 
         self._run_off_thread(send, done)
 
@@ -7102,7 +7081,7 @@ class Controller(QObject):
             if new_price > MAX_PRICE:
                 return f"{product.display_name} would exceed {money(MAX_PRICE)}."
             if new_price <= 0:
-                return f"{product.display_name} would drop to {money(new_price)}. Prices must stay above $0.00."
+                return f"{product.display_name} would drop to {money(new_price)}. Prices must stay above {money(0)}."
         return ""
 
     def _bulk_change_parts(self) -> list[str]:
@@ -7171,6 +7150,7 @@ class Controller(QObject):
             "bulkVisibility": visibility,
             "bulkPriceMode": self._bulk_price_mode,
             "bulkPriceText": price_text,
+            **currency_ui.bulk_price_currency_fields(self._bulk_price_mode),
             "bulkSummary": summary,
             "bulkDetails": "\n".join(parts),
             "bulkConfirming": self._bulk_confirming,
@@ -7373,7 +7353,7 @@ class Controller(QObject):
         if not self._elevated or self._admin_panel != AdminPanel.COST or self._admin not in self.products:
             return
         if typed is None or typed < 0:
-            self._emit("Unit cost must be $0.00 or more.")
+            self._emit(f"Unit cost must be {money(0)} or more.")
             return
         changed = replace(self.products[self._admin], cost=typed)
         if self._save(lambda: self.till.put_product(changed, actor=self._admin_actor)):
@@ -7511,7 +7491,7 @@ class Controller(QObject):
         if not self._elevated or self._admin_panel != AdminPanel.PRICING:
             return
         if typed is None or typed <= 0:
-            self._emit("Price must be more than $0.00.")
+            self._emit(f"Price must be more than {money(0)}.")
             return
         if self._new_name:
             category = self._admin_category or (
@@ -7847,7 +7827,7 @@ class Controller(QObject):
             return
         self._set_admin_panel(AdminPanel.SELLING)
         self._pack_name, self._pack_size = p.pack_name, str(p.pack_size) if p.pack_size else ""
-        self._pack_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        self._pack_price = currency_ui.quick_cash_entry(p.pack_price) if p.pack_size else ""
         self._pack_field, self._entry = "size", self._pack_size
         self._pack_notice, self._confirm_discard_pack, self._confirm_remove_pack = "", False, False
         self._emit()
@@ -7861,7 +7841,7 @@ class Controller(QObject):
         if self._admin_panel != AdminPanel.SELLING or p.decimals:
             return False
         saved_size = str(p.pack_size) if p.pack_size else ""
-        saved_price = f"{p.pack_price // 100}.{p.pack_price % 100:02d}" if p.pack_size else ""
+        saved_price = currency_ui.quick_cash_entry(p.pack_price) if p.pack_size else ""
         return self._pack_draft() != (p.pack_name, saved_size, saved_price)
 
     @Slot(bool)
@@ -7884,7 +7864,7 @@ class Controller(QObject):
         if self._change_product(audit=True, decimals=decimals, low_stock_threshold=threshold):
             u = self.products[self._admin]
             self._pack_name, self._pack_size = u.pack_name, str(u.pack_size) if u.pack_size else ""
-            self._pack_price = f"{u.pack_price // 100}.{u.pack_price % 100:02d}" if u.pack_size else ""
+            self._pack_price = currency_ui.quick_cash_entry(u.pack_price) if u.pack_size else ""
             self._pack_field, self._entry = "size", self._pack_size
             self._confirm_discard_pack, self._confirm_remove_pack = False, False
             self._pack_notice = "Saved: Up to 2 decimals" if decimals else "Saved: Whole numbers"
@@ -7938,14 +7918,8 @@ class Controller(QObject):
             self._emit("Choose whole numbers first.")
             return
         self._keep_pack_entry()
-        try:
-            size = parse_decimal(self._pack_size, 0)
-        except ValueError:
-            size = 0
-        try:
-            price = parse_decimal(self._pack_price, 2)
-        except ValueError:
-            price = 0
+        size = currency_ui.parse_typed_decimal(self._pack_size, 0) or 0
+        price = currency_ui.parse_pack_price(self._pack_price)
         problem = pack_problem(self._pack_name, size, price)
         if not (self._pack_name or size or price):
             problem = "Type a name, size and price for the pack."
@@ -7954,7 +7928,7 @@ class Controller(QObject):
             return
         if self._change_product(audit=True, pack_name=self._pack_name, pack_size=size, pack_price=price):
             self._pack_size = str(size)
-            self._pack_price = f"{price // 100}.{price % 100:02d}"
+            self._pack_price = currency_ui.quick_cash_entry(price)
             self._entry = self._pack_size if self._pack_field == "size" else self._pack_price
             self._pack_notice = f"Saved: {size} a {self._pack_name} for {money(price)}"
             self._emit()
@@ -8171,7 +8145,7 @@ class Controller(QObject):
     def saveStaffDiscountLimit(self) -> None:
         if not (self._elevated and self._screen == "staff" and self._editing_staff_limit):
             return
-        value = self._typed_cents()
+        value = self._typed_percent()
         if value is None or not 0 <= value <= PERCENT_POINTS:
             self._emit("Type a percentage from 0 to 100.")
             return
@@ -8217,7 +8191,7 @@ class Controller(QObject):
             return
         cents = self._typed_cents()
         if cents is None or not 0 <= cents <= MAX_RATE:
-            self._emit(f"A limit is from $0.00 to {money(MAX_RATE)}.")
+            self._emit(f"A limit is from {money(0)} to {money(MAX_RATE)}.")
             return
         try:
             if which == "per":

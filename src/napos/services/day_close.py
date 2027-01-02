@@ -6,7 +6,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from ..data.store import DayClose, DayTotals, DrawerCount, LedgerPosition
-from ..domain.money import money
+from ..domain.money import CurrencySpec, currency_spec, denomination_text, money
 from ..domain.refunds import CASH
 from ..domain.stored_value import StoredValueSummary
 from .till import Till
@@ -14,17 +14,22 @@ from .till import Till
 # The demo opens in the middle of a made-up day.
 DEMO_FLOAT, DEMO_SALES, DEMO_PAYOUTS = 15000, 42635, 6000
 
-# Standard cash denominations in cents, ordered from largest bill to smallest coin.
-DENOMINATIONS: tuple[int, ...] = (10000, 5000, 2000, 1000, 500, 200, 100, 50, 25, 10, 5, 1)
+# Default USD cash denominations in minor units, ordered from largest bill to smallest coin.
+DENOMINATIONS: tuple[int, ...] = currency_spec("USD").denominations
 
 
-def denomination_label(cents: int) -> str:
-    """Short touch-friendly label for a denomination in cents (e.g. '$100', '25c')."""
-    return f"${cents // 100}" if cents >= 100 and cents % 100 == 0 else f"{cents}c"
+def denominations_for(currency: CurrencySpec | str | None = None) -> tuple[int, ...]:
+    """Cash denominations in minor units for the active or specified currency."""
+    return currency_spec(currency).denominations
+
+
+def denomination_label(cents: int, currency: CurrencySpec | str | None = None) -> str:
+    """Short touch-friendly label for a denomination in minor units (e.g. '$100', '25c', '€5', '¥1,000')."""
+    return denomination_text(cents, currency)
 
 
 def denomination_total(counts: Mapping[int, int]) -> int:
-    """Validate non-negative integer denomination counts and return their total in cents."""
+    """Validate non-negative integer denomination counts and return their total in minor units."""
     total = 0
     for denom, qty in counts.items():
         if type(denom) is not int or denom <= 0:
@@ -35,12 +40,18 @@ def denomination_total(counts: Mapping[int, int]) -> int:
     return total
 
 
-def denomination_lines(counts: Mapping[int, int] | None) -> list[tuple[str, int, int]]:
-    """Non-zero denomination rows as (label, count, subtotal_cents), largest denomination first."""
+def denomination_lines(
+    counts: Mapping[int, int] | None,
+    *,
+    currency: CurrencySpec | str | None = None,
+) -> list[tuple[str, int, int]]:
+    """Non-zero denomination rows as (label, count, subtotal_minor), largest denomination first."""
     if not counts:
         return []
     return [
-        (denomination_label(denom), qty, denom * qty) for denom, qty in sorted(counts.items(), reverse=True) if qty > 0
+        (denomination_label(denom, currency), qty, denom * qty)
+        for denom, qty in sorted(counts.items(), reverse=True)
+        if qty > 0
     ]
 
 
@@ -112,6 +123,18 @@ class DayCloseService:
         self._counted_activity = activity
         self._counted_position = position
 
+    def reset_count(self) -> None:
+        """Clear in-memory open-day drawer count state after storage has already invalidated it."""
+        self.counted = None
+        self.denominations = None
+        self._counted_activity = 0
+        self._counted_position = None
+
+    def clear_count(self) -> None:
+        """Clear any saved open-day drawer count from storage and memory."""
+        self.till.clear_drawer_count()
+        self.reset_count()
+
     def is_stale(self, activity: int) -> bool:
         if self.counted is None:
             return False
@@ -146,12 +169,16 @@ class DayCloseService:
 
 
 def corrections_listed(
-    corrections: Sequence[tuple[str, int]], drawer_cash: int, method_name: Callable[[str], str]
+    corrections: Sequence[tuple[str, int]],
+    drawer_cash: int,
+    method_name: Callable[[str], str],
+    *,
+    currency: CurrencySpec | str | None = None,
 ) -> tuple[str, list[tuple[str, str]]]:
     """What is said of the cash for closed days, and what each way of paying gained or lost."""
 
     def signed(cents: int) -> str:
-        return f"{'-' if cents < 0 else '+'}{money(abs(cents))}"
+        return f"{'-' if cents < 0 else '+'}{money(abs(cents), currency)}"
 
     # Cash first, then by name, so that a close reads the same when it is looked at again.
     ordered = sorted(corrections, key=lambda pair: (pair[0] != CASH, method_name(pair[0]).casefold()))
@@ -161,18 +188,26 @@ def corrections_listed(
 
 
 def corrections_text(
-    corrections: Sequence[tuple[str, int]], drawer_cash: int, method_name: Callable[[str], str]
+    corrections: Sequence[tuple[str, int]],
+    drawer_cash: int,
+    method_name: Callable[[str], str],
+    *,
+    currency: CurrencySpec | str | None = None,
 ) -> str:
     """What the close says of payments put right in the day, or nothing when there were none."""
     if not corrections and not drawer_cash:
         return ""
-    note, ways = corrections_listed(corrections, drawer_cash, method_name)
+    note, ways = corrections_listed(corrections, drawer_cash, method_name, currency=currency)
     listed = ", ".join(f"{way} {amount}" for way, amount in ways)
     text = "Payments corrected: " + (listed or "no change in the totals by way of paying")
     return f"{note} {text}" if note else text
 
 
-def _stored_value_lines(stored_value: StoredValueSummary | None) -> list[str]:
+def _stored_value_lines(
+    stored_value: StoredValueSummary | None,
+    *,
+    currency: CurrencySpec | str | None = None,
+) -> list[str]:
     if stored_value is None or not stored_value.any_activity:
         return []
     lines = [
@@ -180,21 +215,21 @@ def _stored_value_lines(stored_value: StoredValueSummary | None) -> list[str]:
         "Gift cards & store credit",
     ]
     if stored_value.issued:
-        lines.append(f"Issued  {money(stored_value.issued)}")
+        lines.append(f"Issued  {money(stored_value.issued, currency)}")
     if stored_value.reloaded:
-        lines.append(f"Reloaded  {money(stored_value.reloaded)}")
+        lines.append(f"Reloaded  {money(stored_value.reloaded, currency)}")
     if stored_value.refunded:
-        lines.append(f"Card sales refunded  {money(stored_value.refunded)}")
+        lines.append(f"Card sales refunded  {money(stored_value.refunded, currency)}")
     if stored_value.refund_credited:
-        lines.append(f"Refund credit  {money(stored_value.refund_credited)}")
+        lines.append(f"Refund credit  {money(stored_value.refund_credited, currency)}")
     if stored_value.redeemed:
-        lines.append(f"Redeemed  {money(stored_value.redeemed)}")
+        lines.append(f"Redeemed  {money(stored_value.redeemed, currency)}")
     if stored_value.reversed_amount:
-        lines.append(f"Reversed  {money(stored_value.reversed_amount)}")
+        lines.append(f"Reversed  {money(stored_value.reversed_amount, currency)}")
     if stored_value.adjusted:
         sign = "-" if stored_value.adjusted < 0 else "+"
-        lines.append(f"Adjustments  {sign}{money(abs(stored_value.adjusted))}")
-    lines.append(f"Outstanding liability  {money(stored_value.outstanding)}")
+        lines.append(f"Adjustments  {sign}{money(abs(stored_value.adjusted), currency)}")
+    lines.append(f"Outstanding liability  {money(stored_value.outstanding, currency)}")
     return lines
 
 
@@ -220,9 +255,10 @@ def format_x_report(
     stored_value: StoredValueSummary | None = None,
     parked_count: int = 0,
     trial: bool = False,
+    currency: CurrencySpec | str | None = None,
 ) -> tuple[str, ...]:
     """Format a plain-text non-closing mid-day X-report slip for ReceiptPrinter.print_receipt()."""
-    tax_text = f"-{money(abs(tax_net))}" if tax_net < 0 else money(tax_net)
+    tax_text = f"-{money(abs(tax_net), currency)}" if tax_net < 0 else money(tax_net, currency)
     lines: list[str] = ["TRIAL: not a real close"] if trial else []
     lines += [
         shop,
@@ -233,11 +269,11 @@ def format_x_report(
     ]
     if by_method:
         for name, sales, refunds in by_method:
-            lines.append(f"{name}  Sales {money(sales)}  Ref {money(refunds)}")
+            lines.append(f"{name}  Sales {money(sales, currency)}  Ref {money(refunds, currency)}")
     else:
         lines.append("No sales or refunds")
     lines += [
-        f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}",
+        f"Total  Sales {money(total_sales, currency)}  Ref {money(total_refunds, currency)}",
         f"Net tax  {tax_text}",
     ]
     if invoices_paid:
@@ -247,21 +283,21 @@ def format_x_report(
     lines += [
         "-" * 32,
         "Cash drawer",
-        f"Opening float  {money(opening_float)}",
-        f"Cash sales  {money(cash_sales)}",
+        f"Opening float  {money(opening_float, currency)}",
+        f"Cash sales  {money(cash_sales, currency)}",
     ]
     if invoice_cash:
-        lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+        lines.append(f"Invoices paid in cash  {money(invoice_cash, currency)}")
     if cash_corrections:
-        lines.append(f"Cash corrections  {money(cash_corrections)}")
+        lines.append(f"Cash corrections  {money(cash_corrections, currency)}")
     lines += [
-        f"Float top-ups  {money(top_ups)}",
-        f"Cash refunds  {money(cash_refunds)}",
-        f"Cash payouts  {money(payouts)}",
-        f"Cash drops  {money(drops)}",
-        f"Expected in drawer  {money(expected)}",
+        f"Float top-ups  {money(top_ups, currency)}",
+        f"Cash refunds  {money(cash_refunds, currency)}",
+        f"Cash payouts  {money(payouts, currency)}",
+        f"Cash drops  {money(drops, currency)}",
+        f"Expected in drawer  {money(expected, currency)}",
     ]
-    lines += _stored_value_lines(stored_value)
+    lines += _stored_value_lines(stored_value, currency=currency)
     if parked_count:
         noun = "parked basket" if parked_count == 1 else "parked baskets"
         lines.append(f"{parked_count} {noun} held")
@@ -292,10 +328,11 @@ def format_z_report(
     stored_value: StoredValueSummary | None = None,
     parked_count: int = 0,
     trial: bool = False,
+    currency: CurrencySpec | str | None = None,
 ) -> tuple[str, ...]:
     """Format a plain-text Z-report slip for ReceiptPrinter.print_receipt()."""
     diff = counted - expected
-    diff_text = money(abs(diff)) + (" over" if diff > 0 else " short" if diff < 0 else "")
+    diff_text = money(abs(diff), currency) + (" over" if diff > 0 else " short" if diff < 0 else "")
     lines: list[str] = ["TRIAL: not a real close"] if trial else []
     lines += [
         shop,
@@ -306,10 +343,10 @@ def format_z_report(
     ]
     if by_method:
         for name, sales, refunds in by_method:
-            lines.append(f"{name}  Sales {money(sales)}  Ref {money(refunds)}")
+            lines.append(f"{name}  Sales {money(sales, currency)}  Ref {money(refunds, currency)}")
     else:
         lines.append("No sales or refunds")
-    lines.append(f"Total  Sales {money(total_sales)}  Ref {money(total_refunds)}")
+    lines.append(f"Total  Sales {money(total_sales, currency)}  Ref {money(total_refunds, currency)}")
     if invoices_paid:
         lines.append(f"Invoices paid: {invoices_paid}")
     if corrections:
@@ -317,28 +354,28 @@ def format_z_report(
     lines += [
         "-" * 32,
         "Cash drawer",
-        f"Opening float  {money(opening_float)}",
-        f"Cash sales  {money(cash_sales)}",
+        f"Opening float  {money(opening_float, currency)}",
+        f"Cash sales  {money(cash_sales, currency)}",
     ]
     if invoice_cash:
-        lines.append(f"Invoices paid in cash  {money(invoice_cash)}")
+        lines.append(f"Invoices paid in cash  {money(invoice_cash, currency)}")
     if cash_corrections:
-        lines.append(f"Cash corrections  {money(cash_corrections)}")
+        lines.append(f"Cash corrections  {money(cash_corrections, currency)}")
     lines += [
-        f"Float top-ups  {money(top_ups)}",
-        f"Cash refunds  {money(cash_refunds)}",
-        f"Cash payouts  {money(payouts)}",
-        f"Cash drops  {money(drops)}",
-        f"Expected in drawer  {money(expected)}",
-        f"Counted  {money(counted)}",
+        f"Float top-ups  {money(top_ups, currency)}",
+        f"Cash refunds  {money(cash_refunds, currency)}",
+        f"Cash payouts  {money(payouts, currency)}",
+        f"Cash drops  {money(drops, currency)}",
+        f"Expected in drawer  {money(expected, currency)}",
+        f"Counted  {money(counted, currency)}",
     ]
-    for label, qty, subtotal in denomination_lines(denominations):
-        lines.append(f"  {label} x {qty}  {money(subtotal)}")
+    for label, qty, subtotal in denomination_lines(denominations, currency=currency):
+        lines.append(f"  {label} x {qty}  {money(subtotal, currency)}")
     lines += [
         f"Difference  {diff_text}",
-        f"Next opening float  {money(counted)}",
+        f"Next opening float  {money(counted, currency)}",
     ]
-    lines += _stored_value_lines(stored_value)
+    lines += _stored_value_lines(stored_value, currency=currency)
     if parked_count:
         noun = "parked basket" if parked_count == 1 else "parked baskets"
         lines.append(f"{parked_count} {noun} held")

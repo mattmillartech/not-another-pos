@@ -10,7 +10,7 @@ from datetime import datetime
 from time import monotonic
 from typing import Any
 
-from ..data.store import SavedReceipt
+from ..data.store import SavedReceipt, SavedRefundReceipt
 from ..devices import DeviceError, Patience, ReceiptPrinter
 from ..devices.base import PrinterReadiness
 from ..devices.drawer import PrinterDrawer
@@ -18,18 +18,22 @@ from ..devices.hardware import Devices, Hardware
 from ..devices.printer import EscposPrinter
 from ..devices.serial_scale import SerialScale
 from ..domain.devices import PAPER_COLUMNS, DeviceSettings
-from ..domain.money import quantity_text
+from ..domain.invoices import WAYS
+from ..domain.money import CASH_STEPS, CurrencySpec, money, quantity_text
 from ..domain.receipt import (
     code128b_bars,
     format_gift_receipt,
     format_gift_receipt_lines,
     format_receipt,
+    format_receipt_line,
     format_receipt_lines,
+    format_refund_receipt,
     receipt_barcode,
 )
-from ..domain.refunds import INVOICE
+from ..domain.refunds import CARDS, GIFT_CARD, INVOICE
 from ..domain.scale import ScaleReading
 from ..domain.shop import ShopProfile
+from ..domain.stored_value import mask_code
 from .state import Good, ShellHost
 from .workers import DaemonPool
 
@@ -43,6 +47,11 @@ _FAULT_TEXT: dict[str, str] = {
     "missing": "The printer was not found. It may be unplugged.",
     "permission_denied": "Permission denied for the printer.",
 }
+
+
+def test_slip() -> tuple[str, ...]:
+    """Return a test slip formatted with the active currency."""
+    return ("Not Another POS", "Test slip", f"Price line  {money(1250)}", "Accents: é è ç à")
 
 
 def after[T](current: T, choices: Sequence[T]) -> T:
@@ -146,6 +155,7 @@ def send_receipt(
     *,
     reprint: bool = False,
     barcode: str = "",
+    currency: CurrencySpec | str | None = None,
     logo: bytes = b"",
     wait: float = 5.0,
 ) -> None:
@@ -160,7 +170,9 @@ def send_receipt(
     deadline = monotonic() + wait
     try:
         gate.call(
-            lambda: printer.print_receipt(lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline),
+            lambda: printer.print_receipt(
+                lines, reprint=reprint, barcode=barcode, logo=logo, deadline=deadline, currency=currency
+            ),
             deadline=deadline,
         )
     except DeviceError as error:
@@ -186,6 +198,7 @@ def run_test_print(
     fail_message: str,
     barcode: str = "",
     logo: bytes = b"",
+    currency: CurrencySpec | str | None = None,
     on_start: Callable[[], None] | None = None,
     drawer: PrinterDrawer | None = None,
     refresh_readiness: bool = False,
@@ -202,10 +215,13 @@ def run_test_print(
     gate = printer_gate()
 
     def work() -> None:
+        kwargs: dict[str, Any] = {}
         if barcode or logo:
-            send_receipt(printer, gate, lines, barcode=barcode, logo=logo)
-        else:
-            send_receipt(printer, gate, lines)
+            kwargs["barcode"] = barcode
+            kwargs["logo"] = logo
+        if currency is not None:
+            kwargs["currency"] = currency
+        send_receipt(printer, gate, lines, **kwargs)
         if refresh_readiness and isinstance(printer, EscposPrinter):
             deadline = monotonic() + wait
 
@@ -273,12 +289,13 @@ def build_saved_receipt(
         if saved.tax_exempt
         else tuple((line.name, line.tax_exempt_reason, line.tax_exempt_ref) for line in saved.lines if line.tax_exempt)
     )
+    tx_currency = saved.currency_code or shop.currency_code
     return format_receipt(
         shop,
         number=saved.number,
         clerk=saved.clerk,
         when=when,
-        lines=format_receipt_lines(saved.lines),
+        lines=format_receipt_lines(saved.lines, currency=tx_currency),
         total=saved.total,
         payments=payments,
         discounts=saved.discount,
@@ -295,6 +312,64 @@ def build_saved_receipt(
             *(("Way of paying corrected after the sale",) if saved.corrected else ()),
         ),
         customer=saved.customer_name,
+        currency=tx_currency,
+    )
+
+
+def build_saved_refund_receipt(
+    shop: ShopProfile,
+    saved: SavedRefundReceipt,
+    *,
+    method_name: Callable[[str], str],
+    gift_card_balance: Callable[[str, int], int],
+    trial: bool,
+) -> tuple[str, ...]:
+    """Format a persisted refund receipt with the current shop header and method names."""
+    tx_currency = saved.currency_code or shop.currency_code
+    when = datetime.fromisoformat(saved.at).astimezone().strftime("%Y-%m-%d %H:%M")
+    tenders: list[tuple[str, int, str]] = []
+    # What the coins added or took off: the cash handed over, less what was owed in cash.
+    owed = saved.total - sum(back.amount for back in saved.handover.other) - saved.handover.forfeited
+    rounding = saved.handover.cash - (owed - saved.voucher_amount)
+    if 0 < abs(rounding) < max(CASH_STEPS):
+        tenders.append(("Cash rounding", rounding, ""))
+    if saved.handover.cash:
+        tenders.append(("Cash", saved.handover.cash, ""))
+    for back in saved.handover.other:
+        note = ""
+        if back.method == INVOICE:
+            label = "Take off the invoice"
+        elif back.method == GIFT_CARD:
+            label = "Store credit" if back.originally == 0 else "Back on gift card"
+            if back.gift_card_code:
+                bal = gift_card_balance(back.gift_card_code, saved.refund_id)
+                note = f"Card {mask_code(back.gift_card_code)}  \u00b7  Balance {money(bal, tx_currency)}"
+        elif back.method in CARDS:
+            label = f"Back on {back.method}"
+        elif back.method in WAYS:
+            label = "Back another way" if back.method == WAYS[-1] else f"Back by {back.method.lower()}"
+        else:
+            label = f"Back on {method_name(back.method)}"
+        tenders.append((label, back.amount, note))
+    if saved.handover.vouchers:
+        name = method_name(saved.voucher_method) if saved.voucher_method else "voucher"
+        face = saved.handover.vouchers * saved.voucher_denomination
+        note = f"Face value {money(face, tx_currency)}" if face > saved.voucher_amount else ""
+        tenders.append((f"{saved.handover.vouchers} \u00d7 {name}", saved.voucher_amount, note))
+    return format_refund_receipt(
+        shop,
+        refund_id=saved.refund_id,
+        sale_number=saved.sale_number,
+        clerk=saved.clerk,
+        when=when,
+        lines=[format_receipt_line(line, currency=tx_currency) for line in saved.lines],
+        total=saved.total,
+        tenders=tenders,
+        tax_total=saved.tax_total,
+        forfeited=saved.handover.forfeited,
+        reason=saved.reason,
+        prefix=("TRIAL: not a real sale",) if trial else (),
+        currency=tx_currency,
     )
 
 

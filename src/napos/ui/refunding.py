@@ -394,7 +394,17 @@ class RefundController(QObject):
         }
         gate = self._printer_gate()
         self._host.emit()
-        self._print_refund_receipt(printer, gate, receipt, target_id, sale_number, mode=mode, reprint=True, token=token)
+        self._print_refund_receipt(
+            printer,
+            gate,
+            receipt,
+            target_id,
+            sale_number,
+            mode=mode,
+            reprint=True,
+            token=token,
+            currency=saved_refund.currency_code or None,
+        )
 
     @Slot()
     def refundOpenTyped(self) -> None:
@@ -537,7 +547,8 @@ class RefundController(QObject):
 
             def _start() -> None:
                 try:
-                    receipt = self._refund_receipt_for_saved(self._host.till.refund_receipt(refund_id))
+                    saved_refund = self._host.till.refund_receipt(refund_id)
+                    receipt = self._refund_receipt_for_saved(saved_refund)
                 except Exception:
                     logging.getLogger(__name__).exception("the refund receipt could not be made")
                     self.refund_print = {**self.refund_print, "printing": False}
@@ -545,7 +556,15 @@ class RefundController(QObject):
                     self._host.emit(self._get_message())
                     return
                 self._print_refund_receipt(
-                    printer, gate, receipt, refund_id, sale_number, mode="done", reprint=False, token=token
+                    printer,
+                    gate,
+                    receipt,
+                    refund_id,
+                    sale_number,
+                    mode="done",
+                    reprint=False,
+                    token=token,
+                    currency=saved_refund.currency_code or None,
                 )
 
             start_print = _start

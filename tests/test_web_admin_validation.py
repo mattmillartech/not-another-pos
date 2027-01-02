@@ -38,10 +38,11 @@ def _products(editor: Catalogue) -> list[dict[str, object]]:
 
 def _proposal(editor: Catalogue, products: list[dict[str, object]]) -> dict[str, object]:
     view = editor.snapshot()
+    currency = cast(dict[str, object], view["currency"])
     return {
         "shop": view["shop"],
         "footer": view["footer"],
-        "previous": [view["shop"], view["footer"]],
+        "previous": [view["shop"], view["footer"], currency["code"]],
         "products": products,
     }
 
@@ -776,7 +777,11 @@ def test_structured_409_ambiguous_display_names_and_unknown_code_fallback(app: o
             {
                 "shop": snapshot_1["shop"],
                 "footer": snapshot_1["footer"],
-                "previous": [snapshot_1["shop"], snapshot_1["footer"]],
+                "previous": [
+                    snapshot_1["shop"],
+                    snapshot_1["footer"],
+                    cast(dict[str, object], snapshot_1["currency"])["code"],
+                ],
                 "products": [
                     dict(coffee_1, cents=cast(int, coffee_1["cents"]) + 25),
                     dict(bread_1, cents=cast(int, bread_1["cents"]) + 30),
@@ -804,7 +809,11 @@ def test_structured_409_ambiguous_display_names_and_unknown_code_fallback(app: o
             {
                 "shop": snapshot_2["shop"],
                 "footer": snapshot_2["footer"],
-                "previous": [snapshot_2["shop"], snapshot_2["footer"]],
+                "previous": [
+                    snapshot_2["shop"],
+                    snapshot_2["footer"],
+                    cast(dict[str, object], snapshot_2["currency"])["code"],
+                ],
                 "products": [
                     dict(coffee_2, cents=cast(int, coffee_2["cents"]) + 25),
                     dict(bread_2, cents=0),
@@ -813,7 +822,7 @@ def test_structured_409_ambiguous_display_names_and_unknown_code_fallback(app: o
         )
         assert status_price == 409
         assert payload_price == {
-            "error": "Reload first Loaf (bread): Enter a positive price in whole cents.",
+            "error": "Reload first Loaf (bread): Enter a positive price in whole USD minor units.",
             "code": "invalid_input",
             "key": "bread",
             "field": "price",
@@ -833,7 +842,11 @@ def test_structured_409_ambiguous_display_names_and_unknown_code_fallback(app: o
             {
                 "shop": snapshot_3["shop"],
                 "footer": snapshot_3["footer"],
-                "previous": [snapshot_3["shop"], snapshot_3["footer"]],
+                "previous": [
+                    snapshot_3["shop"],
+                    snapshot_3["footer"],
+                    cast(dict[str, object], snapshot_3["currency"])["code"],
+                ],
                 "products": [
                     dict(coffee_3, cents=cast(int, coffee_3["cents"]) + 25),
                     dict(bread_3, name="Reload first Blend"),

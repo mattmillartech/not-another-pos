@@ -214,7 +214,9 @@ Item {
 
     // Entry column (default when not confirming)
     Item {
+        id: entryColumn
         visible: !screen.c.confirming && !screen.listing
+        readonly property bool compactDenoms: screen.c.mode === "denominations" && (screen.c.denominations || []).length > 12
         // Mode switch: Lump sum vs Count bills & coins
         Row {
             x: 608
@@ -246,8 +248,8 @@ Item {
             // A count the drawer or a later change has overtaken is not shown as the saved one.
             readonly property bool showingSaved: !!screen.c.counted && !screen.c.entry && !screen.c.stale && !screen.c.unsaved
             Label { x: 620; y: 116; font.pixelSize: Theme.fontMd; text: lumpSum.showingSaved ? "Saved count. Type to count again." : "Type the counted cash" }
-            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : "$" + (screen.c.entry || "0") }
-            Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64 }
+            Label { objectName: "closeKeypadReadout"; x: 620; y: 140; font.pixelSize: Theme.fontDisplaySm; text: lumpSum.showingSaved ? screen.c.counted : ((screen.app.currency && screen.app.currency.entry) || "") }
+            Keypad { app: screen.app; x: 620; y: 204; keyHeight: 64; allowDecimal: !!(screen.app.currency && screen.app.currency.allowDecimal) }
         }
 
         // Bill & coin denomination counter mode
@@ -262,7 +264,7 @@ Item {
                 height: 32
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
-                text: screen.c.denominationTotal || "$0.00"
+                text: screen.c.denominationTotal || (screen.app.currency && screen.app.currency.zero) || ""
             }
             Label {
                 x: 608
@@ -288,14 +290,15 @@ Item {
                 onTapped: screen.app.closing.clearDenominations()
             }
 
-            // Two columns of six: tap a row to type its count, or step it.
+            // Two columns of six (or seven when a currency has 13 denominations, e.g. EUR): tap a row to type its count, or step it.
             Grid {
                 visible: !screen.c.typing
                 x: 608
-                y: 172
-                rows: 6
+                y: entryColumn.compactDenoms ? 168 : 172
+                rows: entryColumn.compactDenoms ? 7 : 6
                 flow: Grid.TopToBottom
-                spacing: 8
+                rowSpacing: entryColumn.compactDenoms ? 4 : 8
+                columnSpacing: 8
                 Repeater {
                     model: screen.c.denominations || []
                     Item {
@@ -368,11 +371,11 @@ Item {
             }
         }
 
-        Btn { x: 608; y: 508; width: 200; height: 64; primary: !screen.c.canFinish; text: "Save count"; enabled: !!screen.c.canSave; reason: "Type counted cash"; onTapped: screen.app.closing.saveCount() }
-        Btn { x: 816; y: 508; width: 200; height: 64; primary: !!screen.c.canFinish; text: "Finish day"; enabled: !!screen.c.canFinish; reason: screen.c.stale ? "Count drawer again" : (screen.c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : screen.c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.closing.finishDay() }
+        Btn { x: 608; y: entryColumn.compactDenoms ? 536 : 508; width: 200; height: 64; primary: !screen.c.canFinish; text: "Save count"; enabled: !!screen.c.canSave; reason: "Type counted cash"; onTapped: screen.app.closing.saveCount() }
+        Btn { x: 816; y: entryColumn.compactDenoms ? 536 : 508; width: 200; height: 64; primary: !!screen.c.canFinish; text: "Finish day"; enabled: !!screen.c.canFinish; reason: screen.c.stale ? "Count drawer again" : (screen.c.finishReason || "").indexOf("unfinished") !== -1 ? "Finish checkout first" : screen.c.unsaved ? "Save count again" : "Save a count first"; onTapped: screen.app.closing.finishDay() }
         Column {
             x: 620
-            y: 580
+            y: entryColumn.compactDenoms ? 608 : 580
             width: 392
             spacing: 8
             Label {

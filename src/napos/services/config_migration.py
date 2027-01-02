@@ -33,7 +33,6 @@ from ..domain.config_bundle import (
     CONFIG_FILE_SUFFIX,
     CONFIG_SCHEMA,
     CONFIG_SCHEMA_VERSION,
-    CURRENCY_PRECISION,
     MAX_CONFIG_BUNDLE_BYTES,
     ConfigDiffItem,
     ConfigImportPreview,
@@ -49,7 +48,7 @@ from ..domain.config_bundle import (
 )
 from ..domain.devices import DeviceSettings
 from ..domain.methods import MAX_ACTIVE, OtherMethod
-from ..domain.money import money
+from ..domain.money import cash_step_label, currency_spec, money, set_active_currency
 from ..domain.tax import TaxSettings
 from .till import SaveFailed, Till, writing
 
@@ -421,7 +420,7 @@ def build_config_bundle(store: Store, *, exported_at: str | None = None) -> Prof
         schema_version=CONFIG_SCHEMA_VERSION,
         exported_at=stamp,
         shop=shop,
-        currency_precision=CURRENCY_PRECISION,
+        currency_precision=currency_spec(shop.currency_code).decimals,
         branding=branding,
         preferences=preferences,
         device_preferences=device_preferences,
@@ -642,11 +641,15 @@ def target_config_fingerprint(store: Store) -> str:
     canonical = serialize_config_bundle(build_config_bundle(store, exported_at="1970-01-01T00:00:00+00:00"))
     tax_owned, _ = _target_owns_tax(store)
     pending = _has_pending_checkout(store)
+    precision_locked = store.has_sales_or_products()
+    currency_block = store.open_day_currency_switch_block()
     catalog_state = json.dumps(
         sorted((p.key, p.name, p.price, p.category, p.tax) for p in store.products()),
         separators=(",", ":"),
     )
-    payload = f"{canonical}\n{int(tax_owned)}\n{int(pending)}\n{catalog_state}".encode()
+    payload = (
+        f"{canonical}\n{int(tax_owned)}\n{int(pending)}\n{int(precision_locked)}\n{currency_block}\n{catalog_state}"
+    ).encode()
     return hashlib.sha256(payload).hexdigest()
 
 
@@ -695,8 +698,9 @@ def _fmt_bool(value: bool) -> str:
     return "Yes" if value else "No"
 
 
-def _fmt_step(step: int) -> str:
-    return "Off (1c)" if step == 1 else f"Nearest {step}c"
+def _fmt_step(step: int, currency_code: str) -> str:
+    label = cash_step_label(step, currency_code)
+    return label if step == 1 else f"Nearest {label}"
 
 
 def _fmt_percent(points: int) -> str:
@@ -817,6 +821,15 @@ def preview_config_import(
     # 1. Shop & receipt profile
     cur_shop = store.shop_profile()
     inc_shop = bundle.shop.normalized()
+    cur_spec = currency_spec(cur_shop.currency_code)
+    inc_spec = currency_spec(inc_shop.currency_code)
+    if inc_spec.decimals != cur_spec.decimals and till.currency_precision_locked:
+        blocking_errors.append(
+            "Switching between 0-decimal and 2-decimal currencies is locked after products or monetary records exist. "
+            "Start a new till database to change decimal places."
+        )
+    elif inc_spec.code != cur_spec.code and (reason := till.currency_switch_blocked_reason):
+        blocking_errors.append(reason)
     compare(
         "Shop & receipts",
         "shop.name",
@@ -846,6 +859,15 @@ def preview_config_import(
         )
     compare(
         "Shop & receipts",
+        "shop.currency",
+        "Currency",
+        cur_spec.code,
+        inc_spec.code,
+        f"{cur_spec.code} ({cur_spec.symbol})",
+        f"{inc_spec.code} ({inc_spec.symbol})",
+    )
+    compare(
+        "Shop & receipts",
         "shop.receipt_header",
         "Receipt header",
         cur_shop.receipt_header,
@@ -868,8 +890,8 @@ def preview_config_import(
         "Cash rounding",
         cur_shop.cash_step,
         inc_shop.cash_step,
-        _fmt_step(cur_shop.cash_step),
-        _fmt_step(inc_shop.cash_step),
+        _fmt_step(cur_shop.cash_step, cur_shop.currency_code),
+        _fmt_step(inc_shop.cash_step, inc_shop.currency_code),
     )
 
     # 2. Branding & theme
@@ -991,8 +1013,8 @@ def preview_config_import(
         "Clerk payout limit",
         cur_clerk_limit,
         inc_pref.clerk_payout_limit,
-        money(cur_clerk_limit) if cur_clerk_limit else "Admins only",
-        money(inc_pref.clerk_payout_limit) if inc_pref.clerk_payout_limit else "Admins only",
+        money(cur_clerk_limit, cur_shop.currency_code) if cur_clerk_limit else "Admins only",
+        money(inc_pref.clerk_payout_limit, inc_shop.currency_code) if inc_pref.clerk_payout_limit else "Admins only",
     )
     cur_clerk_daily = int(store.setting("payouts.clerk_daily") or 0)
     compare(
@@ -1001,8 +1023,8 @@ def preview_config_import(
         "Clerk daily payout cap",
         cur_clerk_daily,
         inc_pref.clerk_daily_limit,
-        money(cur_clerk_daily) if cur_clerk_daily else "No daily cap",
-        money(inc_pref.clerk_daily_limit) if inc_pref.clerk_daily_limit else "No daily cap",
+        money(cur_clerk_daily, cur_shop.currency_code) if cur_clerk_daily else "No daily cap",
+        money(inc_pref.clerk_daily_limit, inc_shop.currency_code) if inc_pref.clerk_daily_limit else "No daily cap",
     )
 
     # 4. Portable device preferences
@@ -1270,6 +1292,7 @@ def import_config(
 
     # Refresh in-memory Till state from the canonical DB, then sync and verify local logo sidecar.
     till.shop_profile = store.shop_profile()
+    set_active_currency(till.shop_profile.currency_code)
     till.branding = store.branding()
     till._sync_local_logo(till.branding.logo_png)
     till.weigh = store.weigh_settings()

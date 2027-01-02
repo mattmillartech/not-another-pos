@@ -656,29 +656,33 @@ def test_shop_identity_persists_across_restart_backup_restore_and_legacy_upgrade
 
 
 def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: Path) -> None:
+    rich = ShopProfile(
+        name="Harbourside Roasters",
+        short_name="Harbour",
+        phone="(555) 014-8820",
+        website="https://harbour.example",
+        address="88 Wharf Lane",
+        social="instagram.com/harbourroast",
+        receipt_header="{address}\n{phone} · {website}",
+        receipt_footer="Tag {social}",
+        cash_step=10,
+    )
+    bundle_path = tmp_path / "merchant.napos-config.json"
     src, _ = open_past_setup(tmp_path / "till-src")
-    dst, _ = open_past_setup(tmp_path / "till-dst")
     try:
-        rich = ShopProfile(
-            name="Harbourside Roasters",
-            short_name="Harbour",
-            phone="(555) 014-8820",
-            website="https://harbour.example",
-            address="88 Wharf Lane",
-            social="instagram.com/harbourroast",
-            receipt_header="{address}\n{phone} · {website}",
-            receipt_footer="Tag {social}",
-            cash_step=10,
-        )
         src.set_shop_profile(rich)
 
         # Export portable config bundle & verify diff + apply to second till
-        bundle_path = tmp_path / "merchant.napos-config.json"
         _, written = export_config(src, actor="Admin", destination=bundle_path, exported_at="2026-12-27T14:00:00+00:00")
         assert written is not None
         parsed = parse_config_bundle(written.read_bytes())
         assert parsed.shop == rich
+        src_bundle_json = serialize_config_bundle(build_config_bundle(src.store))
+    finally:
+        src.close()
 
+    dst, _ = open_past_setup(tmp_path / "till-dst")
+    try:
         preview = preview_config_import(dst, parsed, actor="Admin")
         changed_fields = {item.field for item in preview.changes}
         for key in ("shop.short_name", "shop.phone", "shop.website", "shop.address", "shop.social"):
@@ -694,86 +698,85 @@ def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: P
         replay_result = import_config(dst, parsed, actor="Admin")
         assert replay_result.applied_changes == 0
         assert dst.shop_profile == rich
-
-        # Legacy v1 bundle (omitting new identity keys) remains valid, migrates cleanly, and replays idempotently
-        legacy_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-        for key in ("short_name", "phone", "website", "address", "social"):
-            legacy_raw["config"]["shop"].pop(key, None)
-        legacy_parsed = parse_config_bundle(json.dumps(legacy_raw))
-        assert legacy_parsed.shop.name == "Harbourside Roasters"
-        assert legacy_parsed.shop.short_name == ""
-        assert legacy_parsed.shop.phone == ""
-        assert legacy_parsed.shop.website == ""
-        assert legacy_parsed.shop.address == ""
-        assert legacy_parsed.shop.social == ""
-
-        legacy_dst, _ = open_past_setup(tmp_path / "till-legacy-dst")
-        try:
-            import_config(legacy_dst, legacy_parsed, actor="Admin")
-            assert legacy_dst.shop_profile.name == "Harbourside Roasters"
-            assert legacy_dst.shop_profile.short_name == ""
-            assert legacy_dst.shop_profile.phone == ""
-            assert preview_config_import(legacy_dst, legacy_parsed, actor="Admin").changes == ()
-            assert import_config(legacy_dst, legacy_parsed, actor="Admin").applied_changes == 0
-
-            # Valid legacy v1 bundle with pre-PR 160-char shop.name/receipt_footer and 320-char receipt_header
-            # restores safely without silent truncation and remains editable on unrelated fields.
-            legacy_long_name = "N" * LEGACY_MAX_SHOP_TEXT_LEN
-            legacy_long_footer = "F" * LEGACY_MAX_SHOP_TEXT_LEN
-            legacy_long_header = ("H" * LEGACY_MAX_SHOP_TEXT_LEN) + "\n" + ("J" * (LEGACY_MAX_SHOP_TEXT_LEN - 1))
-            assert len(legacy_long_header) == LEGACY_MAX_HEADER_TEXT_LEN
-            legacy_long_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-            for key in ("short_name", "phone", "website", "address", "social"):
-                legacy_long_raw["config"]["shop"].pop(key, None)
-            legacy_long_raw["config"]["shop"]["name"] = legacy_long_name
-            legacy_long_raw["config"]["shop"]["receipt_footer"] = legacy_long_footer
-            legacy_long_raw["config"]["shop"]["receipt_header"] = legacy_long_header
-            legacy_long_parsed = parse_config_bundle(json.dumps(legacy_long_raw))
-            assert legacy_long_parsed.shop.name == legacy_long_name
-            assert legacy_long_parsed.shop.receipt_footer == legacy_long_footer
-            assert legacy_long_parsed.shop.receipt_header == legacy_long_header
-
-            import_config(legacy_dst, legacy_long_parsed, actor="Admin")
-            assert legacy_dst.shop_profile.name == legacy_long_name
-            assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
-            assert legacy_dst.shop_profile.receipt_header == legacy_long_header
-            assert import_config(legacy_dst, legacy_long_parsed, actor="Admin").applied_changes == 0
-
-            # Editing an unrelated structured field preserves the restored legacy lengths intact.
-            legacy_dst.set_shop_profile(replace(legacy_dst.shop_profile, phone="(555) 019-2834"))
-            assert legacy_dst.shop_profile.name == legacy_long_name
-            assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
-            assert legacy_dst.shop_profile.phone == "(555) 019-2834"
-        finally:
-            legacy_dst.close()
-
-        # Max-length boundary and control character rejection in bundle parsing using centralized limits
-        for key in ("name", "short_name", "phone", "website", "address", "social", "receipt_footer"):
-            limit = SHOP_FIELD_MAX_LENGTHS[key]
-            at_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-            at_limit_raw["config"]["shop"][key] = "x" * limit
-            at_limit_parsed = parse_config_bundle(json.dumps(at_limit_raw))
-            assert getattr(at_limit_parsed.shop, key) == "x" * limit
-
-            over_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-            over_limit_raw["config"]["shop"][key] = "x" * (limit + 1)
-            with pytest.raises(ConfigValidationError, match="maximum length"):
-                parse_config_bundle(json.dumps(over_limit_raw))
-
-            for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f"):
-                ctrl_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-                ctrl_raw["config"]["shop"][key] = f"val{bad_char}ue"
-                with pytest.raises(ConfigValidationError):
-                    parse_config_bundle(json.dumps(ctrl_raw))
-
-        # Reject path traversal / host paths in new structured identity fields
-        bad_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
-        bad_raw["config"]["shop"]["website"] = r"..\..\secret.txt"
-        with pytest.raises(ConfigValidationError, match="path traversal"):
-            parse_config_bundle(json.dumps(bad_raw))
     finally:
-        src.close()
         dst.close()
+
+    # Legacy v1 bundle (omitting new identity keys) remains valid, migrates cleanly, and replays idempotently
+    legacy_raw = json.loads(src_bundle_json)
+    for key in ("short_name", "phone", "website", "address", "social"):
+        legacy_raw["config"]["shop"].pop(key, None)
+    legacy_parsed = parse_config_bundle(json.dumps(legacy_raw))
+    assert legacy_parsed.shop.name == "Harbourside Roasters"
+    assert legacy_parsed.shop.short_name == ""
+    assert legacy_parsed.shop.phone == ""
+    assert legacy_parsed.shop.website == ""
+    assert legacy_parsed.shop.address == ""
+    assert legacy_parsed.shop.social == ""
+
+    legacy_dst, _ = open_past_setup(tmp_path / "till-legacy-dst")
+    try:
+        import_config(legacy_dst, legacy_parsed, actor="Admin")
+        assert legacy_dst.shop_profile.name == "Harbourside Roasters"
+        assert legacy_dst.shop_profile.short_name == ""
+        assert legacy_dst.shop_profile.phone == ""
+        assert preview_config_import(legacy_dst, legacy_parsed, actor="Admin").changes == ()
+        assert import_config(legacy_dst, legacy_parsed, actor="Admin").applied_changes == 0
+
+        # Valid legacy v1 bundle with pre-PR 160-char shop.name/receipt_footer and 320-char receipt_header
+        # restores safely without silent truncation and remains editable on unrelated fields.
+        legacy_long_name = "N" * LEGACY_MAX_SHOP_TEXT_LEN
+        legacy_long_footer = "F" * LEGACY_MAX_SHOP_TEXT_LEN
+        legacy_long_header = ("H" * LEGACY_MAX_SHOP_TEXT_LEN) + "\n" + ("J" * (LEGACY_MAX_SHOP_TEXT_LEN - 1))
+        assert len(legacy_long_header) == LEGACY_MAX_HEADER_TEXT_LEN
+        legacy_long_raw = json.loads(src_bundle_json)
+        for key in ("short_name", "phone", "website", "address", "social"):
+            legacy_long_raw["config"]["shop"].pop(key, None)
+        legacy_long_raw["config"]["shop"]["name"] = legacy_long_name
+        legacy_long_raw["config"]["shop"]["receipt_footer"] = legacy_long_footer
+        legacy_long_raw["config"]["shop"]["receipt_header"] = legacy_long_header
+        legacy_long_parsed = parse_config_bundle(json.dumps(legacy_long_raw))
+        assert legacy_long_parsed.shop.name == legacy_long_name
+        assert legacy_long_parsed.shop.receipt_footer == legacy_long_footer
+        assert legacy_long_parsed.shop.receipt_header == legacy_long_header
+
+        import_config(legacy_dst, legacy_long_parsed, actor="Admin")
+        assert legacy_dst.shop_profile.name == legacy_long_name
+        assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
+        assert legacy_dst.shop_profile.receipt_header == legacy_long_header
+        assert import_config(legacy_dst, legacy_long_parsed, actor="Admin").applied_changes == 0
+
+        # Editing an unrelated structured field preserves the restored legacy lengths intact.
+        legacy_dst.set_shop_profile(replace(legacy_dst.shop_profile, phone="(555) 019-2834"))
+        assert legacy_dst.shop_profile.name == legacy_long_name
+        assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
+        assert legacy_dst.shop_profile.phone == "(555) 019-2834"
+    finally:
+        legacy_dst.close()
+
+    # Max-length boundary and control character rejection in bundle parsing using centralized limits
+    for key in ("name", "short_name", "phone", "website", "address", "social", "receipt_footer"):
+        limit = SHOP_FIELD_MAX_LENGTHS[key]
+        at_limit_raw = json.loads(src_bundle_json)
+        at_limit_raw["config"]["shop"][key] = "x" * limit
+        at_limit_parsed = parse_config_bundle(json.dumps(at_limit_raw))
+        assert getattr(at_limit_parsed.shop, key) == "x" * limit
+
+        over_limit_raw = json.loads(src_bundle_json)
+        over_limit_raw["config"]["shop"][key] = "x" * (limit + 1)
+        with pytest.raises(ConfigValidationError, match="maximum length"):
+            parse_config_bundle(json.dumps(over_limit_raw))
+
+        for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f"):
+            ctrl_raw = json.loads(src_bundle_json)
+            ctrl_raw["config"]["shop"][key] = f"val{bad_char}ue"
+            with pytest.raises(ConfigValidationError):
+                parse_config_bundle(json.dumps(ctrl_raw))
+
+    # Reject path traversal / host paths in new structured identity fields
+    bad_raw = json.loads(src_bundle_json)
+    bad_raw["config"]["shop"]["website"] = r"..\..\secret.txt"
+    with pytest.raises(ConfigValidationError, match="path traversal"):
+        parse_config_bundle(json.dumps(bad_raw))
 
 
 def test_web_admin_exposes_updates_and_preserves_structured_shop_identity(tmp_path: Path) -> None:

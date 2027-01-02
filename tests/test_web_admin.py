@@ -24,7 +24,7 @@ def batch(editor):
     return {
         "shop": "Example Shop",
         "footer": "Thank you",
-        "previous": [view["shop"], view["footer"]],
+        "previous": [view["shop"], view["footer"], view["currency"]["code"]],
         "products": [dict(product, cents=787)],
     }
 
@@ -1284,7 +1284,7 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
         proposal = {
             "shop": "Synthetic Test Shop",
             "footer": "Thank you",
-            "previous": [catalogue_view["shop"], catalogue_view["footer"]],
+            "previous": [catalogue_view["shop"], catalogue_view["footer"], catalogue_view["currency"]["code"]],
             "products": [dict(bread, cents=787)],
         }
         status, _, body = https_request("POST", "/review", proposal)
@@ -1318,3 +1318,127 @@ def test_portal_actual_localhost_mtls_synthetic_lifecycle(app, tmp_path) -> None
     finally:
         portal.stop()
         till.close()
+
+
+def test_web_admin_currency_labels_and_summaries_for_jpy_eur_and_usd(tmp_path) -> None:
+    from pathlib import Path
+
+    from napos.domain.sale import Product
+    from napos.domain.shop import ShopProfile
+    from napos.services.till import open_trial
+
+    # Static assets must not hardcode "Price in cents" or "¢".
+    web_dir = Path(__file__).resolve().parents[1] / "src" / "napos" / "web"
+    assert "Price in cents" not in (web_dir / "index.html").read_text(encoding="utf-8")
+    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    assert "Price in cents" not in app_js
+    assert '"¢"' not in app_js
+
+    # 1. JPY (0-decimal)
+    jpy_till = open_trial(tmp_path / "jpy", [], demo.TAX, demo.people())
+    try:
+        jpy_till.complete_setup("4821", shop=ShopProfile(name="Kyoto Shop", currency_code="JPY"))
+        jpy_till.put_product(Product("tea", "Green Tea", 500, "Drinks", pack_name="Case", pack_size=6, pack_price=2800))
+        admin_name = jpy_till.admins()[0].name
+        editor = Catalogue(jpy_till, admin_name)
+        snap = editor.snapshot()
+        assert snap["currency"]["code"] == "JPY"
+        assert snap["currency"]["priceColumn"] == "Price (JPY)"
+        assert snap["currency"]["priceAria"] == "Price in JPY"
+        assert "cents" not in snap["currency"]["priceColumn"].lower()
+        row = snap["products"][0]
+        assert row["cents"] == 500
+        assert row["packLabel"] == "¥2,800"
+
+        review = editor.review(
+            {
+                "shop": snap["shop"],
+                "footer": snap["footer"],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
+                "products": [dict(row, cents=600)],
+            }
+        )
+        summary_text = " ".join(review["summary"])
+        assert "¥500 per item" in summary_text
+        assert "¥600 per item" in summary_text
+        assert "6 for ¥2,800" in summary_text
+        assert "¢" not in summary_text
+
+        with pytest.raises(ValueError, match="whole JPY"):
+            editor.review(
+                {
+                    "shop": snap["shop"],
+                    "footer": snap["footer"],
+                    "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
+                    "products": [dict(row, cents=-1)],
+                }
+            )
+    finally:
+        jpy_till.close()
+
+    # 2. EUR (2-decimal, minor unit 'c')
+    eur_till = open_trial(tmp_path / "eur", [], demo.TAX, demo.people())
+    try:
+        eur_till.complete_setup("4821", shop=ShopProfile(name="Lyon Bakery", currency_code="EUR"))
+        eur_till.put_product(
+            Product("tart", "Apple Tart", 450, "Bakery", pack_name="Box", pack_size=4, pack_price=1600)
+        )
+        admin_name = eur_till.admins()[0].name
+        editor = Catalogue(eur_till, admin_name)
+        snap = editor.snapshot()
+        assert snap["currency"]["code"] == "EUR"
+        assert snap["currency"]["priceColumn"] == "Price (EUR c)"
+        row = snap["products"][0]
+        assert row["packLabel"] == "1600c"
+
+        review = editor.review(
+            {
+                "shop": snap["shop"],
+                "footer": snap["footer"],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
+                "products": [dict(row, cents=500)],
+            }
+        )
+        summary_text = " ".join(review["summary"])
+        assert "450c per item" in summary_text
+        assert "500c per item" in summary_text
+        assert "4 for 1600c" in summary_text
+        assert "¢" not in summary_text
+    finally:
+        eur_till.close()
+
+
+def test_web_review_rejects_stale_snapshot_after_currency_switch(editor) -> None:
+    from napos.web.catalogue import CatalogueError
+
+    snap = editor.snapshot()
+    assert snap["currency"]["code"] == "USD"
+    row = next(r for r in snap["products"] if r["key"] == "bread")
+
+    # Switch shop currency from USD to CAD while the web editor still holds the USD snapshot.
+    editor.till.set_shop_profile(replace(editor.till.shop_profile, currency_code="CAD"))
+
+    with pytest.raises(CatalogueError, match="Reload first") as exc_info:
+        editor.review(
+            {
+                "shop": snap["shop"],
+                "footer": snap["footer"],
+                "previous": [snap["shop"], snap["footer"], snap["currency"]["code"]],
+                "products": [dict(row, cents=row["cents"] + 50)],
+            }
+        )
+    assert exc_info.value.code == "stale_revision"
+
+    # After reloading the snapshot under CAD, review succeeds.
+    reloaded = editor.snapshot()
+    assert reloaded["currency"]["code"] == "CAD"
+    reloaded_row = next(r for r in reloaded["products"] if r["key"] == "bread")
+    result = editor.review(
+        {
+            "shop": reloaded["shop"],
+            "footer": reloaded["footer"],
+            "previous": [reloaded["shop"], reloaded["footer"], reloaded["currency"]["code"]],
+            "products": [dict(reloaded_row, cents=reloaded_row["cents"] + 50)],
+        }
+    )
+    assert result["token"]

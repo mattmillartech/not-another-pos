@@ -4407,6 +4407,7 @@ def test_admin_defaults_to_page_one_first_product_and_handles_empty_catalogue(sc
     from napos import demo
     from napos.services.till import open_demo
 
+    controller.till.close()
     empty_till = open_demo([], demo.TAX, demo.METHODS, demo.people())
     try:
         empty_controller = Controller(empty_till)

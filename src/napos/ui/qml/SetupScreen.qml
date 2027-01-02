@@ -9,28 +9,30 @@ Item {
 
     Column {
         x: 32
-        y: 80
+        y: 72
         width: 556
-        spacing: 16
+        spacing: 10
         Label { font.pixelSize: Theme.fontH2; font.bold: true; text: "Write down your recovery key" }
         Label {
             width: 556
             wrapMode: Text.WordWrap
+            font.pixelSize: Theme.fontSm
             color: Theme.textMuted
             text: "It is shown only now, and nothing keeps a copy you can read. Keep it away from this computer. Without it, a lost key file means that the sales cannot be opened again."
         }
         Rectangle {
             width: 556
-            height: 168
+            height: 172
             radius: Theme.radiusMd
             color: Theme.surface
             border.color: Theme.selected
             border.width: 2
             Label {
                 anchors.fill: parent
-                anchors.margins: 16
+                anchors.margins: 12
                 horizontalAlignment: Text.AlignHCenter
                 verticalAlignment: Text.AlignVCenter
+                elide: Text.ElideNone
                 font.features: ({ "tnum": 1 })
                 font.pixelSize: Theme.fontHeading
                 font.bold: true
@@ -38,8 +40,9 @@ Item {
             }
         }
         Btn {
+            objectName: "setupConfirmBtn"
             width: 556
-            height: 72
+            height: 60
             size: 20
             selected: !!setup.s.confirmed
             enabled: !setup.s.busy
@@ -49,7 +52,7 @@ Item {
         Column {
             width: 556
             spacing: 6
-            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name & cash rounding" }
+            Label { font.pixelSize: Theme.fontBody; font.bold: true; text: "Shop name, currency & cash rounding" }
             SettingRow {
                 objectName: "setupShopNameTile"
                 height: 48
@@ -63,11 +66,33 @@ Item {
                 placeholder: "Tap to set"
                 onClicked: setup.app.setup.setupEditShopName()
             }
+            SettingRow {
+                objectName: "setupCurrencyRow"
+                height: 48
+                radius: Theme.radiusMd
+                padX: 16
+                labelWidth: 140
+                boldWhenSet: true
+                enabled: !setup.s.busy
+                label: "Currency"
+                value: setup.s.currencySummary || ""
+                placeholder: ""
+                onClicked: setup.app.setup.openCurrencyPicker()
+            }
             Row {
                 spacing: 11
-                Btn { width: 178; height: 48; selected: setup.s.cashStep === 1; enabled: !setup.s.busy; text: "Off (1\u00a2)"; onTapped: setup.app.setup.setupCashStep(1) }
-                Btn { width: 178; height: 48; selected: setup.s.cashStep === 5; enabled: !setup.s.busy; text: "5\u00a2"; onTapped: setup.app.setup.setupCashStep(5) }
-                Btn { width: 178; height: 48; selected: setup.s.cashStep === 10; enabled: !setup.s.busy; text: "10\u00a2"; onTapped: setup.app.setup.setupCashStep(10) }
+                Repeater {
+                    model: setup.s.cashSteps || []
+                    Btn {
+                        required property var modelData
+                        width: 178
+                        height: 48
+                        selected: setup.s.cashStep === modelData.step
+                        enabled: !setup.s.busy
+                        text: modelData.label
+                        onTapped: setup.app.setup.setupCashStep(modelData.step)
+                    }
+                }
             }
             Label {
                 width: 556
@@ -183,5 +208,13 @@ Item {
             font.bold: true
             text: setup.s.message || ""
         }
+    }
+
+    CurrencyPicker {
+        visible: !!(setup.s.currencyPicker && setup.s.currencyPicker.open)
+        p: setup.s.currencyPicker || ({})
+        onCancelled: setup.app.setup.closeCurrencyPicker()
+        onChosen: function(code) { setup.app.setup.chooseCurrency(code) }
+        onTurned: function(delta) { setup.app.setup.turnCurrencyPicker(delta) }
     }
 }

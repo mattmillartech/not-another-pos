@@ -29,7 +29,9 @@ ENTRY_KINDS = (
     ENTRY_REFUND_DEBIT,
 )
 
-MAX_LOAD = 100_000  # cents ($1,000.00): the most one gift card load or reload may be
+from .money import money
+
+MAX_LOAD = 100_000  # minor units ($1,000.00): the most one gift card load or reload may be
 MIN_CODE_LENGTH = 8
 MAX_CODE_LENGTH = 32
 _CODE_PATTERN = re.compile(r"^[A-Z0-9][A-Z0-9-]*[A-Z0-9]$")
@@ -145,7 +147,7 @@ def check_load_amount(cents: int) -> None:
     if type(cents) is not int or cents <= 0:
         raise ValueError("Gift card amount must be above zero.")
     if cents > MAX_LOAD:
-        raise ValueError("Gift card amount cannot exceed $1,000.00.")
+        raise ValueError(f"Gift card amount cannot exceed {money(MAX_LOAD)}.")
 
 
 def check_redemption(balance: int, amount: int, due: int) -> int:
@@ -172,9 +174,9 @@ def check_adjustment(balance: int, delta: int, reason: str, authorised_by: str) 
     if type(delta) is not int or delta == 0:
         raise ValueError("Adjustment amount cannot be zero.")
     if abs(delta) > MAX_LOAD:
-        raise ValueError("Adjustment amount cannot exceed $1,000.00.")
+        raise ValueError(f"Adjustment amount cannot exceed {money(MAX_LOAD)}.")
     if balance + delta < 0:
-        raise ValueError("Adjustment cannot take the card balance below $0.00.")
+        raise ValueError(f"Adjustment cannot take the card balance below {money(0)}.")
     cleaned = " ".join(reason.split())
     if not cleaned:
         raise ValueError("An adjustment needs a reason.")

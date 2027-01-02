@@ -12,7 +12,7 @@ from typing import Any
 from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from ..data.reports import CloseRecord, Reach, ReportStore, local
-from ..domain.money import money
+from ..domain.money import active_currency, money
 from ..domain.payouts import NAME_LENGTH, tidy
 from ..domain.reports import (
     BY_METHOD,
@@ -90,6 +90,7 @@ class ReportDesk:
         self.close_records: list[CloseRecord] = []  # visible page of recorded closes when report == CLOSES
         self.closes_count = 0
         self.closes_net_variance = 0
+        self.closes_currencies: tuple[str, ...] = ()
         self.closes_date_preset = "all"
         self.closes_variance_only = False
         self.label = ""
@@ -134,6 +135,11 @@ class ReportDesk:
         self.closes_count, self.closes_net_variance = self.book.close_summary(
             seconds=seconds,
             variance_only=self.closes_variance_only,
+        )
+        self.closes_currencies = (
+            self.book.close_currencies(seconds=seconds, variance_only=self.closes_variance_only)
+            if self.closes_count
+            else ()
         )
         self.page = min(self.page, _pages(self.closes_count, CLOSES_ROWS) - 1)
         if self.closes_count:
@@ -557,22 +563,38 @@ class ReportDesk:
     def _closes_view(self) -> dict[str, Any]:
         net_variance = self.closes_net_variance
         count = self.closes_count
-        return {
-            "rows": [
+        rows = []
+        for r in self.close_records:
+            cur = r.currency_code or None
+            diff_text = money(abs(r.difference), cur) + (
+                " over" if r.difference > 0 else " short" if r.difference < 0 else ""
+            )
+            rows.append(
                 {
                     "id": r.id,
                     "when": _moment(r.at),
                     "admin": r.closed_by,
-                    "expected": money(r.expected),
-                    "counted": money(r.counted),
-                    "difference": shown(r.difference, "variance"),
+                    "expected": money(r.expected, cur),
+                    "counted": money(r.counted, cur),
+                    "difference": diff_text,
                     "hasVariance": r.difference != 0,
                 }
-                for r in self.close_records
-            ],
+            )
+        resolved_currencies = {code or active_currency().code for code in self.closes_currencies}
+        if len(resolved_currencies) > 1:
+            total_difference = "Mixed currencies"
+            has_total_variance = False
+        else:
+            total_cur = next(iter(resolved_currencies), None)
+            total_difference = money(abs(net_variance), total_cur) + (
+                " over" if net_variance > 0 else " short" if net_variance < 0 else ""
+            )
+            has_total_variance = net_variance != 0
+        return {
+            "rows": rows,
             "totalLabel": f"{count} close" if count == 1 else f"{count} closes",
-            "totalDifference": shown(net_variance, "variance"),
-            "hasTotalVariance": net_variance != 0,
+            "totalDifference": total_difference,
+            "hasTotalVariance": has_total_variance,
             "page": self.page,
             "pages": _pages(count, CLOSES_ROWS),
             "datePreset": self.closes_date_preset,
