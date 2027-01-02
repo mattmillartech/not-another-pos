@@ -21,9 +21,18 @@ from ..agent.protocol import (
     text,
 )
 from ..data.store import CatalogDecision
+from ..domain import shop as shop_domain
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
 from .till import SaveFailed, Till, writing
+
+
+def _shop_field_limits() -> dict[str, int]:
+    limits: object = getattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS", None)
+    if isinstance(limits, dict):
+        return {str(k): int(v) for k, v in limits.items()}
+    return SHOP_FIELD_LIMITS
+
 
 # A connector call holds the lock briefly, and an approval follows a passcode, so it is worth
 # a short wait. The screen is frozen meanwhile.
@@ -236,9 +245,10 @@ class AgentDesk:
         fields = item.fields
         if not fields:
             raise ValueError("Shop proposal has no changes.")
+        limits = _shop_field_limits()
         updates: dict[str, Any] = {}
         for key, raw_value in fields.items():
-            limit = SHOP_FIELD_LIMITS.get(key)
+            limit = limits.get(key)
             if limit is None or not hasattr(current, key):
                 raise ValueError(f"Unsupported shop field: {key}.")
             updates[key] = text(raw_value, key, limit, optional=True)

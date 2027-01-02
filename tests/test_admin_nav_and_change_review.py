@@ -394,20 +394,27 @@ def test_web_admin_security_dedupe_stale_and_direct_apply_stay_distinct(tmp_path
 
 def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path: Path) -> None:
     """Shop proposals persist across till restart, reject stale local edits, and validate structured fields."""
+    from napos.agent.protocol import SHOP_FIELD_LIMITS
+    from napos.domain import shop as shop_domain
     from napos.ui.agent_review import AgentReview
 
     till_dir = tmp_path / "till"
     exchange_dir = tmp_path / "exchange"
     till, _ = open_past_setup(till_dir)
     try:
-        # 1. Protocol accepts structured shop identity fields and rejects control chars / over-length / unknown keys.
+        # 1. Protocol mirrors canonical SHOP_FIELD_MAX_LENGTHS (short_name == 80) and validates 80/81 boundary.
+        assert SHOP_FIELD_LIMITS["short_name"] == 80
+        canonical = getattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS", None)
+        if canonical is not None:
+            assert canonical == SHOP_FIELD_LIMITS
+
         structured = Proposal.create_web(
             "shop",
             "",
             till.shop_profile_revision(),
             {
-                "short_name": "Harbor",
-                "phone": "555-0199",
+                "short_name": "S" * 80,
+                "phone": "5" * 120,
                 "website": "example.test",
                 "address": "12 Wharf Lane",
                 "social": "@harbor",
@@ -416,6 +423,15 @@ def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path
             submitted_at="2027-01-02T12:00:00Z",
         )
         assert Proposal.parse_internal(structured.internal_json()) == structured
+        with pytest.raises(ValueError, match="Invalid short_name"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"short_name": "S" * 81},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
         with pytest.raises(ValueError, match="Invalid phone"):
             Proposal.create_web(
                 "shop",
@@ -502,5 +518,144 @@ def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path
         assert applied2 == 0
         assert any("changed" in err.lower() for err in errors2)
         assert reopened.shop_profile.receipt_footer == "Local till footer"
+    finally:
+        reopened.close()
+
+
+def test_structured_phone_queue_restart_approve_preview_and_stale_reject(tmp_path: Path) -> None:
+    """When #499 structured ShopProfile fields are present, verify 80/81 short_name and phone-only queue lifecycle."""
+    from napos.agent.protocol import SHOP_FIELD_LIMITS
+    from napos.domain import shop as shop_domain
+    from napos.domain.shop import ShopProfile
+    from napos.ui.agent_review import AgentReview
+    from napos.web.catalogue import CatalogueError
+
+    if not hasattr(ShopProfile, "phone") or not hasattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS"):
+        pytest.skip("Requires #499 structured ShopProfile fields")
+
+    assert SHOP_FIELD_LIMITS == shop_domain.SHOP_FIELD_MAX_LENGTHS
+
+    till_dir = tmp_path / "till_structured"
+    exchange_dir = tmp_path / "exchange_structured"
+    till, _ = open_past_setup(till_dir)
+    try:
+        till.set_shop_profile(
+            replace(till.shop_profile, receipt_footer="Thank you! · {phone}"),
+            actor="Admin",
+        )
+        catalogue = Catalogue(till, "Admin")
+
+        def _previous(profile: ShopProfile) -> dict[str, str]:
+            return {
+                "shop": profile.name,
+                "shortName": getattr(profile, "short_name", ""),
+                "phone": getattr(profile, "phone", ""),
+                "website": getattr(profile, "website", ""),
+                "address": getattr(profile, "address", ""),
+                "social": getattr(profile, "social", ""),
+                "footer": profile.receipt_footer,
+            }
+
+        # 1. 80-char short_name accepted in web review -> queue -> prepare_shop; 81-char refused.
+        with pytest.raises(CatalogueError) as err_81:
+            catalogue.review(
+                {
+                    "previous": _previous(till.shop_profile),
+                    "shop": till.shop_profile.name,
+                    "shortName": "S" * 81,
+                    "footer": till.shop_profile.receipt_footer,
+                    "products": [],
+                },
+                "Admin",
+            )
+        assert err_81.value.code == "invalid_input"
+
+        draft_80 = catalogue.review(
+            {
+                "previous": _previous(till.shop_profile),
+                "shop": till.shop_profile.name,
+                "shortName": "S" * 80,
+                "footer": till.shop_profile.receipt_footer,
+                "products": [],
+            },
+            "Admin",
+        )
+        queued_80 = catalogue.submit_for_review(str(draft_80["token"]), "Admin")
+        assert queued_80["count"] == 1
+        desk0 = AgentDesk(till, exchange_dir)
+        desk0.refresh()
+        item_80 = next(iter(desk0.proposals.values()))
+        prepared_80 = desk0.prepare_shop(item_80)
+        assert getattr(prepared_80, "short_name", "") == "S" * 80
+        # Reject the 80-char test proposal so the queue is clean for the phone-only restart test.
+        rej_count, rej_errs = desk0.decide([item_80], approve=False, actor="Admin", decode=lambda b: b)
+        assert rej_count == 1
+        assert not rej_errs
+
+        # 2. Phone-only Web Admin queue -> till restart -> verify diff persists -> approve -> receipt preview.
+        draft_phone = catalogue.review(
+            {
+                "previous": _previous(till.shop_profile),
+                "shop": till.shop_profile.name,
+                "phone": "555-0199",
+                "footer": till.shop_profile.receipt_footer,
+                "products": [],
+            },
+            "Admin",
+        )
+        queued_phone = catalogue.submit_for_review(str(draft_phone["token"]), "Admin")
+        assert queued_phone["count"] == 1
+    finally:
+        till.close()
+
+    reopened, _ = open_past_setup(till_dir)
+    try:
+        desk = AgentDesk(reopened, exchange_dir)
+        desk.refresh()
+        review = AgentReview(desk)
+        view = review.view()
+        assert view["webCount"] == 1
+        assert view["item"]["source"] == "web_admin"
+        assert "Phone: (blank) → 555-0199" in view["item"]["details"]
+        proposal = review.current()
+        assert proposal is not None
+        applied, errors = desk.decide([proposal], approve=True, actor="Admin", decode=lambda b: b)
+        assert applied == 1
+        assert not errors
+        assert getattr(reopened.shop_profile, "phone", "") == "555-0199"
+        assert getattr(reopened.shop_profile, "resolved_footer", "") == "Thank you! · 555-0199"
+        from napos.domain.receipt import sample_receipt
+
+        preview_lines = sample_receipt(reopened.shop_profile, when="2027-01-02 12:00", clerk="Alex")
+        assert any("Thank you! · 555-0199" in line for line in preview_lines)
+
+        # 3. Queue second phone-only edit, change phone locally before approval, verify stale rejects without clobber.
+        cat2 = Catalogue(reopened, "Admin")
+        draft_stale = cat2.review(
+            {
+                "previous": {
+                    "shop": reopened.shop_profile.name,
+                    "shortName": getattr(reopened.shop_profile, "short_name", ""),
+                    "phone": getattr(reopened.shop_profile, "phone", ""),
+                    "website": getattr(reopened.shop_profile, "website", ""),
+                    "address": getattr(reopened.shop_profile, "address", ""),
+                    "social": getattr(reopened.shop_profile, "social", ""),
+                    "footer": reopened.shop_profile.receipt_footer,
+                },
+                "shop": reopened.shop_profile.name,
+                "phone": "555-0200",
+                "footer": reopened.shop_profile.receipt_footer,
+                "products": [],
+            },
+            "Admin",
+        )
+        cat2.submit_for_review(str(draft_stale["token"]), "Admin")
+        reopened.set_shop_profile(replace(reopened.shop_profile, phone="555-0188"), actor="Admin")
+        desk.refresh()
+        stale_item = next(iter(desk.proposals.values()))
+        applied2, errors2 = desk.decide([stale_item], approve=True, actor="Admin", decode=lambda b: b)
+        assert applied2 == 0
+        assert any("changed" in err.lower() for err in errors2)
+        assert getattr(reopened.shop_profile, "phone", "") == "555-0188"
     finally:
         reopened.close()

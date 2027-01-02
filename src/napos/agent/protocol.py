@@ -22,9 +22,10 @@ MAX_KEY = 128
 MAX_UNIT = 12
 MAX_NOTE = 240
 TOKEN_LENGTH = 32  # UUID hex encoding
+# Mirrors napos.domain.shop.SHOP_FIELD_MAX_LENGTHS (napos.agent stays domain-free).
 SHOP_FIELD_LIMITS: dict[str, int] = {
     "name": 80,
-    "short_name": 120,
+    "short_name": 80,
     "phone": 120,
     "website": 120,
     "address": 120,

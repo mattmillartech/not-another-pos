@@ -9,10 +9,19 @@ from uuid import uuid4
 
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, SHOP_FIELD_LIMITS, Proposal, mapping, text
 from ..data.database import transaction
+from ..domain import shop as shop_domain
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
 from ..services.agent import enqueue_web_proposals
 from ..services.till import Till
+
+
+def _shop_field_limits() -> dict[str, int]:
+    limits: object = getattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS", None)
+    if isinstance(limits, dict):
+        return {str(k): int(v) for k, v in limits.items()}
+    return SHOP_FIELD_LIMITS
+
 
 ErrorCode = Literal[
     "stale_revision",
@@ -229,7 +238,7 @@ class Catalogue:
         proposals: list[Proposal] = []
         if draft.original != draft.profile:
             shop_fields: dict[str, object] = {}
-            for field_name in SHOP_FIELD_LIMITS:
+            for field_name in _shop_field_limits():
                 if hasattr(draft.profile, field_name):
                     before = getattr(draft.original, field_name)
                     after = getattr(draft.profile, field_name)
