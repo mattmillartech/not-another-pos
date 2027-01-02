@@ -10,8 +10,17 @@ from uuid import uuid4
 from ..agent.protocol import MAX_PENDING, MAX_PRICE, mapping, text
 from ..data.database import transaction
 from ..domain.sale import Product
-from ..domain.shop import ShopProfile
+from ..domain.shop import ShopProfile, has_control_char
 from ..services.till import Till
+
+_IDENTITY_FIELDS: tuple[tuple[str, str, str], ...] = (
+    ("shortName", "short_name", "Short name"),
+    ("phone", "phone", "Phone"),
+    ("website", "website", "Website"),
+    ("address", "address", "Address"),
+    ("social", "social", "Social"),
+)
+_IDENTITY_MAX_LEN = 120
 
 ErrorCode = Literal[
     "stale_revision",
@@ -118,7 +127,37 @@ class Catalogue:
         if not isinstance(rows, list) or len(rows) > MAX_PENDING:
             raise CatalogueError("Review up to 16 products together.", code="batch_limit")
         current = self.till.shop_profile
-        if body.get("previous") != [current.name, current.receipt_footer]:
+        has_identity_fields = any(raw_key in body for raw_key, _, _ in _IDENTITY_FIELDS)
+        previous = body.get("previous")
+        current_base = [current.name, current.receipt_footer]
+        current_full_list = [
+            current.name,
+            current.short_name,
+            current.phone,
+            current.website,
+            current.address,
+            current.social,
+            current.receipt_footer,
+        ]
+        current_full_dict = {
+            "shop": current.name,
+            "shortName": current.short_name,
+            "phone": current.phone,
+            "website": current.website,
+            "address": current.address,
+            "social": current.social,
+            "footer": current.receipt_footer,
+        }
+        if isinstance(previous, dict):
+            previous_ok = previous == current_full_dict
+        elif isinstance(previous, list):
+            if has_identity_fields:
+                previous_ok = previous == current_full_list
+            else:
+                previous_ok = previous in (current_base, current_full_list)
+        else:
+            previous_ok = False
+        if not previous_ok:
             raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
 
         def _optional_identity(raw_key: str, current_value: str, label: str) -> str:
@@ -127,11 +166,15 @@ class Catalogue:
             value = body.get(raw_key)
             if not isinstance(value, str):
                 raise CatalogueError(f"{label} must be text.", code="invalid_input")
-            cleaned = " ".join(value.split())
-            if len(cleaned) > 120:
-                raise CatalogueError(f"{label} is too long.", code="invalid_input")
             if "\n" in value or "\r" in value:
                 raise CatalogueError(f"{label} must be a single line.", code="invalid_input")
+            if has_control_char(value) or any(not ch.isprintable() for ch in value):
+                raise CatalogueError(f"{label} contains unsupported control characters.", code="invalid_input")
+            if value == current_value:
+                return current_value
+            cleaned = " ".join(value.split())
+            if len(value) > _IDENTITY_MAX_LEN or len(cleaned) > _IDENTITY_MAX_LEN:
+                raise CatalogueError(f"{label} is too long.", code="invalid_input")
             return cleaned
 
         profile = replace(
@@ -144,7 +187,10 @@ class Catalogue:
             social=_optional_identity("social", current.social, "Social"),
             receipt_footer=_edited(body.get("footer"), current.receipt_footer, "footer", optional=True),
         )
-        profile.check()
+        try:
+            profile.check()
+        except ValueError as error:
+            raise CatalogueError(str(error), code="invalid_input") from error
         updates: dict[str, Product] = {}
         summary = []
         for label, before, after in (

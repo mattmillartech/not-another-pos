@@ -21,6 +21,7 @@ from napos.devices.base import PrinterReadiness
 from napos.devices.printer import EscposPrinter, ReceiptPrinterSimulator
 from napos.domain.branding import BrandingSettings
 from napos.domain.config_bundle import (
+    MAX_SHOP_TEXT_LEN,
     ConfigValidationError,
     parse_config_bundle,
     serialize_config_bundle,
@@ -46,7 +47,7 @@ from napos.services.restore import restore
 from napos.services.till import Till
 from napos.ui.controller import Controller
 from napos.ui.pictures import decode_logo
-from napos.web.catalogue import Catalogue
+from napos.web.catalogue import Catalogue, CatalogueError
 
 
 class _MemoryTransport:
@@ -138,6 +139,88 @@ def test_shop_profile_structured_identity_validation_and_clerk_header_fallback()
     for field in ("name", "short_name", "phone", "website", "address", "social", "receipt_footer"):
         with pytest.raises(ValueError, match="single line"):
             replace(clean, **{field: "Line 1\nLine 2"}).check()
+        for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f", "\x85"):
+            with pytest.raises(ValueError, match="control characters"):
+                replace(clean, **{field: f"abc{bad_char}def"}).check()
+
+    # Receipt header allows newlines but rejects other control characters consistently with bundle parsing
+    replace(clean, receipt_header="Line 1\nLine 2").check()
+    for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f", "\x85"):
+        with pytest.raises(ValueError, match="control characters"):
+            replace(clean, receipt_header=f"Line 1{bad_char}\nLine 2").check()
+
+
+def test_dynamic_token_updates_empty_clear_and_fallback(tmp_path: Path) -> None:
+    """Editing or clearing identity fields dynamically updates receipts, previews, and fallbacks."""
+    till, _ = open_past_setup(tmp_path / "till-dynamic")
+    try:
+        base = ShopProfile(
+            name="North Star Bakery",
+            short_name="North Star",
+            phone="(555) 010-0001",
+            website="v1.example",
+            address="100 First Ave",
+            social="@nsb_v1",
+            receipt_header="{address}\n{phone} · {website}",
+            receipt_footer="Follow {social}",
+            cash_step=1,
+        )
+        till.set_shop_profile(base)
+        ctrl = Controller(till)
+        try:
+            ctrl.start("Alex")
+            ctrl.go("shop")
+            _type_lock(ctrl, "1234")
+            preview_v1 = ctrl.shop.build_view()["preview"]
+            assert "100 First Ave" in preview_v1
+            assert "(555) 010-0001 · v1.example" in preview_v1
+            assert "Follow @nsb_v1" in preview_v1
+            assert ctrl.shop.build_view()["clerkHeaderName"] == "North Star"
+
+            # Dynamic update to structured fields updates resolved receipt & preview without editing templates
+            till.set_shop_profile(
+                replace(
+                    base,
+                    short_name="NSB",
+                    phone="(555) 010-0002",
+                    website="v2.example",
+                    social="@nsb_v2",
+                )
+            )
+            preview_v2 = ctrl.shop.build_view()["preview"]
+            assert "(555) 010-0002 · v2.example" in preview_v2
+            assert "Follow @nsb_v2" in preview_v2
+            assert "(555) 010-0001" not in preview_v2
+            assert ctrl.shop.build_view()["clerkHeaderName"] == "NSB"
+
+            # Clearing all optional identity fields removes resolved header/footer lines and restores fallback
+            till.set_shop_profile(
+                replace(
+                    till.shop_profile,
+                    short_name="",
+                    phone="",
+                    website="",
+                    address="",
+                    social="",
+                )
+            )
+            assert till.shop_profile.resolved_header_lines == ()
+            assert till.shop_profile.resolved_footer == ""
+            assert till.shop_profile.clerk_header_name == "North Star Bakery"
+            preview_cleared = ctrl.shop.build_view()["preview"]
+            assert "North Star Bakery" in preview_cleared
+            assert "{" not in preview_cleared and "}" not in preview_cleared
+            assert "" not in preview_cleared.splitlines()
+            assert ctrl.shop.build_view()["clerkHeaderName"] == "North Star Bakery"
+
+            # Fallback when both short_name and name are empty
+            till.set_shop_profile(replace(till.shop_profile, name=""))
+            assert till.shop_profile.clerk_header_name == ""
+            assert ctrl.shop.build_view()["clerkHeaderName"] == "Not Another POS"
+        finally:
+            ctrl.close()
+    finally:
+        till.close()
 
 
 def test_identity_token_resolution_literal_text_unset_omission_and_safety() -> None:
@@ -252,11 +335,51 @@ def test_shop_identity_persists_across_restart_backup_restore_and_legacy_upgrade
         finally:
             sale_ctrl.close()
         saved_before = till.store.sale_receipt(saved_num)
+        ctrl_render = Controller(till)
+        try:
+            rendered_before = ctrl_render._receipt_for_saved(saved_before)
+            gift_before = ctrl_render._gift_receipt_for_saved(saved_before)
+        finally:
+            ctrl_render.close()
+        assert rendered_before[0] == "North Star Bakery"
+        assert "142 Maple St" in rendered_before
+        assert "(555) 019-2834 · northstar.example" in rendered_before
+        assert "Follow @northstarbake" in rendered_before
 
         backup_dir = tmp_path / "backups"
         backup_dir.mkdir()
         assert till.backups is not None
         snapshot(till.backups.database, till.backups._key, backup_dir, 1_700_000_000.0)
+
+        # Edit structured identity after sale: historical sale accounting stays intact and rebuilt receipt resolves cleanly
+        edited_profile = replace(
+            rich,
+            short_name="NSB",
+            phone="(555) 019-7777",
+            website="newstar.example",
+            social="",
+        )
+        till.set_shop_profile(edited_profile)
+        saved_after_edit = till.store.sale_receipt(saved_num)
+        assert saved_after_edit == saved_before
+        ctrl_after_edit = Controller(till)
+        try:
+            rendered_after_edit = ctrl_after_edit._receipt_for_saved(saved_after_edit)
+            gift_after_edit = ctrl_after_edit._gift_receipt_for_saved(saved_after_edit)
+        finally:
+            ctrl_after_edit.close()
+        assert rendered_after_edit[0] == "North Star Bakery"
+        assert "142 Maple St" in rendered_after_edit
+        assert "(555) 019-7777 · newstar.example" in rendered_after_edit
+        assert "(555) 019-2834" not in "\n".join(rendered_after_edit)
+        assert "@northstarbake" not in "\n".join(rendered_after_edit)
+        assert "" not in rendered_after_edit
+        assert all("{" not in line and "}" not in line for line in rendered_after_edit)
+        assert "(555) 019-7777 · newstar.example" in gift_after_edit
+        assert "" not in gift_after_edit
+
+        # Restore original rich profile before restart assertion below
+        till.set_shop_profile(rich)
     finally:
         till.close()
 
@@ -293,13 +416,21 @@ def test_shop_identity_persists_across_restart_backup_restore_and_legacy_upgrade
     finally:
         reopened.close()
 
-    # Backup/restore into a clean folder restores all structured identity fields intact
+    # Backup/restore into a clean folder restores all structured identity fields and historical receipt rendering intact
     backup_file = next(backup_dir.glob("napos-*.db"))
     restored_dir = tmp_path / "till-restored"
     restore(backup_file, restored_dir, lambda: " ".join(recovery))
     restored = till_for(["--trial", str(restored_dir)])
     try:
         assert restored.shop_profile == rich
+        restored_saved = restored.store.sale_receipt(saved_num)
+        assert restored_saved == saved_before
+        ctrl_restored = Controller(restored)
+        try:
+            assert ctrl_restored._receipt_for_saved(restored_saved) == rendered_before
+            assert ctrl_restored._gift_receipt_for_saved(restored_saved) == gift_before
+        finally:
+            ctrl_restored.close()
     finally:
         restored.close()
 
@@ -337,7 +468,14 @@ def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: P
         assert dst.shop_profile == rich
         assert dst.store.shop_profile() == rich
 
-        # Legacy v1 bundle (omitting new identity keys) remains valid and loads cleanly
+        # Replaying the exact same bundle import is idempotent (zero changes)
+        replay_preview = preview_config_import(dst, parsed, actor="Admin")
+        assert replay_preview.changes == ()
+        replay_result = import_config(dst, parsed, actor="Admin")
+        assert replay_result.applied_changes == 0
+        assert dst.shop_profile == rich
+
+        # Legacy v1 bundle (omitting new identity keys) remains valid, migrates cleanly, and replays idempotently
         legacy_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
         for key in ("short_name", "phone", "website", "address", "social"):
             legacy_raw["config"]["shop"].pop(key, None)
@@ -348,6 +486,35 @@ def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: P
         assert legacy_parsed.shop.website == ""
         assert legacy_parsed.shop.address == ""
         assert legacy_parsed.shop.social == ""
+
+        legacy_dst, _ = open_past_setup(tmp_path / "till-legacy-dst")
+        try:
+            import_config(legacy_dst, legacy_parsed, actor="Admin")
+            assert legacy_dst.shop_profile.name == "Harbourside Roasters"
+            assert legacy_dst.shop_profile.short_name == ""
+            assert legacy_dst.shop_profile.phone == ""
+            assert preview_config_import(legacy_dst, legacy_parsed, actor="Admin").changes == ()
+            assert import_config(legacy_dst, legacy_parsed, actor="Admin").applied_changes == 0
+        finally:
+            legacy_dst.close()
+
+        # Max-length boundary and control character rejection in bundle parsing for all 5 new fields
+        for key in ("short_name", "phone", "website", "address", "social"):
+            at_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
+            at_limit_raw["config"]["shop"][key] = "x" * MAX_SHOP_TEXT_LEN
+            at_limit_parsed = parse_config_bundle(json.dumps(at_limit_raw))
+            assert getattr(at_limit_parsed.shop, key) == "x" * MAX_SHOP_TEXT_LEN
+
+            over_limit_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
+            over_limit_raw["config"]["shop"][key] = "x" * (MAX_SHOP_TEXT_LEN + 1)
+            with pytest.raises(ConfigValidationError, match="maximum length"):
+                parse_config_bundle(json.dumps(over_limit_raw))
+
+            for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f"):
+                ctrl_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
+                ctrl_raw["config"]["shop"][key] = f"val{bad_char}ue"
+                with pytest.raises(ConfigValidationError):
+                    parse_config_bundle(json.dumps(ctrl_raw))
 
         # Reject path traversal / host paths in new structured identity fields
         bad_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
@@ -382,7 +549,31 @@ def test_web_admin_exposes_updates_and_preserves_structured_shop_identity(tmp_pa
         assert snap["address"] == "10 Main St"
         assert snap["social"] == "@cornergoods"
 
-        # Legacy web payload (without new identity keys) preserves existing structured identity fields
+        def _full_previous(view: dict[str, object]) -> list[object]:
+            return [
+                view["shop"],
+                view["shortName"],
+                view["phone"],
+                view["website"],
+                view["address"],
+                view["social"],
+                view["footer"],
+            ]
+
+        def _full_previous_dict(view: dict[str, object]) -> dict[str, object]:
+            return {
+                "shop": view["shop"],
+                "shortName": view["shortName"],
+                "phone": view["phone"],
+                "website": view["website"],
+                "address": view["address"],
+                "social": view["social"],
+                "footer": view["footer"],
+            }
+
+        # Legacy web payload (without new identity keys) preserves existing structured identity fields,
+        # even if another admin concurrently updated an unrelated structured identity field.
+        till.set_shop_profile(replace(till.shop_profile, phone="(555) 010-5678"))
         legacy_req = {
             "shop": "Corner Market",
             "footer": "Thank you!",
@@ -393,27 +584,148 @@ def test_web_admin_exposes_updates_and_preserves_structured_shop_identity(tmp_pa
         editor.approve(reviewed["token"])
         assert till.shop_profile.name == "Corner Market"
         assert till.shop_profile.short_name == "Corner"
-        assert till.shop_profile.phone == "(555) 010-1234"
+        assert till.shop_profile.phone == "(555) 010-5678"
         assert till.shop_profile.address == "10 Main St"
 
-        # Authenticated admin can update structured identity fields too
+        # Submitting any structured identity field with a legacy 2-element previous MUST fail as stale_revision
         snap2 = editor.snapshot()
+        with pytest.raises(CatalogueError) as stale_short_prev:
+            editor.review(
+                {
+                    "shop": snap2["shop"],
+                    "phone": "(555) 019-9999",
+                    "footer": snap2["footer"],
+                    "previous": [snap2["shop"], snap2["footer"]],
+                    "products": [],
+                }
+            )
+        assert stale_short_prev.value.code == "stale_revision"
+
+        # Stale concurrent edit to ANY of the 5 structured identity fields is rejected (list & dict previous)
+        for field_name, new_value in (
+            ("short_name", "Concurrent Short"),
+            ("phone", "(555) 019-1111"),
+            ("website", "concurrent.example"),
+            ("address", "99 Concurrent Way"),
+            ("social", "@concurrent"),
+        ):
+            stale_snap = editor.snapshot()
+            till.set_shop_profile(replace(till.shop_profile, **{field_name: new_value}))
+            for prev_payload in (_full_previous(stale_snap), _full_previous_dict(stale_snap)):
+                with pytest.raises(CatalogueError) as stale_err:
+                    editor.review(
+                        {
+                            "shop": stale_snap["shop"],
+                            "shortName": "Stale Overwrite",
+                            "phone": "(555) 000-0000",
+                            "website": "stale.example",
+                            "address": "1 Stale Rd",
+                            "social": "@stale",
+                            "footer": stale_snap["footer"],
+                            "previous": prev_payload,
+                            "products": [],
+                        }
+                    )
+                assert stale_err.value.code == "stale_revision"
+            # Even an unrelated shop-name edit with full previous detects concurrent identity drift
+            with pytest.raises(CatalogueError) as stale_unrelated:
+                editor.review(
+                    {
+                        "shop": "Renamed Shop",
+                        "footer": stale_snap["footer"],
+                        "previous": _full_previous(stale_snap),
+                        "products": [],
+                    }
+                )
+            assert stale_unrelated.value.code == "stale_revision"
+
+        # Authenticated admin with fresh full previous can update structured identity fields (list & dict)
+        snap3 = editor.snapshot()
         updated_req = {
-            "shop": snap2["shop"],
+            "shop": snap3["shop"],
             "shortName": "CMkt",
             "phone": "(555) 019-9999",
             "website": "market.example",
             "address": "20 Oak Ave",
             "social": "@cornermkt",
-            "footer": snap2["footer"],
-            "previous": [snap2["shop"], snap2["footer"]],
+            "footer": snap3["footer"],
+            "previous": _full_previous(snap3),
             "products": [],
         }
         reviewed2 = editor.review(updated_req)
         editor.approve(reviewed2["token"])
         assert till.shop_profile.short_name == "CMkt"
         assert till.shop_profile.phone == "(555) 019-9999"
+        assert till.shop_profile.website == "market.example"
+        assert till.shop_profile.address == "20 Oak Ave"
         assert till.shop_profile.social == "@cornermkt"
+
+        # Concurrent identity edit between review() and approve() is rejected on approve()
+        snap4 = editor.snapshot()
+        reviewed3 = editor.review(
+            {
+                "shop": snap4["shop"],
+                "phone": "(555) 019-8888",
+                "footer": snap4["footer"],
+                "previous": _full_previous_dict(snap4),
+                "products": [],
+            }
+        )
+        till.set_shop_profile(replace(till.shop_profile, address="21 Oak Ave"))
+        with pytest.raises(CatalogueError) as approve_stale:
+            editor.approve(reviewed3["token"])
+        assert approve_stale.value.code == "stale_revision"
+        assert till.shop_profile.phone == "(555) 019-9999"
+        assert till.shop_profile.address == "21 Oak Ave"
+
+        # Empty/clear and exact max-length (120) succeed; over-max-length (121) and control chars fail
+        snap5 = editor.snapshot()
+        at_max = "a" * 120
+        reviewed4 = editor.review(
+            {
+                "shop": snap5["shop"],
+                "shortName": "",
+                "phone": "",
+                "website": at_max,
+                "address": "",
+                "social": "",
+                "footer": snap5["footer"],
+                "previous": _full_previous_dict(snap5),
+                "products": [],
+            }
+        )
+        editor.approve(reviewed4["token"])
+        assert till.shop_profile.short_name == ""
+        assert till.shop_profile.phone == ""
+        assert till.shop_profile.website == at_max
+        assert till.shop_profile.clerk_header_name == "Corner Market"
+
+        snap6 = editor.snapshot()
+        for key in ("shortName", "phone", "website", "address", "social"):
+            with pytest.raises(CatalogueError) as too_long:
+                editor.review(
+                    {
+                        "shop": snap6["shop"],
+                        key: "z" * 121,
+                        "footer": snap6["footer"],
+                        "previous": _full_previous_dict(snap6),
+                        "products": [],
+                    }
+                )
+            assert too_long.value.code == "invalid_input"
+
+            for bad_char in ("\x00", "\x1b", "\t", "\x07", "\x7f", "\n", "\r"):
+                with pytest.raises(CatalogueError) as bad_ctrl:
+                    editor.review(
+                        {
+                            "shop": snap6["shop"],
+                            key: f"bad{bad_char}val",
+                            "footer": snap6["footer"],
+                            "previous": _full_previous_dict(snap6),
+                            "products": [],
+                        }
+                    )
+                assert bad_ctrl.value.code == "invalid_input"
 
         # Non-admin clerk is rejected
         with pytest.raises(ValueError):

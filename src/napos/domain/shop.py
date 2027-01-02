@@ -34,6 +34,17 @@ _SUPPORTED_TOKEN_RE = re.compile("|".join(re.escape(entry.token) for entry in ID
 _SEGMENT_SEPARATOR_RE = re.compile(r"(\s+[·|/\u2014-]\s+|,\s+)")
 
 
+def has_control_char(value: str, *, allow_newlines: bool = False) -> bool:
+    """Return True if value contains C0/DEL/C1 control characters (optionally allowing CR/LF)."""
+    for ch in value:
+        code = ord(ch)
+        if allow_newlines and ch in ("\n", "\r"):
+            continue
+        if code < 32 or code == 127 or 0x80 <= code <= 0x9F:
+            return True
+    return False
+
+
 def resolve_identity_text(template: str, profile: ShopProfile) -> str:
     """Resolve explicit supported identity tokens in a single receipt line.
 
@@ -166,5 +177,9 @@ class ShopProfile:
         ):
             if "\n" in value or "\r" in value:
                 raise ValueError(f"{label} must be a single line")
+            if has_control_char(value):
+                raise ValueError(f"{label} contains unsupported control characters")
+        if has_control_char(self.receipt_header, allow_newlines=True):
+            raise ValueError("receipt header contains unsupported control characters")
         if len(self.header_lines) > MAX_HEADER_LINES:
             raise ValueError(f"receipt header can have at most {MAX_HEADER_LINES} lines")
