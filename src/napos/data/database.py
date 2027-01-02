@@ -14,6 +14,8 @@ import tempfile
 from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -22,7 +24,17 @@ from sqlcipher3 import dbapi2 as sqlcipher  # type: ignore[import-untyped]
 
 from .keys import sync_folder, validate_key
 from .lock import CHECKING, OPEN, FolderLock, TillInUse, marked
-from .permissions import try_to_restrict
+from .permissions import (
+    FileIdentity,
+    FileIdentityMismatchError,
+    FileMetadata,
+    LocalReadbackSpaceError,
+    PinnedDirectory,
+    _HashingWriter,
+    active_pinned_directory,
+    pin_directory,
+    try_to_restrict,
+)
 
 Connection = Any  # sqlcipher3 ships no type information
 
@@ -1536,9 +1548,772 @@ def _sales_in(connection: Connection) -> int:
     return int(connection.execute("SELECT count(*) FROM sale").fetchone()[0])
 
 
+class _BackupCheckStatus(Enum):
+    VALID = "valid"
+    MISSING = "missing"
+    CORRUPT = "corrupt"
+    INCONCLUSIVE = "inconclusive"
+
+
+@dataclass(frozen=True)
+class _BackupCheckResult:
+    status: _BackupCheckStatus
+    file_id: FileIdentity | None = None
+    mtime_ns: int | None = None
+    ctime_ns: int | None = None
+    size: int | None = None
+    sales: int | None = None
+    error: Exception | None = None
+
+
+def _stat_signature(info: os.stat_result) -> tuple[int, int, int]:
+    """Return metadata signature `(size, mtime_ns, ctime_ns)` to detect in-place rewrites during readback."""
+    return (info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _readback_baseline(pinned: PinnedDirectory, entry_name: str, file_id: FileIdentity) -> FileMetadata:
+    """Return metadata bound to the active readback snapshot, verifying `entry_name` still matches it."""
+    snapshot_metadata = pinned.last_readback_metadata
+    info = pinned._verify_file_metadata(entry_name, file_id, snapshot_metadata, check_ctime=True)
+    if snapshot_metadata is not None:
+        return snapshot_metadata
+    return FileMetadata(size=info.st_size, mtime_ns=info.st_mtime_ns, ctime_ns=info.st_ctime_ns)
+
+
+def _verify_pinned_backup(pinned: PinnedDirectory, entry_name: str, key: bytes) -> _BackupCheckResult:
+    """Verify `entry_name` via `pinned`, distinguishing valid, missing, definitively corrupt, and inconclusive."""
+    try:
+        pinned.verify()
+    except OSError as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+    try:
+        pinned.lstat(entry_name)
+    except FileNotFoundError as error:
+        return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
+    except OSError as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+    try:
+        with pinned.verified_readback(entry_name) as (readback_path, file_id):
+            baseline = _readback_baseline(pinned, entry_name, file_id)
+            try:
+                _, sales = check_copy(readback_path, key)
+            except RuntimeError as error:
+                post_info = pinned._verify_file_metadata(entry_name, file_id, baseline, check_ctime=True)
+                return _BackupCheckResult(
+                    _BackupCheckStatus.CORRUPT,
+                    file_id=file_id,
+                    mtime_ns=post_info.st_mtime_ns,
+                    ctime_ns=post_info.st_ctime_ns,
+                    size=post_info.st_size,
+                    error=error,
+                )
+            post_info = pinned._verify_file_metadata(entry_name, file_id, baseline, check_ctime=True)
+            return _BackupCheckResult(
+                _BackupCheckStatus.VALID,
+                file_id=file_id,
+                mtime_ns=post_info.st_mtime_ns,
+                ctime_ns=post_info.st_ctime_ns,
+                size=post_info.st_size,
+                sales=sales,
+            )
+    except FileNotFoundError as error:
+        try:
+            pinned.verify()
+            pinned.lstat(entry_name)
+        except FileNotFoundError:
+            return _BackupCheckResult(_BackupCheckStatus.MISSING, error=error)
+        except OSError as verify_error:
+            return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=verify_error)
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+    except (OSError, WrongKey, sqlcipher.Error) as error:
+        return _BackupCheckResult(_BackupCheckStatus.INCONCLUSIVE, error=error)
+
+
+def _unlink_verified_rollback(
+    pinned: PinnedDirectory,
+    folder: Path,
+    candidate: str,
+    expected_id: FileIdentity | None,
+    log: logging.Logger,
+    label: str,
+    *,
+    expected_metadata: FileMetadata | None = None,
+) -> bool:
+    """Unlink `candidate` only if its verified `FileIdentity` (and optional metadata) still match."""
+    if expected_id is None:
+        log.warning(
+            "%s rollback copy %s has no established identity; preserving it",
+            label,
+            folder / candidate,
+        )
+        return False
+    try:
+        return pinned.unlink_verified(
+            candidate,
+            expected_id,
+            expected_metadata=expected_metadata,
+            check_ctime=True,
+            missing_ok=True,
+        )
+    except OSError as error:
+        log.warning("%s rollback copy %s could not be removed: %s", label, folder / candidate, error)
+        return False
+
+
+def _destination_state_unchanged(
+    pinned: PinnedDirectory,
+    target: str,
+    target_check: _BackupCheckResult,
+    folder: Path,
+    log: logging.Logger,
+) -> bool:
+    """Confirm `target` is still in the exact MISSING or CORRUPT state observed before reading rollbacks."""
+    if target_check.status is _BackupCheckStatus.MISSING:
+        try:
+            pinned.lstat(target)
+        except FileNotFoundError:
+            return True
+        except OSError as error:
+            log.warning(
+                "destination %s could not be rechecked before rollback restore (%s); stopping recovery",
+                folder / target,
+                error,
+            )
+            return False
+        log.warning(
+            "destination %s appeared before rollback restore; stopping recovery",
+            folder / target,
+        )
+        return False
+    if target_check.status is _BackupCheckStatus.CORRUPT:
+        if target_check.file_id is None:
+            log.warning(
+                "corrupt destination %s has no established identity; stopping recovery",
+                folder / target,
+            )
+            return False
+        try:
+            pinned.verify_file(target, target_check.file_id)
+            current_info = pinned.lstat(target)
+        except OSError as error:
+            log.warning(
+                "destination %s changed before rollback restore (%s); stopping recovery",
+                folder / target,
+                error,
+            )
+            return False
+        if (
+            (target_check.size is not None and current_info.st_size != target_check.size)
+            or (target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns)
+            or (target_check.ctime_ns is not None and current_info.st_ctime_ns != target_check.ctime_ns)
+        ):
+            log.warning(
+                "destination %s changed before rollback restore; stopping recovery",
+                folder / target,
+            )
+            return False
+        return True
+    if target_check.status is _BackupCheckStatus.VALID:
+        if target_check.file_id is None:
+            log.warning(
+                "verified destination %s has no established identity; stopping rollback cleanup",
+                folder / target,
+            )
+            return False
+        try:
+            pinned.verify_file(target, target_check.file_id)
+            current_info = pinned.lstat(target)
+        except OSError as error:
+            log.warning(
+                "verified destination %s disappeared or changed during rollback cleanup (%s); preserving remaining rollback copies",
+                folder / target,
+                error,
+            )
+            return False
+        if (
+            (target_check.size is not None and current_info.st_size != target_check.size)
+            or (target_check.mtime_ns is not None and current_info.st_mtime_ns != target_check.mtime_ns)
+            or (target_check.ctime_ns is not None and current_info.st_ctime_ns != target_check.ctime_ns)
+        ):
+            log.warning(
+                "verified destination %s changed during rollback cleanup; preserving remaining rollback copies",
+                folder / target,
+            )
+            return False
+        return True
+    return False
+
+
+def _cleanup_owned_restored_target(
+    pinned: PinnedDirectory,
+    target: str,
+    expected_id: FileIdentity,
+    folder: Path,
+    log: logging.Logger,
+    stage: str,
+    error: FileIdentityMismatchError,
+) -> None:
+    """Remove `target` after a mismatch only if its file identity still belongs to this recovery operation."""
+    try:
+        removed = pinned.unlink_verified(target, expected_id, missing_ok=True)
+    except FileIdentityMismatchError as identity_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            identity_error,
+        )
+        return
+    except (OSError, ValueError) as cleanup_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and could not confirm ownership before removal (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            cleanup_error,
+        )
+        return
+    if removed:
+        log.warning(
+            "restored rollback %s failed %s metadata check (%s); removed damaged entry owned by recovery",
+            folder / target,
+            stage,
+            error,
+        )
+        try:
+            pinned.sync()
+        except (OSError, ValueError) as sync_error:
+            log.warning(
+                "could not sync directory after removing damaged restored entry %s: %s",
+                folder / target,
+                sync_error,
+            )
+
+
+def _handle_restored_target_mismatch(
+    pinned: PinnedDirectory,
+    target: str,
+    expected_id: FileIdentity,
+    key: bytes,
+    folder: Path,
+    log: logging.Logger,
+    stage: str,
+    error: FileIdentityMismatchError,
+    *,
+    restored_metadata: FileMetadata | None = None,
+) -> FileMetadata | None:
+    """Revalidate `target` content after a same-identity metadata mismatch; preserve foreign, valid, or inconclusive entries and remove only confirmed damaged owned entries."""
+    try:
+        pinned.verify_file(target, expected_id)
+    except FileIdentityMismatchError as identity_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            identity_error,
+        )
+        return None
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as verify_error:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and ownership could not be reconfirmed (%s); preserving destination",
+            folder / target,
+            stage,
+            error,
+            verify_error,
+        )
+        return None
+
+    recheck = _verify_pinned_backup(pinned, target, key)
+    if recheck.status is _BackupCheckStatus.VALID:
+        log.warning(
+            "restored verified backup %s had metadata change during %s check (%s), "
+            "but content revalidation succeeded; preserving restored entry",
+            folder / target,
+            stage,
+            error,
+        )
+        if (
+            restored_metadata is not None
+            and recheck.file_id == expected_id
+            and recheck.size == restored_metadata.size
+            and recheck.mtime_ns == restored_metadata.mtime_ns
+        ):
+            return FileMetadata(
+                size=recheck.size,
+                mtime_ns=recheck.mtime_ns,
+                ctime_ns=recheck.ctime_ns,
+            )
+        return None
+    if recheck.status is _BackupCheckStatus.INCONCLUSIVE and not isinstance(recheck.error, WrongKey):
+        log.warning(
+            "restored verified backup %s failed %s metadata check (%s) and content "
+            "revalidation was inconclusive (%s); preserving restored entry",
+            folder / target,
+            stage,
+            error,
+            recheck.error,
+        )
+        return None
+    if recheck.file_id is not None and recheck.file_id != expected_id:
+        log.warning(
+            "restored rollback %s failed %s check (%s) and its identity no longer belongs to recovery; preserving destination",
+            folder / target,
+            stage,
+            error,
+        )
+        return None
+    _cleanup_owned_restored_target(pinned, target, expected_id, folder, log, stage, error)
+    return None
+
+
+def _publish_restored_rollback(
+    pinned: PinnedDirectory,
+    candidate: str,
+    target: str,
+    expected_id: FileIdentity,
+    target_check: _BackupCheckResult,
+    folder: Path,
+    key: bytes,
+    log: logging.Logger,
+    *,
+    expected_metadata: FileMetadata | None = None,
+) -> FileMetadata | None:
+    """Publish verified rollback `candidate` to `target`, preserving `target` if its identity no longer belongs to recovery."""
+    if not pinned.supports_transactional_publish:
+        log.warning(
+            "rollback copy %s cannot be restored transactionally; preserving it",
+            folder / candidate,
+        )
+        return None
+    replaced = False
+    verified = False
+    try:
+        pinned._verify_file_metadata(candidate, expected_id, expected_metadata, check_ctime=True)
+        if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+            return None
+        if target_check.status is _BackupCheckStatus.MISSING:
+            pinned._promote_exclusive(candidate, target)
+        else:
+            if target_check.file_id is None or target_check.size is None or target_check.mtime_ns is None:
+                log.warning(
+                    "corrupt destination %s has incomplete verification metadata; stopping recovery",
+                    folder / target,
+                )
+                return None
+            target_metadata = FileMetadata(
+                size=target_check.size,
+                mtime_ns=target_check.mtime_ns,
+                ctime_ns=target_check.ctime_ns,
+            )
+            pinned._replace_verified_corrupt_target(
+                candidate,
+                target,
+                target_check.file_id,
+                target_metadata,
+                expected_id,
+            )
+        replaced = True
+        restored_info = pinned._verify_file_metadata(target, expected_id, expected_metadata, check_ctime=False)
+        verified = True
+    except FileExistsError:
+        log.warning(
+            "destination %s appeared concurrently before rollback restore; preserving both destination and rollback %s",
+            folder / target,
+            folder / candidate,
+        )
+        return None
+    except FileIdentityMismatchError as error:
+        if replaced and not verified:
+            _handle_restored_target_mismatch(pinned, target, expected_id, key, folder, log, "post-replace", error)
+        else:
+            log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+        return None
+    except (OSError, ValueError) as error:
+        if replaced and not verified:
+            log.warning(
+                "restored rollback %s had inconclusive post-replace verification (%s); preserving restored entry",
+                folder / target,
+                error,
+            )
+        else:
+            log.warning("a rollback copy could not be restored for %s: %s", folder / target, error)
+        if isinstance(error, ValueError):
+            raise
+        return None
+    restored_metadata = FileMetadata(
+        size=restored_info.st_size,
+        mtime_ns=restored_info.st_mtime_ns,
+        ctime_ns=restored_info.st_ctime_ns,
+    )
+    try:
+        pinned.sync()
+    except OSError as sync_error:
+        log.warning(
+            "restored verified backup %s could not be synced to disk: %s",
+            folder / target,
+            sync_error,
+        )
+        return None
+    try:
+        pinned._verify_file_metadata(target, expected_id, restored_metadata, check_ctime=True)
+    except FileIdentityMismatchError as post_sync_error:
+        return _handle_restored_target_mismatch(
+            pinned,
+            target,
+            expected_id,
+            key,
+            folder,
+            log,
+            "post-sync",
+            post_sync_error,
+            restored_metadata=restored_metadata,
+        )
+    except (OSError, ValueError) as post_sync_error:
+        log.warning(
+            "restored verified backup %s could not be reconfirmed after directory sync (%s); preserving restored entry and remaining rollback copies",
+            folder / target,
+            post_sync_error,
+        )
+        return None
+    return restored_metadata
+
+
+def _cleanup_obsolete_rollbacks(
+    pinned: PinnedDirectory,
+    target: str,
+    target_check: _BackupCheckResult,
+    folder: Path,
+    key: bytes,
+    candidates: list[tuple[int, str]],
+    log: logging.Logger,
+) -> None:
+    """Remove obsolete or definitively corrupt rollback copies while preserving unresolved, replaced, or newer candidates."""
+    assert target_check.mtime_ns is not None
+    target_mtime_ns = target_check.mtime_ns
+    target_sales = target_check.sales
+    changed = False
+    for _candidate_mtime_ns, candidate in candidates:
+        try:
+            pinned.verify()
+            pinned.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as error:
+            log.warning(
+                "rollback copy %s could not be verified (%s); preserving it",
+                folder / candidate,
+                error,
+            )
+            continue
+
+        unlink_after_close: tuple[FileIdentity, FileMetadata, str] | None = None
+        stop_cleanup = False
+        try:
+            with pinned.verified_readback(candidate) as (readback_path, file_id):
+                baseline = _readback_baseline(pinned, candidate, file_id)
+                try:
+                    _, sales = check_copy(readback_path, key)
+                except RuntimeError:
+                    post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
+                    candidate_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
+                    if pinned.keeps_open_across_replace:
+                        if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                            stop_cleanup = True
+                        elif _unlink_verified_rollback(
+                            pinned,
+                            folder,
+                            candidate,
+                            file_id,
+                            log,
+                            "a damaged",
+                            expected_metadata=candidate_metadata,
+                        ):
+                            changed = True
+                    else:
+                        unlink_after_close = (file_id, candidate_metadata, "a damaged")
+                else:
+                    post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
+                    candidate_mtime = post_info.st_mtime_ns
+                    newer_by_mtime = candidate_mtime > target_mtime_ns
+                    newer_by_sales = target_sales is not None and sales > target_sales
+                    if newer_by_mtime or newer_by_sales:
+                        log.warning(
+                            "rollback copy %s is newer than verified destination; preserving it",
+                            folder / candidate,
+                        )
+                        continue
+                    candidate_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
+                    if pinned.keeps_open_across_replace:
+                        if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                            stop_cleanup = True
+                        elif _unlink_verified_rollback(
+                            pinned,
+                            folder,
+                            candidate,
+                            file_id,
+                            log,
+                            "an obsolete",
+                            expected_metadata=candidate_metadata,
+                        ):
+                            changed = True
+                    else:
+                        unlink_after_close = (file_id, candidate_metadata, "an obsolete")
+        except FileNotFoundError:
+            continue
+        except (OSError, WrongKey, sqlcipher.Error) as error:
+            log.warning(
+                "rollback copy %s could not be verified (%s); preserving it",
+                folder / candidate,
+                error,
+            )
+            continue
+
+        if stop_cleanup:
+            break
+        if unlink_after_close is not None:
+            if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                break
+            verified_id, verified_metadata, label = unlink_after_close
+            if _unlink_verified_rollback(
+                pinned,
+                folder,
+                candidate,
+                verified_id,
+                log,
+                label,
+                expected_metadata=verified_metadata,
+            ):
+                changed = True
+    if changed:
+        pinned.sync()
+
+
+def recover_rollbacks(folder: Path, name: str, key: bytes) -> None:
+    """Recover verified `.rollback-*` copies and reconcile interrupted `.napos-rm-*` quarantines before disposable cleanup."""
+    pattern = re.compile(
+        rf"(?P<target>{name})(?:\.rollback-[0-9a-f]{{8}}(?:\.napos-rm-[0-9a-f]{{8}})?|\.napos-rm-[0-9a-f]{{8}})"
+    )
+    log = logging.getLogger(__name__)
+    try:
+        cm = pin_directory(folder)
+        pinned = cm.__enter__()
+    except OSError as error:
+        log.warning("rollback copies could not be looked for: %s", error)
+        return
+    try:
+        try:
+            entries = pinned.listdir()
+        except OSError as error:
+            log.warning("rollback copies could not be looked for: %s", error)
+            return
+        grouped: dict[str, list[str]] = {}
+        for entry in entries:
+            matched = pattern.fullmatch(entry)
+            if matched is not None:
+                grouped.setdefault(matched.group("target"), []).append(entry)
+        if not grouped:
+            return
+        for target, candidates in grouped.items():
+            # Prefer the newest rollback entry if more than one exists for the same destination,
+            # breaking ties in favor of non-quarantined rollback entries over interrupted quarantines.
+            ranked: list[tuple[int, int, str]] = []
+            for candidate in candidates:
+                try:
+                    info = pinned.lstat(candidate)
+                except OSError:
+                    continue
+                priority = 0 if ".napos-rm-" in candidate else 1
+                ranked.append((info.st_mtime_ns, priority, candidate))
+            ranked.sort(reverse=True)
+            timed: list[tuple[int, str]] = [(mtime_ns, candidate) for mtime_ns, _priority, candidate in ranked]
+            if not timed:
+                continue
+            target_check = _verify_pinned_backup(pinned, target, key)
+            if target_check.status is _BackupCheckStatus.VALID:
+                try:
+                    pinned.sync()
+                except OSError as sync_error:
+                    log.warning(
+                        "verified destination %s could not be synced before rollback cleanup (%s); preserving rollback copies",
+                        folder / target,
+                        sync_error,
+                    )
+                    continue
+                if not _destination_state_unchanged(pinned, target, target_check, folder, log):
+                    continue
+                _cleanup_obsolete_rollbacks(pinned, target, target_check, folder, key, timed, log)
+                continue
+            if target_check.status is _BackupCheckStatus.INCONCLUSIVE:
+                log.warning(
+                    "destination %s could not be verified (%s); preserving destination and rollback copies",
+                    folder / target,
+                    target_check.error,
+                )
+                continue
+            # target_check.status is MISSING or CORRUPT: safe to restore a verified rollback copy.
+            restored = False
+            for index, (_candidate_mtime_ns, candidate) in enumerate(timed):
+                try:
+                    pinned.verify()
+                    pinned.lstat(candidate)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    log.warning(
+                        "rollback copy %s could not be verified (%s); preserving it",
+                        folder / candidate,
+                        error,
+                    )
+                    continue
+
+                deferred_restore: tuple[FileIdentity, FileMetadata, int] | None = None
+                deferred_corrupt: tuple[FileIdentity, FileMetadata] | None = None
+                stop_recovery = False
+                restored_id: FileIdentity | None = None
+                restored_metadata: FileMetadata | None = None
+                restored_sales: int | None = None
+                try:
+                    with pinned.verified_readback(candidate) as (readback_path, file_id):
+                        baseline = _readback_baseline(pinned, candidate, file_id)
+                        try:
+                            _, sales = check_copy(readback_path, key)
+                        except RuntimeError:
+                            post_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
+                            candidate_metadata = FileMetadata(
+                                size=post_info.st_size,
+                                mtime_ns=post_info.st_mtime_ns,
+                                ctime_ns=post_info.st_ctime_ns,
+                            )
+                            # Definitively damaged rollback copy (decrypted with key, failed integrity check);
+                            # do not restore, and remove only if verified identity and metadata still match.
+                            if pinned.keeps_open_across_replace:
+                                if _unlink_verified_rollback(
+                                    pinned,
+                                    folder,
+                                    candidate,
+                                    file_id,
+                                    log,
+                                    "a damaged",
+                                    expected_metadata=candidate_metadata,
+                                ):
+                                    pinned.sync()
+                            else:
+                                deferred_corrupt = (file_id, candidate_metadata)
+                        else:
+                            cand_info = pinned._verify_file_metadata(candidate, file_id, baseline, check_ctime=True)
+                            cand_metadata = FileMetadata(
+                                size=cand_info.st_size,
+                                mtime_ns=cand_info.st_mtime_ns,
+                                ctime_ns=cand_info.st_ctime_ns,
+                            )
+                            restored_id = file_id
+                            restored_sales = sales
+                            if pinned.keeps_open_across_replace:
+                                restored_metadata = _publish_restored_rollback(
+                                    pinned,
+                                    candidate,
+                                    target,
+                                    file_id,
+                                    target_check,
+                                    folder,
+                                    key,
+                                    log,
+                                    expected_metadata=cand_metadata,
+                                )
+                                if restored_metadata is None:
+                                    stop_recovery = True
+                                else:
+                                    restored = True
+                            else:
+                                deferred_restore = (file_id, cand_metadata, sales)
+                except FileNotFoundError:
+                    continue
+                except (OSError, WrongKey, sqlcipher.Error) as error:
+                    log.warning(
+                        "rollback copy %s could not be verified (%s); preserving it",
+                        folder / candidate,
+                        error,
+                    )
+                    continue
+
+                if deferred_corrupt is not None:
+                    corrupt_id, corrupt_metadata = deferred_corrupt
+                    if _unlink_verified_rollback(
+                        pinned,
+                        folder,
+                        candidate,
+                        corrupt_id,
+                        log,
+                        "a damaged",
+                        expected_metadata=corrupt_metadata,
+                    ):
+                        pinned.sync()
+                    continue
+                if deferred_restore is not None:
+                    restored_id, cand_metadata, restored_sales = deferred_restore
+                    restored_metadata = _publish_restored_rollback(
+                        pinned,
+                        candidate,
+                        target,
+                        restored_id,
+                        target_check,
+                        folder,
+                        key,
+                        log,
+                        expected_metadata=cand_metadata,
+                    )
+                    if restored_metadata is None:
+                        stop_recovery = True
+                    else:
+                        restored = True
+                if stop_recovery:
+                    break
+                if restored and restored_metadata is not None:
+                    restored_check = _BackupCheckResult(
+                        _BackupCheckStatus.VALID,
+                        file_id=restored_id,
+                        mtime_ns=restored_metadata.mtime_ns,
+                        size=restored_metadata.size,
+                        ctime_ns=restored_metadata.ctime_ns,
+                        sales=restored_sales,
+                    )
+                    _cleanup_obsolete_rollbacks(pinned, target, restored_check, folder, key, timed[index + 1 :], log)
+                    break
+            if restored:
+                log.info("recovered previous verified backup for %s from rollback copy", folder / target)
+    finally:
+        cm.__exit__(None, None, None)
+
+
 def clear_partials(folder: Path, name: str) -> None:
     """Remove half copies that a crash or a power cut left behind. `name` is a pattern for the finished one."""
     left = re.compile(rf"{name}\.partial-[0-9a-f]{{8}}(-journal|-wal|-shm)?")
+    pinned = active_pinned_directory(folder)
+    if pinned is not None:
+        pinned.verify()
+        try:
+            names = [entry for entry in pinned.listdir() if left.fullmatch(entry)]
+        except OSError as error:  # it only costs space; the backup itself says if the folder is no good
+            logging.getLogger(__name__).warning("half copies could not be looked for: %s", error)
+            return
+        for entry in names:
+            try:
+                pinned.unlink(entry)
+            except OSError as error:
+                logging.getLogger(__name__).warning("a half copy could not be removed: %s", error)
+        return
     try:
         found = [path for path in folder.iterdir() if left.fullmatch(path.name)]
     except OSError as error:  # it only costs space; the backup itself says if the folder is no good
@@ -1580,10 +2355,25 @@ def check_copy(path: Path, key: bytes) -> tuple[int, int]:
 
 
 def is_full(error: BaseException) -> bool:
-    """Whether a write failed for want of room, as the system or as the database says it."""
+    """Whether a write failed for want of room on the destination, as the system or as the database says it."""
+    if isinstance(error, LocalReadbackSpaceError):
+        return False
     if isinstance(error, OSError):
         return error.errno == errno.ENOSPC
     return isinstance(error, sqlcipher.OperationalError) and "database or disk is full" in str(error)
+
+
+def _check_readback_copy(readback_path: Path, key: bytes, label: Path) -> tuple[int, int]:
+    """Run `check_copy` on a readback path, marking local temp-storage full errors as `LocalReadbackSpaceError`."""
+    try:
+        return check_copy(readback_path, key)
+    except (OSError, sqlcipher.OperationalError) as error:
+        if is_full(error):
+            raise LocalReadbackSpaceError(
+                errno.ENOSPC,
+                f"no room in local temporary storage to verify {label}",
+            ) from error
+        raise
 
 
 def _private_file(path: Path) -> None:
@@ -1619,21 +2409,127 @@ def _export(source: str, local: Path, key: bytes) -> tuple[int, int]:
 
 
 def _deliver(local: Path, destination: Path, key: bytes, expected: tuple[int, int]) -> None:
-    """Copy the finished export to `destination`, read it back there, and only then give it that name."""
+    """Copy the finished export to `destination`, read it back there, and only then give it that name.
+
+    Transactional verified-to-published identity invariant:
+    - Fails closed *before* publication if the platform lacks pinned-directory guarantees
+      (POSIX `dir_fd` + `O_NOFOLLOW`, or Windows non-following handle pinning).
+    - Exclusive creation (`O_CREAT | O_EXCL | O_NOFOLLOW` on POSIX `dir_fd`, `CREATE_NEW` without
+      `FILE_SHARE_WRITE`/`FILE_SHARE_DELETE` on Windows) yields a non-zero `FileIdentity` (or fails
+      closed if the filesystem cannot provide one).
+    - On POSIX (`dir_fd`), `copy` stays open across readback (`verify_fd_digest`, which streams
+      bytes directly from the open file descriptor and verifies its SHA-256 digest against the
+      verified `local` export with zero additional local temporary copies) and transactional
+      publication (`publish_verified`), preventing inode reuse while verifying the published entry
+      matches the exact verified inode.
+    - On Windows, `copy` is flushed, fsynced, and closed first so any writer-close LastWriteTime
+      finalization completes, then reopened read-only via `verified_readback` (`FILE_SHARE_READ`
+      only) for `check_copy` and metadata capture immediately before `publish_verified`.
+    - `publish_verified` preserves any pre-existing verified regular file at `destination` before
+      replacing; if post-replace identity verification fails while `destination` still belongs to
+      this publication, it restores the previous good backup (or removes the damaged owned entry
+      when none existed) before raising, while preserving any destination whose identity no longer
+      belongs to this publication.
+    """
     # Written beside the destination and renamed, so a half copy never takes its name.
-    partial = destination.with_name(f"{destination.name}.partial-{secrets.token_hex(4)}")
+    partial_name = f"{destination.name}.partial-{secrets.token_hex(4)}"
+    with pin_directory(destination.parent) as pinned:
+        if not pinned.supports_transactional_publish:
+            raise OSError(f"cannot publish backup transactionally in {destination.parent}")
+        created = False
+        try:
+            handle, partial_id = pinned.open_new_file(partial_name)
+            created = True
+            try:
+                copy = os.fdopen(handle, "r+b")
+            except BaseException:
+                os.close(handle)
+                raise
+            with copy:
+                hashing_writer = _HashingWriter(copy)
+                with local.open("rb") as incoming:
+                    local_pre = os.fstat(incoming.fileno())
+                    shutil.copyfileobj(incoming, hashing_writer)
+                local_bytes = hashing_writer.bytes_written
+                local_digest = hashing_writer.digest.digest()
+                copy.flush()
+                os.fsync(copy.fileno())
+                if pinned.keeps_open_across_replace:
+                    pre_info = pinned.lstat(partial_name)
+                    baseline = pinned.verify_fd_digest(
+                        copy.fileno(),
+                        partial_name,
+                        partial_id,
+                        expected_digest=local_digest,
+                        expected_size=local_bytes,
+                    )
+                    if (baseline.size, baseline.mtime_ns, baseline.ctime_ns) != _stat_signature(pre_info):
+                        raise OSError(f"{destination.parent / partial_name} changed during verification")
+                    if _check_readback_copy(local, key, destination.parent / partial_name) != expected:
+                        raise RuntimeError("the backup does not read back")
+                    local_post = os.lstat(local)
+                    if (
+                        local_post.st_dev,
+                        local_post.st_ino,
+                        local_post.st_size,
+                        local_post.st_mtime_ns,
+                        local_post.st_ctime_ns,
+                    ) != (
+                        local_pre.st_dev,
+                        local_pre.st_ino,
+                        local_pre.st_size,
+                        local_pre.st_mtime_ns,
+                        local_pre.st_ctime_ns,
+                    ):
+                        raise OSError(f"{local} changed during verification")
+                    post_info = pinned._verify_file_metadata(partial_name, partial_id, baseline, check_ctime=True)
+                    partial_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
+                    created = False
+                    pinned.publish_verified(
+                        partial_name,
+                        destination.name,
+                        partial_id,
+                        expected_metadata=partial_metadata,
+                    )
+            if not pinned.keeps_open_across_replace:
+                # On Windows, closing the writer handle may finalize LastWriteTime on NTFS/FAT/SMB.
+                # Reopen read-only (FILE_SHARE_READ only) to verify contents and capture post-close
+                # metadata; closing the read-only handle does not modify LastWriteTime.
+                with pinned.verified_readback(partial_name) as (readback_path, readback_id):
+                    if readback_id != partial_id:
+                        raise FileIdentityMismatchError(f"{destination.parent / partial_name} changed while writing")
+                    baseline = _readback_baseline(pinned, partial_name, partial_id)
+                    if _check_readback_copy(readback_path, key, destination.parent / partial_name) != expected:
+                        raise RuntimeError("the backup does not read back")
+                    post_info = pinned._verify_file_metadata(partial_name, partial_id, baseline, check_ctime=True)
+                    partial_metadata = FileMetadata(
+                        size=post_info.st_size,
+                        mtime_ns=post_info.st_mtime_ns,
+                        ctime_ns=post_info.st_ctime_ns,
+                    )
+                created = False
+                pinned.publish_verified(
+                    partial_name,
+                    destination.name,
+                    partial_id,
+                    expected_metadata=partial_metadata,
+                )
+        finally:
+            if created:
+                pinned.unlink(partial_name, missing_ok=True, verify=False)
+
+
+def _rollback_space_needed(destination: Path) -> int:
+    """Extra bytes needed to stage a rollback copy of `destination` when hard links are unavailable."""
     try:
-        _private_file(partial)
-        with local.open("rb") as incoming, partial.open("r+b") as copy:
-            shutil.copyfileobj(incoming, copy)
-            copy.flush()
-            os.fsync(copy.fileno())
-        if check_copy(partial, key) != expected:
-            raise RuntimeError("the backup does not read back")
-        partial.replace(destination)
-        sync_folder(destination.parent)
-    finally:
-        partial.unlink(missing_ok=True)
+        with pin_directory(destination.parent) as pinned:
+            return pinned.rollback_extra_bytes(destination.name)
+    except OSError:
+        return 0
 
 
 def backup(
@@ -1667,7 +2563,6 @@ def backup(
         source = str(connection)
     else:
         source = next(row[2] for row in connection.execute("PRAGMA database_list").fetchall() if row[1] == "main")
-    clear_partials(destination.parent, re.escape(destination.name))
     # Beside the database, as before an upgrade, the export is the copy: a second one would only need the room.
     beside = destination.parent.resolve() == Path(source).parent.resolve()
     exported = destination.name if beside else f"{Path(source).name}.export"
@@ -1675,6 +2570,11 @@ def backup(
     try:
         try:
             with checked:  # a closed till stays held until the reader is closed
+                if beside:
+                    recover_rollbacks(destination.parent, re.escape(destination.name), key)
+                    if destination.exists() and not replace:
+                        raise FileExistsError(destination)
+                    clear_partials(destination.parent, re.escape(destination.name))
                 version, sales = _export(source, local, key)
             made = check_copy(local, key)
         except (OSError, sqlcipher.OperationalError) as error:
@@ -1690,13 +2590,20 @@ def backup(
             local.replace(destination)
             sync_folder(destination.parent)
             return
-        needed = local.stat().st_size
+        recover_rollbacks(destination.parent, re.escape(destination.name), key)
+        if destination.exists() and not replace:
+            raise FileExistsError(destination)
+        clear_partials(destination.parent, re.escape(destination.name))
+        export_size = local.stat().st_size
         while True:
             try:
                 _deliver(local, destination, key, made)
                 return
             except (OSError, sqlcipher.OperationalError) as error:
-                if not is_full(error) or make_room is None or not make_room(needed):
+                if not is_full(error) or make_room is None:
+                    raise
+                needed = export_size + _rollback_space_needed(destination)
+                if not make_room(needed):
                     raise
     finally:
         local.unlink(missing_ok=True)
