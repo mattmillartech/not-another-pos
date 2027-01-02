@@ -1740,8 +1740,8 @@ def test_verify_installed_runtime_bidirectional_font_directory_checks(tmp_path: 
 
     sbom_path = prefix / "SBOM.json"
     notices_path = prefix / "THIRD_PARTY_NOTICES.txt"
-    original_sbom = sbom_path.read_text(encoding="utf-8")
-    original_notices = notices_path.read_text(encoding="utf-8")
+    original_sbom = sbom_path.read_bytes()
+    original_notices = notices_path.read_bytes()
 
     # 1. Unrecorded catalogued .ttf font added on disk must fail verification.
     unrecorded_jb = fonts_dir / "JetBrainsMono-Regular.ttf"
@@ -1773,25 +1773,25 @@ def test_verify_installed_runtime_bidirectional_font_directory_checks(tmp_path: 
 
     # 5. Tampered font license file on disk must fail SHA-256 verification.
     inter_lic = fonts_dir / "LICENSE.txt"
-    orig_inter_lic = inter_lic.read_text(encoding="utf-8")
-    inter_lic.write_text("TAMPERED LICENSE\n", encoding="utf-8")
+    orig_inter_lic = inter_lic.read_bytes()
+    inter_lic.write_bytes(b"TAMPERED LICENSE\n")
     with pytest.raises(RuntimeError, match=r"SHA-256 mismatch for font license"):
         rc.verify_installed_runtime(prefix=prefix)
-    inter_lic.write_text(orig_inter_lic, encoding="utf-8")
+    inter_lic.write_bytes(orig_inter_lic)
 
     # 6. Omitting a recorded font license text from THIRD_PARTY_NOTICES.txt must fail even if notices_file hash matches.
-    stripped_notices = original_notices.replace(orig_inter_lic.strip(), "[REDACTED]")
-    notices_path.write_text(stripped_notices, encoding="utf-8")
-    patched_sbom = json.loads(original_sbom)
+    stripped_notices = original_notices.decode("utf-8").replace(orig_inter_lic.decode("utf-8").strip(), "[REDACTED]")
+    notices_path.write_bytes(stripped_notices.encode("utf-8"))
+    patched_sbom = json.loads(original_sbom.decode("utf-8"))
     patched_sbom["notices_file"]["sha256"] = rc._sha256_file(notices_path)
     patched_sbom["notices_file"]["size_bytes"] = notices_path.stat().st_size
-    sbom_path.write_text(json.dumps(patched_sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    sbom_path.write_bytes((json.dumps(patched_sbom, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     with pytest.raises(RuntimeError, match=r"does not embed the verbatim bundled font license text"):
         rc.verify_installed_runtime(prefix=prefix)
 
     # Restore and confirm clean verification.
-    notices_path.write_text(original_notices, encoding="utf-8")
-    sbom_path.write_text(original_sbom, encoding="utf-8")
+    notices_path.write_bytes(original_notices)
+    sbom_path.write_bytes(original_sbom)
     rc.verify_installed_runtime(prefix=prefix)
 
 
