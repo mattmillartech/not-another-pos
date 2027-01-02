@@ -7,5 +7,8 @@ Copyright: Not Another POS contributors
 License: GPL-3.0-or-later
  On Debian systems the full text is in /usr/share/common-licenses/GPL-3.
 Comment:
- The package also carries CPython and Python packages, among them Qt for Python.
- Their licences travel with them under /opt/napos/python.
+ The package also carries CPython and Python packages, among them Qt for Python
+ (pruned to an allowlisted LGPL-3.0-only runtime subset). Complete unmodified
+ third-party license texts (including GPL-3.0-only and LGPL-3.0-only),
+ corresponding-source written offer, and SBOM travel with the package under
+ /opt/napos/licenses/, /opt/napos/THIRD_PARTY_NOTICES.txt, and /opt/napos/SBOM.json.

@@ -66,13 +66,13 @@ startup.
 %{__python3} -m pip wheel --no-index --no-deps --no-build-isolation --wheel-dir dist .
 
 %install
-sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse dist/*.whl
+sh packaging/linux/install-runtime.sh %{__python3} %{buildroot} packaging/wheelhouse dist/*.whl fedora
 install -Dm644 packaging/linux/napos-kiosk.service %{buildroot}%{_userunitdir}/napos-kiosk.service
 install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/applications/napos.desktop
 
 %files
-%license LICENSE
-%doc README.md
+%license LICENSE packaging/licenses/GPL-3.0-only.txt packaging/licenses/LGPL-3.0-only.txt packaging/licenses/Apache-2.0.txt packaging/licenses/BSD-3-Clause-pyserial.txt packaging/licenses/BSD-3-Clause-SQLCipher.txt
+%doc README.md packaging/THIRD_PARTY_COMPLIANCE.md
 %dir /usr/lib/napos-runtime
 /usr/lib/napos-runtime/*
 %{_bindir}/napos
