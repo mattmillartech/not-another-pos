@@ -22,8 +22,19 @@ MAX_KEY = 128
 MAX_UNIT = 12
 MAX_NOTE = 240
 TOKEN_LENGTH = 32  # UUID hex encoding
+# Mirrors napos.domain.shop.SHOP_FIELD_MAX_LENGTHS (napos.agent stays domain-free).
+SHOP_FIELD_LIMITS: dict[str, int] = {
+    "name": 160,
+    "short_name": 80,
+    "phone": 120,
+    "website": 120,
+    "address": 120,
+    "social": 120,
+    "receipt_footer": 160,
+}
 
-Kind = Literal["picture", "change", "product"]
+Kind = Literal["picture", "change", "product", "shop"]
+Source = Literal["agent", "web_admin"]
 
 
 class CatalogItem(TypedDict):
@@ -95,6 +106,13 @@ def _fields(kind: Kind, raw: object) -> dict[str, str | int | bool]:
             raise ValueError("Expected a picture upload.")
         decode_image(encoded)
         return {"image_base64": encoded}
+    if kind == "shop":
+        if not data or data.keys() - SHOP_FIELD_LIMITS.keys():
+            raise ValueError("Invalid shop fields.")
+        shop_values: dict[str, str | int | bool] = {}
+        for name, value in data.items():
+            shop_values[name] = text(value, name, SHOP_FIELD_LIMITS[name], optional=True)
+        return shop_values
     required = {"name", "price_cents", "category", "weighed", "unit"}
     editable = {"name", "price_cents", "category", "hidden"}
     if (kind == "change" and (not data or data.keys() - editable)) or (kind == "product" and data.keys() != required):
@@ -124,12 +142,16 @@ class Proposal:
     request_id: str
     note: str
     fields: dict[str, str | int | bool]
+    source: Source = "agent"
+    submitted_by: str = ""
+    submitted_at: str = ""
 
     def summary(self) -> dict[str, str]:
         return {"id": self.id, "kind": self.kind, "product_key": self.product_key}
 
     @classmethod
     def parse(cls, raw: object) -> Proposal:
+        """Parse an untrusted MCP exchange proposal record (never trusts source or shop kind)."""
         data = mapping(raw)
         if data.keys() != {"id", "epoch", "kind", "product_key", "revision", "request_id", "note", "fields"}:
             raise ValueError("Invalid proposal record.")
@@ -163,6 +185,53 @@ class Proposal:
         )
 
     @classmethod
+    def parse_internal(cls, raw: object) -> Proposal:
+        """Parse a till-internal durable web-admin proposal record."""
+        data = mapping(raw)
+        expected = {
+            "id",
+            "epoch",
+            "kind",
+            "product_key",
+            "revision",
+            "request_id",
+            "note",
+            "fields",
+            "source",
+            "submitted_by",
+            "submitted_at",
+        }
+        if data.keys() != expected:
+            raise ValueError("Invalid internal proposal record.")
+        if data["source"] != "web_admin":
+            raise ValueError("Invalid internal proposal source.")
+        kind = data["kind"]
+        if kind != "change" and kind != "shop":
+            raise ValueError("Invalid web proposal kind.")
+        key, revision = data["product_key"], data["revision"]
+        if kind == "shop":
+            if key != "":
+                raise ValueError("Shop proposals cannot target a product.")
+            key = ""
+        elif not isinstance(key, str) or not 0 < len(key) <= MAX_KEY or not key.isprintable():
+            raise ValueError("Invalid product key.")
+        if data["epoch"] != "" or data["request_id"] != "":
+            raise ValueError("Web proposals do not carry an agent epoch or picture request.")
+        return cls(
+            token(data["id"]),
+            "",
+            kind,
+            key,
+            token(revision),
+            "",
+            text(data["note"], "note", MAX_NOTE, optional=True),
+            _fields(kind, data["fields"]),
+            source="web_admin",
+            submitted_by=text(data["submitted_by"], "submitted_by", 40),
+            submitted_at=text(data["submitted_at"], "submitted_at", 40),
+        )
+
+    @classmethod
     def create(
         cls,
         epoch: str,
@@ -186,5 +255,47 @@ class Proposal:
             }
         )
 
+    @classmethod
+    def create_web(
+        cls,
+        kind: Literal["change", "shop"],
+        product_key: str,
+        revision: str,
+        fields: dict[str, object],
+        *,
+        submitted_by: str,
+        submitted_at: str,
+        note: str = "",
+    ) -> Proposal:
+        return cls.parse_internal(
+            {
+                "id": uuid4().hex,
+                "epoch": "",
+                "kind": kind,
+                "product_key": product_key,
+                "revision": revision,
+                "request_id": "",
+                "note": note,
+                "fields": fields,
+                "source": "web_admin",
+                "submitted_by": submitted_by,
+                "submitted_at": submitted_at,
+            }
+        )
+
     def json(self) -> dict[str, object]:
+        """Serialize strictly for the MCP exchange protocol."""
+        return {
+            "id": self.id,
+            "epoch": self.epoch,
+            "kind": self.kind,
+            "product_key": self.product_key,
+            "revision": self.revision,
+            "request_id": self.request_id,
+            "note": self.note,
+            "fields": dict(self.fields),
+        }
+
+    def internal_json(self) -> dict[str, object]:
+        """Serialize for till-internal durable web-admin storage."""
         return asdict(self)

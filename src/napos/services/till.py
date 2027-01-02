@@ -32,6 +32,7 @@ from ..data.store import (
     Handover,
     PastSale,
     Quote,
+    SaleListContext,
     SavedReceipt,
     SavedRefundReceipt,
     Store,
@@ -46,7 +47,7 @@ from ..domain.devices import DeviceSettings
 from ..domain.discount import STAFF, Discount
 from ..domain.methods import MAX_ACTIVE, OtherMethod
 from ..domain.money import money
-from ..domain.refunds import CARDS, Method
+from ..domain.refunds import CARDS, Method, SaleFilter
 from ..domain.sale import (
     DeliveryLine,
     ParkedCart,
@@ -799,11 +800,64 @@ class Till:
             self.store.put_device_settings(settings)
         self.devices = settings
 
-    def set_shop_profile(self, profile: ShopProfile) -> None:
+    def shop_profile_revision(self) -> str:
+        """Deterministic 32-hex revision token covering every field on the current shop profile."""
+        import hashlib
+        from dataclasses import asdict
+
+        payload = json.dumps(
+            asdict(self.shop_profile),
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def product_revision(self, key: str) -> str:
+        """Deterministic 32-hex revision token for a product, stable across restarts."""
+        import hashlib
+        import json
+
+        product = self.products.get(key)
+        if product is None:
+            return ""
+        payload = json.dumps(
+            {
+                "key": product.key,
+                "name": product.name,
+                "price": product.price,
+                "category": product.category,
+                "weighed": product.weighed,
+                "unit": product.unit,
+                "barcode": product.barcode,
+                "code": product.code,
+                "hidden": product.hidden,
+                "size_label": product.size_label,
+                "group_name": product.group_name,
+                "pack_name": product.pack_name,
+                "pack_size": product.pack_size,
+                "pack_price": product.pack_price,
+                "decimals": product.decimals,
+                "picture": hashlib.sha256(product.picture).hexdigest() if product.picture else "",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()[:32]
+
+    def set_shop_profile(
+        self,
+        profile: ShopProfile,
+        *,
+        actor: str = "",
+        proposal: CatalogDecision | None = None,
+    ) -> None:
         profile.check()
         clean = profile.normalized()
         with writing():
-            self.store.put_shop_profile(clean)
+            if actor or proposal is not None:
+                self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
+            else:
+                self.store.put_shop_profile(clean)
         self.shop_profile = clean
 
     @property
@@ -1194,19 +1248,32 @@ class Till:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> int:
-        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.sale_count(bounds=bounds, query=query, method_keys=method_keys, filters=filters)
 
     def recent_sales(
         self,
         limit: int,
-        offset: int,
+        offset: int = 0,
         *,
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> list[tuple[int, str, str, int, int, bool]]:
-        return self.store.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+        return self.store.recent_sales(
+            limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
+        )
+
+    def sale_list_context(self, sale_ids: Sequence[int]) -> dict[int, SaleListContext]:
+        return self.store.sale_list_context(sale_ids)
+
+    def historical_sale_clerks(self) -> tuple[str, ...]:
+        return self.store.historical_sale_clerks()
+
+    def historical_sale_methods(self) -> tuple[str, ...]:
+        return self.store.historical_sale_methods()
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.store.sale_receipt(number)

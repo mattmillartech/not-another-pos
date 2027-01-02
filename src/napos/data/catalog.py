@@ -198,7 +198,7 @@ class CatalogStore:
                 proposal.kind if proposal else "manual price",
                 decision,
                 proposal.proposal_id if proposal else None,
-                proposal.epoch if proposal else None,
+                (proposal.epoch or None) if proposal else None,
                 before,
                 after,
             ),

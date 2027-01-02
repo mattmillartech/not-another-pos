@@ -1,0 +1,168 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 610" width="1600" height="610" role="img" aria-label="Cartoon market-stall till showing smiling strawberry soft serve in a paper cup and a menu of point-of-sale features">
+<defs>
+  <pattern id="paper" width="13" height="13" patternUnits="userSpaceOnUse"><circle cx="2" cy="4" r=".8" fill="#907052" opacity=".11"/><circle cx="9" cy="10" r=".7" fill="#907052" opacity=".08"/></pattern>
+  <pattern id="waffle" width="30" height="30" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><path d="M0 0H30M0 15H30M0 0V30M15 0V30" stroke="#c88538" stroke-width="2.6" opacity=".74" fill="none"/></pattern>
+  <clipPath id="coneClip"><path d="M714 352 L758 463 Q765 479 773 463 L817 352Z"/></clipPath>
+  <clipPath id="screenClip"><rect x="477" y="168" width="647" height="356" rx="19"/></clipPath>
+  <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff8e8"/><stop offset="1" stop-color="#e0efdd"/></linearGradient>
+  <linearGradient id="pink" x1="0" y1="0" x2=".75" y2="1"><stop stop-color="#ffb0cf"/><stop offset=".65" stop-color="#ff79ac"/><stop offset="1" stop-color="#e85794"/></linearGradient>
+  <linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#ffe1a0"/><stop offset="1" stop-color="#eea54c"/></linearGradient>
+  <linearGradient id="case" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#426568"/><stop offset="1" stop-color="#243e43"/></linearGradient>
+  <filter id="shadow" x="-30%" y="-30%" width="160%" height="180%"><feDropShadow dx="0" dy="10" stdDeviation="5" flood-color="#253937" flood-opacity=".24"/></filter>
+</defs>
+<!-- warm illustrated background, framed as a market booth -->
+<rect width="1600" height="610" fill="#fcf1d8"/>
+<rect width="1600" height="610" fill="url(#paper)"/>
+<circle cx="1310" cy="200" r="152" fill="#fce3ae" opacity=".62"/>
+<circle cx="289" cy="240" r="139" fill="#fbe3b3" opacity=".55"/>
+<path d="M0 480 Q200 430 415 481T850 483T1275 480T1600 470V610H0Z" fill="#ead9ba"/>
+<!-- wooden stall post/shelf -->
+<path d="M68 119V507M1532 119V507" stroke="#294842" stroke-width="20" stroke-linecap="round"/>
+<path d="M83 128V503M1547 128V503" stroke="#8ba480" stroke-width="6" stroke-linecap="round"/>
+<rect x="53" y="100" width="1494" height="13" rx="6" fill="#294842"/>
+<!-- striped canopy top -->
+<path d="M38 31H1562L1590 111H10Z" fill="#fff1cf" stroke="#224a43" stroke-width="7" stroke-linejoin="round"/>
+<g fill="#ef8c88">
+  <path d="M38 31H157L142 111H10Z"/>
+  <path d="M277 31H397L389 111H265Z"/>
+  <path d="M516 31H637L633 111H511Z"/>
+  <path d="M756 31H877L883 111H760Z"/>
+  <path d="M997 31H1117L1126 111H1003Z"/>
+  <path d="M1237 31H1357L1370 111H1247Z"/>
+  <path d="M1477 31H1562L1590 111H1492Z"/>
+</g>
+<path d="M38 31H1562L1590 111H10Z" fill="none" stroke="#224a43" stroke-width="7" stroke-linejoin="round"/>
+<!-- scalloped apron -->
+<g stroke="#224a43" stroke-width="5" stroke-linejoin="round">
+<path d="M10 111h132v16q0 30-66 30t-66-30z" fill="#e67577"/>
+<path d="M142 111h123v16q0 30-61.5 30t-61.5-30z" fill="#fff2d4"/>
+<path d="M265 111h124v16q0 30-62 30t-62-30z" fill="#e67577"/>
+<path d="M389 111h122v16q0 30-61 30t-61-30z" fill="#fff2d4"/>
+<path d="M511 111h122v16q0 30-61 30t-61-30z" fill="#e67577"/>
+<path d="M633 111h127v16q0 30-63.5 30t-63.5-30z" fill="#fff2d4"/>
+<path d="M760 111h123v16q0 30-61.5 30t-61.5-30z" fill="#e67577"/>
+<path d="M883 111h120v16q0 30-60 30t-60-30z" fill="#fff2d4"/>
+<path d="M1003 111h123v16q0 30-61.5 30t-61.5-30z" fill="#e67577"/>
+<path d="M1126 111h121v16q0 30-60.5 30t-60.5-30z" fill="#fff2d4"/>
+<path d="M1247 111h123v16q0 30-61.5 30t-61.5-30z" fill="#e67577"/>
+<path d="M1370 111h122v16q0 30-61 30t-61-30z" fill="#fff2d4"/>
+<path d="M1492 111h98v16q0 30-49 30t-49-30z" fill="#e67577"/>
+</g>
+<!-- small hand-painted shop sign left, decor kept secondary -->
+<path d="M162 155L178 182M365 155L349 182" stroke="#3d554b" stroke-width="4" stroke-linecap="round"/>
+<g>
+<rect x="130" y="179" width="258" height="93" rx="16" fill="#20574f" stroke="#24443f" stroke-width="6"/>
+<rect x="141" y="190" width="236" height="71" rx="11" fill="none" stroke="#cce1b9" stroke-width="1.8" stroke-dasharray="5 6"/>
+<text x="259" y="218" font-family="DejaVu Sans, sans-serif" font-weight="bold" font-size="19" letter-spacing="3" text-anchor="middle" fill="#fcf2d9">NOT ANOTHER</text>
+<text x="259" y="250" font-family="DejaVu Sans, sans-serif" font-weight="900" font-size="32" letter-spacing="7" text-anchor="middle" fill="#f9b9c6">P.O.S.</text>
+</g>
+<!-- quiet shelf with scoop tubs and cups -->
+<g stroke="#38504a" stroke-width="5" stroke-linejoin="round">
+<path d="M126 388H390V400H126Z" fill="#b47950"/>
+<path d="M155 387L164 340H225L234 387Z" fill="#e59d9d"/>
+<rect x="158" y="331" width="72" height="13" rx="6" fill="#fff1d0"/>
+<path d="M251 387L258 337H321L329 387Z" fill="#a1bf87"/>
+<rect x="252" y="327" width="78" height="14" rx="6" fill="#fff1d0"/>
+<path d="M179 363H213M273 357H305" stroke="#fff0d8" stroke-width="5" stroke-linecap="round"/>
+</g>
+<!-- right side small hand-lettered chalkboard on stall -->
+<g transform="rotate(3 1362 288)">
+<rect x="1230" y="193" width="260" height="186" rx="17" fill="#b88454" stroke="#36504a" stroke-width="6"/>
+<rect x="1242" y="205" width="236" height="162" rx="10" fill="#315c55"/>
+<text x="1360" y="235" fill="#fff2d4" font-family="DejaVu Sans,sans-serif" font-weight="bold" font-size="17" letter-spacing="3" text-anchor="middle">TODAY'S MENU</text>
+<path d="M1264 248H1456" stroke="#e6e5c8" stroke-width="2" stroke-dasharray="3 5"/>
+<g font-family="DejaVu Sans,sans-serif" font-size="18" fill="#fff9e9">
+<circle cx="1269" cy="267" r="5" fill="#f68bbb"/><text x="1284" y="273">Web administration</text>
+<circle cx="1269" cy="293" r="5" fill="#f5e6b9"/><text x="1284" y="299">Agent-assisted edits</text>
+<circle cx="1269" cy="319" r="5" fill="#aed7b0"/><text x="1284" y="325">Customer display</text>
+<circle cx="1269" cy="345" r="5" fill="#f68bbb"/><text x="1284" y="351">Sales by weight</text>
+</g>
+</g>
+<!-- foreground counter, register and tiny accessories -->
+<path d="M0 503H1600V610H0Z" fill="#287269"/>
+<path d="M0 552H1600V610H0Z" fill="#2d615a"/>
+<g stroke="#1c514d" stroke-width="5" opacity=".45"><path d="M110 553V610M300 553V610M490 553V610M680 553V610M870 553V610M1060 553V610M1250 553V610M1440 553V610"/></g>
+<path d="M0 489H1600V529H0Z" fill="#dfa973" stroke="#31544b" stroke-width="6"/>
+<path d="M0 499H1600" stroke="#ffe1b1" stroke-width="4" opacity=".7"/>
+<!-- small basket and spoons -->
+<g transform="translate(137 434)" stroke="#394e42" stroke-width="5" stroke-linejoin="round">
+<path d="M0 24h150l-16 30H16Z" fill="#b97e55"/>
+<path d="M-4 19h158v13H-4Z" fill="#efc28e"/>
+<path d="M30 35v12m30-12v12m30-12v12m30-12v12" stroke="#eac6a0" stroke-width="3"/>
+<path d="M19 18q-3-24 18-25t17 25M56 18q-2-27 18-28t16 28M93 18q-1-27 17-26t18 26" fill="#f5e2bb"/>
+</g>
+<g stroke="#394e42" stroke-width="5">
+<path d="M1340 436H1438L1425 487H1353Z" fill="#ecb68b"/>
+<path d="M1343 431h90v13h-90Z" fill="#fff1d2"/>
+<path d="M1355 433l-9-55M1372 433l3-53M1392 433l16-56M1410 433l20-48" stroke="#f1ede0" stroke-width="7" stroke-linecap="round"/>
+</g>
+<!-- cash register base -->
+<ellipse cx="802" cy="536" rx="396" ry="29" fill="#164c44" opacity=".21"/>
+<rect x="521" y="512" width="560" height="60" rx="19" fill="#dbd8ba" stroke="#203f43" stroke-width="7"/>
+<path d="M532 545H1070V562Q1070 565 1058 566H543Q532 566 532 558Z" fill="#a7aaa0" stroke="#203f43" stroke-width="3"/>
+<rect x="726" y="549" width="150" height="7" rx="3.5" fill="#2f4c4c"/>
+<circle cx="1017" cy="554" r="4" fill="#3e5c57"/>
+<!-- chunky register monitor -->
+<g>
+<rect x="444" y="144" width="712" height="394" rx="30" fill="url(#case)" stroke="#20393d" stroke-width="8"/>
+<rect x="467" y="164" width="666" height="354" rx="23" fill="#162e35" stroke="#18393a" stroke-width="3"/>
+<rect x="477" y="168" width="647" height="346" rx="19" fill="url(#screen)"/>
+<!-- small interface chrome, display the POS sale as a charming product card -->
+<g clip-path="url(#screenClip)">
+ <rect x="477" y="168" width="647" height="39" fill="#326e65"/>
+ <circle cx="501" cy="187" r="6" fill="#fb8ba5"/><circle cx="524" cy="187" r="6" fill="#ffe098"/><circle cx="547" cy="187" r="6" fill="#bce2b3"/>
+ <text x="1100" y="191" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="bold" text-anchor="end" fill="#fff6e5" letter-spacing="1">SALE • 01</text>
+ <rect x="500" y="219" width="180" height="274" rx="16" fill="#fff8ec" stroke="#b1cdba" stroke-width="2"/>
+ <text x="520" y="246" fill="#34675c" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" letter-spacing="1.3">CURRENT SALE</text>
+ <path d="M520 259H658" stroke="#d4e3d1" stroke-width="3" stroke-linecap="round"/>
+ <text x="520" y="285" font-family="DejaVu Sans,sans-serif" font-size="15" fill="#34534e">1 × Strawberry</text>
+ <text x="520" y="308" font-family="DejaVu Sans,sans-serif" font-size="13" fill="#617a6f">Soft serve cup</text>
+ <path d="M520 326h140" stroke="#d4e3d1" stroke-width="3" stroke-linecap="round"/>
+ <text x="520" y="367" fill="#326e65" font-family="DejaVu Sans,sans-serif" font-weight="bold" font-size="13" letter-spacing="2">TOTAL</text>
+ <text x="520" y="403" fill="#234c46" font-family="DejaVu Sans,sans-serif" font-weight="bold" font-size="28">$4.50</text>
+ <rect x="520" y="432" width="140" height="42" rx="10" fill="#347f70"/>
+ <text x="590" y="459" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#fff9e8" text-anchor="middle">CHECKOUT</text>
+ <!-- generous pale pink product spotlight -->
+ <ellipse cx="900" cy="361" rx="171" ry="129" fill="#f9dfe5" opacity=".74"/>
+ <circle cx="966" cy="280" r="67" fill="#f8edcd" opacity=".65"/>
+ <g transform="translate(132 30) scale(1.0)">
+ <!-- paper sundae cup, short enough to frame the swirl -->
+ <path d="M674 345L691 425Q694 440 713 440H849Q868 440 871 425L888 345Z" fill="#fff6e5" stroke="#8d4d48" stroke-width="5" stroke-linejoin="round"/>
+ <path d="M681 376L692 422Q694 431 711 431H851Q868 431 870 422L881 376Z" fill="#79bbaa"/>
+ <path d="M688 407H874" stroke="#e9f5db" stroke-width="4"/>
+ <ellipse cx="781" cy="393" rx="23" ry="17" fill="#fff2d5"/>
+ <path d="M769 395q12-17 24 0" stroke="#eb8ca8" stroke-width="4" stroke-linecap="round" fill="none"/>
+ <rect x="672" y="340" width="218" height="17" rx="8" fill="#fff6e5" stroke="#8d4d48" stroke-width="5"/>
+ <!-- iconic pink poop-emoji soft serve silhouette -->
+ <path d="M724 352C689 352 681 334 687 318C691 306 703 300 717 299C703 292 702 277 711 266C720 255 735 253 750 252C737 245 740 232 751 220C765 204 791 203 795 177C817 187 827 206 819 222C836 225 845 239 840 250C861 253 870 266 866 281C864 293 855 299 844 301C860 301 873 312 873 329C873 343 859 352 837 352Z" fill="url(#pink)" stroke="#9e375c" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" transform="translate(-7 29) scale(1.01 .9)"/>
+ <!-- swirl seams, smooth rounded tier folds -->
+ <path d="M745 258Q769 269 811 258M716 299Q758 312 842 299" fill="none" stroke="#ae406a" stroke-width="4.5" stroke-linecap="round" transform="translate(-7 29) scale(1.01 .9)"/>
+ <path d="M757 232Q778 218 792 218M724 281Q736 268 754 271M705 322Q721 313 741 316" fill="none" stroke="#ffc2d7" stroke-width="6" stroke-linecap="round" opacity=".9" transform="translate(-7 29) scale(1.01 .9)"/>
+ <!-- Chocolate chip eyes, tiny candy blush, and curved chocolate sprinkle smile -->
+ <g transform="translate(0 -31)" fill="#512d30" stroke="#713b40" stroke-width="1.3" stroke-linejoin="round">
+   <path d="M741 304Q751 306 755 316Q757 324 748 325Q735 325 735 316Q735 311 741 304Z"/>
+   <path d="M807 304Q817 307 820 317Q821 325 811 325Q800 325 800 317Q801 310 807 304Z"/>
+ </g>
+ <g transform="translate(0 -31)" fill="#e1aa8e"><ellipse cx="741" cy="313" rx="2.8" ry="2.1"/><ellipse cx="806" cy="313" rx="2.8" ry="2.1"/></g>
+ <g stroke="#743d43" stroke-width="4.8" stroke-linecap="round">
+   <path d="M758 329l4 4M768 336l5 1M781 338h5M793 335l5-2M803 328l3-4"/>
+ </g>
+ <g stroke="#fff1d0" stroke-width="3.5" stroke-linecap="round">
+   <path d="M723 325l5 2M722 332l5 2M831 325l5-2M833 332l5-2"/>
+ </g>
+ </g>
+ <!-- tiny sparkle accents outside cone -->
+ <g fill="#fff9db" stroke="#b2846d" stroke-width="2.5" stroke-linejoin="round">
+  <path d="M1030 261l7 15 15 7-15 7-7 15-7-15-15-7 15-7z"/>
+  <path d="M753 400l5 10 10 5-10 5-5 10-5-10-10-5 10-5z"/>
+  <path d="M1047 407l4 9 9 4-9 4-4 9-4-9-9-4 9-4z"/>
+ </g>
+</g>
+<rect x="477" y="168" width="647" height="346" rx="19" fill="none" stroke="#18393a" stroke-width="3"/>
+<circle cx="800" cy="527" r="4" fill="#82cbb2"/>
+</g>
+<!-- mellow hand-drawn star accents, not distracting -->
+<path d="M408 325l4 11 11 4-11 4-4 11-4-11-11-4 11-4z" fill="#efd292"/>
+<path d="M1186 428l4 10 10 4-10 4-4 10-4-10-10-4 10-4z" fill="#efd292"/>
+<rect y="604" width="1600" height="6" fill="#264b47"/>
+</svg>

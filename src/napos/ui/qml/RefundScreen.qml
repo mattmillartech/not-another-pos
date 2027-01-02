@@ -9,6 +9,7 @@ Item {
     property string mode: r.mode || ""
     property var given: r.gives || []
     property bool brief: given.length > (r.storeCreditEligible ? 2 : 3)  // on one line each, so that all of them fit
+    readonly property bool doneBrief: given.length > 3  // done screen has no store-credit controls; keep 3-tender details full
     property int fits: mode === "sale" ? (r.storeCreditEligible && r.saleNote ? 5 : 7) : 20  // a note takes two rows
     property bool typing: !!(r.typing && r.typing.name)
     property var pastRefunds: r.pastRefunds || []
@@ -17,17 +18,49 @@ Item {
     property int slipPage: 0
     readonly property int slipsPerPage: 5
     readonly property int slipPages: Math.max(1, Math.ceil(pastRefunds.length / slipsPerPage))
+    property bool filtersOpen: false
+    property string filterPicker: ""
+    property int filterPickerPage: 0
+    readonly property int filterPickerPerPage: 10
+    readonly property var activeFilters: r.activeFilters || []
+    readonly property var filterState: r.filters || ({})
+    readonly property var clerkOptions: r.clerkOptions || []
+    readonly property var paymentOptions: r.paymentOptions || []
+    readonly property int filterPickerCount: filterPicker === "clerk" ? clerkOptions.length : (filterPicker === "method" ? paymentOptions.length : 0)
+    readonly property int filterPickerPages: Math.max(1, Math.ceil(filterPickerCount / filterPickerPerPage))
     readonly property int saleNumber: r.sale || 0
-    onModeChanged: { choosingSlip = false; slipPage = 0; summaryFlickable.contentY = 0 }
-    onVisibleChanged: { choosingSlip = false; slipPage = 0 }
-    onSaleNumberChanged: { choosingSlip = false; slipPage = 0; summaryFlickable.contentY = 0 }
+    readonly property int doneRefundId: r.refundId || 0
+    onModeChanged: {
+        choosingSlip = false
+        slipPage = 0
+        if (mode !== "list") {
+            filtersOpen = false
+            filterPicker = ""
+            filterPickerPage = 0
+        }
+        summaryPane.resetScroll()
+        doneScroll.resetScroll()
+    }
+    onVisibleChanged: {
+        choosingSlip = false
+        slipPage = 0
+        if (!visible) {
+            filtersOpen = false
+            filterPicker = ""
+            filterPickerPage = 0
+        }
+    }
+    onSaleNumberChanged: { choosingSlip = false; slipPage = 0; summaryPane.resetScroll(); doneScroll.resetScroll() }
+    onDoneRefundIdChanged: doneScroll.resetScroll()
     onPastRefundsChanged: if (slipPage >= slipPages) slipPage = 0
+    onFilterPickerPagesChanged: if (filterPickerPage >= filterPickerPages) filterPickerPage = 0
     readonly property string backTarget: topBar.backText
     Header {
         id: topBar
         app: screen.app
-        admin: true
+        admin: !screen.r.clerkRefunds
         section: true
+        exitShown: !screen.r.clerkRefunds
         title: screen.r.title || "Sales & refunds"
         backText: screen.mode === "list" ? (screen.r.clerkRefunds ? "Sale" : "Admin") : screen.mode === "sale" ? (screen.r.fromCustomers ? "Customers" : "Sales list") : screen.mode === "review" ? "Sale " + screen.r.sale : ""
         onBack: screen.mode === "list" ? screen.app.go(screen.r.clerkRefunds ? "sell" : "admin_home") : screen.app.refunds.refundBack()
@@ -46,13 +79,117 @@ Item {
             onActionTapped: screen.app.refunds.refundSearch()
             onResetTapped: screen.app.refunds.refundResetFilters()
         }
-        Label {
-            x: 16; y: 132
+        Item {
+            id: filterToolbar
+            x: 8; y: 118
+            width: 600; height: 48
+            Btn {
+                id: filtersBtn
+                objectName: "refundFiltersBtn"
+                x: 0; y: 0
+                width: 156; height: 48
+                size: Theme.fontMd
+                selected: (screen.r.structuredFilterCount || 0) > 0
+                text: (screen.r.structuredFilterCount || 0) > 0
+                    ? "Filters (" + screen.r.structuredFilterCount + ")"
+                    : "Filters"
+                onTapped: {
+                    screen.filterPicker = ""
+                    screen.filterPickerPage = 0
+                    screen.filtersOpen = true
+                }
+            }
+            Label {
+                objectName: "refundCountLabel"
+                x: 166; y: 2; width: 434
+                elide: Text.ElideRight
+                font.pixelSize: Theme.fontMd; font.bold: true
+                text: screen.r.countLabel || "0 sales"
+            }
+            Label {
+                x: 166; y: 24; width: 434
+                elide: Text.ElideRight
+                font.pixelSize: Theme.fontSm; color: Theme.textMuted
+                text: screen.activeFilters.length > 0
+                    ? "All active filters combine (AND)  \u00b7  Tap Filters or Reset"
+                    : "Combine date, time, item, clerk, customer, method, or amount"
+            }
+        }
+        Item {
+            id: activeChipsStrip
+            objectName: "refundActiveFilterChips"
+            x: 8; y: 170
+            width: 600; height: 30
+            visible: screen.activeFilters.length > 0
+            clip: true
+            Row {
+                spacing: 6
+                Repeater {
+                    model: screen.mode === "list" ? screen.activeFilters.slice(0, 3) : []
+                    Rectangle {
+                        id: chipItem
+                        required property var modelData
+                        width: Math.min(chipLabel.implicitWidth + 16, 166)
+                        height: 28
+                        radius: Theme.radiusSm
+                        color: Theme.surfaceSelected
+                        border.color: Theme.selected
+                        Label {
+                            id: chipLabel
+                            anchors.fill: parent
+                            anchors.leftMargin: 8
+                            anchors.rightMargin: 8
+                            verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
+                            font.pixelSize: Theme.fontSm
+                            font.bold: true
+                            color: Theme.selected
+                            text: chipItem.modelData.label || ""
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: screen.activeFilters.length > 3
+                    width: moreChipLabel.implicitWidth + 16
+                    height: 28
+                    radius: Theme.radiusSm
+                    color: Theme.surfaceMuted
+                    border.color: Theme.borderSubtle
+                    Label {
+                        id: moreChipLabel
+                        anchors.centerIn: parent
+                        font.pixelSize: Theme.fontSm
+                        font.bold: true
+                        color: Theme.textSecondary
+                        text: "+" + (screen.activeFilters.length - 3) + " more"
+                    }
+                }
+            }
+        }
+        Rectangle {
+            objectName: "refundEmptyState"
+            x: 8; y: 208
+            width: 600; height: 108
+            radius: Theme.radiusMd
+            color: Theme.surface
+            border.color: Theme.borderSubtle
             visible: screen.mode === "list" && (screen.r.sales || []).length === 0
-            text: screen.r.filtered ? "No matching sales." : "No sales yet."
+            Label {
+                x: 16; y: 20; width: 568
+                font.pixelSize: Theme.fontBody; font.bold: true
+                text: screen.r.filtered ? "No sales match the current filters." : "No sales yet."
+            }
+            Label {
+                x: 16; y: 52; width: 568
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontSm; color: Theme.textMuted
+                text: screen.r.filtered
+                    ? "Adjust filters or tap Reset to show all sales."
+                    : "Completed sales will appear here for receiptless lookup and refunds."
+            }
         }
         Column {
-            x: 8; y: 120; spacing: 6
+            x: 8; y: 208; spacing: 6
             Repeater {
                 model: screen.mode === "list" ? screen.r.sales : []
                 ListRow {
@@ -61,33 +198,43 @@ Item {
                     readonly property string statusText: saleRow.modelData.refunded && saleRow.modelData.corrected
                         ? "(has a refund) \u00b7 (corrected)"
                         : (saleRow.modelData.refunded ? "(has a refund)" : (saleRow.modelData.corrected ? "(corrected)" : ""))
-                    width: 600; height: 64; clip: true
+                    width: 600; height: 74; clip: true
                     accessibleName: "Sale " + saleRow.modelData.number
                         + (saleRow.modelData.total ? ", " + saleRow.modelData.total : "")
+                        + (saleRow.modelData.payment ? ", " + saleRow.modelData.payment : "")
+                        + (saleRow.modelData.items ? ", " + saleRow.modelData.items : "")
                         + (saleRow.statusText ? ", " + saleRow.statusText : "")
                     onTapped: screen.app.refunds.refundOpen(saleRow.modelData.number)
                     Label {
-                        x: 14; y: 8; width: 380
+                        x: 14; y: 6; width: 410
                         elide: Text.ElideRight
-                        font.pixelSize: Theme.fontBody; font.bold: true
+                        font.pixelSize: Theme.fontMd; font.bold: true
                         text: "Sale " + saleRow.modelData.number
                     }
                     Label {
-                        x: 14; y: 36; width: 380
+                        x: 14; y: 28; width: 410
                         elide: Text.ElideRight
                         font.pixelSize: Theme.fontSm; color: Theme.textMuted
                         text: saleRow.modelData.when + "  \u00b7  " + saleRow.modelData.clerk
+                            + (saleRow.modelData.payment ? "  \u00b7  " + saleRow.modelData.payment : "")
+                            + (saleRow.modelData.customer ? "  \u00b7  " + saleRow.modelData.customer : "")
+                    }
+                    Label {
+                        x: 14; y: 49; width: 572
+                        elide: Text.ElideRight
+                        font.pixelSize: Theme.fontSm; color: Theme.textSecondary
+                        text: saleRow.modelData.items || ""
                     }
                     Label {
                         anchors.right: parent.right; anchors.rightMargin: 14
-                        y: 8
+                        y: 6
                         font.pixelSize: Theme.fontLg; font.bold: true
                         text: saleRow.modelData.total
                     }
                     Label {
                         visible: saleRow.statusText !== ""
                         anchors.right: parent.right; anchors.rightMargin: 14
-                        y: 36
+                        y: 28
                         font.pixelSize: Theme.fontSm; color: Theme.textMuted
                         text: saleRow.statusText
                     }
@@ -316,7 +463,7 @@ Item {
     }
 
     // ----- what goes back to the customer -----
-    Rectangle {
+    TouchScrollArea {
         id: summaryPane
         x: 624; y: 64
         width: 392
@@ -324,28 +471,29 @@ Item {
         radius: Theme.radiusMd
         color: Theme.surface
         border.color: Theme.borderSubtle
-        clip: true
+        border.width: 1
         visible: (screen.mode === "sale" && !screen.typing) || screen.mode === "review"
+        flickableObjectName: "refundSummaryFlickable"
+        thumbObjectName: "refundSummaryScrollThumb"
+        showLocalControls: true
+        controlsDivider: true
+        controlHeight: 48
+        controlHorizontalPadding: 8
+        controlTopMargin: 8
+        controlBottomPadding: 8
+        viewportLeftPadding: 10
+        viewportRightPadding: overflowing ? 14 : 10
+        viewportTopPadding: 8
+        viewportBottomPadding: 8
+        thumbWidth: 6
+        thumbRightMargin: 3
+        thumbTrackPadding: 8
+        contentHeight: summaryCol.implicitHeight
 
-        Flickable {
-            id: summaryFlickable
-            objectName: "refundSummaryFlickable"
-            anchors.fill: parent
-            anchors.leftMargin: 10
-            anchors.rightMargin: 10
-            anchors.topMargin: 10
-            anchors.bottomMargin: 10
-            contentWidth: width
-            contentHeight: summaryCol.implicitHeight
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            flickableDirection: Flickable.VerticalFlick
-            interactive: contentHeight > height
-
-            Column {
-                id: summaryCol
-                width: summaryFlickable.width
-                spacing: 6
+        Column {
+            id: summaryCol
+            width: summaryPane.viewport.width
+            spacing: 5
 
                 Label { width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; color: Theme.textMuted; text: screen.r.paid || "" }
                 Label { visible: !!screen.r.saleNote; width: summaryCol.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: screen.r.saleNote ? "Note: " + screen.r.saleNote : "" }
@@ -425,17 +573,6 @@ Item {
                     Label { width: summaryCol.width; wrapMode: Text.WordWrap; color: Theme.textMuted; text: "Customer keeps " + (screen.r.keep || "") + " of goods" }
                 }
             }
-        }
-        Rectangle {
-            visible: summaryFlickable.contentHeight > summaryFlickable.height
-            anchors.right: parent.right
-            anchors.rightMargin: 3
-            y: 10 + summaryFlickable.visibleArea.yPosition * summaryFlickable.height
-            width: 4
-            height: Math.max(24, summaryFlickable.visibleArea.heightRatio * summaryFlickable.height)
-            radius: 2
-            color: Theme.borderSubtle
-        }
     }
     Grid {
         x: 624; y: 564; columns: 2; spacing: 8
@@ -448,100 +585,150 @@ Item {
     Btn { x: 624; y: 688; width: 392; height: 72; primary: true; size: 22; visible: screen.mode === "sale" && !screen.typing; text: screen.r.reason ? "Review" : "Choose a reason"; enabled: !!screen.r.ready; reason: screen.r.reason ? "Select items first" : ""; onTapped: screen.app.refunds.refundReview() }
 
     // ----- saved -----
-    Column {
-        anchors.horizontalCenter: parent.horizontalCenter
-        y: 72; spacing: 12
+    Item {
+        anchors.fill: parent
         visible: screen.mode === "done"
-        Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: "$0.00" }
-        Repeater {
-            model: screen.mode === "done" ? screen.given : []
-            Grid {
-                id: delegateItem4
-                required property var modelData
-                anchors.horizontalCenter: parent.horizontalCenter
-                columns: screen.brief ? 2 : 1
-                columnSpacing: 16
-                horizontalItemAlignment: Grid.AlignHCenter
-                verticalItemAlignment: Grid.AlignVCenter
-                Label { font.pixelSize: screen.brief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
-                Label { text: delegateItem4.modelData.label }
-            }
-        }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
-        Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Open the drawer with its key." }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 720
-            height: refundPrinterBanner.height + 20
-            visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
-            radius: Theme.radiusMd
-            color: screen.r.printerAlert ? Theme.warningSurface : Theme.successSurface
-            border.color: screen.r.printerAlert ? Theme.warningBorder : Theme.successBorder
+
+        TouchScrollArea {
+            id: doneScroll
+            flickableObjectName: "refundDoneFlickable"
+            thumbObjectName: "refundDoneScrollThumb"
+            anchors.top: parent.top
+            anchors.topMargin: 56
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: doneFooter.top
+            showLocalControls: true
+            controlsDivider: true
+            controlHeight: 48
+            controlHorizontalPadding: 152
+            controlTopMargin: 8
+            controlBottomPadding: 8
+            thumbWidth: 6
+            thumbRightMargin: 6
+            thumbTrackPadding: 8
+            contentHeight: doneCol.implicitHeight
+
             Column {
-                id: refundPrinterBanner
-                x: 16; y: 10; width: 688; spacing: 4
-                Label {
-                    visible: !!screen.r.printerAlert
-                    width: 688
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
-                    color: Theme.warningText
-                    text: screen.r.printerAlert || ""
-                }
-                Label {
-                    visible: !!screen.r.reprintStatus
-                    width: 688
-                    horizontalAlignment: Text.AlignHCenter
-                    wrapMode: Text.WordWrap
-                    font.pixelSize: Theme.fontMd
-                    font.bold: true
-                    color: Theme.successText
-                    text: screen.r.reprintStatus || ""
-                }
-            }
-        }
-        Rectangle {
-            anchors.horizontalCenter: parent.horizontalCenter
-            width: 720
-            height: refundSummaryLines.height + 20
-            visible: !screen.brief && !!(screen.r.doneLines && screen.r.doneLines.length > 0)
-            radius: Theme.radiusMd
-            color: Theme.surface
-            border.color: Theme.borderSubtle
-            Column {
-                id: refundSummaryLines
-                x: 16; y: 10; width: 688; spacing: 6
+                id: doneCol
+                width: doneScroll.viewport.width
+                topPadding: 16
+                bottomPadding: 16
+                spacing: 12
+                Label { anchors.horizontalCenter: parent.horizontalCenter; font.pixelSize: Theme.fontH1; font.bold: true; text: "Refund saved. Give back:" }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && screen.r.gives.length === 0; font.pixelSize: Theme.fontDisplayXl; font.bold: true; text: "$0.00" }
                 Repeater {
-                    model: screen.r.doneLines || []
-                    Label { required property var modelData; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
+                    model: screen.mode === "done" ? screen.given : []
+                    Grid {
+                        id: delegateItem4
+                        required property var modelData
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        columns: screen.doneBrief ? 2 : 1
+                        columnSpacing: 16
+                        horizontalItemAlignment: Grid.AlignHCenter
+                        verticalItemAlignment: Grid.AlignVCenter
+                        Label { font.pixelSize: screen.doneBrief ? Theme.fontH2 : Theme.fontDisplayXl; font.bold: true; text: delegateItem4.modelData.amount }
+                        Label { text: delegateItem4.modelData.label }
+                    }
                 }
-                Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.textPrimary; text: screen.r.doneMore || "" }
-                Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.r.doneSummary || "" }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.forfeited; text: "Customer gave up " + (screen.r.forfeited || "") }
+                Label { anchors.horizontalCenter: parent.horizontalCenter; visible: !!screen.r.openByKey; font.pixelSize: Theme.fontHeading; font.bold: true; text: "Open the drawer with its key." }
+                Rectangle {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 720
+                    height: refundPrinterBanner.height + 20
+                    visible: !!(screen.r.printerAlert || screen.r.reprintStatus)
+                    radius: Theme.radiusMd
+                    color: screen.r.printerAlert ? Theme.warningSurface : Theme.successSurface
+                    border.color: screen.r.printerAlert ? Theme.warningBorder : Theme.successBorder
+                    Column {
+                        id: refundPrinterBanner
+                        x: 16; y: 10; width: 688; spacing: 4
+                        Label {
+                            visible: !!screen.r.printerAlert
+                            width: 688
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                            color: Theme.warningText
+                            text: screen.r.printerAlert || ""
+                        }
+                        Label {
+                            visible: !!screen.r.reprintStatus
+                            width: 688
+                            horizontalAlignment: Text.AlignHCenter
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Theme.fontMd
+                            font.bold: true
+                            color: Theme.successText
+                            text: screen.r.reprintStatus || ""
+                        }
+                    }
+                }
+                Rectangle {
+                    objectName: "refundDoneSummaryCard"
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 720
+                    height: refundSummaryLines.height + 20
+                    visible: !!(screen.r.doneLines && screen.r.doneLines.length > 0)
+                    radius: Theme.radiusMd
+                    color: Theme.surface
+                    border.color: Theme.borderSubtle
+                    Column {
+                        id: refundSummaryLines
+                        x: 16; y: 10; width: 688; spacing: 6
+                        Repeater {
+                            model: screen.r.doneLines || []
+                            Label { required property var modelData; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontMd; color: Theme.textPrimary; text: modelData }
+                        }
+                        Label { visible: !!screen.r.doneMore; width: 688; font.pixelSize: Theme.fontMd; font.bold: true; color: Theme.textPrimary; text: screen.r.doneMore || "" }
+                        Label { visible: !!screen.r.doneSummary; width: 688; elide: Text.ElideRight; font.pixelSize: Theme.fontBodySm; color: Theme.textMuted; text: screen.r.doneSummary || "" }
+                    }
+                }
+                Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
             }
         }
-        Message { app: screen.app; anchors.horizontalCenter: parent.horizontalCenter; visible: screen.mode === "done" && text !== ""; width: 800; horizontalAlignment: Text.AlignHCenter }
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter
-            spacing: 16
-            Btn {
-                visible: !!screen.r.canReprint
-                width: 300
-                height: 76
-                size: 20
-                enabled: !screen.r.printing
-                text: screen.r.printing ? "Printing" : "Reprint refund receipt"
-                onTapped: screen.app.refunds.refundReprintSlip(screen.r.refundId || 0)
+        Rectangle {
+            id: doneFooter
+            objectName: "refundDoneFooter"
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.bottom: parent.bottom
+            height: 100
+            color: Theme.canvasBg
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 1
+                color: Theme.divider
+                visible: doneScroll.overflowing
+                    && doneScroll.viewport.contentY + doneScroll.viewport.height < doneScroll.viewport.contentHeight - 1
             }
-            Btn {
-                width: screen.r.canReprint ? 300 : 328
-                height: 76
-                primary: true
-                size: 22
-                text: "Done"
-                onTapped: screen.app.refunds.refundBack()
+
+            Row {
+                anchors.horizontalCenter: parent.horizontalCenter
+                y: 12
+                spacing: 16
+                Btn {
+                    visible: !!screen.r.canReprint
+                    width: 300
+                    height: 76
+                    size: 20
+                    enabled: !screen.r.printing
+                    text: screen.r.printing ? "Printing" : "Reprint refund receipt"
+                    onTapped: screen.app.refunds.refundReprintSlip(screen.r.refundId || 0)
+                }
+                Btn {
+                    width: screen.r.canReprint ? 300 : 328
+                    height: 76
+                    primary: true
+                    size: 22
+                    text: "Done"
+                    onTapped: screen.app.refunds.refundBack()
+                }
             }
         }
     }
@@ -622,6 +809,345 @@ Item {
             width: 512; height: 56
             text: "Cancel"
             onTapped: screen.choosingSlip = false
+        }
+    }
+
+    // Structured, combinable (AND) receiptless sales filter modal.
+    ModalOverlay {
+        id: filterModal
+        objectName: "refundFilterModal"
+        visible: screen.filtersOpen && screen.mode === "list"
+        dialogWidth: 760
+        dialogHeight: 620
+
+        // ----- Main structured filter form -----
+        Item {
+            anchors.fill: parent
+            visible: screen.filterPicker === ""
+
+            Label {
+                x: 24; y: 16; width: 712
+                font.pixelSize: Theme.fontTitle; font.bold: true
+                text: "Filter sales"
+            }
+            Label {
+                x: 24; y: 44; width: 712
+                font.pixelSize: Theme.fontSm; color: Theme.textMuted
+                text: "Combine any filters below (AND). Quick date presets and Search also stay active."
+            }
+
+            // Row 1: Custom local date range
+            Label {
+                x: 24; y: 74; width: 712
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Custom local date range (YYYY-MM-DD)"
+            }
+            Row {
+                x: 24; y: 96; spacing: 8
+                Btn {
+                    width: 298; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.dateFrom)
+                    text: screen.filterState.dateFrom ? "From: " + screen.filterState.dateFrom : "From date: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("date_from")
+                }
+                Btn {
+                    width: 298; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.dateTo)
+                    text: screen.filterState.dateTo ? "To: " + screen.filterState.dateTo : "To date: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("date_to")
+                }
+                Btn {
+                    width: 100; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.dateFrom || screen.filterState.dateTo)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("date")
+                }
+            }
+
+            // Row 2: Local time-of-day range
+            Label {
+                x: 24; y: 154; width: 712
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Time of day (local 24-hour HH:MM)"
+            }
+            Row {
+                x: 24; y: 176; spacing: 8
+                Btn {
+                    width: 298; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.timeFrom)
+                    text: screen.filterState.timeFrom ? "From: " + screen.filterState.timeFrom : "From time: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("time_from")
+                }
+                Btn {
+                    width: 298; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.timeTo)
+                    text: screen.filterState.timeTo ? "To: " + screen.filterState.timeTo : "To time: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("time_to")
+                }
+                Btn {
+                    width: 100; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.timeFrom || screen.filterState.timeTo)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("time")
+                }
+            }
+
+            // Row 3: Product / item & Customer
+            Label {
+                x: 24; y: 234; width: 348
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Product / item (name or code)"
+            }
+            Row {
+                x: 24; y: 256; spacing: 8
+                Btn {
+                    width: 244; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.itemQuery)
+                    text: screen.filterState.itemQuery ? screen.filterState.itemQuery : "Any product"
+                    onTapped: screen.app.refunds.refundEditFilter("item")
+                }
+                Btn {
+                    width: 96; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.itemQuery)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("item")
+                }
+            }
+            Label {
+                x: 388; y: 234; width: 348
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Customer (optional)"
+            }
+            Row {
+                x: 388; y: 256; spacing: 8
+                Btn {
+                    width: 244; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.customer)
+                    text: screen.filterState.customer ? screen.filterState.customer : "Any customer"
+                    onTapped: screen.app.refunds.refundEditFilter("customer")
+                }
+                Btn {
+                    width: 96; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.customer)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("customer")
+                }
+            }
+
+            // Row 4: Clerk & Payment method
+            Label {
+                x: 24; y: 314; width: 348
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Clerk (historical attribution)"
+            }
+            Row {
+                x: 24; y: 336; spacing: 8
+                Btn {
+                    objectName: "refundFilterClerkBtn"
+                    width: 244; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.clerk)
+                    text: screen.filterState.clerk ? screen.filterState.clerk : "Any clerk"
+                    onTapped: {
+                        screen.filterPickerPage = 0
+                        screen.filterPicker = "clerk"
+                    }
+                }
+                Btn {
+                    width: 96; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.clerk)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("clerk")
+                }
+            }
+            Label {
+                x: 388; y: 314; width: 348
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Payment method"
+            }
+            Row {
+                x: 388; y: 336; spacing: 8
+                Btn {
+                    objectName: "refundFilterMethodBtn"
+                    width: 244; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.paymentMethod)
+                    text: screen.filterState.paymentMethodLabel ? screen.filterState.paymentMethodLabel : "Any method"
+                    onTapped: {
+                        screen.filterPickerPage = 0
+                        screen.filterPicker = "method"
+                    }
+                }
+                Btn {
+                    width: 96; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.paymentMethod)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("method")
+                }
+            }
+
+            // Row 5: Amount exact or range
+            Label {
+                x: 24; y: 394; width: 712
+                font.pixelSize: Theme.fontSm; font.bold: true; color: Theme.textSecondary
+                text: "Sale total (exact or min \u2013 max)"
+            }
+            Row {
+                x: 24; y: 416; spacing: 8
+                Btn {
+                    width: 196; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.amountMin)
+                    text: screen.filterState.amountMin ? "Min: " + screen.filterState.amountMin : "Min: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("amount_min")
+                }
+                Btn {
+                    width: 196; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.amountMax)
+                    text: screen.filterState.amountMax ? "Max: " + screen.filterState.amountMax : "Max: Any"
+                    onTapped: screen.app.refunds.refundEditFilter("amount_max")
+                }
+                Btn {
+                    width: 196; height: 48; size: Theme.fontMd
+                    selected: !!(screen.filterState.amountExact)
+                    text: screen.filterState.amountExact ? "Exact: " + screen.filterState.amountExact : "Exact amount"
+                    onTapped: screen.app.refunds.refundEditFilter("amount_exact")
+                }
+                Btn {
+                    width: 100; height: 48; size: Theme.fontMd
+                    enabled: !!(screen.filterState.amountMin || screen.filterState.amountMax)
+                    text: "Clear"
+                    onTapped: screen.app.refunds.refundClearFilter("amount")
+                }
+            }
+
+            // Validation / live match count
+            Label {
+                x: 24; y: 478; width: 712; height: 44
+                wrapMode: Text.WordWrap
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: Theme.fontMd
+                font.bold: !!(screen.st.message)
+                color: screen.st.message ? Theme.danger : Theme.textMuted
+                text: screen.st.message || ("Matching results: " + (screen.r.countLabel || "0 sales"))
+            }
+
+            // Footer
+            Row {
+                x: 24; y: 536; spacing: 16
+                Btn {
+                    width: 220; height: 64; size: Theme.fontBody
+                    enabled: !!(screen.r.filtered)
+                    text: "Reset all"
+                    onTapped: screen.app.refunds.refundResetFilters()
+                }
+                Btn {
+                    width: 476; height: 64; size: Theme.fontBody
+                    primary: true
+                    text: "Done"
+                    onTapped: screen.filtersOpen = false
+                }
+            }
+        }
+
+        // ----- Sub-picker for clerk or payment method -----
+        Item {
+            anchors.fill: parent
+            visible: screen.filterPicker !== ""
+
+            Label {
+                x: 24; y: 16; width: 712
+                font.pixelSize: Theme.fontTitle; font.bold: true
+                text: screen.filterPicker === "clerk" ? "Filter by clerk" : "Filter by payment method"
+            }
+            Label {
+                x: 24; y: 44; width: 712
+                font.pixelSize: Theme.fontSm; color: Theme.textMuted
+                text: screen.filterPicker === "clerk"
+                    ? "Includes historical sale attributions, even after a clerk is renamed."
+                    : "Matches standing payments on the sale."
+            }
+
+            Btn {
+                x: 24; y: 76; width: 712; height: 48; size: Theme.fontMd
+                selected: screen.filterPicker === "clerk"
+                    ? !(screen.filterState.clerk)
+                    : !(screen.filterState.paymentMethod)
+                text: screen.filterPicker === "clerk" ? "Any clerk" : "Any payment method"
+                onTapped: {
+                    if (screen.filterPicker === "clerk") {
+                        screen.app.refunds.refundSetClerkFilter("")
+                    } else {
+                        screen.app.refunds.refundSetPaymentMethod("")
+                    }
+                    screen.filterPicker = ""
+                }
+            }
+
+            Grid {
+                x: 24; y: 136; columns: 2; spacing: 8
+                visible: screen.filterPicker === "clerk"
+                Repeater {
+                    model: screen.filterPicker === "clerk"
+                        ? screen.clerkOptions.slice(
+                            screen.filterPickerPage * screen.filterPickerPerPage,
+                            (screen.filterPickerPage + 1) * screen.filterPickerPerPage
+                        )
+                        : []
+                    Btn {
+                        id: clerkChoice
+                        required property var modelData
+                        width: 352; height: 52; size: Theme.fontMd
+                        selected: (screen.filterState.clerk || "").toLowerCase() === String(clerkChoice.modelData).toLowerCase()
+                        text: String(clerkChoice.modelData)
+                        onTapped: {
+                            screen.app.refunds.refundSetClerkFilter(String(clerkChoice.modelData))
+                            screen.filterPicker = ""
+                        }
+                    }
+                }
+            }
+
+            Grid {
+                x: 24; y: 136; columns: 2; spacing: 8
+                visible: screen.filterPicker === "method"
+                Repeater {
+                    model: screen.filterPicker === "method"
+                        ? screen.paymentOptions.slice(
+                            screen.filterPickerPage * screen.filterPickerPerPage,
+                            (screen.filterPickerPage + 1) * screen.filterPickerPerPage
+                        )
+                        : []
+                    Btn {
+                        id: methodChoice
+                        required property var modelData
+                        width: 352; height: 52; size: Theme.fontMd
+                        selected: (screen.filterState.paymentMethod || "") === String(methodChoice.modelData.key || "")
+                        text: String(methodChoice.modelData.label || "")
+                        onTapped: {
+                            screen.app.refunds.refundSetPaymentMethod(String(methodChoice.modelData.key || ""))
+                            screen.filterPicker = ""
+                        }
+                    }
+                }
+            }
+
+            Pager {
+                x: 24; y: 452
+                visible: screen.filterPickerPages > 1
+                barHeight: 52
+                buttonWidth: 180
+                labelWidth: 336
+                page: screen.filterPickerPage
+                pages: screen.filterPickerPages
+                onTurned: function(delta) {
+                    screen.filterPickerPage = Math.max(0, Math.min(screen.filterPickerPage + delta, screen.filterPickerPages - 1))
+                }
+            }
+
+            Btn {
+                x: 24; y: 536; width: 712; height: 64; size: Theme.fontBody
+                primary: true
+                text: "Back to filters"
+                onTapped: screen.filterPicker = ""
+            }
         }
     }
 }

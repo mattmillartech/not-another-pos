@@ -5,6 +5,7 @@ import QtQuick
 FocusableCard {
     id: row
     property string label: ""
+    property string hint: ""
     property string value: ""
     property string placeholder: "Not set"
     property int labelWidth: 170
@@ -17,15 +18,27 @@ FocusableCard {
     radius: Theme.radiusLg
     baseColor: !row.enabled ? Theme.surfaceDisabled : Theme.surface
     borderColor: !row.enabled ? Theme.disabledBorder : Theme.border
-    accessibleName: row.label + ", " + (row.value || row.placeholder)
+    accessibleName: row.label + (row.hint ? ", " + row.hint : "") + ", " + (row.value || row.placeholder)
     onTapped: row.clicked()
 
-    Label {
+    Column {
         x: row.padX
         width: row.labelWidth
         anchors.verticalCenter: parent.verticalCenter
-        color: !row.enabled ? Theme.textDisabled : Theme.textMuted
-        text: row.label
+        spacing: 2
+        Label {
+            width: parent.width
+            color: !row.enabled ? Theme.textDisabled : Theme.textMuted
+            font.bold: row.hint !== ""
+            text: row.label
+        }
+        Label {
+            visible: row.hint !== ""
+            width: parent.width
+            font.pixelSize: Theme.fontXs
+            color: !row.enabled ? Theme.textDisabled : Theme.textSubtle
+            text: row.hint
+        }
     }
 
     Label {

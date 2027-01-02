@@ -1120,6 +1120,25 @@ MIGRATIONS = (
         SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
     END;
     """,
+    # 49: immutable companion snapshot of historical product code and barcode at the time of sale.
+    # Kept in a companion table so legacy sale_line rows remain untouched with unknown (absent) historical codes.
+    """
+    CREATE TABLE sale_line_product_snapshot (
+        sale_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        code TEXT NOT NULL DEFAULT '',
+        barcode TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (sale_id, position),
+        FOREIGN KEY (sale_id, position) REFERENCES sale_line(sale_id, position)
+    );
+    CREATE TRIGGER sale_line_product_snapshot_no_update BEFORE UPDATE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never changed'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_delete BEFORE DELETE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never deleted'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_replace BEFORE INSERT ON sale_line_product_snapshot
+    WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
+    """,
 )
 
 
@@ -1201,6 +1220,28 @@ def close_database(connection: Connection) -> None:
             log.warning("WAL checkpoint failed while closing database: %s", error)
     finally:
         connection.close()
+
+
+def maintain_database(connection: Connection) -> None:
+    """Run best-effort query planner maintenance and passive WAL checkpointing on an active connection."""
+    log = logging.getLogger(__name__)
+    try:
+        connection.execute("PRAGMA optimize")
+    except sqlcipher.Error as error:
+        log.warning("PRAGMA optimize failed during database maintenance: %s", error)
+    try:
+        row = connection.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone()
+        if row is not None:
+            busy, log_frames, checkpointed = row
+            if busy or (log_frames > 0 and checkpointed < log_frames):
+                log.warning(
+                    "WAL checkpoint did not complete during database maintenance (busy=%s, log=%s, checkpointed=%s)",
+                    busy,
+                    log_frames,
+                    checkpointed,
+                )
+    except sqlcipher.Error as error:
+        log.warning("WAL checkpoint failed during database maintenance: %s", error)
 
 
 def _log_of(path: Path) -> Path:
@@ -1388,6 +1429,17 @@ def connect(path: Path, key: bytes) -> Connection:
         connection.execute("PRAGMA synchronous = FULL")
         connection.execute("PRAGMA foreign_keys = ON")
         _migrate(connection, path, key)
+        try:
+            connection.execute("PRAGMA optimize(0x10002)")
+        except sqlcipher.Error as error:
+            logging.getLogger(__name__).warning(
+                "PRAGMA optimize(0x10002) failed on connect; falling back to PRAGMA optimize: %s",
+                error,
+            )
+            try:
+                connection.execute("PRAGMA optimize")
+            except sqlcipher.Error as fallback_error:
+                logging.getLogger(__name__).warning("PRAGMA optimize fallback failed on connect: %s", fallback_error)
     except BaseException:
         connection.close()
         raise

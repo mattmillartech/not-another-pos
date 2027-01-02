@@ -572,16 +572,25 @@ Item {
                 Item {
                     objectName: "bulkConfirmPanel"
                     x: 0; y: 84; width: 480; height: 612
-                    Flickable {
+                    readonly property string bulkDetailsText: componentRoot.a.bulkDetails || ""
+                    onBulkDetailsTextChanged: confirmationScroll.resetScroll()
+                    TouchScrollArea {
                         id: confirmationScroll
+                        flickableObjectName: "bulkConfirmationFlickable"
+                        thumbObjectName: "bulkConfirmationScrollThumb"
                         x: 12; y: 96; width: 456; height: 348
-                        clip: true
+                        showLocalControls: true
+                        controlHeight: 48
+                        controlTopMargin: 8
+                        thumbWidth: 6
+                        thumbRightMargin: 0
+                        thumbTrackPadding: 4
+                        viewportRightPadding: overflowing ? 10 : 0
                         contentHeight: detailsText.implicitHeight
-                        boundsBehavior: Flickable.StopAtBounds
-                        onVisibleChanged: contentY = 0
+                        onVisibleChanged: resetScroll()
                         Label {
                             id: detailsText
-                            width: 456
+                            width: confirmationScroll.viewport.width
                             wrapMode: Text.Wrap
                             font.pixelSize: Theme.fontHeading
                             text: componentRoot.a.bulkDetails || ""
