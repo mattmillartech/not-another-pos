@@ -24,13 +24,13 @@ MAX_NOTE = 240
 TOKEN_LENGTH = 32  # UUID hex encoding
 # Mirrors napos.domain.shop.SHOP_FIELD_MAX_LENGTHS (napos.agent stays domain-free).
 SHOP_FIELD_LIMITS: dict[str, int] = {
-    "name": 80,
+    "name": 160,
     "short_name": 80,
     "phone": 120,
     "website": 120,
     "address": 120,
     "social": 120,
-    "receipt_footer": 120,
+    "receipt_footer": 160,
 }
 
 Kind = Literal["picture", "change", "product", "shop"]

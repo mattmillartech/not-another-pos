@@ -402,8 +402,16 @@ def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path
     exchange_dir = tmp_path / "exchange"
     till, _ = open_past_setup(till_dir)
     try:
-        # 1. Protocol mirrors canonical SHOP_FIELD_MAX_LENGTHS (short_name == 80) and validates 80/81 boundary.
-        assert SHOP_FIELD_LIMITS["short_name"] == 80
+        # 1. Protocol mirrors canonical SHOP_FIELD_MAX_LENGTHS (including legacy 160-char name/receipt_footer ceilings).
+        assert SHOP_FIELD_LIMITS == {
+            "name": 160,
+            "short_name": 80,
+            "phone": 120,
+            "website": 120,
+            "address": 120,
+            "social": 120,
+            "receipt_footer": 160,
+        }
         canonical = getattr(shop_domain, "SHOP_FIELD_MAX_LENGTHS", None)
         if canonical is not None:
             assert canonical == SHOP_FIELD_LIMITS
@@ -413,16 +421,51 @@ def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path
             "",
             till.shop_profile_revision(),
             {
+                "name": "N" * 160,
                 "short_name": "S" * 80,
                 "phone": "5" * 120,
-                "website": "example.test",
-                "address": "12 Wharf Lane",
-                "social": "@harbor",
+                "website": "W" * 120,
+                "address": "A" * 120,
+                "social": "@" + "h" * 119,
+                "receipt_footer": "F" * 160,
             },
             submitted_by="Admin",
             submitted_at="2027-01-02T12:00:00Z",
         )
         assert Proposal.parse_internal(structured.internal_json()) == structured
+
+        # Verify AgentDesk.prepare_shop accepts 160-char name and receipt_footer cleanly.
+        legacy_desk = AgentDesk(till, exchange_dir)
+        legacy_160 = Proposal.create_web(
+            "shop",
+            "",
+            till.shop_profile_revision(),
+            {"name": "N" * 160, "receipt_footer": "F" * 160},
+            submitted_by="Admin",
+            submitted_at="2027-01-02T12:00:00Z",
+        )
+        prepared_160 = legacy_desk.prepare_shop(legacy_160)
+        assert prepared_160.name == "N" * 160
+        assert prepared_160.receipt_footer == "F" * 160
+
+        with pytest.raises(ValueError, match="Invalid name"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"name": "N" * 161},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
+        with pytest.raises(ValueError, match="Invalid receipt_footer"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"receipt_footer": "F" * 161},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
         with pytest.raises(ValueError, match="Invalid short_name"):
             Proposal.create_web(
                 "shop",
