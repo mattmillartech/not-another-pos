@@ -26,6 +26,7 @@ LAYER_ALLOWED_DEPENDENCIES: dict[str, frozenset[str]] = {
     "napos.data": frozenset({"napos.data", "napos.domain", "sqlcipher3"}),
     "napos.agent": frozenset({"napos.agent", "anyio", "mcp", "pydantic"}),
     "napos.diagnostics": frozenset({"napos.diagnostics", "napos.data"}),
+    "napos.support": frozenset({"napos.support", "napos.data", "napos.diagnostics", "sqlcipher3"}),
     "napos.services": frozenset(
         {
             "napos.services",
@@ -92,6 +93,12 @@ ALLOWED_EXCEPTIONS: tuple[AllowlistedImport, ...] = (
         target="PySide6.QtCore",
         scope="DiagnosticsSession.close",
         reason="Lazy Qt message handler teardown; top-level Qt imports remain forbidden.",
+    ),
+    AllowlistedImport(
+        rel_path="support.py",
+        target="PySide6",
+        scope="_runtime_checks",
+        reason="Lazy PySide6/Qt version probe for --doctor; top-level Qt imports remain forbidden.",
     ),
     AllowlistedImport(
         rel_path="web/server.py",
