@@ -1309,3 +1309,199 @@ def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     assert "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300" in compliance_doc
     assert "Retention Guard" in compliance_doc
     assert "Written Offer" in compliance_doc
+
+
+def test_bundled_fonts_multi_font_sbom_notices_and_docs(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path)
+    fonts_dir = sp / "napos" / "ui" / "fonts"
+    shutil.rmtree(fonts_dir)
+    shutil.copytree(ROOT / "src" / "napos" / "ui" / "fonts", fonts_dir)
+
+    sbom = rc.prepare_runtime(
+        platform_name="windows",
+        prefix=prefix,
+        site_packages=sp,
+        python_root=py_root,
+    )
+
+    assert [f["name"] for f in sbom["bundled_fonts"]] == [
+        "Inter-Bold.otf",
+        "Inter-Regular.otf",
+        "JetBrainsMono-Regular.ttf",
+    ]
+    fonts_by_name = {f["name"]: f for f in sbom["bundled_fonts"]}
+    assert fonts_by_name["Inter-Regular.otf"]["license"] == "OFL-1.1"
+    assert fonts_by_name["Inter-Regular.otf"]["source_url"] == "https://github.com/rsms/inter"
+    assert fonts_by_name["Inter-Regular.otf"]["license_file"].endswith("napos/ui/fonts/LICENSE.txt")
+    assert fonts_by_name["JetBrainsMono-Regular.ttf"]["family"] == "JetBrains Mono"
+    assert fonts_by_name["JetBrainsMono-Regular.ttf"]["license"] == "OFL-1.1"
+    assert fonts_by_name["JetBrainsMono-Regular.ttf"]["source_url"] == "https://github.com/JetBrains/JetBrainsMono"
+    assert fonts_by_name["JetBrainsMono-Regular.ttf"]["license_file"].endswith("napos/ui/fonts/OFL-JetBrainsMono.txt")
+
+    assert [lic["name"] for lic in sbom["bundled_font_licenses"]] == [
+        "LICENSE.txt",
+        "OFL-JetBrainsMono.txt",
+    ]
+
+    notices = (prefix / "THIRD_PARTY_NOTICES.txt").read_text(encoding="utf-8")
+    assert "--- Bundled Fonts ---" in notices
+    assert "--- Bundled Fonts (Inter, SIL Open Font License 1.1) ---" not in notices
+    assert "Inter-Regular.otf" in notices
+    assert "Inter-Bold.otf" in notices
+    assert "JetBrainsMono-Regular.ttf" in notices
+    assert "https://github.com/JetBrains/JetBrainsMono" in notices
+
+    inter_license_text = (fonts_dir / "LICENSE.txt").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    jb_license_text = (fonts_dir / "OFL-JetBrainsMono.txt").read_text(encoding="utf-8").replace("\r\n", "\n").strip()
+    assert inter_license_text in notices
+    assert jb_license_text in notices
+    assert notices.index("=== BEGIN napos/ui/fonts/LICENSE.txt ===") < notices.index(
+        "=== BEGIN napos/ui/fonts/OFL-JetBrainsMono.txt ==="
+    )
+
+    verified = rc.verify_installed_runtime(prefix=prefix)
+    assert verified["bundled_fonts_verified"] == 3
+    assert verified["bundled_font_licenses_verified"] == 2
+
+    compliance_doc = (ROOT / "packaging" / "THIRD_PARTY_COMPLIANCE.md").read_text(encoding="utf-8")
+    assert "JetBrainsMono-Regular.ttf" in compliance_doc
+    assert "https://github.com/JetBrains/JetBrainsMono" in compliance_doc
+    assert "OFL-JetBrainsMono.txt" in compliance_doc
+    assert "bundled_font_licenses" in compliance_doc
+
+
+def test_bundled_fonts_inter_only_and_absent_dir_compatibility(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+
+    # 1. Inter-only layout remains backward-compatible.
+    prefix_inter, sp_inter, py_inter = _create_synthetic_windows_prefix(tmp_path / "inter-only")
+    sbom_inter = rc.prepare_runtime(
+        platform_name="windows",
+        prefix=prefix_inter,
+        site_packages=sp_inter,
+        python_root=py_inter,
+    )
+    assert [f["name"] for f in sbom_inter["bundled_fonts"]] == ["Inter-Bold.otf", "Inter-Regular.otf"]
+    assert [lic["name"] for lic in sbom_inter["bundled_font_licenses"]] == ["LICENSE.txt"]
+    verified_inter = rc.verify_installed_runtime(prefix=prefix_inter)
+    assert verified_inter["bundled_fonts_verified"] == 2
+    assert verified_inter["bundled_font_licenses_verified"] == 1
+
+    # 2. Minimal fixture without napos/ui/fonts/ returns empty lists and verifies cleanly.
+    prefix_empty, sp_empty, py_empty = _create_synthetic_windows_prefix(tmp_path / "no-fonts")
+    shutil.rmtree(sp_empty / "napos" / "ui" / "fonts")
+    sbom_empty = rc.prepare_runtime(
+        platform_name="windows",
+        prefix=prefix_empty,
+        site_packages=sp_empty,
+        python_root=py_empty,
+    )
+    assert sbom_empty["bundled_fonts"] == []
+    assert sbom_empty["bundled_font_licenses"] == []
+    verified_empty = rc.verify_installed_runtime(prefix=prefix_empty)
+    assert verified_empty["bundled_fonts_verified"] == 0
+    assert verified_empty["bundled_font_licenses_verified"] == 0
+
+
+def test_bundled_fonts_fail_closed_on_uncatalogued_font_and_missing_license(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+
+    # 1. Uncatalogued .ttf binary fails closed during prepare_runtime.
+    prefix_ttf, sp_ttf, py_ttf = _create_synthetic_windows_prefix(tmp_path / "uncatalogued-ttf")
+    (sp_ttf / "napos" / "ui" / "fonts" / "CustomMono-Regular.ttf").write_bytes(b"\x00\x01\x00\x00")
+    with pytest.raises(RuntimeError, match=r"Uncatalogued bundled font binary.*CustomMono-Regular\.ttf"):
+        rc.prepare_runtime(platform_name="windows", prefix=prefix_ttf, site_packages=sp_ttf, python_root=py_ttf)
+
+    # 2. Case-insensitive uppercase .OTF binary also fails closed.
+    prefix_otf, sp_otf, py_otf = _create_synthetic_windows_prefix(tmp_path / "uncatalogued-otf")
+    (sp_otf / "napos" / "ui" / "fonts" / "Mystery.OTF").write_bytes(b"OTTO")
+    with pytest.raises(RuntimeError, match=r"Uncatalogued bundled font binary.*Mystery\.OTF"):
+        rc.prepare_runtime(platform_name="windows", prefix=prefix_otf, site_packages=sp_otf, python_root=py_otf)
+
+    # 3. Missing matching font license file fails closed during prepare_runtime.
+    prefix_missing, sp_missing, py_missing = _create_synthetic_windows_prefix(tmp_path / "missing-lic")
+    (sp_missing / "napos" / "ui" / "fonts" / "JetBrainsMono-Regular.ttf").write_bytes(b"\x00\x01\x00\x00")
+    with pytest.raises(RuntimeError, match=r"Missing bundled font license text file OFL-JetBrainsMono\.txt"):
+        rc.prepare_runtime(
+            platform_name="windows",
+            prefix=prefix_missing,
+            site_packages=sp_missing,
+            python_root=py_missing,
+        )
+
+    # 4. _render_third_party_notices also fails closed if a font license file disappears before rendering.
+    prefix_render, sp_render, py_render = _create_synthetic_windows_prefix(tmp_path / "missing-render-lic")
+    sbom_render = rc.prepare_runtime(
+        platform_name="windows",
+        prefix=prefix_render,
+        site_packages=sp_render,
+        python_root=py_render,
+    )
+    (sp_render / "napos" / "ui" / "fonts" / "LICENSE.txt").unlink()
+    _, license_texts = rc._stage_bundled_licenses(prefix_render)
+    with pytest.raises(RuntimeError, match=r"Missing bundled font license text file"):
+        rc._render_third_party_notices(sbom_render, sp_render, license_texts, python_root=py_render)
+
+
+def test_verify_installed_runtime_bidirectional_font_directory_checks(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    prefix, sp, py_root = _create_synthetic_windows_prefix(tmp_path)
+    fonts_dir = sp / "napos" / "ui" / "fonts"
+    rc.prepare_runtime(platform_name="windows", prefix=prefix, site_packages=sp, python_root=py_root)
+
+    sbom_path = prefix / "SBOM.json"
+    notices_path = prefix / "THIRD_PARTY_NOTICES.txt"
+    original_sbom = sbom_path.read_text(encoding="utf-8")
+    original_notices = notices_path.read_text(encoding="utf-8")
+
+    # 1. Unrecorded catalogued .ttf font added on disk must fail verification.
+    unrecorded_jb = fonts_dir / "JetBrainsMono-Regular.ttf"
+    unrecorded_jb.write_bytes(b"\x00\x01\x00\x00")
+    with pytest.raises(RuntimeError, match=r"Installed bundled fonts missing from SBOM\.json"):
+        rc.verify_installed_runtime(prefix=prefix)
+    unrecorded_jb.unlink()
+
+    # 2. Unrecorded uncatalogued uppercase .TTF font added on disk must fail verification.
+    uncatalogued_font = fonts_dir / "Extra.TTF"
+    uncatalogued_font.write_bytes(b"\x00\x01\x00\x00")
+    with pytest.raises(RuntimeError, match=r"Uncatalogued bundled font present on disk"):
+        rc.verify_installed_runtime(prefix=prefix)
+    uncatalogued_font.unlink()
+
+    # 3. Orphaned/unrecorded font license file on disk must fail verification.
+    orphaned_lic = fonts_dir / "OFL-JetBrainsMono.txt"
+    orphaned_lic.write_text("SIL OPEN FONT LICENSE Version 1.1\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Orphaned/unrecorded bundled font license files present on disk"):
+        rc.verify_installed_runtime(prefix=prefix)
+    orphaned_lic.unlink()
+
+    # 4. Unexpected non-font file in napos/ui/fonts/ must fail verification.
+    stray_file = fonts_dir / "README.md"
+    stray_file.write_text("unexpected\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"Unexpected non-font files present in bundled fonts directory"):
+        rc.verify_installed_runtime(prefix=prefix)
+    stray_file.unlink()
+
+    # 5. Tampered font license file on disk must fail SHA-256 verification.
+    inter_lic = fonts_dir / "LICENSE.txt"
+    orig_inter_lic = inter_lic.read_text(encoding="utf-8")
+    inter_lic.write_text("TAMPERED LICENSE\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"SHA-256 mismatch for font license"):
+        rc.verify_installed_runtime(prefix=prefix)
+    inter_lic.write_text(orig_inter_lic, encoding="utf-8")
+
+    # 6. Omitting a recorded font license text from THIRD_PARTY_NOTICES.txt must fail even if notices_file hash matches.
+    stripped_notices = original_notices.replace(orig_inter_lic.strip(), "[REDACTED]")
+    notices_path.write_text(stripped_notices, encoding="utf-8")
+    patched_sbom = json.loads(original_sbom)
+    patched_sbom["notices_file"]["sha256"] = rc._sha256_file(notices_path)
+    patched_sbom["notices_file"]["size_bytes"] = notices_path.stat().st_size
+    sbom_path.write_text(json.dumps(patched_sbom, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"does not embed the verbatim bundled font license text"):
+        rc.verify_installed_runtime(prefix=prefix)
+
+    # Restore and confirm clean verification.
+    notices_path.write_text(original_notices, encoding="utf-8")
+    sbom_path.write_text(original_sbom, encoding="utf-8")
+    rc.verify_installed_runtime(prefix=prefix)

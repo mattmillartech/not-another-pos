@@ -42,7 +42,7 @@ Each built package generates a per-platform `SBOM.json` and `THIRD_PARTY_NOTICES
 - `licenses/BSD-3-Clause-pyserial.txt` — BSD 3-Clause License and copyright for `pyserial 3.5`
 - `licenses/BSD-3-Clause-SQLCipher.txt` — BSD 3-Clause License and copyright for SQLCipher Community Edition
 
-`THIRD_PARTY_NOTICES.txt` also embeds verbatim the full unmodified `LGPL-3.0-only.txt` and `GPL-3.0-only.txt` texts, all installed Python wheel `.dist-info/licenses/*` texts, bundled Inter font SIL OFL 1.1 text, bundled CPython `LICENSE.txt` (when present), user relinking rights, and the distributor-controlled corresponding-source written offer. `check_installed.py verify` enforces immutable SHA-256 and byte-length verification of every canonical license file and `THIRD_PARTY_NOTICES.txt`.
+`THIRD_PARTY_NOTICES.txt` also embeds verbatim the full unmodified `LGPL-3.0-only.txt` and `GPL-3.0-only.txt` texts, all installed Python wheel `.dist-info/licenses/*` texts, all catalogued bundled font SIL OFL 1.1 texts (`napos/ui/fonts/LICENSE.txt` for Inter and `napos/ui/fonts/OFL-JetBrainsMono.txt` for JetBrains Mono), bundled CPython `LICENSE.txt` (when present), user relinking rights, and the distributor-controlled corresponding-source written offer. `check_installed.py verify` enforces immutable SHA-256 and byte-length verification of every canonical license file and `THIRD_PARTY_NOTICES.txt`, plus bidirectional verification of `napos/ui/fonts/`.
 
 The packaged runtime dependencies are:
 
@@ -58,6 +58,7 @@ The packaged runtime dependencies are:
 | `sqlcipher3` (+ bundled SQLCipher, OpenSSL, SQLite) | `0.7.0` | `zlib` (bindings); `BSD-3-Clause` (SQLCipher); `Apache-2.0` (OpenSSL); Public Domain (SQLite) | `https://github.com/coleifer/sqlcipher3`, `https://github.com/sqlcipher/sqlcipher`, `https://github.com/openssl/openssl` |
 | Bundled CPython (Debian & Windows) | `3.15.x` | `PSF-2.0` | `https://github.com/python/cpython` |
 | Inter Font (`Inter-Regular.otf`, `Inter-Bold.otf`) | bundled | `OFL-1.1` | `https://github.com/rsms/inter` |
+| JetBrains Mono Font (`JetBrainsMono-Regular.ttf`) | bundled | `OFL-1.1` | `https://github.com/JetBrains/JetBrainsMono` |
 
 ### Distributor-Controlled Corresponding Source Availability (LGPL-3.0-only §4(d) / GPL-3.0-only §6)
 
@@ -81,7 +82,7 @@ Upstream `qt.io` URLs are listed for reference only and **do not by themselves s
   - This retention guard is embedded in `SBOM.json` (`corresponding_source.retention_guard`), rendered in `THIRD_PARTY_NOTICES.txt`, enforced by `check_installed.py verify`, and guarded programmatically by `is_protected_corresponding_source_release()` / `assert_release_retirement_safe()` in `packaging/ci/check_installed.py`.
 - **Written Offer (valid for at least 3 years)**: Every package also ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer). No application licence change or final legal qualification is claimed here; independent legal review remains required before Issue #479.
 
-Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), bundled Inter font, bundled canonical license file (`license_files`), and `THIRD_PARTY_NOTICES.txt` (`notices_file`), plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated during `check_installed.py verify`.
+Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), catalogued bundled font (`bundled_fonts`, covering `.otf` and `.ttf` files for Inter and JetBrains Mono) and bundled font license file (`bundled_font_licenses`), bundled canonical license file (`license_files`), and `THIRD_PARTY_NOTICES.txt` (`notices_file`), plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated (including fail-closed `napos/ui/fonts/` directory verification for uncatalogued/unrecorded fonts, unexpected files, orphaned font licenses, and verbatim notice embedding) during `check_installed.py verify`.
 
 ## 4. Clean-Environment Runtime Trace Qualification
 
