@@ -245,7 +245,7 @@ def test_the_owner_adds_a_voucher_marks_goods_and_takes_and_refunds_it(trial: Ca
     app.payMode("cash")
     app.go("sell")
     shop.admin("settings")
-    shop.tap((385, 192))  # Other payment methods
+    shop.tap((135, 164))  # Other payment methods
     assert app.view["screen"] == "methods" and app.view["methods"]["rows"] == []
     shop.tap((770, 728))  # New way of paying
     app.nameOk()

@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 
-// Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
+// Shop identity, receipt header/footer text, branding links, and live receipt preview.
 Item {
     required property Controller app
     id: screen
@@ -25,14 +25,14 @@ Item {
         app: screen.app
         admin: true
         section: true
-        title: "Shop & receipts"
-        backText: "Settings"
-        onBack: screen.app.go("settings")
+        title: "Shop & branding"
+        backText: "Admin"
+        onBack: screen.app.go("admin_home")
     }
 
     readonly property bool identityTab: screen.s.section === "identity"
 
-    // Left pane section switcher: Receipts & terms (default) and Shop identity.
+    // Left pane section switcher: Receipts & branding (default) and Shop identity.
     Row {
         x: 20
         y: 68
@@ -44,7 +44,7 @@ Item {
             height: 48
             size: Theme.fontMd
             selected: !screen.identityTab
-            text: "Receipts & terms"
+            text: "Receipts & branding"
             onTapped: screen.app.shop.setSection("receipts")
         }
         Btn {
@@ -58,7 +58,7 @@ Item {
         }
     }
 
-    // Left pane (Receipts & terms): shop name, receipt text with field picker, cash rounding, invoice terms.
+    // Left pane (Receipts & branding): shop name, receipt text with field picker, theme & operational links.
     Column {
         visible: !screen.identityTab
         x: 20
@@ -108,31 +108,26 @@ Item {
 
         Item { width: 1; height: 4 }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Theme, logo & presentation" }
 
-        Row {
-            spacing: 11
-            Btn { width: 178; height: 54; selected: screen.s.cashStep === 1; text: "Off (1\u00a2)"; onTapped: screen.app.shop.setCashStep(1) }
-            Btn { width: 178; height: 54; selected: screen.s.cashStep === 5; text: "5\u00a2"; onTapped: screen.app.shop.setCashStep(5) }
-            Btn { width: 178; height: 54; selected: screen.s.cashStep === 10; text: "10\u00a2"; onTapped: screen.app.shop.setCashStep(10) }
-        }
-
-        Label {
+        Btn {
+            objectName: "shopThemeBrandingBtn"
             width: 556
-            wrapMode: Text.WordWrap
-            font.pixelSize: Theme.fontSm
-            color: Theme.textMuted
-            text: "Applies to new sales, refunds, invoices, and payouts. Active checkouts keep their original rule."
+            height: 64
+            text: "Theme & branding"
+            note: screen.s.brandingSummary || "Classic NAPOS"
+            onTapped: screen.app.go("branding")
         }
 
-        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Default invoice payment terms" }
+        Item { width: 1; height: 8 }
 
-        Row {
-            spacing: 8
-            Repeater {
-                model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 52; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
-            }
+        Btn {
+            objectName: "shopOperationalSettingsBtn"
+            width: 556
+            height: 64
+            text: "Operational settings"
+            note: "Cash rounding, invoice terms, devices & security"
+            onTapped: screen.app.go("settings")
         }
     }
 

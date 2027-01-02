@@ -423,7 +423,13 @@ class Store:
 
     # ----- shop profile -----
 
-    def put_shop_profile(self, profile: ShopProfile, *, actor: str = "") -> None:
+    def put_shop_profile(
+        self,
+        profile: ShopProfile,
+        *,
+        actor: str = "",
+        proposal: CatalogDecision | None = None,
+    ) -> None:
         profile.check()
         clean = profile.normalized()
         clean.check()
@@ -441,18 +447,47 @@ class Store:
                 ("cash.step", str(clean.cash_step)),
             ):
                 self.db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (name, value))
-            if actor and before != clean:
+            if actor and (proposal is not None or before != clean):
                 # Same durable audit as catalogue edits, in the same
                 # transaction, so a settings-only change is attributed too.
                 self.db.execute(
-                    "INSERT INTO catalog_audit (at, actor, product_key, kind, decision, before, after)"
-                    " VALUES (?, ?, '', 'shop profile', 'approved', ?, ?)",
+                    "INSERT INTO catalog_audit"
+                    " (at, actor, product_key, kind, decision, proposal_id, epoch, before, after)"
+                    " VALUES (?, ?, '', ?, 'approved', ?, ?, ?, ?)",
                     (
                         self.clock(),
                         actor,
+                        proposal.kind if proposal else "shop profile",
+                        proposal.proposal_id if proposal else None,
+                        (proposal.epoch or None) if proposal else None,
                         json.dumps(asdict(before), sort_keys=True),
                         json.dumps(asdict(clean), sort_keys=True),
                     ),
+                )
+
+    def pending_web_proposals(self) -> list[dict[str, object]]:
+        """Read durable pending web-admin proposals stored in the encrypted till database."""
+        row = self.db.execute("SELECT value FROM setting WHERE name = 'change_review.pending_web'").fetchone()
+        if not row or not row[0]:
+            return []
+        try:
+            raw = json.loads(row[0])
+        except ValueError:
+            return []
+        if not isinstance(raw, list):
+            return []
+        return [entry for entry in raw if isinstance(entry, dict)]
+
+    def put_pending_web_proposals(self, items: list[dict[str, object]]) -> None:
+        """Persist durable pending web-admin proposals atomically inside the encrypted till database."""
+        with transaction(self.db):
+            if not items:
+                self.db.execute("DELETE FROM setting WHERE name = 'change_review.pending_web'")
+            else:
+                self.db.execute(
+                    "INSERT INTO setting VALUES ('change_review.pending_web', ?)"
+                    " ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+                    (json.dumps(items, separators=(",", ":")),),
                 )
 
     def shop_profile(self) -> ShopProfile:
