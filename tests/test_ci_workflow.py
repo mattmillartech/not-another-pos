@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import re
@@ -285,6 +286,27 @@ def test_ci_workflow_disables_checkout_credential_persistence() -> None:
     )
 
 
+def _extract_ci_gate_expected_jobs(script: str) -> set[str]:
+    """Extract the literal job sets enforced by the `ci-gate` script."""
+    tree = ast.parse(script)
+    sets: dict[str, set[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+            if name in {"always_required", "full_mode_jobs", "attest_jobs"}:
+                value = ast.literal_eval(node.value)
+                assert isinstance(value, set) and all(isinstance(item, str) for item in value)
+                sets[name] = value
+
+    assert set(sets) == {"always_required", "full_mode_jobs", "attest_jobs"}, (
+        f"Expected always_required, full_mode_jobs, and attest_jobs in ci-gate script, found: {sorted(sets)}"
+    )
+    assert sets["always_required"].isdisjoint(sets["full_mode_jobs"])
+    assert sets["always_required"].isdisjoint(sets["attest_jobs"])
+    assert sets["full_mode_jobs"].isdisjoint(sets["attest_jobs"])
+    return sets["always_required"] | sets["full_mode_jobs"] | sets["attest_jobs"]
+
+
 def test_ci_gate_covers_every_ci_job() -> None:
     workflow_text = CI_WORKFLOW.read_text(encoding="utf-8")
     jobs = _parse_workflow_jobs(workflow_text)
@@ -300,6 +322,13 @@ def test_ci_gate_covers_every_ci_job() -> None:
     unknown = sorted(gate_needs - upstream_jobs)
     assert not unknown, f"Unknown or self-referential jobs listed in `ci-gate` `needs`: {unknown}"
     assert len(gate_needs_list) == len(gate_needs), f"Duplicate entries in `ci-gate` `needs`: {gate_needs_list}"
+
+    script = _extract_ci_gate_python_script(jobs["ci-gate"])
+    expected_jobs = _extract_ci_gate_expected_jobs(script)
+    assert gate_needs == expected_jobs, (
+        f"`ci-gate` `needs` ({sorted(gate_needs)}) must stay in exact lockstep with "
+        f"`expected_jobs` in the ci-gate script ({sorted(expected_jobs)})"
+    )
 
 
 def test_ci_gate_missing_job_detector_catches_unwired_job() -> None:
@@ -344,36 +373,104 @@ def test_ci_gate_job_configuration_is_lightweight_and_always_runs() -> None:
     assert not any(re.match(r"^\s*container:", line) for line in gate_lines)
 
 
+def _full_ci_gate_payload(
+    *,
+    docs_only: str = "false",
+    attest_result: str = "skipped",
+    overrides: dict[str, str] | None = None,
+) -> dict[str, object]:
+    full_result = "skipped" if docs_only == "true" else "success"
+    payload: dict[str, object] = {
+        "classify": {"result": "success", "outputs": {"docs_only": docs_only, "reason": "test"}},
+        "test": {"result": "success"},
+        "arch": {"result": full_result},
+        "fedora": {"result": full_result},
+        "package-deb": {"result": full_result},
+        "install-deb": {"result": full_result},
+        "package-arch": {"result": full_result},
+        "install-arch": {"result": full_result},
+        "package-rpm": {"result": full_result},
+        "install-rpm": {"result": full_result},
+        "package-windows": {"result": full_result},
+        "install-windows": {"result": full_result},
+        "attest-deb": {"result": attest_result},
+        "attest-arch": {"result": attest_result},
+        "attest-rpm": {"result": attest_result},
+        "attest-windows": {"result": attest_result},
+    }
+    if overrides:
+        for job, result in overrides.items():
+            entry = payload.get(job)
+            if isinstance(entry, dict):
+                payload[job] = {**entry, "result": result}
+            else:
+                payload[job] = {"result": result}
+    return payload
+
+
 @pytest.mark.parametrize(
-    ("results", "should_pass"),
+    ("payload", "event_name", "event_ref", "should_pass"),
     [
-        ({"test": "success", "arch": "success", "install-windows": "success"}, True),
-        ({"test": "success", "package-deb": "skipped", "install-deb": "skipped"}, True),
-        ({"test": "success", "package-windows": "failure", "install-windows": "skipped"}, False),
-        ({"test": "success", "arch": "failure"}, False),
-        ({"test": "success", "fedora": "cancelled"}, False),
-        ({"test": "success", "install-rpm": "timed_out"}, False),
-        ({}, False),
+        (_full_ci_gate_payload(docs_only="false", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
+        (_full_ci_gate_payload(docs_only="false", attest_result="success"), "push", "refs/heads/main", True),
+        (_full_ci_gate_payload(docs_only="true", attest_result="skipped"), "pull_request", "refs/pull/1/merge", True),
+        (
+            _full_ci_gate_payload(docs_only="false", attest_result="skipped"),
+            "workflow_dispatch",
+            "refs/heads/main",
+            True,
+        ),
+        (
+            _full_ci_gate_payload(docs_only="true", attest_result="skipped"),
+            "workflow_dispatch",
+            "refs/heads/main",
+            False,
+        ),
+        (
+            _full_ci_gate_payload(docs_only="false", overrides={"arch": "skipped"}),
+            "pull_request",
+            "refs/pull/1/merge",
+            False,
+        ),
+        (
+            _full_ci_gate_payload(overrides={"package-windows": "failure", "install-windows": "skipped"}),
+            "pull_request",
+            "refs/pull/1/merge",
+            False,
+        ),
+        (_full_ci_gate_payload(overrides={"arch": "failure"}), "pull_request", "refs/pull/1/merge", False),
+        (_full_ci_gate_payload(overrides={"fedora": "cancelled"}), "pull_request", "refs/pull/1/merge", False),
+        (_full_ci_gate_payload(overrides={"install-rpm": "timed_out"}), "pull_request", "refs/pull/1/merge", False),
+        ({}, "pull_request", "refs/pull/1/merge", False),
     ],
 )
-def test_ci_gate_script_enforces_upstream_results(results: dict[str, str], should_pass: bool) -> None:
+def test_ci_gate_script_enforces_upstream_results(
+    payload: dict[str, object],
+    event_name: str,
+    event_ref: str,
+    should_pass: bool,
+) -> None:
     jobs = _parse_workflow_jobs(CI_WORKFLOW.read_text(encoding="utf-8"))
     script = _extract_ci_gate_python_script(jobs["ci-gate"])
-    payload = {job: {"result": result} for job, result in results.items()}
 
     proc = subprocess.run(
         [sys.executable, "-"],
         input=script,
         text=True,
         capture_output=True,
-        env={**os.environ, "NEEDS_JSON": json.dumps(payload)},
+        env={
+            **os.environ,
+            "NEEDS_JSON": json.dumps(payload),
+            "EVENT_NAME": event_name,
+            "EVENT_REF": event_ref,
+        },
         check=False,
     )
 
     if should_pass:
         assert proc.returncode == 0, f"Expected exit 0, got {proc.returncode}: {proc.stderr}"
     else:
-        assert proc.returncode != 0, f"Expected non-zero exit for {results}, stdout={proc.stdout!r}"
+        assert proc.returncode != 0, f"Expected non-zero exit for {payload}, stdout={proc.stdout!r}"
 
 
 def test_ci_workflow_limits_upload_artifact_retention_and_compression() -> None:
@@ -893,8 +990,15 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
     assert actionlint_index > shellcheck_indices[0], (
         "Expected `actionlint` step in CI test job to run after `shellcheck` so shellcheck is on PATH"
     )
-    assert any(re.match(r"^\s*if:\s*runner\.os == 'Linux'\s*(?:#.*)?$", line) for _, line in actionlint_step), (
-        "Expected `actionlint` step in CI test job to declare `if: runner.os == 'Linux'`"
+    assert any(
+        re.match(
+            r"^\s*if:\s*needs\.classify\.outputs\.docs_only != 'true' && runner\.os == 'Linux'\s*(?:#.*)?$",
+            line,
+        )
+        for _, line in actionlint_step
+    ), (
+        "Expected `actionlint` step in CI test job to declare "
+        "`if: needs.classify.outputs.docs_only != 'true' && runner.os == 'Linux'`"
     )
 
     hook = _parse_pre_commit_local_hook("actionlint")
