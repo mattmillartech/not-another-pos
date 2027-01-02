@@ -1033,13 +1033,13 @@ Item {
             Row {
                 x: 24; y: 536; spacing: 16
                 Btn {
-                    width: 220; height: 60; size: Theme.fontBody
+                    width: 220; height: 64; size: Theme.fontBody
                     enabled: !!(screen.r.filtered)
                     text: "Reset all"
                     onTapped: screen.app.refunds.refundResetFilters()
                 }
                 Btn {
-                    width: 476; height: 60; size: Theme.fontBody
+                    width: 476; height: 64; size: Theme.fontBody
                     primary: true
                     text: "Done"
                     onTapped: screen.filtersOpen = false
@@ -1143,7 +1143,7 @@ Item {
             }
 
             Btn {
-                x: 24; y: 536; width: 712; height: 60; size: Theme.fontBody
+                x: 24; y: 536; width: 712; height: 64; size: Theme.fontBody
                 primary: true
                 text: "Back to filters"
                 onTapped: screen.filterPicker = ""
