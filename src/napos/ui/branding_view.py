@@ -17,6 +17,7 @@ def build_branding_view(
     preview_theme: str | None,
     columns: int,
     shop_name: str,
+    header_shop_name: str = "",
     header_lines: Sequence[str],
     clerk_name: str,
     picker_open: bool,
@@ -31,6 +32,7 @@ def build_branding_view(
     start = picker_page * PICTURES_PER_PAGE
     pages = max(1, (len(picker_choices) + PICTURES_PER_PAGE - 1) // PICTURES_PER_PAGE)
     resolved_shop = shop_name or demo.SHOP
+    resolved_header_shop = header_shop_name or resolved_shop
     header_preview = [resolved_shop, *header_lines]
     return {
         "savedTheme": branding.theme,
@@ -54,6 +56,7 @@ def build_branding_view(
         "logoSource": logo_picture_url(branding.logo_png),
         "headerLogo": branding.header_logo,
         "shopName": resolved_shop,
+        "headerShopName": resolved_header_shop,
         "clerkName": clerk_name,
         "receiptLogo": branding.receipt_logo,
         "receiptLogoSource": (receipt_logo_preview_url(branding.logo_png, columns) if branding.has_logo else ""),

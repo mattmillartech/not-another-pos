@@ -85,9 +85,15 @@ class Catalogue:
 
     def snapshot(self, administrator: str | None = None) -> dict[str, object]:
         self._authorize(administrator)
+        profile = self.till.shop_profile
         return {
-            "shop": self.till.shop_profile.name,
-            "footer": self.till.shop_profile.receipt_footer,
+            "shop": profile.name,
+            "shortName": profile.short_name,
+            "phone": profile.phone,
+            "website": profile.website,
+            "address": profile.address,
+            "social": profile.social,
+            "footer": profile.receipt_footer,
             "products": [
                 {
                     "key": p.key,
@@ -114,9 +120,28 @@ class Catalogue:
         current = self.till.shop_profile
         if body.get("previous") != [current.name, current.receipt_footer]:
             raise CatalogueError("Settings changed. Reload first.", code="stale_revision")
+
+        def _optional_identity(raw_key: str, current_value: str, label: str) -> str:
+            if raw_key not in body:
+                return current_value
+            value = body.get(raw_key)
+            if not isinstance(value, str):
+                raise CatalogueError(f"{label} must be text.", code="invalid_input")
+            cleaned = " ".join(value.split())
+            if len(cleaned) > 120:
+                raise CatalogueError(f"{label} is too long.", code="invalid_input")
+            if "\n" in value or "\r" in value:
+                raise CatalogueError(f"{label} must be a single line.", code="invalid_input")
+            return cleaned
+
         profile = replace(
             current,
             name=_edited(body.get("shop"), current.name, "shop name", optional=not current.name.strip()),
+            short_name=_optional_identity("shortName", current.short_name, "Short name"),
+            phone=_optional_identity("phone", current.phone, "Phone"),
+            website=_optional_identity("website", current.website, "Website"),
+            address=_optional_identity("address", current.address, "Address"),
+            social=_optional_identity("social", current.social, "Social"),
             receipt_footer=_edited(body.get("footer"), current.receipt_footer, "footer", optional=True),
         )
         profile.check()
@@ -124,6 +149,11 @@ class Catalogue:
         summary = []
         for label, before, after in (
             ("Shop", current.name, profile.name),
+            ("Short name", current.short_name, profile.short_name),
+            ("Phone", current.phone, profile.phone),
+            ("Website", current.website, profile.website),
+            ("Address", current.address, profile.address),
+            ("Social", current.social, profile.social),
             ("Footer", current.receipt_footer, profile.receipt_footer),
         ):
             if before != after:

@@ -63,7 +63,20 @@ _CONFIG_SECTION_KEYS = frozenset(
         "report_layouts",
     }
 )
-_SHOP_KEYS = frozenset({"name", "receipt_header", "receipt_footer", "cash_step", "currency_precision"})
+_SHOP_KEYS = frozenset(
+    {
+        "name",
+        "short_name",
+        "phone",
+        "website",
+        "address",
+        "social",
+        "receipt_header",
+        "receipt_footer",
+        "cash_step",
+        "currency_precision",
+    }
+)
 _BRANDING_KEYS = frozenset({"theme", "receipt_logo", "header_logo", "logo_png_base64"})
 _PREFERENCES_KEYS = frozenset(
     {
@@ -399,6 +412,11 @@ def serialize_config_bundle(bundle: ProfileConfigBundle) -> str:
         "config": {
             "shop": {
                 "name": clean_shop.name,
+                "short_name": clean_shop.short_name,
+                "phone": clean_shop.phone,
+                "website": clean_shop.website,
+                "address": clean_shop.address,
+                "social": clean_shop.social,
                 "receipt_header": clean_shop.receipt_header,
                 "receipt_footer": clean_shop.receipt_footer,
                 "cash_step": clean_shop.cash_step,
@@ -527,6 +545,14 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
     shop_raw = _require_mapping(config["shop"], "config.shop", _SHOP_KEYS)
     shop_name = _require_str(shop_raw, "name", section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
     _reject_path_traversal_or_host_path(shop_name, "config.shop.name")
+    identity_fields: dict[str, str] = {}
+    for field_key in ("short_name", "phone", "website", "address", "social"):
+        if field_key in shop_raw:
+            field_val = _require_str(shop_raw, field_key, section="config.shop", max_len=MAX_SHOP_TEXT_LEN)
+            _reject_path_traversal_or_host_path(field_val.strip(), f"config.shop.{field_key}")
+            identity_fields[field_key] = field_val
+        else:
+            identity_fields[field_key] = ""
     receipt_header = _require_str(
         shop_raw, "receipt_header", section="config.shop", max_len=MAX_HEADER_TEXT_LEN, allow_newlines=True
     )
@@ -545,6 +571,11 @@ def parse_config_bundle(raw: bytes | str) -> ProfileConfigBundle:
         )
     shop = ShopProfile(
         name=shop_name,
+        short_name=identity_fields["short_name"],
+        phone=identity_fields["phone"],
+        website=identity_fields["website"],
+        address=identity_fields["address"],
+        social=identity_fields["social"],
         receipt_header=receipt_header,
         receipt_footer=receipt_footer,
         cash_step=cash_step,

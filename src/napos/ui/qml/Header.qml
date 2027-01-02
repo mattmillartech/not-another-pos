@@ -45,6 +45,7 @@ Rectangle {
         font.pixelSize: Theme.fontTitle
         fontSizeMode: Text.HorizontalFit
         minimumPixelSize: 16
+        elide: header.clerkName !== "" ? Text.ElideMiddle : Text.ElideRight
         font.bold: true
         text: header.title
     }

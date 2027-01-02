@@ -307,11 +307,11 @@ def format_gift_receipt(
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
         receipt.append(clean.name)
-    receipt.extend(clean.header_lines)
+    receipt.extend(clean.resolved_header_lines)
     receipt.extend(("GIFT RECEIPT", f"Receipt #{number}  \u00b7  {clerk}", when))
     receipt.extend(lines)
-    if clean.receipt_footer:
-        receipt.append(clean.receipt_footer)
+    if clean.resolved_footer:
+        receipt.append(clean.resolved_footer)
     return tuple(receipt)
 
 
@@ -341,7 +341,7 @@ def format_receipt(
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
         receipt.append(clean.name)
-    receipt.extend(clean.header_lines)
+    receipt.extend(clean.resolved_header_lines)
     receipt.extend((f"Receipt #{number}  \u00b7  {clerk}", when))
     if customer:
         receipt.append(f"Customer: {customer}")
@@ -385,8 +385,8 @@ def format_receipt(
             receipt.append(note)
     if change:
         receipt.append(f"Change  {money(change)}")
-    if clean.receipt_footer:
-        receipt.append(clean.receipt_footer)
+    if clean.resolved_footer:
+        receipt.append(clean.resolved_footer)
     return tuple(receipt)
 
 
@@ -410,7 +410,7 @@ def format_refund_receipt(
     receipt: list[str] = [line for line in prefix if line]
     if clean.name:
         receipt.append(clean.name)
-    receipt.extend(clean.header_lines)
+    receipt.extend(clean.resolved_header_lines)
     receipt.extend(
         (
             "REFUND RECEIPT",
@@ -431,8 +431,8 @@ def format_refund_receipt(
         receipt.append(f"Forfeited  {money(forfeited)}")
     if reason:
         receipt.append(f"Reason: {reason}")
-    if clean.receipt_footer:
-        receipt.append(clean.receipt_footer)
+    if clean.resolved_footer:
+        receipt.append(clean.resolved_footer)
     return tuple(receipt)
 
 
