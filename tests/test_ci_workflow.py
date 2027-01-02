@@ -893,8 +893,15 @@ def test_actionlint_matches_across_ci_pre_commit_and_agents_md() -> None:
     assert actionlint_index > shellcheck_indices[0], (
         "Expected `actionlint` step in CI test job to run after `shellcheck` so shellcheck is on PATH"
     )
-    assert any(re.match(r"^\s*if:\s*runner\.os == 'Linux'\s*(?:#.*)?$", line) for _, line in actionlint_step), (
-        "Expected `actionlint` step in CI test job to declare `if: runner.os == 'Linux'`"
+    assert any(
+        re.match(
+            r"^\s*if:\s*needs\.classify\.outputs\.docs_only != 'true' && runner\.os == 'Linux'\s*(?:#.*)?$",
+            line,
+        )
+        for _, line in actionlint_step
+    ), (
+        "Expected `actionlint` step in CI test job to declare "
+        "`if: needs.classify.outputs.docs_only != 'true' && runner.os == 'Linux'`"
     )
 
     hook = _parse_pre_commit_local_hook("actionlint")

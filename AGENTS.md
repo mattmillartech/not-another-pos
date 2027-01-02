@@ -62,3 +62,12 @@ uvx pre-commit run --all-files
 The local `mypy` hook runs `uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw` on Python changes and requires a synced `uv` environment (`uv sync --locked --extra agent`). The local `actionlint` hook runs `uv run --locked actionlint` on `.github/workflows/*.yml` and `.github/workflows/*.yaml` changes. The `shellcheck` hook lints `.sh` scripts under `packaging/`.
 
 When upgrading `ruff` in `uv.lock`, keep `rev` for `astral-sh/ruff-pre-commit` in `.pre-commit-config.yaml` pinned to the same version so local hooks and CI stay aligned.
+
+## Docs-only sanity check
+
+For documentation-only changes limited to the allowlisted paths (`README.md`, `docs/art/*.svg`), run the same bounded docs sanity and release/license consistency checks used by the CI docs-only path:
+
+```bash
+python3 scripts/ci_docs_only.py verify
+python3 packaging/ci/check_installed.py verify-release-gate
+```
