@@ -175,6 +175,16 @@ def test_web_assets_enforce_validation_and_error_contracts() -> None:
     assert "tr.stale" in style_css
     assert 'input[aria-invalid="true"]' in style_css
 
+    # Responsive narrow-viewport mobile card layout and filter rules in style.css
+    assert re.search(r"@media\s*\(\s*max-width\s*:\s*640px\s*\)", style_css) is not None
+    assert re.search(r"tr\[hidden\]\s*\{\s*display\s*:\s*none\s*;?\s*\}", style_css) is not None
+    assert re.search(r"#filter\s*\{[^}]*flex\s*:\s*1\s+1\s+100%", style_css) is not None
+    assert re.search(r"#filter\s*\{[^}]*min-width\s*:\s*0", style_css) is not None
+    assert 'content: "Price in cents"' in style_css
+
+    # Singular/plural edit-count microcopy in app.js
+    assert '" product" + (count === 1 ? "" : "s") + " edited"' in app_js
+
 
 def test_app_js_client_validation_and_409_recovery_with_node() -> None:
     node = shutil.which("node")
@@ -307,6 +317,7 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     assert.strictEqual(rows[0].price.inputMode, "numeric");
     assert.strictEqual(review.disabled, true);
     assert.strictEqual(statusLine.classList.contains("error"), false);
+    assert.strictEqual(statusLine.textContent, "0 products edited");
 
     // 1. Decimal price ("12.5") marks row invalid, sets aria-invalid, adds #status.error, disables #review.
     rows[0].price.value = "12.5";
@@ -328,6 +339,7 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     assert.strictEqual(rows[0].el.classList.contains("invalid"), false);
     assert.strictEqual(rows[0].price.getAttribute("aria-invalid"), null);
     assert.strictEqual(statusLine.classList.contains("error"), false);
+    assert.strictEqual(statusLine.textContent, "1 product edited");
     assert.strictEqual(review.disabled, false);
 
     // 4. Blank name is invalid; restoring clears it.
@@ -374,6 +386,7 @@ vm.runInContext(source + "\nthis.__state = () => ({ rows, statusLine, review });
     }
     assert.strictEqual(review.disabled, false);
     assert.strictEqual(statusLine.classList.contains("error"), false);
+    assert.strictEqual(statusLine.textContent, "2 products edited");
 
     // 7. Structured HTTP 409 error highlights offending row, preserves edits, keeps #review disabled.
     nextReviewResponse = {

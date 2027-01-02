@@ -133,7 +133,7 @@ function refresh() {
         statusLine.textContent = parts.join(" ");
     } else {
         statusLine.classList.remove("error");
-        statusLine.textContent = count + " products edited" + (settings ? " · Settings changed" : "");
+        statusLine.textContent = count + " product" + (count === 1 ? "" : "s") + " edited" + (settings ? " · Settings changed" : "");
     }
 }
 function add(product) {
