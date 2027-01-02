@@ -436,11 +436,20 @@ Module {
             isPropertyConstant: true
         }
         Property {
+            name: "promotions"
+            type: "PromotionController"
+            isPointer: true
+            read: "promotions"
+            index: 20
+            isReadonly: true
+            isPropertyConstant: true
+        }
+        Property {
             name: "tileModel"
             type: "TileListModel"
             isPointer: true
             read: "tileModel"
-            index: 20
+            index: 21
             isReadonly: true
             isPropertyConstant: true
         }
@@ -449,7 +458,7 @@ Module {
             type: "CartListModel"
             isPointer: true
             read: "cartModel"
-            index: 21
+            index: 22
             isReadonly: true
             isPropertyConstant: true
         }
@@ -458,7 +467,7 @@ Module {
             type: "CategoryListModel"
             isPointer: true
             read: "categoryModel"
-            index: 22
+            index: 23
             isReadonly: true
             isPropertyConstant: true
         }
@@ -466,7 +475,7 @@ Module {
             name: "doubleClickInterval"
             type: "int"
             read: "doubleClickInterval"
-            index: 23
+            index: 24
             isReadonly: true
             isPropertyConstant: true
         }
@@ -475,7 +484,7 @@ Module {
             type: "QVariantMap"
             read: "customer"
             notify: "customerChanged"
-            index: 24
+            index: 25
             isReadonly: true
         }
         Property {
@@ -483,7 +492,7 @@ Module {
             type: "QVariantMap"
             read: "weighing"
             notify: "weighingChanged"
-            index: 25
+            index: 26
             isReadonly: true
         }
         Property {
@@ -491,7 +500,7 @@ Module {
             type: "QVariantMap"
             read: "navigation"
             notify: "navigationChanged"
-            index: 26
+            index: 27
             isReadonly: true
         }
         Property {
@@ -499,7 +508,7 @@ Module {
             type: "QVariantMap"
             read: "status"
             notify: "statusChanged"
-            index: 27
+            index: 28
             isReadonly: true
         }
         Property {
@@ -507,7 +516,7 @@ Module {
             type: "QVariantMap"
             read: "cart"
             notify: "cartChanged"
-            index: 28
+            index: 29
             isReadonly: true
         }
         Property {
@@ -515,7 +524,7 @@ Module {
             type: "QVariantMap"
             read: "sell"
             notify: "sellChanged"
-            index: 29
+            index: 30
             isReadonly: true
         }
         Property {
@@ -523,7 +532,7 @@ Module {
             type: "QVariantMap"
             read: "pay"
             notify: "payChanged"
-            index: 30
+            index: 31
             isReadonly: true
         }
         Property {
@@ -531,7 +540,7 @@ Module {
             type: "QVariantMap"
             read: "admin"
             notify: "adminChanged"
-            index: 31
+            index: 32
             isReadonly: true
         }
         Property {
@@ -539,7 +548,7 @@ Module {
             type: "QVariantMap"
             read: "theme"
             notify: "themeChanged"
-            index: 32
+            index: 33
             isReadonly: true
         }
         Property {
@@ -547,7 +556,7 @@ Module {
             type: "QVariantMap"
             read: "view"
             notify: "changed"
-            index: 33
+            index: 34
             isReadonly: true
         }
         Property {
@@ -555,7 +564,7 @@ Module {
             type: "QString"
             read: "scaleLine"
             notify: "weighingChanged"
-            index: 34
+            index: 35
             isReadonly: true
         }
         Signal { name: "changed" }
@@ -1556,6 +1565,76 @@ Module {
         Method { name: "removeGroup" }
         Method { name: "closeGroup" }
         Method { name: "searchPicker" }
+    }
+    Component {
+        file: "src/napos/ui/promotions.py"
+        lineNumber: 0
+        name: "PromotionController"
+        accessSemantics: "reference"
+        prototype: "QObject"
+        exports: ["Napos/PromotionController 1.0"]
+        isCreatable: false
+        exportMetaObjectRevisions: [256]
+        Property {
+            name: "view"
+            type: "QVariantMap"
+            read: "view"
+            notify: "changed"
+            index: 0
+            isReadonly: true
+        }
+        Signal { name: "changed" }
+        Method {
+            name: "promoTurn"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoPick"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method { name: "promoNew" }
+        Method { name: "promoCancel" }
+        Method { name: "promoToggleActive" }
+        Method { name: "promoEditName" }
+        Method {
+            name: "promoRuleType"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoToggleDiscountMode" }
+        Method {
+            name: "promoToggleDay"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoOpenKeypad"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoCloseSubpanel" }
+        Method { name: "promoApplyKeypad" }
+        Method { name: "promoClearKeypad" }
+        Method {
+            name: "promoOpenPicker"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "promoPickerTab"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method {
+            name: "promoTurnPicker"
+            Parameter { name: "a1"; type: "int" }
+        }
+        Method {
+            name: "promoChooseScope"
+            Parameter { name: "a1"; type: "QString" }
+            Parameter { name: "a2"; type: "QString" }
+        }
+        Method {
+            name: "promoEditDate"
+            Parameter { name: "a1"; type: "QString" }
+        }
+        Method { name: "promoSave" }
+        Method { name: "promoDelete" }
     }
     Component {
         file: "qabstractitemmodel.h"

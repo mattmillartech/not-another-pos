@@ -1139,6 +1139,37 @@ MIGRATIONS = (
     WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
     BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
     """,
+    # 50: local automatic promotion rules with schedules and bundles, plus parked/pending auto-promo snapshots
+    """
+    CREATE TABLE promotion (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        rule_type TEXT NOT NULL CHECK (rule_type IN ('percent', 'amount', 'threshold', 'bxgy')),
+        discount_points INTEGER NOT NULL DEFAULT 0 CHECK (discount_points >= 0 AND discount_points <= 10000),
+        discount_amount INTEGER NOT NULL DEFAULT 0 CHECK (discount_amount >= 0),
+        target_kind TEXT NOT NULL DEFAULT 'all' CHECK (target_kind IN ('all', 'category', 'product')),
+        target_value TEXT NOT NULL DEFAULT '',
+        min_spend INTEGER NOT NULL DEFAULT 0 CHECK (min_spend >= 0),
+        min_qty INTEGER NOT NULL DEFAULT 0 CHECK (min_qty >= 0),
+        buy_qty INTEGER NOT NULL DEFAULT 0 CHECK (buy_qty >= 0),
+        get_qty INTEGER NOT NULL DEFAULT 0 CHECK (get_qty >= 0),
+        reward_kind TEXT NOT NULL DEFAULT '' CHECK (reward_kind IN ('', 'all', 'category', 'product')),
+        reward_value TEXT NOT NULL DEFAULT '',
+        start_date TEXT NOT NULL DEFAULT '',
+        end_date TEXT NOT NULL DEFAULT '',
+        days TEXT NOT NULL DEFAULT '',
+        start_time TEXT NOT NULL DEFAULT '',
+        end_time TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL DEFAULT ''
+    );
+    ALTER TABLE parked_cart ADD COLUMN auto_promo_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE parked_cart ADD COLUMN auto_promo_cents INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE parked_cart ADD COLUMN auto_promo_offs TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN auto_promo_label TEXT NOT NULL DEFAULT '';
+    ALTER TABLE pending_checkout ADD COLUMN auto_promo_cents INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE pending_checkout ADD COLUMN auto_promo_offs TEXT NOT NULL DEFAULT '';
+    """,
 )
 
 

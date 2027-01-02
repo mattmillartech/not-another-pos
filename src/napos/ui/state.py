@@ -66,6 +66,7 @@ ADMIN_SCREENS = (
     "admin",
     "agent",
     "settings",
+    "promotions",
     "tax",
     "shop",
     "branding",

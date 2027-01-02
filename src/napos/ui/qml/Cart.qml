@@ -86,12 +86,16 @@ Item {
                 Label {
                     x: 8
                     y: componentRoot.v.taxText ? 0 : 12
-                    width: 260
+                    width: 384 - subtotalLabel.width - 8
+                    elide: Text.ElideRight
                     font.pixelSize: Theme.fontBodySm
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: 11
                     color: Theme.textMuted
                     text: componentRoot.v.discountText ? "Subtotal  \u00b7  " + componentRoot.v.discountText : "Subtotal"
                 }
                 Label {
+                    id: subtotalLabel
                     anchors.right: parent.right
                     anchors.rightMargin: 8
                     y: componentRoot.v.taxText ? 0 : 12

@@ -304,6 +304,7 @@ class Payments:
     corrections: tuple[Corrected, ...] = ()  # payments put right in the period; the sales are not counted again
     gift_cards_sold: int = 0  # gift cards issued & reloaded in the period (liability, not merchandise revenue)
     stored_value: StoredValueSummary = field(default_factory=StoredValueSummary)
+    promotions: tuple[tuple[str, int, int], ...] = ()  # (label, sales_count, discount_cents)
 
     @property
     def corrected(self) -> int:
@@ -354,6 +355,13 @@ class Check:
 def _invoice_lines(paid: Payments) -> list[tuple[str, int]]:
     """What came in for invoices, apart from the sales: each of those is in the report of its own day."""
     return [(f"Invoice money, {way.lower()}", amount) for way, amount in paid.invoices]
+
+
+def _promotion_lines(paid: Payments) -> list[tuple[str, int]]:
+    """Automatic promotions applied in the period, with sale count and savings."""
+    return [
+        (f"{label} ({count} {'sale' if count == 1 else 'sales'})", -amount) for label, count, amount in paid.promotions
+    ]
 
 
 def _stored_value_lines(paid: Payments) -> list[tuple[str, int]]:
@@ -582,7 +590,7 @@ def sales_table(
             (Column("Way of paying"), *figures),
             tuple(chosen(method_name(w.method), (w.payments, w.taken, w.back, w.kept), w.corrected) for w in ways),
             chosen("Total", whole_way, paid.corrected),
-            (*check.lines(), *exempt_lines, *_invoice_lines(paid), *_stored_value_lines(paid)),
+            (*check.lines(), *exempt_lines, *_promotion_lines(paid), *_invoice_lines(paid), *_stored_value_lines(paid)),
             tuple(notes),
             problem,
             detail,
@@ -640,7 +648,15 @@ def sales_table(
         heads,
         tuple(cells(sums) for sums in in_a_row),
         cells(whole),
-        (*cost_lines, *check.lines(), *exempt_lines, *ways_kept, *_invoice_lines(paid), *_stored_value_lines(paid)),
+        (
+            *cost_lines,
+            *check.lines(),
+            *exempt_lines,
+            *ways_kept,
+            *_promotion_lines(paid),
+            *_invoice_lines(paid),
+            *_stored_value_lines(paid),
+        ),
         tuple(notes),
         problem,
         detail,

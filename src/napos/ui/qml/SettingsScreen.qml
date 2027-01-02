@@ -90,11 +90,19 @@ Item {
         objectName: "settingsShopBrandingBtn"
         x: 16
         y: 620
-        width: 484
+        width: 238
         height: 64
         text: "Shop & branding"
         note: "Identity, receipts, theme & logo"
         onTapped: componentRoot.app.go("shop")
+    }
+    Btn {
+        x: 262
+        y: 620
+        width: 238
+        height: 64
+        text: componentRoot.v.promoCount ? "Promotions (" + componentRoot.v.promoCount + ")" : "Promotions"
+        onTapped: componentRoot.app.go("promotions")
     }
 
     Flickable {

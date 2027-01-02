@@ -543,10 +543,11 @@ def test_controller_shell_architecture_guardrails() -> None:
     # 3. Ratcheted line-count ceiling on src/napos/ui/controller.py (originally 8,391 lines;
     #    upstream later added bulk product edit, selling-workflow, Caps Lock, gift receipt, _dispatch_print,
     #    themes/merchant branding, admin-home product barcode prompt, refund barcode feedback,
-    #    and per-employee allowances; allowance controls themselves live in ui/staff.py).
+    #    per-employee allowances, and automatic promotions sub-controller wiring; allowance and
+    #    promotion controls themselves live in ui/staff.py and ui/promotions.py).
     controller_path = Path(__file__).resolve().parent.parent / "src" / "napos" / "ui" / "controller.py"
     line_count = len(controller_path.read_text(encoding="utf-8").splitlines())
-    assert line_count <= 8415, f"controller.py grew to {line_count} lines (ceiling: 8415)"
+    assert line_count <= 8450, f"controller.py grew to {line_count} lines (ceiling: 8450)"
 
     # 4. Every composed sub-controller exposed on Controller is a QObject and absent from Controller.__mro__.
     expected_subcontrollers = (
@@ -570,6 +571,7 @@ def test_controller_shell_architecture_guardrails() -> None:
         "refunds",
         "closing",
         "setup",
+        "promotions",
     )
     till = demo_till()
     try:

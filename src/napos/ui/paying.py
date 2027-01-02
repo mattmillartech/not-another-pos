@@ -48,6 +48,7 @@ class Billing:
     cached_key: tuple[str, int] | None = None
     cached_names: tuple[str, ...] = ()
     cached_total: int = 0
+    full_balance: bool = False
 
 
 class PayingSession(Protocol):
@@ -104,7 +105,37 @@ class PayingController(QObject):
         super().__init__(parent)
         self._host = host
         self._session = session
+        self._presented_sale_id: int | None = None
+        self._presented_due: int | None = None
         self.reset()
+
+    def note_pay_presented(self, due: int) -> None:
+        """Record the balance due that was last presented to the cashier on the Pay screen."""
+        self._presented_sale_id = id(self._session.sale)
+        self._presented_due = due
+
+    def on_promo_boundary(self) -> str:
+        """Revalidate staged invoice or card state when a promotion boundary fires."""
+        sale = self._session.sale
+        with sale.pin_pricing_instant():
+            if self._session.pay_mode == "invoice":
+                return self._revalidate_billing()
+            if self._session.pay_mode in ("others", "exception") and self._session.staged_card:
+                due = sale.due
+                if due <= 0:
+                    self._session.staged_card = ""
+                    self._session.pay_mode = "cash"
+                    self._session.entry = ""
+                    return "Total changed to $0.00. Nothing is due for card payment."
+                typed = self._session.typed_cents()
+                if (
+                    typed is None
+                    and self._presented_sale_id == id(sale)
+                    and self._presented_due is not None
+                    and due != self._presented_due
+                ):
+                    return f"Total changed from {money(self._presented_due)} to {money(due)}."
+        return ""
 
     def reset(self) -> None:
         self._other = ""  # the method the owner set up that is open
@@ -137,19 +168,22 @@ class PayingController(QObject):
 
     @Slot(str)
     def stageCard(self, method: str) -> None:
-        if (
-            self._settle_first()
-            or method not in CARDS
-            or self._session.unsaved is not None
-            or self._session.sale.due <= 0
-        ):
+        if self._settle_first() or method not in CARDS or self._session.unsaved is not None:
             return
-        if self._session.pay_mode != "others":
-            self._session.pay_mode = "others"
-            self._session.entry = ""
-        if problem := split_error(self._session.split_amount(), self._session.sale.due):
-            self._host.emit(problem)
-            return
+        sale = self._session.sale
+        with sale.pin_pricing_instant():
+            due = sale.due
+            if due <= 0:
+                if self._presented_sale_id == id(sale) and self._presented_due:
+                    self._host.emit("Total changed to $0.00. Nothing is due for card payment.")
+                return
+            if self._session.pay_mode != "others":
+                self._session.pay_mode = "others"
+                self._session.entry = ""
+            if problem := split_error(self._session.split_amount(), due):
+                self._host.emit(problem)
+                return
+            self.note_pay_presented(due)
         self._session.staged_card = method
         self._session.reversing = False
         self._host.emit()
@@ -162,32 +196,75 @@ class PayingController(QObject):
                 self._session.pay_mode = "others"
             self._host.emit()
 
+    def _check_card_amount(self) -> int | None:
+        """Validate card tender amount against current due and the last presented amount."""
+        sale = self._session.sale
+        current_due = sale.due
+        typed = self._session.typed_cents()
+        current_amount = typed if typed else current_due
+        if current_due <= 0:
+            if self._presented_sale_id == id(sale) and self._presented_due:
+                self._session.staged_card = ""
+                self._session.pay_mode = "cash"
+                self._session.entry = ""
+                self._host.emit("Total changed to $0.00. Nothing is due for card payment.")
+            return None
+        if self._presented_sale_id == id(sale) and self._presented_due is not None:
+            presented_amount = typed if typed else self._presented_due
+            if current_amount != presented_amount:
+                self.note_pay_presented(current_due)
+                self._host.emit(
+                    f"Total changed from {money(presented_amount)} to {money(current_amount)}. "
+                    "Review the new amount and tap again to start card."
+                )
+                return None
+        if problem := split_error(current_amount, current_due):
+            self._host.emit(problem)
+            return None
+        return current_amount
+
     @Slot()
     def startCard(self) -> None:
         """Start the card payment, once a card that is an exception has been agreed to."""
-        if self._settle_first() or not self._can_stage:
+        sale = self._session.sale
+        if self._settle_first() or self._session.unsaved is not None or sale.mismatch:
             return
-        if problem := split_error(self._session.split_amount(), self._session.sale.due):
-            self._host.emit(problem)
-            return
-        method = self._session.staged_card or CARDS[0]
-        if method in EXCEPTIONS:
-            self._session.pay_mode = "exception"
-            self._host.emit()
-        else:
-            self._start_card(method)
+        with sale.pin_pricing_instant():
+            amount = self._check_card_amount()
+            if amount is None:
+                return
+            method = self._session.staged_card or CARDS[0]
+            if method in EXCEPTIONS:
+                self.note_pay_presented(sale.due)
+                self._session.pay_mode = "exception"
+                self._host.emit()
+            else:
+                self._start_card(method, amount)
 
     @Slot()
     def takeException(self) -> None:
-        if self._session.pay_mode == "exception" and self._session.staged_card and self._can_stage:
-            self._start_card(self._session.staged_card)
+        sale = self._session.sale
+        if (
+            self._session.pay_mode == "exception"
+            and self._session.staged_card
+            and not self._settle_first()
+            and self._session.unsaved is None
+            and not sale.mismatch
+        ):
+            with sale.pin_pricing_instant():
+                amount = self._check_card_amount()
+                if amount is None:
+                    return
+                self._start_card(self._session.staged_card, amount)
 
-    def _start_card(self, method: str) -> None:
-        amount = self._session.split_amount()
-        if problem := split_error(amount, self._session.sale.due):
-            self._host.emit(problem)
-            return
-        problem = self._session.pay_step(lambda: self._session.sale.start_card(method, amount))
+    def _start_card(self, method: str, amount: int | None = None) -> None:
+        sale = self._session.sale
+        with sale.pin_pricing_instant():
+            if amount is None:
+                amount = self._check_card_amount()
+                if amount is None:
+                    return
+            problem = self._session.pay_step(lambda: sale.start_card(method, amount))
         if problem:  # nothing may go into the terminal that a restart would not know of
             self._host.emit(f"Card payment not started, because it could not be saved: {problem}")
             return
@@ -480,27 +557,54 @@ class PayingController(QObject):
     @Slot()
     def payInvoice(self) -> None:
         """Make out an invoice for the split amount, which is all that is due when nothing was typed."""
-        if self._settle_first() or not self._can_stage:
+        if self._settle_first():
             return
-        if self._session.sale.invoice:
-            self._host.emit("This sale has an invoice already. Reverse the payments to change it.")
-            return
-        amount = self._session.split_amount() if self._session.pay_mode == "others" else self._session.sale.due
-        if problem := split_error(amount, self._session.sale.due):
-            self._host.emit(problem)
-            return
-        self.reset()
-        self._session.pay_mode = "invoice"
-        self._billing = Billing(
-            amount,
-            term=self._host.till.invoice_default_terms,
-            customer=self._session.sale.customer_name,
-            customer_id=self._session.sale.customer_id,
-        )
-        self._session.staged_card = ""
-        self._session.reversing = False
-        self._session.entry = ""
-        self._host.emit()
+        sale = self._session.sale
+        with sale.pin_pricing_instant():
+            if not self._can_stage:
+                return
+            if sale.invoice:
+                self._host.emit("This sale has an invoice already. Reverse the payments to change it.")
+                return
+            due = sale.due
+            full_balance = self._session.pay_mode != "others" or self._session.typed_cents() is None
+            amount = due if full_balance else self._session.split_amount()
+            if problem := split_error(amount, due):
+                self._host.emit(problem)
+                return
+            self.reset()
+            self._session.pay_mode = "invoice"
+            self._billing = Billing(
+                amount,
+                term=self._host.till.invoice_default_terms,
+                customer=sale.customer_name,
+                customer_id=sale.customer_id,
+                full_balance=full_balance,
+            )
+            self._session.staged_card = ""
+            self._session.reversing = False
+            self._session.entry = ""
+            self._host.emit()
+
+    def _revalidate_billing(self) -> str:
+        """Ensure staged invoice amount matches live due; return a confirmation prompt if it changed."""
+        bill = self._billing
+        if bill is None or self._session.pay_mode != "invoice":
+            return ""
+        due = self._session.sale.due
+        if due <= 0:
+            self.reset()
+            self._session.pay_mode = "cash"
+            self._session.entry = ""
+            return "Total changed to $0.00. Nothing is due to invoice."
+        if bill.amount > due or (bill.full_balance and bill.amount != due):
+            old = bill.amount
+            bill.amount = due
+            return (
+                f"Total changed while entering invoice details ({money(old)} to {money(due)}). "
+                "Tap Record invoice to confirm."
+            )
+        return ""
 
     def _customer_page(self, bill: Billing) -> tuple[tuple[str, ...], int]:
         key = (bill.query, bill.page)
@@ -629,22 +733,34 @@ class PayingController(QObject):
     @Slot()
     def acceptInvoice(self) -> None:
         bill = self._billing
-        if bill is None or self._session.pay_mode != "invoice" or not bill.customer or not self._can_stage:
+        sale = self._session.sale
+        if (
+            bill is None
+            or self._session.pay_mode != "invoice"
+            or not bill.customer
+            or self._settle_first()
+            or self._session.unsaved is not None
+            or sale.mismatch
+        ):
             return
-        customer_id = bill.customer_id
-        customer_name = bill.customer
-        if customer_id is None:
-            try:
-                ensured = CustomerService(self._host.till).ensure(customer_name)
-                customer_id = ensured.id
-                customer_name = ensured.name
-            except (SaveFailed, ValueError) as error:
-                self._host.emit(f"Invoice not recorded. Try again: {error}")
+        with sale.pin_pricing_instant():
+            if notice := self._revalidate_billing():
+                self._host.emit(notice)
                 return
-        due_at = due_date_for(self._invoice_today().date(), bill.term)
-        problem = self._session.pay_step(
-            lambda: self._session.sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
-        )
+            customer_id = bill.customer_id
+            customer_name = bill.customer
+            if customer_id is None:
+                try:
+                    ensured = CustomerService(self._host.till).ensure(customer_name)
+                    customer_id = ensured.id
+                    customer_name = ensured.name
+                except (SaveFailed, ValueError) as error:
+                    self._host.emit(f"Invoice not recorded. Try again: {error}")
+                    return
+            due_at = due_date_for(self._invoice_today().date(), bill.term)
+            problem = self._session.pay_step(
+                lambda: sale.pay_invoice(bill.amount, customer_name, bill.note, due_at, customer_id)
+            )
         if problem:
             self._host.emit(f"Invoice not recorded. Try again: {problem}")
             return
