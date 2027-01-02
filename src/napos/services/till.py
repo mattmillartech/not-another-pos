@@ -822,7 +822,10 @@ class Till:
         profile.check()
         clean = profile.normalized()
         with writing():
-            self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
+            if actor or proposal is not None:
+                self.store.put_shop_profile(clean, actor=actor, proposal=proposal)
+            else:
+                self.store.put_shop_profile(clean)
         self.shop_profile = clean
 
     @property
