@@ -55,72 +55,93 @@ Item {
         app: screen.app
         admin: true
         section: true
-        title: "Agent proposals"
+        title: "Review changes"
         backText: "Admin"
         onBack: screen.app.go("admin_home")
     }
 
     Row {
-        x: 16; y: 68; spacing: 12
+        x: 16; y: 64; spacing: 10
         Btn {
-            width: 196; selected: !!screen.a.enabled
+            width: 196; height: 48; size: Theme.fontMd; selected: !!screen.a.enabled
             text: screen.a.enabled ? "Agent access: on" : "Agent access: off"
             onTapped: screen.app.agent.toggleAgent()
         }
         Btn {
-            width: 236; enabled: !!screen.a.enabled && (screen.a.missing || 0) > 0
+            width: 236; height: 48; size: Theme.fontMd; enabled: !!screen.a.enabled && (screen.a.missing || 0) > 0
             text: "Ask for pictures (" + (screen.a.missing || 0) + ")"
             onTapped: screen.app.agent.askAgentPictures()
         }
         Btn {
-            width: 176; enabled: !!screen.a.enabled && !!screen.a.request
+            width: 168; height: 48; size: Theme.fontMd; enabled: !!screen.a.enabled && !!screen.a.request
             text: "Cancel request"
             onTapped: screen.app.agent.cancelAgentRequest()
         }
         Btn {
-            width: 264; enabled: !!screen.a.enabled && (screen.a.validPictures || 0) > 0
+            width: 264; height: 48; size: Theme.fontMd; enabled: !!screen.a.enabled && (screen.a.validPictures || 0) > 0
             selected: screen.showingBatch
             text: "Review picture batch (" + (screen.a.validPictures || 0) + ")"
             onTapped: screen.batchPreview = !screen.showingBatch
         }
     }
 
-    Column {
-        x: 16; y: 132; width: 992; spacing: 2
-        Label {
-            width: 992; font.pixelSize: Theme.fontMd
-            text: screen.a.enabled
-                ? (screen.a.count || 0) + " pending"
-                  + (screen.a.request
-                     ? "  ·  Picture request open (" + (screen.a.requestedCount || 0)
-                       + ((screen.a.requestedCount || 0) === 1 ? " product)" : " products)")
-                     : "")
-                : "Turn on agent access to share the catalogue and receive proposals."
+    Row {
+        x: 16; y: 120; spacing: 8
+        Btn {
+            objectName: "reviewFilterAll"
+            width: 124; height: 48; size: Theme.fontMd
+            selected: (screen.a.sourceFilter || "all") === "all"
+            text: "All (" + (screen.a.totalCount || 0) + ")"
+            onTapped: screen.app.agent.setSourceFilter("all")
         }
-        Label {
-            width: 992; font.pixelSize: Theme.fontSm; color: Theme.textMuted
-            visible: !!screen.a.enabled && !!screen.proposal.id
-            text: "Exchange folder: " + (screen.a.exchangeFolder || "")
-                + "  ·  Connect via napos-mcp --dir " + (screen.a.exchangeFolder || "")
-                + "  ·  Till does not call AI services."
+        Btn {
+            objectName: "reviewFilterWeb"
+            width: 172; height: 48; size: Theme.fontMd
+            selected: screen.a.sourceFilter === "web_admin"
+            text: "Web admin (" + (screen.a.webCount || 0) + ")"
+            onTapped: screen.app.agent.setSourceFilter("web_admin")
+        }
+        Btn {
+            objectName: "reviewFilterAgent"
+            width: 172; height: 48; size: Theme.fontMd
+            selected: screen.a.sourceFilter === "agent"
+            text: "MCP agent (" + (screen.a.agentCount || 0) + ")"
+            onTapped: screen.app.agent.setSourceFilter("agent")
         }
     }
 
+    Label {
+        x: 508; y: 120; width: 500; height: 48
+        verticalAlignment: Text.AlignVCenter
+        horizontalAlignment: Text.AlignRight
+        font.pixelSize: Theme.fontMd
+        color: Theme.textMuted
+        elide: Text.ElideRight
+        text: (screen.a.count || 0) + " pending shown"
+            + (screen.a.request
+                ? "  ·  Picture request (" + (screen.a.requestedCount || 0) + ")"
+                : "")
+    }
+
     Rectangle {
-        x: 16; y: 180; width: 992; height: 422; radius: Theme.radiusMd
+        x: 16; y: 176; width: 992; height: 426; radius: Theme.radiusMd
         color: Theme.surface; border.color: Theme.surfacePressed
-        visible: !screen.a.enabled || !screen.proposal.id
+        visible: !screen.proposal.id && !screen.showingBatch
         Column {
             x: 24; y: 20; width: 944; spacing: 14
             Label {
                 width: 944; font.pixelSize: Theme.fontTitle; font.bold: true
-                text: screen.a.enabled ? "No proposals to review." : "Connect an MCP client"
+                text: (screen.a.totalCount || 0) > 0
+                    ? "No pending changes match this filter."
+                    : (screen.a.enabled ? "No pending changes to review." : "No pending changes to review.")
             }
             Label {
                 width: 944; font.pixelSize: Theme.fontMd; color: Theme.textMuted; wrapMode: Text.WordWrap
-                text: screen.a.enabled
-                    ? "Waiting for proposals from your MCP client. Point it at the exchange folder below."
-                    : "Turn on agent access above to export the catalogue, then connect your MCP client to this exchange folder."
+                text: (screen.a.totalCount || 0) > 0
+                    ? "Switch the source filter above to review pending changes from other sources."
+                    : (screen.a.enabled
+                        ? "Waiting for proposals from Web administration or your MCP client. Point MCP clients at the exchange folder below."
+                        : "Pending changes submitted from Web administration appear here automatically. Turn on agent access above to also receive MCP client proposals.")
             }
             Rectangle {
                 width: 944; height: folderCol.implicitHeight + 24; radius: Theme.radiusMd
@@ -156,19 +177,72 @@ Item {
     }
 
     Rectangle {
-        x: 16; y: 180; width: 992; height: 422; radius: Theme.radiusMd
+        x: 16; y: 176; width: 992; height: 426; radius: Theme.radiusMd
         color: Theme.surface; border.color: Theme.surfacePressed
-        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
-        Label { x: 16; y: 12; width: 960; font.bold: true; text: screen.proposal.kind || "" }
-        Label { x: 16; y: 38; width: 960; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.proposal.name || "" }
+        visible: !!screen.proposal.id && !screen.showingBatch
         Row {
-            x: 16; y: 78; spacing: 24; visible: !!screen.proposal.picture
+            x: 16; y: 12; spacing: 10
+            Rectangle {
+                objectName: "reviewSourceBadge"
+                height: 28
+                width: sourceBadgeLabel.implicitWidth + 18
+                radius: 14
+                color: screen.proposal.source === "web_admin" ? Theme.selected : Theme.surfaceMuted
+                border.width: screen.proposal.source === "web_admin" ? 0 : 1
+                border.color: Theme.border
+                Label {
+                    id: sourceBadgeLabel
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    color: screen.proposal.source === "web_admin" ? Theme.textOnDark : Theme.textPrimary
+                    text: screen.proposal.sourceLabel || "MCP agent"
+                }
+            }
+            Rectangle {
+                objectName: "reviewStatusBadge"
+                height: 28
+                width: statusBadgeLabel.implicitWidth + 18
+                radius: 14
+                color: Theme.warningSurface
+                border.width: 1
+                border.color: Theme.warningBorder
+                Label {
+                    id: statusBadgeLabel
+                    anchors.centerIn: parent
+                    font.pixelSize: Theme.fontXs
+                    font.bold: true
+                    color: Theme.warningText
+                    text: screen.proposal.status || "Pending review"
+                }
+            }
+            Label {
+                height: 28
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: Theme.fontMd
+                font.bold: true
+                color: Theme.textPrimary
+                text: screen.proposal.kind || ""
+            }
+            Label {
+                objectName: "reviewSubmitterMeta"
+                height: 28
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: Theme.fontSm
+                color: Theme.textMuted
+                text: (screen.proposal.submittedBy ? "By " + screen.proposal.submittedBy : "")
+                    + (screen.proposal.submittedAt ? "  ·  " + screen.proposal.submittedAt : "")
+            }
+        }
+        Label { x: 16; y: 46; width: 960; font.pixelSize: Theme.fontHeading; font.bold: true; text: screen.proposal.name || "" }
+        Row {
+            x: 16; y: 86; spacing: 24; visible: !!screen.proposal.picture
             PicturePreview { caption: "Current picture"; picture: screen.proposal.current || "" }
             PicturePreview { caption: "Proposed picture"; picture: screen.proposal.proposed || "" }
         }
         Item {
             id: differences
-            x: 16; y: 80; width: 960; height: screen.diffPages > 1 ? 150 : 208
+            x: 16; y: 88; width: 960; height: screen.diffPages > 1 ? 150 : 204
             clip: true
             visible: !screen.proposal.picture
             Column {
@@ -188,7 +262,7 @@ Item {
         }
         Pager {
             id: diffPager
-            x: 16; y: 238; buttonWidth: 160; labelWidth: 136; barHeight: 48
+            x: 16; y: 244; buttonWidth: 160; labelWidth: 136; barHeight: 48
             prevText: "Earlier fields"; nextText: "More fields"
             page: screen.clampedDiffPage; pages: screen.diffPages
             visible: !screen.proposal.picture && screen.diffPages > 1
@@ -197,17 +271,17 @@ Item {
             }
         }
         Label {
-            x: 16; y: 296; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
-            text: screen.proposal.note ? "Agent note: " + screen.proposal.note : ""
+            x: 16; y: 302; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            text: screen.proposal.note ? "Note: " + screen.proposal.note : ""
         }
         Label {
-            x: 16; y: 350; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
+            x: 16; y: 356; width: 960; maximumLineCount: 2; wrapMode: Text.Wrap
             color: Theme.danger; text: screen.proposal.problem || ""
         }
     }
 
     Rectangle {
-        x: 16; y: 180; width: 992; height: 422; radius: Theme.radiusMd
+        x: 16; y: 176; width: 992; height: 426; radius: Theme.radiusMd
         color: Theme.surface; border.color: Theme.surfacePressed
         visible: screen.showingBatch
         Item {
@@ -294,12 +368,12 @@ Item {
     Pager {
         x: 16; y: 696; buttonWidth: 128; labelWidth: 120; barHeight: 64
         page: screen.a.page || 0; pages: screen.a.count || 1
-        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
+        visible: !!screen.proposal.id && !screen.showingBatch
         onTurned: function(delta) { screen.app.agent.turnAgent(delta) }
     }
     Row {
         x: 632; y: 696; spacing: 12
-        visible: !!screen.a.enabled && !!screen.proposal.id && !screen.showingBatch
+        visible: !!screen.proposal.id && !screen.showingBatch
         Btn {
             property string pressedTicket
             width: 182; height: 64; text: "Reject"; danger: true

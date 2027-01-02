@@ -1138,9 +1138,10 @@ def test_shop_identity_ui_field_picker_and_admin_auth_at_1024x768(
         assert till.shop_profile.website == "northstar.example"
         harness.clear()
 
-        # Switch back to Receipts & terms and open Receipt header with explicit field picker
-        harness.tap("Receipts & terms")
+        # Switch back to Receipts & branding and open Receipt header with explicit field picker
+        harness.tap("Receipts & branding")
         QTest.qWait(50)
+        harness.clear()
         app.shop.editReceiptHeader(0)
         QTest.qWait(50)
 

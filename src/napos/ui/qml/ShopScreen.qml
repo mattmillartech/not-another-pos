@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 
-// Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
+// Shop identity, receipt header/footer text, branding links, and live receipt preview.
 Item {
     required property Controller app
     id: screen
@@ -25,14 +25,14 @@ Item {
         app: screen.app
         admin: true
         section: true
-        title: "Shop & receipts"
-        backText: "Settings"
-        onBack: screen.app.go("settings")
+        title: "Shop & branding"
+        backText: "Admin"
+        onBack: screen.app.go("admin_home")
     }
 
     readonly property bool identityTab: screen.s.section === "identity"
 
-    // Left pane section switcher: Receipts & terms (default) and Shop identity.
+    // Left pane section switcher: Receipts & branding (default) and Shop identity.
     Row {
         x: 20
         y: 66
@@ -44,7 +44,7 @@ Item {
             height: 48
             size: Theme.fontMd
             selected: !screen.identityTab
-            text: "Receipts & terms"
+            text: "Receipts & branding"
             onTapped: screen.app.shop.setSection("receipts")
         }
         Btn {
@@ -58,7 +58,7 @@ Item {
         }
     }
 
-    // Left pane (Receipts & terms): shop name, currency, receipt text, cash rounding, and invoice terms.
+    // Left pane (Receipts & branding): shop name, currency, receipt text with field picker, theme & operational links.
     Column {
         visible: !screen.identityTab
         x: 20
@@ -150,39 +150,35 @@ Item {
             onClicked: screen.app.shop.editReceiptFooter()
         }
 
-        Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Cash rounding (smallest coin)" }
-
-        Row {
-            spacing: 11
-            Repeater {
-                model: screen.s.cashSteps || []
-                Btn {
-                    required property var modelData
-                    width: 178
-                    height: 48
-                    selected: screen.s.cashStep === modelData.step
-                    text: modelData.label
-                    onTapped: screen.app.shop.setCashStep(modelData.step)
-                }
-            }
-        }
-
         Label {
             width: 556
-            wrapMode: Text.WordWrap
-            font.pixelSize: Theme.fontXs
+            font.pixelSize: Theme.fontSm
             color: Theme.textMuted
-            text: "Applies to new sales, refunds, invoices, and payouts. Quick-cash bills and drawer denominations match " + (screen.s.currencyCode || "USD") + "."
+            text: "Tap any receipt line to edit text or insert shop fields."
         }
 
-        Label { font.pixelSize: Theme.fontSm; color: Theme.textMuted; text: "Default invoice payment terms" }
+        Item { width: 1; height: 4 }
 
-        Row {
-            spacing: 8
-            Repeater {
-                model: screen.s.terms || []
-                Btn { required property var modelData; width: 133; height: 48; selected: modelData.on; text: modelData.label; onTapped: screen.app.shop.setDefaultInvoiceTerm(modelData.key) }
-            }
+        Label { font.pixelSize: Theme.fontMd; color: Theme.textMuted; text: "Theme, logo & presentation" }
+
+        Btn {
+            objectName: "shopThemeBrandingBtn"
+            width: 556
+            height: 64
+            text: "Theme & branding"
+            note: screen.s.brandingSummary || "Classic NAPOS"
+            onTapped: screen.app.go("branding")
+        }
+
+        Item { width: 1; height: 8 }
+
+        Btn {
+            objectName: "shopOperationalSettingsBtn"
+            width: 556
+            height: 64
+            text: "Operational settings"
+            note: "Cash rounding, invoice terms, devices & security"
+            onTapped: screen.app.go("settings")
         }
     }
 

@@ -11,6 +11,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 from PySide6.QtQml import QmlElement, QmlUncreatable
 
 from ..devices import Patience, ReceiptPrinter, escpos
+from ..domain.branding import resolve_theme
 from ..domain.invoices import TERM_DAYS, TERMS
 from ..domain.money import CURRENCIES, QUICK_CURRENCIES, active_currency, cash_step_label, currency_spec
 from ..domain.receipt import code128b_bars, sample_receipt, sample_receipt_barcode
@@ -103,6 +104,16 @@ class ShopController(QObject):
         clerk = self._seller() or next(iter(self._host.till.clerks()), "Alex")
         return sample_receipt(self._host.till.shop_profile, when=when, clerk=clerk)
 
+    def _branding_summary(self) -> str:
+        branding = self._host.till.branding
+        theme_name = resolve_theme(branding.theme).name
+        if not branding.has_logo:
+            return f"{theme_name} · No logo"
+        places = [
+            label for label, on in (("clerk header", branding.header_logo), ("receipt", branding.receipt_logo)) if on
+        ]
+        return f"{theme_name} · Logo on {' & '.join(places)}" if places else f"{theme_name} · Logo saved"
+
     def _identity_picker_tokens(self) -> tuple[dict[str, Any], ...]:
         profile = self._host.till.shop_profile.normalized()
         return tuple(
@@ -186,6 +197,7 @@ class ShopController(QObject):
                 all_blocked=all_blocked,
                 lock_note=picker_lock_note,
             ),
+            "brandingSummary": self._branding_summary(),
             "cashStep": profile.cash_step,
             "cashSteps": [{"step": s, "label": cash_step_label(s, spec)} for s in spec.cash_steps],
             "paperColumns": columns,
@@ -205,7 +217,7 @@ class ShopController(QObject):
 
     @Property(dict, notify=changed)
     def view(self) -> dict[str, Any]:
-        return self.build_view() if self._host.screen() == "shop" and self._host.elevated() else {}
+        return self.build_view() if self._host.screen() in ("shop", "settings") and self._host.elevated() else {}
 
     @Slot(str)
     def setSection(self, section: str) -> None:
@@ -424,14 +436,14 @@ class ShopController(QObject):
     @Slot(int)
     def setCashStep(self, step: int) -> None:
         spec = currency_spec(self._host.till.shop_profile.currency_code)
-        if not (self._host.elevated() and self._host.screen() == "shop") or step not in spec.cash_steps:
+        if not (self._host.elevated() and self._host.screen() in ("settings", "shop")) or step not in spec.cash_steps:
             return
         problem = self._save_shop_profile(replace(self._host.till.shop_profile, cash_step=step))
         self._host.emit(problem)
 
     @Slot(str)
     def setDefaultInvoiceTerm(self, term: str) -> None:
-        if not (self._host.elevated() and self._host.screen() == "shop") or term not in TERM_DAYS:
+        if not (self._host.elevated() and self._host.screen() in ("settings", "shop")) or term not in TERM_DAYS:
             return
         problem = ""
         try:

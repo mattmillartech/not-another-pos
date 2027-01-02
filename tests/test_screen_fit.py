@@ -985,25 +985,27 @@ def test_cash_rounding_is_set_on_shop_and_settings_fits_four_codes(shop: Shop) -
         app.saveCode()
     assert len(app.view["codes"]) == 4
     shop.clear()
-    assert not any("rounding" in words.text for words in shop.words())
-
-    app.go("shop")
     for label, step in (("5\u00a2", 5), ("10\u00a2", 10), ("Off (1\u00a2)", 1)):
         shop.tap(label)
         assert app.till.cash_step == step
         shop.clear()
 
+    app.go("shop")
+    assert not any("Cash rounding (smallest coin)" in words.text for words in shop.words())
+    assert not any(words.text == "5\u00a2" for words in shop.words())
+    shop.clear()
+
 
 def test_settings_and_shop_screen_fit(shop: Shop) -> None:
     app = shop.app
     shop.admin("settings")
-    shop.read("Shop & receipts")
+    shop.read("Shop & branding")
     shop.read("Other payment methods")
     shop.clear()
 
-    shop.tap("Shop & receipts")
+    shop.tap("Shop & branding")
     assert app.view["screen"] == "shop"
-    shop.read("Shop & receipts")
+    shop.read("Shop & branding")
     shop.read("Shop name")
     shop.read("Receipt header")
     shop.read("Receipt footer")
@@ -1100,7 +1102,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         app.toggleAgent()  # The controller has no admin authorization yet.
         assert not exchange.exists()
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
         shop.read(
@@ -1108,7 +1110,7 @@ def test_agent_reviews_fit_and_require_a_fresh_passcode(shop: Shop, tmp_path: Pa
         )
         shop.clear()
         shop.tap("Agent access: off")
-        shop.read("No proposals to review.")
+        shop.read("No pending changes to review.")
         shop.read(str(exchange))
         shop.read(f"napos-mcp --dir {exchange}")
         shop.clear()
@@ -1190,7 +1192,7 @@ def test_agent_diff_pages_with_buttons_and_fits_without_swiping(
     try:
         app.start("Alex")
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.tap("Agent access: off")
 
         image = QImage(320, 240, QImage.Format.Format_RGB32)
@@ -1288,7 +1290,7 @@ def test_agent_screen_cancel_request_batch_validation_and_separate_errors(
     try:
         app.start("Alex")
         shop.admin("admin_home")
-        shop.tap("Agent proposals")
+        shop.tap("Review changes")
         shop.tap("Agent access: off")
         app.askAgentPictures()
         connector = Connector(exchange)
