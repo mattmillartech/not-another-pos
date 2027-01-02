@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import gc
 import hashlib
 import importlib.metadata
 import importlib.util
@@ -3334,7 +3335,7 @@ def check_devices() -> None:
 
 
 def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = None) -> None:
-    from PySide6.QtCore import QUrl
+    from PySide6.QtCore import QCoreApplication, QEvent, QUrl
     from PySide6.QtQml import QQmlComponent
     from PySide6.QtQuick import QQuickView
     from PySide6.QtWidgets import QApplication
@@ -3345,92 +3346,116 @@ def check_screens(*, exercise_workflows: bool = False, prefix: Path | None = Non
     from napos.ui.pictures import PICTURE_PROVIDER, PictureProvider
     from napos.ui.window import CUSTOMER_QML, QML, make_view, use_bundled_font
 
+    def _drain_deferred_deletes(qt_app: QApplication) -> None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+        qt_app.processEvents()
+
     app = QApplication(sys.argv[:1])
-    use_bundled_font()
-    printer = ReceiptPrinterSimulator()
-    scale = ScaleSimulator()
-    controller = Controller(till=demo_till(), printer=printer, scale=scale)
-    view = make_view(controller, mode="demo")  # raises with the QML errors if a screen will not load
+    controller: Controller | None = None
+    view: QQuickView | None = None
+    customer: QQuickView | None = None
+    try:
+        use_bundled_font()
+        printer = ReceiptPrinterSimulator()
+        scale = ScaleSimulator()
+        controller = Controller(till=demo_till(), printer=printer, scale=scale)
+        view = make_view(controller, mode="demo")  # raises with the QML errors if a screen will not load
 
-    customer = QQuickView()
-    customer.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
-    customer.setInitialProperties({"app": controller})
-    customer.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
-    require(
-        customer.status() == QQuickView.Status.Ready,
-        f"CustomerScreen.qml failed to load: {'; '.join(e.toString() for e in customer.errors())}",
-    )
-
-    qml_dir = QML.parent
-    for component_name in ("NameScreen.qml", "Keypad.qml"):
-        component = QQmlComponent(view.engine(), QUrl.fromLocalFile(str(qml_dir / component_name)))
+        customer = QQuickView()
+        customer.engine().addImageProvider(PICTURE_PROVIDER, PictureProvider(controller.picture_bytes))
+        customer.setInitialProperties({"app": controller})
+        customer.setSource(QUrl.fromLocalFile(str(CUSTOMER_QML)))
         require(
-            component.status() == QQmlComponent.Status.Ready,
-            f"{component_name} failed to compile: {'; '.join(e.toString() for e in component.errors())}",
-        )
-        obj = component.createWithInitialProperties({"app": controller})
-        require(
-            obj is not None and not component.isError(),
-            f"{component_name} failed to instantiate: {'; '.join(e.toString() for e in component.errors())}",
-        )
-        del obj, component
-
-    if exercise_workflows:
-        view.show()
-        customer.show()
-        app.processEvents()
-
-        # 1. Start shift and verify application-owned on-screen keyboard (NameScreen / nameKey).
-        controller.start("Alex")
-        controller.openSearch()
-        controller.nameKey("a")
-        controller.nameKey("p")
-        app.processEvents()
-        require(
-            controller._naming is not None and controller._naming.text.lower() == "ap",
-            "On-screen keyboard (nameKey) workflow did not update naming buffer",
-        )
-        controller.nameCancel()
-        app.processEvents()
-
-        # 2. Add a catalog item to cart.
-        product_key = next(
-            (key for key, product in controller.products.items() if not product.weighed and product.price > 0),
-            None,
-        )
-        require(product_key is not None, "No non-weighed demo product found in catalog")
-        assert product_key is not None
-        controller.tap(product_key)
-        app.processEvents()
-        require(
-            controller.sale.total > 0 and len(controller.sale.lines) == 1,
-            f"Catalog/cart workflow failed: total={controller.sale.total}, lines={len(controller.sale.lines)}",
+            customer.status() == QQuickView.Status.Ready,
+            f"CustomerScreen.qml failed to load: {'; '.join(e.toString() for e in customer.errors())}",
         )
 
-        # 3. Tender exact cash and verify simulated receipt printer output.
-        controller.go("pay")
-        controller.payMode("cash")
-        controller.quickCash(controller.sale.total)
-        controller.acceptCash()
+        qml_dir = QML.parent
+        for component_name in ("NameScreen.qml", "Keypad.qml"):
+            component = QQmlComponent(view.engine(), QUrl.fromLocalFile(str(qml_dir / component_name)))
+            require(
+                component.status() == QQmlComponent.Status.Ready,
+                f"{component_name} failed to compile: {'; '.join(e.toString() for e in component.errors())}",
+            )
+            obj = component.createWithInitialProperties({"app": controller})
+            try:
+                require(
+                    obj is not None and not component.isError(),
+                    f"{component_name} failed to instantiate: {'; '.join(e.toString() for e in component.errors())}",
+                )
+            finally:
+                if obj is not None:
+                    obj.deleteLater()
+                del obj, component
+                _drain_deferred_deletes(app)
+
+        if exercise_workflows:
+            view.show()
+            customer.show()
+            app.processEvents()
+
+            # 1. Start shift and verify application-owned on-screen keyboard (NameScreen / nameKey).
+            controller.start("Alex")
+            controller.openSearch()
+            controller.nameKey("a")
+            controller.nameKey("p")
+            app.processEvents()
+            require(
+                controller._naming is not None and controller._naming.text.lower() == "ap",
+                "On-screen keyboard (nameKey) workflow did not update naming buffer",
+            )
+            controller.nameCancel()
+            app.processEvents()
+
+            # 2. Add a catalog item to cart.
+            product_key = next(
+                (key for key, product in controller.products.items() if not product.weighed and product.price > 0),
+                None,
+            )
+            require(product_key is not None, "No non-weighed demo product found in catalog")
+            assert product_key is not None
+            controller.tap(product_key)
+            app.processEvents()
+            require(
+                controller.sale.total > 0 and len(controller.sale.lines) == 1,
+                f"Catalog/cart workflow failed: total={controller.sale.total}, lines={len(controller.sale.lines)}",
+            )
+
+            # 3. Tender exact cash and verify simulated receipt printer output.
+            controller.go("pay")
+            controller.payMode("cash")
+            controller.quickCash(controller.sale.total)
+            controller.acceptCash()
+            app.processEvents()
+            require(
+                len(printer.printed) >= 1,
+                "Cash tender workflow did not produce a simulated receipt",
+            )
+
+            # 4. Simulated serial scale workflow.
+            check_devices()
+
+            if prefix is not None:
+                check_no_system_qt_fallback(prefix)
+    finally:
+        if customer is not None:
+            customer.close()
+            if not customer.source().isEmpty():
+                customer.setSource(QUrl())
+            customer.deleteLater()
+        if view is not None:
+            view.close()
+            if not view.source().isEmpty():
+                view.setSource(QUrl())
+            view.deleteLater()
+        _drain_deferred_deletes(app)
+        if controller is not None:
+            controller.close()
+        _drain_deferred_deletes(app)
+        del customer, view, controller
+        gc.collect()
         app.processEvents()
-        require(
-            len(printer.printed) >= 1,
-            "Cash tender workflow did not produce a simulated receipt",
-        )
-
-        # 4. Simulated serial scale workflow.
-        check_devices()
-
-        if prefix is not None:
-            check_no_system_qt_fallback(prefix)
-
-        customer.close()
-        view.close()
-        app.processEvents()
-
-    customer.setSource(QUrl())
-    view.setSource(QUrl())
-    del customer, view, controller, app
+        del app
     if exercise_workflows:
         print("ok: full startup, customer display, catalog/cart/tender/receipt, scale, and on-screen keyboard verified")
     else:
