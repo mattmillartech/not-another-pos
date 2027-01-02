@@ -67,7 +67,9 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked ruff format --check .
       - run: uv run --locked python scripts/lint_qml.py
-      - run: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/windows/napos-kiosk-watch.pyw
+      - run: uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw
+      - name: Verify release license and version gate
+        run: uv run --no-project python packaging/ci/check_installed.py verify-release-gate
       - name: Lint packaging shell scripts
         if: runner.os == 'Linux'
         shell: bash
@@ -217,6 +219,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
+      - name: Verify release license and version gate
+        run: uv run --no-project python packaging/ci/check_installed.py verify-release-gate
       - name: Build the .deb
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -275,6 +279,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
+      - name: Verify release license and version gate
+        run: uv run --no-project python packaging/ci/check_installed.py verify-release-gate
       - name: Build the package from the PKGBUILD
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -333,6 +339,8 @@ jobs:
           version: ${{ env.UV_VERSION }}
           python-version: "3.15"
           enable-cache: false
+      - name: Verify release license and version gate
+        run: uv run --no-project python packaging/ci/check_installed.py verify-release-gate
       - name: Build the .rpm
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -391,6 +399,8 @@ jobs:
       # A file an earlier build left behind must not reach the installer; the install job looks.
       - name: Leave a file from an earlier build
         run: New-Item -ItemType File -Force build/payload/napos-runtime/left-by-an-earlier-build.txt | Out-Null
+      - name: Verify release license and version gate
+        run: uv run --no-project python packaging/ci/check_installed.py verify-release-gate
       - name: Build the installer
         run: ./packaging/ci/build-windows.ps1
       - name: Generate SHA-256 checksums

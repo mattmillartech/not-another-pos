@@ -1,9 +1,9 @@
 [project]
 name = "not-another-pos"
-version = "0.0.1"
-description = "A free and open-source point of sale for small shops and market stalls"
+version = "0.0.2"
+description = "A source-available, offline-first point of sale for small shops and market stalls"
 readme = "README.md"
-license = "GPL-3.0-or-later"
+license = "BUSL-1.1"
 requires-python = ">=3.12"
 dependencies = [
     "PySide6-Essentials==6.12.1",
