@@ -1068,6 +1068,95 @@ def test_workflow_probe_exercises_core_journeys_and_zero_fallback(tmp_path: Path
     assert "QtQuick.Controls.Basic" in summary["qml_modules"]
 
 
+def test_check_screens_closes_controller_and_drains_deferred_deletes_before_app_teardown(tmp_path: Path) -> None:
+    rc = _load_compliance_module()
+    env = rc.build_clean_qt_env(
+        dict(os.environ),
+        backend="offscreen",
+        cache_mode="cold",
+        cache_dir=tmp_path / "cold-cache",
+        enable_trace=False,
+    )
+    probe_code = (
+        "import gc, importlib.util, json\n"
+        "from PySide6 import QtWidgets\n"
+        "from PySide6.QtCore import QCoreApplication, QEvent\n"
+        "from napos.ui.controller import Controller\n"
+        "events = []\n"
+        "closed_states = []\n"
+        "app_alive_during_teardown = []\n"
+        "orig_close = Controller.close\n"
+        "def tracked_close(self):\n"
+        "    app_alive_during_teardown.append(QCoreApplication.instance() is not None)\n"
+        "    events.append('controller.close')\n"
+        "    orig_close(self)\n"
+        "    closed_states.append(bool(self._closed))\n"
+        "Controller.close = tracked_close\n"
+        "orig_send = QCoreApplication.sendPostedEvents\n"
+        "def tracked_send(receiver=None, event_type=0):\n"
+        "    if int(event_type) == int(QEvent.Type.DeferredDelete):\n"
+        "        app_alive_during_teardown.append(QCoreApplication.instance() is not None)\n"
+        "        events.append('deferred_delete_drain')\n"
+        "    return orig_send(receiver, event_type)\n"
+        "QCoreApplication.sendPostedEvents = staticmethod(tracked_send)\n"
+        "orig_gc_collect = gc.collect\n"
+        "def tracked_gc_collect(*args, **kwargs):\n"
+        "    app_alive_during_teardown.append(QCoreApplication.instance() is not None)\n"
+        "    events.append('gc.collect')\n"
+        "    return orig_gc_collect(*args, **kwargs)\n"
+        "gc.collect = tracked_gc_collect\n"
+        "OrigQApp = QtWidgets.QApplication\n"
+        "class TrackedQApplication(OrigQApp):\n"
+        "    def processEvents(self, *args, **kwargs):\n"
+        "        if 'gc.collect' in events:\n"
+        "            app_alive_during_teardown.append(QCoreApplication.instance() is not None)\n"
+        "            events.append('final.processEvents')\n"
+        "        return super().processEvents(*args, **kwargs)\n"
+        "QtWidgets.QApplication = TrackedQApplication\n"
+        f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})\n"
+        "mod = importlib.util.module_from_spec(spec)\n"
+        "spec.loader.exec_module(mod)\n"
+        "mod.check_screens(exercise_workflows=True)\n"
+        "events.append('check_screens.returned')\n"
+        "print('TEARDOWN_JSON:' + json.dumps({\n"
+        "    'events': events,\n"
+        "    'closed_states': closed_states,\n"
+        "    'app_alive_during_teardown': app_alive_during_teardown,\n"
+        "}))\n"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert proc.returncode == 0, combined
+    marker_lines = [line for line in (proc.stdout or "").splitlines() if line.startswith("TEARDOWN_JSON:")]
+    assert len(marker_lines) == 1, combined
+    payload = json.loads(marker_lines[0].removeprefix("TEARDOWN_JSON:"))
+    events: list[str] = payload["events"]
+    assert payload["closed_states"] == [True], payload
+    assert payload["app_alive_during_teardown"] and all(payload["app_alive_during_teardown"]), payload
+    assert "controller.close" in events, events
+    assert "gc.collect" in events, events
+    assert "final.processEvents" in events, events
+    assert events[-1] == "check_screens.returned", events
+
+    close_idx = events.index("controller.close")
+    gc_idx = events.index("gc.collect")
+    final_pe_idx = events.index("final.processEvents")
+    drain_indices = [idx for idx, name in enumerate(events) if name == "deferred_delete_drain"]
+
+    # Ad-hoc QQmlComponent probes (NameScreen.qml, Keypad.qml) and view/customer teardown drain before controller.close().
+    assert len([idx for idx in drain_indices if idx < close_idx]) >= 3, events
+    # Post-close DeferredDelete drain happens after controller.close() and before gc.collect() / final processEvents().
+    assert any(close_idx < idx < gc_idx for idx in drain_indices), events
+    assert close_idx < gc_idx < final_pe_idx < len(events) - 1, events
+
+
 def test_wait_for_qt_condition_converges_and_times_out() -> None:
     rc = _load_compliance_module()
 
