@@ -36,6 +36,8 @@ from napos.domain.receipt import (
 )
 from napos.domain.shop import (
     IDENTITY_TOKENS,
+    LEGACY_MAX_HEADER_TEXT_LEN,
+    LEGACY_MAX_SHOP_TEXT_LEN,
     MAX_IDENTITY_FIELD_LEN,
     MAX_RECEIPT_LINE_LEN,
     MAX_SHOP_NAME_LEN,
@@ -162,9 +164,11 @@ def test_shop_profile_structured_identity_validation_and_clerk_header_fallback()
         replace(clean, **{field: "x" * limit}).check()
         with pytest.raises(ValueError, match=f"at most {limit}"):
             replace(clean, **{field: "x" * (limit + 1)}).check()
-    replace(clean, receipt_header=("x" * MAX_RECEIPT_LINE_LEN) + "\n" + ("y" * MAX_RECEIPT_LINE_LEN)).check()
-    with pytest.raises(ValueError, match=f"at most {MAX_RECEIPT_LINE_LEN}"):
-        replace(clean, receipt_header="x" * (MAX_RECEIPT_LINE_LEN + 1)).check()
+    replace(
+        clean, receipt_header=("x" * LEGACY_MAX_SHOP_TEXT_LEN) + "\n" + ("y" * (LEGACY_MAX_SHOP_TEXT_LEN - 1))
+    ).check()
+    with pytest.raises(ValueError, match=f"at most {LEGACY_MAX_HEADER_TEXT_LEN}"):
+        replace(clean, receipt_header="x" * (LEGACY_MAX_HEADER_TEXT_LEN + 1)).check()
 
 
 def test_dynamic_token_updates_empty_clear_and_fallback(tmp_path: Path) -> None:
@@ -286,6 +290,85 @@ def test_identity_token_resolution_literal_text_unset_omission_and_safety() -> N
     web_only = ShopProfile(name="North Star Bakery", phone="", website="northstar.example", social="@northstarbake")
     assert resolve_identity_text("Tel: {phone} Web: {website}", web_only) == "Web: northstar.example"
     assert resolve_identity_text("Call {phone} or visit {website}", web_only) == "visit northstar.example"
+    # Preserved literal prefix before an unset first token must not leave an orphan conjunction (or/and/&),
+    # while both token orders and preceding set segments keep needed conjunctions intact.
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Call: {phone} or Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="", website="example.com"),
+        )
+        == "Thanks for shopping Web: example.com"
+    )
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Call: {phone} or Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website=""),
+        )
+        == "Thanks for shopping Call: (555) 019-2834"
+    )
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Web: {website} or Call: {phone}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website=""),
+        )
+        == "Thanks for shopping Call: (555) 019-2834"
+    )
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Call: {phone} and Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="", website="example.com"),
+        )
+        == "Thanks for shopping Web: example.com"
+    )
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Call: {phone} & Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="", website="example.com"),
+        )
+        == "Thanks for shopping Web: example.com"
+    )
+    assert (
+        resolve_identity_text(
+            "Call: {phone} or Web: {website} or Social: {social}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website="", social="@northstarbake"),
+        )
+        == "Call: (555) 019-2834 or Social: @northstarbake"
+    )
+    assert (
+        resolve_identity_text(
+            "Thanks for shopping Call: {phone} or Web: {website} or Social: {social}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website="", social="@northstarbake"),
+        )
+        == "Thanks for shopping Call: (555) 019-2834 or Social: @northstarbake"
+    )
+    assert (
+        resolve_identity_text(
+            "Call: {phone} and Web: {website} & Social: {social}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website="", social="@northstarbake"),
+        )
+        == "Call: (555) 019-2834 & Social: @northstarbake"
+    )
+    assert (
+        resolve_identity_text(
+            "Visit {shop_name} · Call: {phone} or Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="", website="example.com"),
+        )
+        == "Visit North Star Bakery · Web: example.com"
+    )
+    assert (
+        resolve_identity_text(
+            "Visit {shop_name} · Call: {phone} or Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="(555) 019-2834", website="example.com"),
+        )
+        == "Visit North Star Bakery · Call: (555) 019-2834 or Web: example.com"
+    )
+    assert (
+        resolve_identity_text(
+            "{shop_name} Call: {phone} or Web: {website}",
+            ShopProfile(name="North Star Bakery", phone="", website="example.com"),
+        )
+        == "North Star Bakery Web: example.com"
+    )
     assert (
         resolve_identity_text(
             "Phone: {phone}  Web: {website}  IG: {social}",
@@ -549,6 +632,35 @@ def test_config_bundle_multi_till_sync_legacy_import_and_path_safety(tmp_path: P
             assert legacy_dst.shop_profile.phone == ""
             assert preview_config_import(legacy_dst, legacy_parsed, actor="Admin").changes == ()
             assert import_config(legacy_dst, legacy_parsed, actor="Admin").applied_changes == 0
+
+            # Valid legacy v1 bundle with pre-PR 160-char shop.name/receipt_footer and 320-char receipt_header
+            # restores safely without silent truncation and remains editable on unrelated fields.
+            legacy_long_name = "N" * LEGACY_MAX_SHOP_TEXT_LEN
+            legacy_long_footer = "F" * LEGACY_MAX_SHOP_TEXT_LEN
+            legacy_long_header = ("H" * LEGACY_MAX_SHOP_TEXT_LEN) + "\n" + ("J" * (LEGACY_MAX_SHOP_TEXT_LEN - 1))
+            assert len(legacy_long_header) == LEGACY_MAX_HEADER_TEXT_LEN
+            legacy_long_raw = json.loads(serialize_config_bundle(build_config_bundle(src.store)))
+            for key in ("short_name", "phone", "website", "address", "social"):
+                legacy_long_raw["config"]["shop"].pop(key, None)
+            legacy_long_raw["config"]["shop"]["name"] = legacy_long_name
+            legacy_long_raw["config"]["shop"]["receipt_footer"] = legacy_long_footer
+            legacy_long_raw["config"]["shop"]["receipt_header"] = legacy_long_header
+            legacy_long_parsed = parse_config_bundle(json.dumps(legacy_long_raw))
+            assert legacy_long_parsed.shop.name == legacy_long_name
+            assert legacy_long_parsed.shop.receipt_footer == legacy_long_footer
+            assert legacy_long_parsed.shop.receipt_header == legacy_long_header
+
+            import_config(legacy_dst, legacy_long_parsed, actor="Admin")
+            assert legacy_dst.shop_profile.name == legacy_long_name
+            assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
+            assert legacy_dst.shop_profile.receipt_header == legacy_long_header
+            assert import_config(legacy_dst, legacy_long_parsed, actor="Admin").applied_changes == 0
+
+            # Editing an unrelated structured field preserves the restored legacy lengths intact.
+            legacy_dst.set_shop_profile(replace(legacy_dst.shop_profile, phone="(555) 019-2834"))
+            assert legacy_dst.shop_profile.name == legacy_long_name
+            assert legacy_dst.shop_profile.receipt_footer == legacy_long_footer
+            assert legacy_dst.shop_profile.phone == "(555) 019-2834"
         finally:
             legacy_dst.close()
 

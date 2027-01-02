@@ -12,15 +12,17 @@ MAX_SHOP_NAME_LEN = 80
 MAX_IDENTITY_FIELD_LEN = 120
 MAX_RECEIPT_LINE_LEN = 120
 MAX_RECEIPT_HEADER_LEN = MAX_RECEIPT_LINE_LEN * MAX_HEADER_LINES + (MAX_HEADER_LINES - 1)
+LEGACY_MAX_SHOP_TEXT_LEN = 160
+LEGACY_MAX_HEADER_TEXT_LEN = 320
 
 SHOP_FIELD_MAX_LENGTHS: dict[str, int] = {
-    "name": MAX_SHOP_NAME_LEN,
+    "name": LEGACY_MAX_SHOP_TEXT_LEN,
     "short_name": MAX_SHOP_NAME_LEN,
     "phone": MAX_IDENTITY_FIELD_LEN,
     "website": MAX_IDENTITY_FIELD_LEN,
     "address": MAX_IDENTITY_FIELD_LEN,
     "social": MAX_IDENTITY_FIELD_LEN,
-    "receipt_footer": MAX_RECEIPT_LINE_LEN,
+    "receipt_footer": LEGACY_MAX_SHOP_TEXT_LEN,
 }
 
 
@@ -112,7 +114,9 @@ def _resolve_clause(clause: str, values: dict[str, str]) -> str:
     gaps.append(clause[matches[-1].end() :])
 
     out: list[str] = []
+    has_emitted_token = False
     prev_dropped = False
+    dropped_joined_prev = False
     pending_close = ""
 
     for idx, val in enumerate(resolved_vals):
@@ -124,14 +128,18 @@ def _resolve_clause(clause: str, values: dict[str, str]) -> str:
             pending_close = ""
 
         if val:
-            if prev_dropped and not out:
+            if prev_dropped and not dropped_joined_prev:
                 gap = _LEADING_CONJUNCTION_RE.sub("", gap)
             if out and gap and not gap[0].isspace() and not out[-1].endswith(" "):
                 out.append(" ")
             out.append(gap)
             out.append(val)
+            has_emitted_token = True
             prev_dropped = False
+            dropped_joined_prev = False
         else:
+            if not prev_dropped:
+                dropped_joined_prev = has_emitted_token and bool(_LEADING_CONJUNCTION_RE.match(gap))
             if idx == 0:
                 independent = _extract_independent_prefix(gap)
                 if independent:
@@ -291,9 +299,8 @@ class ShopProfile:
                 raise ValueError(f"{label} must be at most {limit} characters")
         if has_control_char(self.receipt_header, allow_newlines=True):
             raise ValueError("receipt header contains unsupported control characters")
+        if len(self.receipt_header) > LEGACY_MAX_HEADER_TEXT_LEN:
+            raise ValueError(f"receipt header must be at most {LEGACY_MAX_HEADER_TEXT_LEN} characters")
         lines = self.header_lines
         if len(lines) > MAX_HEADER_LINES:
             raise ValueError(f"receipt header can have at most {MAX_HEADER_LINES} lines")
-        for line in lines:
-            if len(line) > MAX_RECEIPT_LINE_LEN:
-                raise ValueError(f"receipt header line must be at most {MAX_RECEIPT_LINE_LEN} characters")
