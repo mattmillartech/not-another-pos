@@ -2,7 +2,7 @@ pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic as Controls
 
-// Shop identity, receipt header/footer text, cash rounding, invoice terms, and live receipt preview.
+// Shop identity, receipt header/footer text, branding links, and live receipt preview.
 Item {
     required property Controller app
     id: screen
@@ -32,7 +32,7 @@ Item {
 
     readonly property bool identityTab: screen.s.section === "identity"
 
-    // Left pane section switcher: Receipts & terms (default) and Shop identity.
+    // Left pane section switcher: Receipts & branding (default) and Shop identity.
     Row {
         x: 20
         y: 68
@@ -44,7 +44,7 @@ Item {
             height: 48
             size: Theme.fontMd
             selected: !screen.identityTab
-            text: "Receipts & terms"
+            text: "Receipts & branding"
             onTapped: screen.app.shop.setSection("receipts")
         }
         Btn {
@@ -58,7 +58,7 @@ Item {
         }
     }
 
-    // Left pane (Receipts & terms): shop name, receipt text with field picker, cash rounding, invoice terms.
+    // Left pane (Receipts & branding): shop name, receipt text with field picker, theme & operational links.
     Column {
         visible: !screen.identityTab
         x: 20
