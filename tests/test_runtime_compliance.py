@@ -1130,6 +1130,7 @@ def test_check_screens_closes_controller_and_drains_deferred_deletes_before_app_
         capture_output=True,
         text=True,
         check=False,
+        timeout=60,
     )
     combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
     assert proc.returncode == 0, combined
@@ -1154,6 +1155,234 @@ def test_check_screens_closes_controller_and_drains_deferred_deletes_before_app_
     # Post-close DeferredDelete drain happens after controller.close() and before gc.collect() / final processEvents().
     assert any(close_idx < idx < gc_idx for idx in drain_indices), events
     assert close_idx < gc_idx < final_pe_idx < len(events) - 1, events
+
+
+def test_wait_for_qt_condition_converges_and_times_out() -> None:
+    rc = _load_compliance_module()
+
+    class _FakeApp:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def processEvents(self, *_args: object) -> None:
+            self.calls += 1
+
+    fake_app = _FakeApp()
+    assert rc._wait_for_qt_condition(fake_app, lambda: True, timeout_s=0.1) is True
+    assert fake_app.calls == 0
+
+    assert (
+        rc._wait_for_qt_condition(fake_app, lambda: fake_app.calls >= 3, timeout_s=0.5, poll_interval_s=0.001) is True
+    )
+    assert fake_app.calls == 3
+
+    slow_app = _FakeApp()
+    assert rc._wait_for_qt_condition(slow_app, lambda: False, timeout_s=0.03, poll_interval_s=0.005) is False
+    assert slow_app.calls >= 1
+
+
+def test_workflow_probe_waits_for_delayed_async_receipt_print(tmp_path: Path) -> None:
+    """Issue #506 regression: delayed background receipt worker must synchronize deterministically."""
+    rc = _load_compliance_module()
+    env = rc.build_clean_qt_env(
+        dict(os.environ),
+        backend="offscreen",
+        cache_mode="normal",
+        cache_dir=tmp_path / "normal-cache",
+        enable_trace=False,
+    )
+    probe_code = "\n".join(
+        [
+            "import importlib.util, time",
+            "from napos.devices import ReceiptPrinterSimulator",
+            "orig = ReceiptPrinterSimulator.print_receipt",
+            "def delayed(self, lines, *, reprint=False, barcode='', logo=b''):",
+            "    time.sleep(0.08)",
+            "    return orig(self, lines, reprint=reprint, barcode=barcode, logo=logo)",
+            "ReceiptPrinterSimulator.print_receipt = delayed",
+            f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})",
+            "mod = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(mod)",
+            "mod.check_screens(exercise_workflows=True)",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert proc.returncode == 0, combined
+    assert (
+        "ok: full startup, customer display, catalog/cart/tender/receipt, scale, and on-screen keyboard verified"
+        in combined
+    )
+
+
+def test_workflow_probe_waits_for_withheld_async_receipt_barrier(tmp_path: Path) -> None:
+    """Issue #506 regression: deterministic barrier withholds print worker past the first Qt pump."""
+    rc = _load_compliance_module()
+    env = rc.build_clean_qt_env(
+        dict(os.environ),
+        backend="offscreen",
+        cache_mode="normal",
+        cache_dir=tmp_path / "barrier-cache",
+        enable_trace=False,
+    )
+    probe_code = "\n".join(
+        [
+            "import importlib.util, threading",
+            "from PySide6.QtWidgets import QApplication",
+            "from napos.devices import ReceiptPrinterSimulator",
+            "from napos.ui.controller import Controller",
+            "accepted = threading.Event()",
+            "worker_entered = threading.Event()",
+            "release_worker = threading.Event()",
+            "post_accept_pumps = 0",
+            "orig_accept = Controller.acceptCash",
+            "def wrapped_accept(self):",
+            "    result = orig_accept(self)",
+            "    accepted.set()",
+            "    return result",
+            "Controller.acceptCash = wrapped_accept",
+            "orig_print = ReceiptPrinterSimulator.print_receipt",
+            "def gated_print(self, lines, *, reprint=False, barcode='', logo=b''):",
+            "    worker_entered.set()",
+            "    if not release_worker.wait(timeout=5.0):",
+            "        raise RuntimeError('test barrier was never released')",
+            "    return orig_print(self, lines, reprint=reprint, barcode=barcode, logo=logo)",
+            "ReceiptPrinterSimulator.print_receipt = gated_print",
+            "orig_process_events = QApplication.processEvents",
+            "def wrapped_process_events(*args, **kwargs):",
+            "    global post_accept_pumps",
+            "    if args and isinstance(args[0], QApplication):",
+            "        args = args[1:]",
+            "    result = orig_process_events(*args, **kwargs)",
+            "    if accepted.is_set() and not release_worker.is_set():",
+            "        post_accept_pumps += 1",
+            "        if post_accept_pumps == 1:",
+            "            assert worker_entered.wait(timeout=5.0), 'print worker never started'",
+            "        elif post_accept_pumps >= 2:",
+            "            release_worker.set()",
+            "    return result",
+            "QApplication.processEvents = wrapped_process_events",
+            f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})",
+            "mod = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(mod)",
+            "mod.check_screens(exercise_workflows=True)",
+            "assert worker_entered.is_set() and release_worker.is_set() and post_accept_pumps >= 2",
+            "print(f'barrier-ok pumps={post_accept_pumps}')",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", probe_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert proc.returncode == 0, combined
+    assert "barrier-ok pumps=2" in combined
+    assert (
+        "ok: full startup, customer display, catalog/cart/tender/receipt, scale, and on-screen keyboard verified"
+        in combined
+    )
+
+
+def test_workflow_probe_fails_closed_when_receipt_not_emitted_or_printer_errors(tmp_path: Path) -> None:
+    """Issue #506 regression: receipt gate must fail closed on missing output, printer errors, or hung worker."""
+    rc = _load_compliance_module()
+    env = rc.build_clean_qt_env(
+        dict(os.environ),
+        backend="offscreen",
+        cache_mode="normal",
+        cache_dir=tmp_path / "fail-closed-cache",
+        enable_trace=False,
+    )
+
+    silent_drop_code = "\n".join(
+        [
+            "import importlib.util",
+            "from napos.devices import ReceiptPrinterSimulator",
+            "ReceiptPrinterSimulator.print_receipt = lambda self, lines, **kwargs: None",
+            f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})",
+            "mod = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(mod)",
+            "mod.check_screens(exercise_workflows=True)",
+        ]
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", silent_drop_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+    assert proc.returncode != 0
+    assert "Cash tender workflow did not produce a simulated receipt" in combined
+
+    printer_error_code = "\n".join(
+        [
+            "import importlib.util",
+            "from napos.devices import DeviceError, ReceiptPrinterSimulator",
+            "def broken(self, lines, **kwargs):",
+            "    raise DeviceError('Simulated unplug', code='printer_unplugged')",
+            "ReceiptPrinterSimulator.print_receipt = broken",
+            f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})",
+            "mod = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(mod)",
+            "mod.check_screens(exercise_workflows=True)",
+        ]
+    )
+    proc_err = subprocess.run(
+        [sys.executable, "-c", printer_error_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined_err = (proc_err.stdout or "") + "\n" + (proc_err.stderr or "")
+    assert proc_err.returncode != 0
+    assert "Cash tender receipt reported printer alert" in combined_err
+
+    never_completes_code = "\n".join(
+        [
+            "import importlib.util, threading",
+            "from napos.devices import ReceiptPrinterSimulator",
+            "never = threading.Event()",
+            "def hung(self, lines, **kwargs):",
+            "    never.wait(timeout=5.0)",
+            "ReceiptPrinterSimulator.print_receipt = hung",
+            f"spec = importlib.util.spec_from_file_location('ci', {str(ROOT / 'packaging' / 'ci' / 'check_installed.py')!r})",
+            "mod = importlib.util.module_from_spec(spec)",
+            "spec.loader.exec_module(mod)",
+            "orig_wait = mod._wait_for_qt_condition",
+            "def bounded_wait(app, predicate, *, timeout_s=5.0, poll_interval_s=0.01):",
+            "    return orig_wait(app, predicate, timeout_s=min(timeout_s, 0.2), poll_interval_s=poll_interval_s)",
+            "mod._wait_for_qt_condition = bounded_wait",
+            "mod.check_screens(exercise_workflows=True)",
+        ]
+    )
+    proc_hang = subprocess.run(
+        [sys.executable, "-c", never_completes_code],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=60,
+    )
+    combined_hang = (proc_hang.stdout or "") + "\n" + (proc_hang.stderr or "")
+    assert proc_hang.returncode != 0
+    assert "Cash tender receipt print job did not finish within 5.0s" in combined_hang
+    assert "printed=0, printing=True" in combined_hang
 
 
 def test_validate_qt_trace_allows_linux_non_qt_os_libs_but_rejects_system_qt() -> None:

@@ -316,7 +316,7 @@ Item {
                 font.bold: true
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Theme.fontSm
-                text: (screen.b.shopName || "Not Another POS") + "  \u00b7  " + (screen.b.clerkName || "Alex")
+                text: (screen.b.headerShopName || screen.b.shopName || "Not Another POS") + "  \u00b7  " + (screen.b.clerkName || "Alex")
             }
 
             Label {
