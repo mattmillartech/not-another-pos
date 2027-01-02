@@ -5,13 +5,13 @@
 Run these commands from the repository root using the locked `uv` environment before opening or updating a pull request (they match `.github/workflows/ci.yml`, including bundled `PySide6` `.pyi` stubs and `sqlcipher3`):
 
 ```bash
-uv sync --locked --extra agent
+uv sync --locked --all-extras
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked python scripts/lint_qml.py
-uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw
+uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw
 uv run --locked actionlint
-QT_QPA_PLATFORM=offscreen uv run --locked --extra agent pytest -n auto
+QT_QPA_PLATFORM=offscreen uv run --locked --all-extras pytest -n auto
 ```
 
 On Linux, also check packaging shell scripts (matches the Linux `test` job in `.github/workflows/ci.yml`):
@@ -36,7 +36,7 @@ On Windows (PowerShell), mirror the Windows CI pytest flags (`--dist loadscope` 
 
 ```powershell
 $env:QT_QPA_PLATFORM = "offscreen"
-uv run --locked --extra agent pytest -n 4 --dist loadscope
+uv run --locked --all-extras pytest -n 4 --dist loadscope
 ```
 
 To auto-format Python files with Ruff:
@@ -59,6 +59,6 @@ Or run them without installing globally:
 uvx pre-commit run --all-files
 ```
 
-The local `mypy` hook runs `uv run --locked --extra agent mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw` on Python changes and requires a synced `uv` environment (`uv sync --locked --extra agent`). The local `actionlint` hook runs `uv run --locked actionlint` on `.github/workflows/*.yml` and `.github/workflows/*.yaml` changes. The `shellcheck` hook lints `.sh` scripts under `packaging/`.
+The local `mypy` hook runs `uv run --locked --all-extras mypy src/napos scripts packaging/ci/check_installed.py packaging/ci/retire_legacy_binaries.py packaging/windows/napos-kiosk-watch.pyw` on Python changes and requires a synced `uv` environment (`uv sync --locked --all-extras`). The local `actionlint` hook runs `uv run --locked actionlint` on `.github/workflows/*.yml` and `.github/workflows/*.yaml` changes. The `shellcheck` hook lints `.sh` scripts under `packaging/`.
 
 When upgrading `ruff` in `uv.lock`, keep `rev` for `astral-sh/ruff-pre-commit` in `.pre-commit-config.yaml` pinned to the same version so local hooks and CI stay aligned.
