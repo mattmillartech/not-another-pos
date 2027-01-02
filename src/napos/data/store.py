@@ -17,7 +17,7 @@ from ..domain.invoices import DEFAULT_TERM, TERM_DAYS
 from ..domain.methods import OtherMethod
 from ..domain.money import CASH_STEPS
 from ..domain.refunds import CASH as CASH_KEY
-from ..domain.refunds import Plan
+from ..domain.refunds import Plan, SaleFilter
 from ..domain.sale import ParkedCart, PendingCheckout, Product, Sale, StockMovement
 from ..domain.scale import WeighSettings
 from ..domain.shop import ShopProfile
@@ -38,6 +38,7 @@ from .sales import (
     Quote,
     ReceiptPayment,
     RefundChanged,
+    SaleListContext,
     SaleStore,
     SavedReceipt,
     SavedRefundReceipt,
@@ -67,6 +68,7 @@ __all__ = [
     "Quote",
     "ReceiptPayment",
     "RefundChanged",
+    "SaleListContext",
     "SaleStore",
     "SavedReceipt",
     "SavedRefundReceipt",
@@ -659,8 +661,9 @@ class Store:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> int:
-        return self.sales.sale_count(bounds=bounds, query=query, method_keys=method_keys)
+        return self.sales.sale_count(bounds=bounds, query=query, method_keys=method_keys, filters=filters)
 
     def took_cash(self, number: int) -> bool:
         return self.sales.took_cash(number)
@@ -673,8 +676,20 @@ class Store:
         bounds: tuple[int, int] | None = None,
         query: str = "",
         method_keys: Sequence[str] = (),
+        filters: SaleFilter | None = None,
     ) -> list[tuple[int, str, str, int, int, bool]]:
-        return self.sales.recent_sales(limit, offset, bounds=bounds, query=query, method_keys=method_keys)
+        return self.sales.recent_sales(
+            limit, offset, bounds=bounds, query=query, method_keys=method_keys, filters=filters
+        )
+
+    def sale_list_context(self, sale_ids: Sequence[int]) -> dict[int, SaleListContext]:
+        return self.sales.sale_list_context(sale_ids)
+
+    def historical_sale_clerks(self) -> tuple[str, ...]:
+        return self.sales.historical_sale_clerks()
+
+    def historical_sale_methods(self) -> tuple[str, ...]:
+        return self.sales.historical_sale_methods()
 
     def sale_receipt(self, number: int) -> SavedReceipt:
         return self.sales.sale_receipt(number)

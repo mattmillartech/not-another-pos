@@ -18,10 +18,12 @@ invoice paid since gives back the way it was paid, which the caller sees to.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
+from datetime import date, datetime, timedelta
 
-from .money import ONE, shelf_total
+from .money import ONE, parse_decimal, shelf_total
 
 CASH = "Cash"
 INVOICE = "Invoice"  # money not yet received: until it is paid, a return reduces what is owed
@@ -319,3 +321,135 @@ def plan_refund(
     else:
         choices = (more,)
     return Plan(amount, amounts, tuple(as_paid(choice) for choice in choices))
+
+
+_TIME_24H = re.compile(r"^(\d{1,2}):(\d{2})$")
+_AMOUNT_TEXT = re.compile(r"^\d+(?:\.\d{0,2})?$")
+MAX_FILTER_AMOUNT = 100_000_000  # $1,000,000.00 in cents
+MIN_FILTER_DATE = date(1970, 1, 2)  # safe non-negative local timestamp in all timezones (Linux & Windows)
+MAX_FILTER_DATE = date(9999, 12, 30)  # end + 1 day stays within date.max
+
+
+@dataclass(frozen=True)
+class SaleFilter:
+    """Structured, combinable (AND) filter criteria for receiptless sales lookup."""
+
+    start_ts: int | None = None
+    end_ts: int | None = None
+    time_from: str = ""
+    time_to: str = ""
+    item_query: str = ""
+    clerk: str = ""
+    customer: str = ""
+    payment_method: str = ""
+    amount_min: int | None = None
+    amount_max: int | None = None
+
+    @property
+    def active(self) -> bool:
+        return any(
+            (
+                self.start_ts is not None,
+                self.end_ts is not None,
+                bool(self.time_from),
+                bool(self.time_to),
+                bool(self.item_query.strip()),
+                bool(self.clerk.strip()),
+                bool(self.customer.strip()),
+                bool(self.payment_method.strip()),
+                self.amount_min is not None,
+                self.amount_max is not None,
+            )
+        )
+
+
+def parse_filter_date(text: str) -> date | None:
+    """Parse a local calendar date in YYYY-MM-DD format, or None when blank."""
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    try:
+        return date.fromisoformat(cleaned)
+    except ValueError as error:
+        raise ValueError("Use YYYY-MM-DD for dates (for example, 2026-06-15).") from error
+
+
+def parse_filter_time(text: str) -> str:
+    """Parse a 24-hour local time (H:MM or HH:MM) and return canonical HH:MM, or '' when blank."""
+    cleaned = text.strip()
+    if not cleaned:
+        return ""
+    match = _TIME_24H.fullmatch(cleaned)
+    if not match:
+        raise ValueError("Use 24-hour HH:MM time (for example, 09:30 or 17:45).")
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError("Time must be between 00:00 and 23:59.")
+    return f"{hour:02d}:{minute:02d}"
+
+
+def parse_filter_amount(text: str) -> int | None:
+    """Parse a non-negative dollar amount into integer cents, or None when blank."""
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    cleaned = cleaned.replace("$", "").replace(",", "").strip()
+    if cleaned.startswith("-"):
+        raise ValueError("Amount cannot be negative.")
+    if not _AMOUNT_TEXT.fullmatch(cleaned):
+        raise ValueError("Enter a valid amount with up to two decimal places (for example, 12.50).")
+    cents = parse_decimal(cleaned, 2)
+    if cents > MAX_FILTER_AMOUNT:
+        raise ValueError("Amount is too large.")
+    return cents
+
+
+def validate_date_range(date_from: str, date_to: str) -> tuple[str, str]:
+    """Validate optional YYYY-MM-DD start/end dates and reject reversed or unrepresentable ranges."""
+    start = parse_filter_date(date_from)
+    end = parse_filter_date(date_to)
+    if start is not None and end is not None and start > end:
+        raise ValueError("Start date must be on or before end date.")
+    start_iso = start.isoformat() if start else ""
+    end_iso = end.isoformat() if end else ""
+    local_date_bounds(start_iso, end_iso)
+    return start_iso, end_iso
+
+
+def validate_time_range(time_from: str, time_to: str) -> tuple[str, str]:
+    """Validate optional 24-hour HH:MM start/end times and reject reversed ranges."""
+    start = parse_filter_time(time_from)
+    end = parse_filter_time(time_to)
+    if start and end and start > end:
+        raise ValueError("Start time must be on or before end time.")
+    return start, end
+
+
+def validate_amount_range(amount_min: int | None, amount_max: int | None) -> tuple[int | None, int | None]:
+    """Validate optional integer-cent min/max amounts and reject reversed ranges."""
+    if amount_min is not None and amount_min < 0:
+        raise ValueError("Amount cannot be negative.")
+    if amount_max is not None and amount_max < 0:
+        raise ValueError("Amount cannot be negative.")
+    if amount_min is not None and amount_max is not None and amount_min > amount_max:
+        raise ValueError("Minimum amount must be less than or equal to maximum amount.")
+    return amount_min, amount_max
+
+
+def local_date_bounds(date_from: str, date_to: str) -> tuple[int | None, int | None]:
+    """Convert validated local YYYY-MM-DD bounds to inclusive start / exclusive end epoch seconds."""
+    start = parse_filter_date(date_from)
+    end = parse_filter_date(date_to)
+    if start is not None and end is not None and start > end:
+        raise ValueError("Start date must be on or before end date.")
+    if (start is not None and (start < MIN_FILTER_DATE or start > MAX_FILTER_DATE)) or (
+        end is not None and (end < MIN_FILTER_DATE or end > MAX_FILTER_DATE)
+    ):
+        raise ValueError("Date is outside the supported range.")
+    midnight = datetime.min.time()
+    try:
+        start_ts = int(datetime.combine(start, midnight).timestamp()) if start is not None else None
+        end_ts = int(datetime.combine(end + timedelta(days=1), midnight).timestamp()) if end is not None else None
+    except (OverflowError, OSError, ValueError) as error:
+        raise ValueError("Date is outside the supported range.") from error
+    return start_ts, end_ts
