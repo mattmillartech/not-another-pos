@@ -63,11 +63,23 @@ The packaged runtime dependencies are:
 
 Upstream `qt.io` URLs are listed for reference only and **do not by themselves satisfy** distributor-controlled corresponding-source obligations under LGPL-3.0-only / GPL-3.0-only.
 
-- **Exact corresponding source archives for Qt / PySide6 / Shiboken6 `6.12.1`**:
-  - `qt-everywhere-src-6.12.1.tar.xz` (upstream reference: `https://download.qt.io/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz`)
-  - `pyside-setup-everywhere-src-6.12.1.tar.xz` (upstream reference: `https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz`, git tag `v6.12.1`)
-- **Written Offer (valid for at least 3 years)**: Every package ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer).
-- **Public Release Requirement**: Before any public binary release or Issue #479 licence cutover, the release pipeline must also host the exact corresponding source archives (`qt-everywhere-src-6.12.1.tar.xz` and `pyside-setup-everywhere-src-6.12.1.tar.xz`, with SHA-256 checksums) under distributor control alongside the installers at `https://github.com/mattmillartech/not-another-pos/releases`. Independent legal review remains required before Issue #479.
+- **Distributor-controlled source-only release**:
+  - Tag: `third-party-source-qt-6.12.1`
+  - Release URL: `https://github.com/mattmillartech/not-another-pos/releases/tag/third-party-source-qt-6.12.1`
+  - Published: `2027-01-02T00:36:57Z` (source-only release; not a NAPOS application release or installer)
+- **Exact hosted corresponding source archives & checksum manifest for Qt / PySide6 / Shiboken6 `6.12.1`**:
+  - `qt-everywhere-src-6.12.1.tar.xz` (`444372928` bytes, SHA-256 `cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f`)
+    - Distributor download URL: `https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/qt-everywhere-src-6.12.1.tar.xz`
+    - Upstream reference (informational only): `https://download.qt.io/official_releases/qt/6.12/6.12.1/single/qt-everywhere-src-6.12.1.tar.xz`
+  - `pyside-setup-everywhere-src-6.12.1.tar.xz` (`18260624` bytes, SHA-256 `0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300`)
+    - Distributor download URL: `https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/pyside-setup-everywhere-src-6.12.1.tar.xz`
+    - Upstream reference (informational only): `https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz` (git tag `v6.12.1`)
+  - `vendor-SHA256SUMS` (`206` bytes, SHA-256 `bae908c10010a87bb8aa1611ed3dcc2e07569b321d6e8adcfcbedff133038692`)
+    - Distributor download URL: `https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/vendor-SHA256SUMS`
+- **Retention Guard (keep source-only release when retiring old installers)**:
+  - The source-only release `third-party-source-qt-6.12.1` (and any release matching tag prefix `third-party-source-`) **must be retained when retiring old NAPOS application installers or binary releases** and kept publicly accessible for at least 3 years after the last distribution of any binary depending on Qt `6.12.1`.
+  - This retention guard is embedded in `SBOM.json` (`corresponding_source.retention_guard`), rendered in `THIRD_PARTY_NOTICES.txt`, enforced by `check_installed.py verify`, and guarded programmatically by `is_protected_corresponding_source_release()` / `assert_release_retirement_safe()` in `packaging/ci/check_installed.py`.
+- **Written Offer (valid for at least 3 years)**: Every package also ships a written offer in `THIRD_PARTY_NOTICES.txt` (and structured metadata in `SBOM.json` under `corresponding_source`) to provide any recipient with the complete Corresponding Source for Qt 6.12.1, PySide6-Essentials 6.12.1, and shiboken6 6.12.1 via `https://github.com/mattmillartech/not-another-pos/issues` at no charge beyond reasonable physical distribution cost (or free electronic transfer). No application licence change or final legal qualification is claimed here; independent legal review remains required before Issue #479.
 
 Exact versions and SHA-256 digests of every retained Qt/PySide6/Shiboken6 shared library, Qt plugin, Python binding extension (`binding_files`), retained QML module file (`qml_files`), bundled Inter font, bundled canonical license file (`license_files`), and `THIRD_PARTY_NOTICES.txt` (`notices_file`), plus runtime-queried `sqlcipher3` (`PRAGMA cipher_version`, `PRAGMA cipher_provider_version`) values, are recorded in the installed `SBOM.json` and bidirectionally validated during `check_installed.py verify`.
 

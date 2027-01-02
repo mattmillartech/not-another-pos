@@ -1124,8 +1124,36 @@ def test_verify_enforces_canonical_license_texts_notices_and_corresponding_sourc
     # Positive verification: all canonical license files, embedded full texts, and corresponding-source offer pass.
     result = rc.verify_installed_runtime(prefix=prefix)
     assert result["license_files_verified"] == len(rc.REQUIRED_BUNDLED_LICENSES)
-    assert sbom["corresponding_source"]["upstream_links_alone_sufficient"] is False
-    assert sbom["corresponding_source"]["written_offer_validity_years"] >= 3
+    corr = sbom["corresponding_source"]
+    assert corr["upstream_links_alone_sufficient"] is False
+    assert corr["written_offer_validity_years"] >= 3
+    assert corr["distributor_release_tag"] == "third-party-source-qt-6.12.1"
+    assert (
+        corr["distributor_release_url"]
+        == "https://github.com/mattmillartech/not-another-pos/releases/tag/third-party-source-qt-6.12.1"
+    )
+    assert corr["retention_guard"]["retain_when_retiring_installers"] is True
+    assert corr["retention_guard"]["protected_release_tag"] == "third-party-source-qt-6.12.1"
+    assert corr["retention_guard"]["minimum_retention_years"] >= 3
+    archives_by_name = {a["archive_filename"]: a for a in corr["archives"]}
+    assert archives_by_name["qt-everywhere-src-6.12.1.tar.xz"]["size_bytes"] == 444372928
+    assert (
+        archives_by_name["qt-everywhere-src-6.12.1.tar.xz"]["sha256"]
+        == "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f"
+    )
+    assert (
+        archives_by_name["qt-everywhere-src-6.12.1.tar.xz"]["distributor_download_url"]
+        == "https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/qt-everywhere-src-6.12.1.tar.xz"
+    )
+    assert archives_by_name["pyside-setup-everywhere-src-6.12.1.tar.xz"]["size_bytes"] == 18260624
+    assert (
+        archives_by_name["pyside-setup-everywhere-src-6.12.1.tar.xz"]["sha256"]
+        == "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300"
+    )
+    assert (
+        archives_by_name["pyside-setup-everywhere-src-6.12.1.tar.xz"]["distributor_download_url"]
+        == "https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/pyside-setup-everywhere-src-6.12.1.tar.xz"
+    )
 
     sbom_path = prefix / "SBOM.json"
     notices_path = prefix / "THIRD_PARTY_NOTICES.txt"
@@ -1200,6 +1228,51 @@ def test_verify_enforces_canonical_license_texts_notices_and_corresponding_sourc
         rc.verify_installed_runtime(prefix=prefix)
     sbom_path.write_bytes(original_sbom)
 
+    # 7. Wrong distributor archive download URL or SHA-256 must fail closed.
+    bad_url = json.loads(original_sbom.decode("utf-8"))
+    bad_url["corresponding_source"]["archives"][0]["distributor_download_url"] = "https://example.invalid/qt.tar.xz"
+    sbom_path.write_text(json.dumps(bad_url), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"distributor_download_url mismatch"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+    bad_sha = json.loads(original_sbom.decode("utf-8"))
+    bad_sha["corresponding_source"]["archives"][1]["sha256"] = "0" * 64
+    sbom_path.write_text(json.dumps(bad_sha), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"pyside-setup-everywhere-src-6\.12\.1\.tar\.xz\]\.sha256 mismatch"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+    # 8. Disabled or missing retention_guard must fail closed.
+    bad_retention = json.loads(original_sbom.decode("utf-8"))
+    bad_retention["corresponding_source"]["retention_guard"]["retain_when_retiring_installers"] = False
+    sbom_path.write_text(json.dumps(bad_retention), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"retain_when_retiring_installers must be True"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+    bad_checksums = json.loads(original_sbom.decode("utf-8"))
+    bad_checksums["corresponding_source"]["distributor_checksums_manifest"]["sha256"] = "f" * 64
+    sbom_path.write_text(json.dumps(bad_checksums), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"distributor_checksums_manifest does not match"):
+        rc.verify_installed_runtime(prefix=prefix)
+    sbom_path.write_bytes(original_sbom)
+
+
+def test_corresponding_source_release_retention_guard() -> None:
+    rc = _load_compliance_module()
+    assert rc.is_protected_corresponding_source_release("third-party-source-qt-6.12.1") is True
+    assert rc.is_protected_corresponding_source_release("third-party-source-qt-6.13.0") is True
+    assert rc.is_protected_corresponding_source_release("v0.1.0") is False
+    assert rc.is_protected_corresponding_source_release("v1.0.0-rc1") is False
+
+    # Retiring old application installer releases is permitted.
+    assert rc.assert_release_retirement_safe(["v0.1.0", "v0.2.0"]) == ["v0.1.0", "v0.2.0"]
+
+    # Attempting to retire the source-only corresponding-source release must fail closed.
+    with pytest.raises(RuntimeError, match=r"Retention guard blocked retirement.*third-party-source-qt-6\.12\.1"):
+        rc.assert_release_retirement_safe(["v0.1.0", "third-party-source-qt-6.12.1"])
+
 
 def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     pkgbuild = (ROOT / "packaging" / "arch" / "PKGBUILD").read_text(encoding="utf-8")
@@ -1221,6 +1294,18 @@ def test_four_platform_packaging_wires_canonical_license_bundles() -> None:
     assert r"Uninstalling left licenses directory behind." in verify_windows
 
     compliance_doc = (ROOT / "packaging" / "THIRD_PARTY_COMPLIANCE.md").read_text(encoding="utf-8")
-    assert "qt-everywhere-src-6.12.1.tar.xz" in compliance_doc
-    assert "pyside-setup-everywhere-src-6.12.1.tar.xz" in compliance_doc
+    assert (
+        "https://github.com/mattmillartech/not-another-pos/releases/tag/third-party-source-qt-6.12.1" in compliance_doc
+    )
+    assert (
+        "https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/qt-everywhere-src-6.12.1.tar.xz"
+        in compliance_doc
+    )
+    assert (
+        "https://github.com/mattmillartech/not-another-pos/releases/download/third-party-source-qt-6.12.1/pyside-setup-everywhere-src-6.12.1.tar.xz"
+        in compliance_doc
+    )
+    assert "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f" in compliance_doc
+    assert "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300" in compliance_doc
+    assert "Retention Guard" in compliance_doc
     assert "Written Offer" in compliance_doc

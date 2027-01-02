@@ -35,16 +35,56 @@ QT_VERSION = "6.12.1"
 NAPOS_SOURCE_URL = "https://github.com/mattmillartech/not-another-pos"
 NAPOS_ISSUES_URL = "https://github.com/mattmillartech/not-another-pos/issues"
 NAPOS_RELEASES_URL = "https://github.com/mattmillartech/not-another-pos/releases"
+CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX = "third-party-source-"
+CORRESPONDING_SOURCE_RELEASE_TAG = f"{CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX}qt-{QT_VERSION}"
+CORRESPONDING_SOURCE_RELEASE_URL = f"{NAPOS_RELEASES_URL}/tag/{CORRESPONDING_SOURCE_RELEASE_TAG}"
+CORRESPONDING_SOURCE_DOWNLOAD_BASE = f"{NAPOS_RELEASES_URL}/download/{CORRESPONDING_SOURCE_RELEASE_TAG}"
+CORRESPONDING_SOURCE_RETENTION_POLICY = "retain_source_only_release_when_retiring_installers"
 QT_SOURCE_URL = f"https://download.qt.io/official_releases/qt/6.12/{QT_VERSION}/single/"
 QT_SOURCE_ARCHIVE = f"qt-everywhere-src-{QT_VERSION}.tar.xz"
 QT_SOURCE_ARCHIVE_URL = f"{QT_SOURCE_URL}{QT_SOURCE_ARCHIVE}"
+QT_SOURCE_DISTRIBUTOR_URL = f"{CORRESPONDING_SOURCE_DOWNLOAD_BASE}/{QT_SOURCE_ARCHIVE}"
+QT_SOURCE_SIZE_BYTES = 444372928
+QT_SOURCE_SHA256 = "cedb7a6dd4aec5d1c9d03df46028a523c9a274869528a6f3041667f47d14966f"
 PYSIDE_SOURCE_URL = "https://code.qt.io/cgit/pyside/pyside-setup.git/"
 PYSIDE_SOURCE_ARCHIVE = f"pyside-setup-everywhere-src-{QT_VERSION}.tar.xz"
 PYSIDE_SOURCE_ARCHIVE_URL = (
     f"https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-{QT_VERSION}-src/{PYSIDE_SOURCE_ARCHIVE}"
 )
+PYSIDE_SOURCE_DISTRIBUTOR_URL = f"{CORRESPONDING_SOURCE_DOWNLOAD_BASE}/{PYSIDE_SOURCE_ARCHIVE}"
+PYSIDE_SOURCE_SIZE_BYTES = 18260624
+PYSIDE_SOURCE_SHA256 = "0aa1cc6fccad1a3d326c01a793597d2c7cc9c81a9da2c2dd37e5d0bab04f2300"
 PYSIDE_SOURCE_GIT_TAG = f"v{QT_VERSION}"
+CORRESPONDING_SOURCE_CHECKSUMS_FILENAME = "vendor-SHA256SUMS"
+CORRESPONDING_SOURCE_CHECKSUMS_URL = f"{CORRESPONDING_SOURCE_DOWNLOAD_BASE}/{CORRESPONDING_SOURCE_CHECKSUMS_FILENAME}"
+CORRESPONDING_SOURCE_CHECKSUMS_SIZE_BYTES = 206
+CORRESPONDING_SOURCE_CHECKSUMS_SHA256 = "bae908c10010a87bb8aa1611ed3dcc2e07569b321d6e8adcfcbedff133038692"
 WRITTEN_OFFER_VALIDITY_YEARS = 3
+
+# Exact corresponding-source archives hosted in the distributor-controlled source-only release
+# (https://github.com/mattmillartech/not-another-pos/releases/tag/third-party-source-qt-6.12.1).
+# Keep this source-only release intact when retiring old NAPOS application installers.
+CORRESPONDING_SOURCE_ARCHIVES: dict[str, dict[str, Any]] = {
+    QT_SOURCE_ARCHIVE: {
+        "component": "Qt 6",
+        "version": QT_VERSION,
+        "archive_filename": QT_SOURCE_ARCHIVE,
+        "size_bytes": QT_SOURCE_SIZE_BYTES,
+        "sha256": QT_SOURCE_SHA256,
+        "distributor_download_url": QT_SOURCE_DISTRIBUTOR_URL,
+        "upstream_reference_url": QT_SOURCE_ARCHIVE_URL,
+    },
+    PYSIDE_SOURCE_ARCHIVE: {
+        "component": "PySide6-Essentials & shiboken6",
+        "version": QT_VERSION,
+        "archive_filename": PYSIDE_SOURCE_ARCHIVE,
+        "size_bytes": PYSIDE_SOURCE_SIZE_BYTES,
+        "sha256": PYSIDE_SOURCE_SHA256,
+        "distributor_download_url": PYSIDE_SOURCE_DISTRIBUTOR_URL,
+        "upstream_reference_url": PYSIDE_SOURCE_ARCHIVE_URL,
+        "upstream_git_tag": PYSIDE_SOURCE_GIT_TAG,
+    },
+}
 
 # Exact unmodified canonical license texts bundled under <prefix>/licenses/ on all 4 platforms.
 # Verification enforces immutable SHA-256 and byte-length identity against these digests so
@@ -276,7 +316,7 @@ UPSTREAM_PACKAGE_CATALOG: dict[str, dict[str, str]] = {
     "pyside6-essentials": {
         "license": "LGPL-3.0-only",
         "source_url": PYSIDE_SOURCE_URL,
-        "corresponding_source_url": QT_SOURCE_URL,
+        "corresponding_source_url": CORRESPONDING_SOURCE_RELEASE_URL,
         "notes": (
             "Pruned to minimal LGPL-3.0-only runtime subset (QtCore, QtGui, QtQml, QtQuick, QtWidgets "
             "and required QML/platform/imageformat plugins). GPL-only Qt modules and Qt developer/build tools excluded."
@@ -285,6 +325,7 @@ UPSTREAM_PACKAGE_CATALOG: dict[str, dict[str, str]] = {
     "shiboken6": {
         "license": "LGPL-3.0-only",
         "source_url": PYSIDE_SOURCE_URL,
+        "corresponding_source_url": CORRESPONDING_SOURCE_RELEASE_URL,
         "notes": "Runtime dynamic binding library for PySide6 (headers and CMake files excluded).",
     },
     "argon2-cffi": {
@@ -982,39 +1023,84 @@ def _collect_bundled_fonts(site_packages: Path, prefix: Path) -> list[dict[str, 
     return result
 
 
+def is_protected_corresponding_source_release(tag: str) -> bool:
+    """Return True if *tag* is a protected source-only corresponding-source release.
+
+    Source-only releases carrying LGPL/GPL corresponding source (such as
+    ``third-party-source-qt-6.12.1``) must be retained when retiring old NAPOS
+    application installers or binary releases.
+    """
+    normalized = tag.strip()
+    return normalized == CORRESPONDING_SOURCE_RELEASE_TAG or normalized.startswith(
+        CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX
+    )
+
+
+def assert_release_retirement_safe(tags_to_retire: Iterable[str]) -> list[str]:
+    """Fail closed if any release scheduled for retirement is a protected source-only release."""
+    retirable: list[str] = []
+    blocked: list[str] = []
+    for raw_tag in tags_to_retire:
+        tag = raw_tag.strip()
+        if not tag:
+            continue
+        if is_protected_corresponding_source_release(tag):
+            blocked.append(tag)
+        else:
+            retirable.append(tag)
+    if blocked:
+        raise RuntimeError(
+            "Retention guard blocked retirement of protected corresponding-source release(s): "
+            f"{', '.join(sorted(set(blocked)))}. Keep source-only corresponding-source releases intact "
+            "when retiring old application installers."
+        )
+    return retirable
+
+
 def _corresponding_source_manifest() -> dict[str, Any]:
-    """Return structured corresponding-source metadata with distributor-controlled mechanism."""
+    """Return structured corresponding-source metadata with exact distributor-hosted asset URLs and retention guard."""
     return {
         "qt_version": QT_VERSION,
         "pyside_version": QT_VERSION,
         "shiboken_version": QT_VERSION,
         "archives": [
-            {
-                "component": "Qt 6",
-                "version": QT_VERSION,
-                "archive_filename": QT_SOURCE_ARCHIVE,
-                "upstream_reference_url": QT_SOURCE_ARCHIVE_URL,
-            },
-            {
-                "component": "PySide6-Essentials & shiboken6",
-                "version": QT_VERSION,
-                "archive_filename": PYSIDE_SOURCE_ARCHIVE,
-                "upstream_reference_url": PYSIDE_SOURCE_ARCHIVE_URL,
-                "upstream_git_tag": PYSIDE_SOURCE_GIT_TAG,
-            },
+            dict(CORRESPONDING_SOURCE_ARCHIVES[QT_SOURCE_ARCHIVE]),
+            dict(CORRESPONDING_SOURCE_ARCHIVES[PYSIDE_SOURCE_ARCHIVE]),
         ],
-        "distributor_controlled_mechanism": "written_offer_and_release_mirror_requirement",
+        "distributor_controlled_mechanism": "distributor_hosted_source_release_and_written_offer",
         "distributor_contact_url": NAPOS_ISSUES_URL,
         "distributor_releases_url": NAPOS_RELEASES_URL,
+        "distributor_release_tag": CORRESPONDING_SOURCE_RELEASE_TAG,
+        "distributor_release_url": CORRESPONDING_SOURCE_RELEASE_URL,
+        "distributor_checksums_manifest": {
+            "filename": CORRESPONDING_SOURCE_CHECKSUMS_FILENAME,
+            "url": CORRESPONDING_SOURCE_CHECKSUMS_URL,
+            "size_bytes": CORRESPONDING_SOURCE_CHECKSUMS_SIZE_BYTES,
+            "sha256": CORRESPONDING_SOURCE_CHECKSUMS_SHA256,
+        },
+        "retention_guard": {
+            "policy": CORRESPONDING_SOURCE_RETENTION_POLICY,
+            "retain_when_retiring_installers": True,
+            "protected_release_tag": CORRESPONDING_SOURCE_RELEASE_TAG,
+            "protected_release_tag_prefix": CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX,
+            "minimum_retention_years": WRITTEN_OFFER_VALIDITY_YEARS,
+            "note": (
+                f"Retain the source-only release {CORRESPONDING_SOURCE_RELEASE_TAG!r} "
+                f"(and any {CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX!r}* release) when retiring old "
+                f"application installers; keep corresponding source publicly available for at least "
+                f"{WRITTEN_OFFER_VALIDITY_YEARS} years after the last distribution of binaries depending on Qt {QT_VERSION}."
+            ),
+        },
         "written_offer_validity_years": WRITTEN_OFFER_VALIDITY_YEARS,
         "upstream_links_alone_sufficient": False,
         "status_note": (
             "Upstream qt.io links are provided for reference only and do not by themselves satisfy "
             "LGPL-3.0-only Section 4(d) / GPL-3.0-only Section 6 distributor-controlled corresponding-source "
-            "obligations. Recipients may request complete corresponding source under the 3-year written offer "
-            f"via {NAPOS_ISSUES_URL}; before any public binary release or Issue #479 licence migration, "
-            f"exact corresponding source archives ({QT_SOURCE_ARCHIVE} and {PYSIDE_SOURCE_ARCHIVE}) "
-            f"must be hosted under distributor control alongside the installers at {NAPOS_RELEASES_URL}."
+            f"obligations. Exact corresponding source archives ({QT_SOURCE_ARCHIVE} and {PYSIDE_SOURCE_ARCHIVE}) "
+            f"and {CORRESPONDING_SOURCE_CHECKSUMS_FILENAME} are hosted under distributor control in the "
+            f"source-only release {CORRESPONDING_SOURCE_RELEASE_URL}, alongside the 3-year written offer via "
+            f"{NAPOS_ISSUES_URL}. Keep this source-only release intact when retiring old application installers. "
+            "No application licence change or final legal qualification is claimed here."
         ),
     }
 
@@ -1203,7 +1289,7 @@ def _render_third_party_notices(
         lines.append(f"  License: {pkg['license']}")
         lines.append(f"  Source:  {pkg['source_url']}")
         if "corresponding_source_url" in pkg:
-            lines.append(f"  Upstream Qt Reference: {pkg['corresponding_source_url']}")
+            lines.append(f"  Corresponding Source Release: {pkg['corresponding_source_url']}")
         if "notes" in pkg:
             lines.append(f"  Notes:   {pkg['notes']}")
 
@@ -1261,22 +1347,41 @@ def _render_third_party_notices(
     lines.extend(
         [
             "",
-            "6. CORRESPONDING SOURCE VERSIONS & DISTRIBUTOR-CONTROLLED WRITTEN OFFER",
+            "6. CORRESPONDING SOURCE VERSIONS, HOSTED ARCHIVES & WRITTEN OFFER",
             "-" * 74,
+            "Distributor-controlled source-only release:",
+            f"  Release Tag: {corr['distributor_release_tag']}",
+            f"  Release URL: {corr['distributor_release_url']}",
+            (
+                f"  Checksums:   {corr['distributor_checksums_manifest']['url']} "
+                f"({corr['distributor_checksums_manifest']['size_bytes']} bytes, "
+                f"sha256:{corr['distributor_checksums_manifest']['sha256']})"
+            ),
+            "",
             "Exact corresponding source archives for the bundled LGPL-3.0-only Qt runtime:",
         ]
     )
     for arch in corr["archives"]:
-        lines.append(f"- {arch['component']} {arch['version']}: {arch['archive_filename']}")
+        lines.append(
+            f"- {arch['component']} {arch['version']}: {arch['archive_filename']} ({arch['size_bytes']} bytes)"
+        )
+        lines.append(f"  Distributor download URL: {arch['distributor_download_url']}")
+        lines.append(f"  SHA-256:                  {arch['sha256']}")
         lines.append(f"  Upstream reference (informational only): {arch['upstream_reference_url']}")
         if "upstream_git_tag" in arch:
             lines.append(f"  Upstream git tag: {arch['upstream_git_tag']}")
+    retention = corr["retention_guard"]
     lines.extend(
         [
             "",
             "IMPORTANT: Links to upstream qt.io servers are provided for reference only",
             "and do NOT by themselves satisfy LGPL-3.0-only Section 4(d) / GPL-3.0-only",
             "Section 6 distributor-controlled corresponding-source obligations.",
+            "",
+            "RETENTION GUARD (SOURCE-ONLY RELEASE):",
+            f"  Protected Release Tag: {retention['protected_release_tag']} (prefix: {retention['protected_release_tag_prefix']}*)",
+            f"  Minimum Retention:     {retention['minimum_retention_years']} years after last binary distribution",
+            f"  Policy:                {retention['note']}",
             "",
             f"WRITTEN OFFER FOR CORRESPONDING SOURCE (VALID FOR {corr['written_offer_validity_years']} YEARS):",
             f"The distributor of Not Another POS ({NAPOS_SOURCE_URL}) hereby offers, valid",
@@ -1287,14 +1392,8 @@ def _render_third_party_notices(
             f"{QT_SOURCE_ARCHIVE} and {PYSIDE_SOURCE_ARCHIVE}) at no charge beyond the",
             "reasonable cost of physically performing source distribution (or free of",
             "charge via electronic transfer). To request Corresponding Source under this",
-            f"offer, open a corresponding-source request at: {corr['distributor_contact_url']}",
-            "",
-            "RELEASE DISTRIBUTION REQUIREMENT:",
-            "Before any public binary release or Issue #479 licence cutover, the exact",
-            f"corresponding source archives ({QT_SOURCE_ARCHIVE} and",
-            f"{PYSIDE_SOURCE_ARCHIVE}) and their SHA-256 checksums must also be published",
-            "on distributor-controlled hosting alongside the release installers at:",
-            f"  {corr['distributor_releases_url']}",
+            f"offer, download directly from {corr['distributor_release_url']} or open a",
+            f"corresponding-source request at: {corr['distributor_contact_url']}",
         ]
     )
 
@@ -1751,15 +1850,91 @@ def verify_installed_runtime(
                 val = corr.get(url_key)
                 if not isinstance(val, str) or not val.startswith("https://"):
                     errors.append(f"SBOM.json corresponding_source.{url_key} is missing or invalid: {val!r}")
+            if corr.get("distributor_release_tag") != CORRESPONDING_SOURCE_RELEASE_TAG:
+                errors.append(
+                    "SBOM.json corresponding_source.distributor_release_tag mismatch: "
+                    f"expected {CORRESPONDING_SOURCE_RELEASE_TAG!r}, got {corr.get('distributor_release_tag')!r}"
+                )
+            if corr.get("distributor_release_url") != CORRESPONDING_SOURCE_RELEASE_URL:
+                errors.append(
+                    "SBOM.json corresponding_source.distributor_release_url mismatch: "
+                    f"expected {CORRESPONDING_SOURCE_RELEASE_URL!r}, got {corr.get('distributor_release_url')!r}"
+                )
+            checksums_manifest = corr.get("distributor_checksums_manifest")
+            if not isinstance(checksums_manifest, dict) or (
+                checksums_manifest.get("filename") != CORRESPONDING_SOURCE_CHECKSUMS_FILENAME
+                or checksums_manifest.get("url") != CORRESPONDING_SOURCE_CHECKSUMS_URL
+                or checksums_manifest.get("size_bytes") != CORRESPONDING_SOURCE_CHECKSUMS_SIZE_BYTES
+                or checksums_manifest.get("sha256") != CORRESPONDING_SOURCE_CHECKSUMS_SHA256
+            ):
+                errors.append(
+                    "SBOM.json corresponding_source.distributor_checksums_manifest does not match "
+                    f"published {CORRESPONDING_SOURCE_CHECKSUMS_FILENAME} metadata"
+                )
+            retention = corr.get("retention_guard")
+            if not isinstance(retention, dict):
+                errors.append("SBOM.json corresponding_source.retention_guard is missing or invalid")
+            else:
+                if retention.get("policy") != CORRESPONDING_SOURCE_RETENTION_POLICY:
+                    errors.append(
+                        "SBOM.json corresponding_source.retention_guard.policy mismatch: "
+                        f"expected {CORRESPONDING_SOURCE_RETENTION_POLICY!r}, got {retention.get('policy')!r}"
+                    )
+                if retention.get("retain_when_retiring_installers") is not True:
+                    errors.append(
+                        "SBOM.json corresponding_source.retention_guard.retain_when_retiring_installers must be True"
+                    )
+                if retention.get("protected_release_tag") != CORRESPONDING_SOURCE_RELEASE_TAG:
+                    errors.append(
+                        "SBOM.json corresponding_source.retention_guard.protected_release_tag mismatch: "
+                        f"expected {CORRESPONDING_SOURCE_RELEASE_TAG!r}, got {retention.get('protected_release_tag')!r}"
+                    )
+                if retention.get("protected_release_tag_prefix") != CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX:
+                    errors.append(
+                        "SBOM.json corresponding_source.retention_guard.protected_release_tag_prefix mismatch: "
+                        f"expected {CORRESPONDING_SOURCE_PROTECTED_TAG_PREFIX!r}, "
+                        f"got {retention.get('protected_release_tag_prefix')!r}"
+                    )
+                min_years = retention.get("minimum_retention_years")
+                if not isinstance(min_years, int) or min_years < WRITTEN_OFFER_VALIDITY_YEARS:
+                    errors.append(
+                        "SBOM.json corresponding_source.retention_guard.minimum_retention_years "
+                        f"must be >= {WRITTEN_OFFER_VALIDITY_YEARS}"
+                    )
             archives = corr.get("archives")
-            archive_names = (
-                {a.get("archive_filename") for a in archives if isinstance(a, dict)}
-                if isinstance(archives, list)
-                else set()
-            )
-            for required_archive in (QT_SOURCE_ARCHIVE, PYSIDE_SOURCE_ARCHIVE):
-                if required_archive not in archive_names:
+            archives_by_name: dict[str, dict[str, Any]] = {}
+            if not isinstance(archives, list):
+                errors.append("SBOM.json corresponding_source.archives must be a list")
+            else:
+                for arch in archives:
+                    if not isinstance(arch, dict):
+                        errors.append(f"Malformed corresponding_source.archives entry: {arch!r}")
+                        continue
+                    fname = arch.get("archive_filename")
+                    if not isinstance(fname, str) or not fname:
+                        errors.append(f"Malformed corresponding_source.archives filename: {arch!r}")
+                        continue
+                    if fname in archives_by_name:
+                        errors.append(f"Duplicate corresponding_source.archives entry: {fname}")
+                        continue
+                    archives_by_name[fname] = arch
+            for required_archive, expected_spec in CORRESPONDING_SOURCE_ARCHIVES.items():
+                recorded_arch = archives_by_name.get(required_archive)
+                if recorded_arch is None:
                     errors.append(f"SBOM.json corresponding_source.archives missing {required_archive}")
+                    continue
+                for field in (
+                    "version",
+                    "size_bytes",
+                    "sha256",
+                    "distributor_download_url",
+                    "upstream_reference_url",
+                ):
+                    if recorded_arch.get(field) != expected_spec[field]:
+                        errors.append(
+                            f"SBOM.json corresponding_source.archives[{required_archive}].{field} mismatch: "
+                            f"expected {expected_spec[field]!r}, got {recorded_arch.get(field)!r}"
+                        )
 
     # 2b. Verify THIRD_PARTY_NOTICES.txt identity (SBOM SHA-256 + byte length) and embedded full license texts.
     if not notices_path.is_file() or notices_path.stat().st_size == 0:
@@ -1790,6 +1965,13 @@ def verify_installed_runtime(
             "RELINKING",
             QT_SOURCE_ARCHIVE,
             PYSIDE_SOURCE_ARCHIVE,
+            CORRESPONDING_SOURCE_RELEASE_URL,
+            QT_SOURCE_DISTRIBUTOR_URL,
+            QT_SOURCE_SHA256,
+            PYSIDE_SOURCE_DISTRIBUTOR_URL,
+            PYSIDE_SOURCE_SHA256,
+            CORRESPONDING_SOURCE_CHECKSUMS_URL,
+            "RETENTION GUARD",
             "WRITTEN OFFER FOR CORRESPONDING SOURCE",
             NAPOS_ISSUES_URL,
             "GNU LESSER GENERAL PUBLIC LICENSE",
