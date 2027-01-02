@@ -22,6 +22,15 @@ MAX_KEY = 128
 MAX_UNIT = 12
 MAX_NOTE = 240
 TOKEN_LENGTH = 32  # UUID hex encoding
+SHOP_FIELD_LIMITS: dict[str, int] = {
+    "name": 80,
+    "short_name": 120,
+    "phone": 120,
+    "website": 120,
+    "address": 120,
+    "social": 120,
+    "receipt_footer": 120,
+}
 
 Kind = Literal["picture", "change", "product", "shop"]
 Source = Literal["agent", "web_admin"]
@@ -97,12 +106,11 @@ def _fields(kind: Kind, raw: object) -> dict[str, str | int | bool]:
         decode_image(encoded)
         return {"image_base64": encoded}
     if kind == "shop":
-        shop_editable = {"name", "receipt_footer"}
-        if not data or data.keys() - shop_editable:
+        if not data or data.keys() - SHOP_FIELD_LIMITS.keys():
             raise ValueError("Invalid shop fields.")
         shop_values: dict[str, str | int | bool] = {}
         for name, value in data.items():
-            shop_values[name] = text(value, name, 40, optional=True)
+            shop_values[name] = text(value, name, SHOP_FIELD_LIMITS[name], optional=True)
         return shop_values
     required = {"name", "price_cents", "category", "weighed", "unit"}
     editable = {"name", "price_cents", "category", "hidden"}

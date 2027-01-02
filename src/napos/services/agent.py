@@ -6,10 +6,20 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from ..agent.exchange import ACCESS, CATALOG, LOCK_WAIT, REQUEST, RESULTS, CachedProposals, Exchange, ExchangeBusy
-from ..agent.protocol import MAX_CATALOG, MAX_PENDING, MAX_RESULTS, CatalogItem, Proposal, decode_image
+from ..agent.protocol import (
+    MAX_CATALOG,
+    MAX_PENDING,
+    MAX_RESULTS,
+    SHOP_FIELD_LIMITS,
+    CatalogItem,
+    Proposal,
+    decode_image,
+    text,
+)
 from ..data.store import CatalogDecision
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
@@ -224,11 +234,18 @@ class AgentDesk:
             raise ValueError("Shop settings changed since this proposal. Reject it and submit a new one.")
         current = self.till.shop_profile
         fields = item.fields
-        name = str(fields["name"]) if "name" in fields else current.name
-        footer = str(fields["receipt_footer"]) if "receipt_footer" in fields else current.receipt_footer
+        if not fields:
+            raise ValueError("Shop proposal has no changes.")
+        updates: dict[str, Any] = {}
+        for key, raw_value in fields.items():
+            limit = SHOP_FIELD_LIMITS.get(key)
+            if limit is None or not hasattr(current, key):
+                raise ValueError(f"Unsupported shop field: {key}.")
+            updates[key] = text(raw_value, key, limit, optional=True)
+        name = updates.get("name", current.name)
         if current.name.strip() and not name.strip():
             raise ValueError("Shop name cannot be cleared once set.")
-        profile = replace(current, name=name, receipt_footer=footer)
+        profile = replace(current, **updates)
         profile.check()
         return profile.normalized()
 

@@ -164,24 +164,30 @@ class AgentReview:
         details: list[str] = []
         if item.kind == "shop":
             before_shop = self.desk.till.shop_profile
+            shop_diff_fields = (
+                ("name", "Shop name"),
+                ("short_name", "Short name"),
+                ("phone", "Phone"),
+                ("website", "Website"),
+                ("address", "Address"),
+                ("social", "Social"),
+                ("receipt_footer", "Receipt footer"),
+            )
             if after_shop is not None:
-                if before_shop.name != after_shop.name:
-                    details.append(f"Shop name: {before_shop.name or '(blank)'} → {after_shop.name or '(blank)'}")
-                if before_shop.receipt_footer != after_shop.receipt_footer:
-                    details.append(
-                        f"Receipt footer: {before_shop.receipt_footer or '(blank)'}"
-                        f" → {after_shop.receipt_footer or '(blank)'}"
-                    )
+                for field_name, label in shop_diff_fields:
+                    if hasattr(before_shop, field_name) and hasattr(after_shop, field_name):
+                        before_val = str(getattr(before_shop, field_name))
+                        after_val = str(getattr(after_shop, field_name))
+                        if before_val != after_val:
+                            details.append(f"{label}: {before_val or '(blank)'} → {after_val or '(blank)'}")
                 if not details:
                     details = ["The proposed values already match the shop settings."]
             else:
-                if "name" in item.fields:
-                    details.append(f"Shop name: {before_shop.name or '(blank)'} → {item.fields['name'] or '(blank)'}")
-                if "receipt_footer" in item.fields:
-                    details.append(
-                        f"Receipt footer: {before_shop.receipt_footer or '(blank)'}"
-                        f" → {item.fields['receipt_footer'] or '(blank)'}"
-                    )
+                for field_name, label in shop_diff_fields:
+                    if field_name in item.fields and hasattr(before_shop, field_name):
+                        before_val = str(getattr(before_shop, field_name))
+                        proposed_val = str(item.fields[field_name])
+                        details.append(f"{label}: {before_val or '(blank)'} → {proposed_val or '(blank)'}")
         elif current is not None and after is not None and item.kind == "change":
             old, new = _product_fields(current), _product_fields(after)
             details = [f"{label}: {old[label]} → {new[label]}" for label in old if old[label] != new[label]]

@@ -390,3 +390,117 @@ def test_web_admin_security_dedupe_stale_and_direct_apply_stay_distinct(tmp_path
         assert till.store.pending_web_proposals() == []
     finally:
         till.close()
+
+
+def test_shop_proposal_persists_across_restart_and_validates_all_fields(tmp_path: Path) -> None:
+    """Shop proposals persist across till restart, reject stale local edits, and validate structured fields."""
+    from napos.ui.agent_review import AgentReview
+
+    till_dir = tmp_path / "till"
+    exchange_dir = tmp_path / "exchange"
+    till, _ = open_past_setup(till_dir)
+    try:
+        # 1. Protocol accepts structured shop identity fields and rejects control chars / over-length / unknown keys.
+        structured = Proposal.create_web(
+            "shop",
+            "",
+            till.shop_profile_revision(),
+            {
+                "short_name": "Harbor",
+                "phone": "555-0199",
+                "website": "example.test",
+                "address": "12 Wharf Lane",
+                "social": "@harbor",
+            },
+            submitted_by="Admin",
+            submitted_at="2027-01-02T12:00:00Z",
+        )
+        assert Proposal.parse_internal(structured.internal_json()) == structured
+        with pytest.raises(ValueError, match="Invalid phone"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"phone": "555\x1b0199"},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
+        with pytest.raises(ValueError, match="Invalid phone"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"phone": "5" * 121},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
+        with pytest.raises(ValueError, match="Invalid shop fields"):
+            Proposal.create_web(
+                "shop",
+                "",
+                till.shop_profile_revision(),
+                {"unknown_field": "x"},
+                submitted_by="Admin",
+                submitted_at="2027-01-02T12:00:00Z",
+            )
+
+        # 2. Queue a footer-only Web Admin shop edit, close and reopen the till, prove before/after persists, approve.
+        catalogue = Catalogue(till, "Admin")
+        draft = catalogue.review(
+            {
+                "previous": [till.shop_profile.name, till.shop_profile.receipt_footer],
+                "shop": till.shop_profile.name,
+                "footer": "Thank you for visiting!",
+                "products": [],
+            },
+            "Admin",
+        )
+        queued = catalogue.submit_for_review(str(draft["token"]), "Admin")
+        assert queued["count"] == 1
+        old_footer = till.shop_profile.receipt_footer
+    finally:
+        till.close()
+
+    reopened, _ = open_past_setup(till_dir)
+    try:
+        desk = AgentDesk(reopened, exchange_dir)
+        desk.refresh()
+        review = AgentReview(desk)
+        view = review.view()
+        assert view["webCount"] == 1
+        assert view["item"]["source"] == "web_admin"
+        assert any(
+            f"Receipt footer: {old_footer or '(blank)'} → Thank you for visiting!" in line
+            for line in view["item"]["details"]
+        )
+        proposal = review.current()
+        assert proposal is not None
+        applied, errors = desk.decide([proposal], approve=True, actor="Admin", decode=lambda b: b)
+        assert applied == 1
+        assert not errors
+        assert reopened.shop_profile.receipt_footer == "Thank you for visiting!"
+
+        # 3. Queue a second shop edit, change shop profile locally before approval, verify stale rejects without clobber.
+        cat2 = Catalogue(reopened, "Admin")
+        draft2 = cat2.review(
+            {
+                "previous": [reopened.shop_profile.name, reopened.shop_profile.receipt_footer],
+                "shop": reopened.shop_profile.name,
+                "footer": "Stale web footer",
+                "products": [],
+            },
+            "Admin",
+        )
+        cat2.submit_for_review(str(draft2["token"]), "Admin")
+        reopened.set_shop_profile(
+            replace(reopened.shop_profile, receipt_footer="Local till footer"),
+            actor="Admin",
+        )
+        desk.refresh()
+        stale_item = next(iter(desk.proposals.values()))
+        applied2, errors2 = desk.decide([stale_item], approve=True, actor="Admin", decode=lambda b: b)
+        assert applied2 == 0
+        assert any("changed" in err.lower() for err in errors2)
+        assert reopened.shop_profile.receipt_footer == "Local till footer"
+    finally:
+        reopened.close()

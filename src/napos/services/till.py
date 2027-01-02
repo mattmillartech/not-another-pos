@@ -764,17 +764,12 @@ class Till:
         self.devices = settings
 
     def shop_profile_revision(self) -> str:
-        """Deterministic 32-hex revision token for the current shop profile."""
+        """Deterministic 32-hex revision token covering every field on the current shop profile."""
         import hashlib
-        import json
+        from dataclasses import asdict
 
         payload = json.dumps(
-            {
-                "name": self.shop_profile.name,
-                "receipt_header": self.shop_profile.receipt_header,
-                "receipt_footer": self.shop_profile.receipt_footer,
-                "cash_step": self.shop_profile.cash_step,
-            },
+            asdict(self.shop_profile),
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")

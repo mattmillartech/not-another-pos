@@ -7,7 +7,7 @@ from time import monotonic
 from typing import Literal
 from uuid import uuid4
 
-from ..agent.protocol import MAX_PENDING, MAX_PRICE, Proposal, mapping, text
+from ..agent.protocol import MAX_PENDING, MAX_PRICE, SHOP_FIELD_LIMITS, Proposal, mapping, text
 from ..data.database import transaction
 from ..domain.sale import Product
 from ..domain.shop import ShopProfile
@@ -229,10 +229,12 @@ class Catalogue:
         proposals: list[Proposal] = []
         if draft.original != draft.profile:
             shop_fields: dict[str, object] = {}
-            if draft.original.name != draft.profile.name:
-                shop_fields["name"] = draft.profile.name
-            if draft.original.receipt_footer != draft.profile.receipt_footer:
-                shop_fields["receipt_footer"] = draft.profile.receipt_footer
+            for field_name in SHOP_FIELD_LIMITS:
+                if hasattr(draft.profile, field_name):
+                    before = getattr(draft.original, field_name)
+                    after = getattr(draft.profile, field_name)
+                    if before != after:
+                        shop_fields[field_name] = after
             if shop_fields:
                 proposals.append(
                     Proposal.create_web(
