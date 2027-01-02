@@ -1120,7 +1120,26 @@ MIGRATIONS = (
         SELECT movement_id FROM payout_receipt WHERE payout_id = NEW.reverses;
     END;
     """,
-    # 49: stocktake sessions: resumable drafts and immutable committed variance records
+    # 49: immutable companion snapshot of historical product code and barcode at the time of sale.
+    # Kept in a companion table so legacy sale_line rows remain untouched with unknown (absent) historical codes.
+    """
+    CREATE TABLE sale_line_product_snapshot (
+        sale_id INTEGER NOT NULL,
+        position INTEGER NOT NULL,
+        code TEXT NOT NULL DEFAULT '',
+        barcode TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY (sale_id, position),
+        FOREIGN KEY (sale_id, position) REFERENCES sale_line(sale_id, position)
+    );
+    CREATE TRIGGER sale_line_product_snapshot_no_update BEFORE UPDATE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never changed'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_delete BEFORE DELETE ON sale_line_product_snapshot
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never deleted'); END;
+    CREATE TRIGGER sale_line_product_snapshot_no_replace BEFORE INSERT ON sale_line_product_snapshot
+    WHEN EXISTS (SELECT 1 FROM sale_line_product_snapshot WHERE sale_id = NEW.sale_id AND position = NEW.position)
+    BEGIN SELECT RAISE(ABORT, 'sale line product snapshots are never replaced'); END;
+    """,
+    # 50: stocktake sessions: resumable drafts and immutable committed variance records
     """
     CREATE TABLE stocktake_session (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
