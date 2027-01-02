@@ -1,12 +1,12 @@
 # Arch Linux PKGBUILD for not-another-pos. It runs on Arch's own Python.
 # Keep pkgver aligned with pyproject.toml.
 pkgname=not-another-pos
-pkgver=0.0.1
+pkgver=0.0.2
 pkgrel=1
-pkgdesc="A free and open-source point of sale for small shops and market stalls"
+pkgdesc="A source-available, offline-first point of sale for small shops and market stalls"
 arch=('x86_64')
 url="https://github.com/mattmillartech/not-another-pos"
-license=('GPL-3.0-or-later')
+license=('BUSL-1.1')
 depends=(
   'libglvnd'
   'libxkbcommon'
@@ -64,4 +64,6 @@ package() {
     "${pkgdir}/usr/share/licenses/${pkgname}/licenses/"
   install -Dm644 packaging/THIRD_PARTY_COMPLIANCE.md \
     "${pkgdir}/usr/share/doc/${pkgname}/THIRD_PARTY_COMPLIANCE.md"
+  install -Dm644 CHANGE_DATES.md \
+    "${pkgdir}/usr/share/doc/${pkgname}/CHANGE_DATES.md"
 }

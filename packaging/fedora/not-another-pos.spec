@@ -1,10 +1,10 @@
 # Fedora RPM spec for not-another-pos. It runs on Fedora's own Python.
 # Keep Version aligned with pyproject.toml.
 Name:           not-another-pos
-Version:        0.0.1
+Version:        0.0.2
 Release:        1%{?dist}
-Summary:        A free and open-source point of sale for small shops and market stalls
-License:        GPL-3.0-or-later
+Summary:        A source-available, offline-first point of sale for small shops and market stalls
+License:        BUSL-1.1
 URL:            https://github.com/mattmillartech/not-another-pos
 Source0:        %{name}-%{version}.tar.gz
 
@@ -72,7 +72,7 @@ install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/application
 
 %files
 %license LICENSE packaging/licenses/GPL-3.0-only.txt packaging/licenses/LGPL-3.0-only.txt packaging/licenses/Apache-2.0.txt packaging/licenses/BSD-3-Clause-pyserial.txt packaging/licenses/BSD-3-Clause-SQLCipher.txt
-%doc README.md packaging/THIRD_PARTY_COMPLIANCE.md
+%doc README.md CHANGE_DATES.md packaging/THIRD_PARTY_COMPLIANCE.md
 %dir /usr/lib/napos-runtime
 /usr/lib/napos-runtime/*
 %{_bindir}/napos
@@ -81,5 +81,8 @@ install -Dm644 packaging/linux/napos.desktop %{buildroot}%{_datadir}/application
 %{_datadir}/applications/napos.desktop
 
 %changelog
+* Fri Jan 01 2027 Not Another POS Maintainers <maintainers@example.invalid> - 0.0.2-1
+- Transition application license to BUSL-1.1 (source-available, converting to GPL-3.0-or-later on Change Date)
+
 * Sun Dec 27 2026 Not Another POS Maintainers <maintainers@example.invalid> - 0.0.1-1
 - RPM with a private locked runtime and a systemd user kiosk service

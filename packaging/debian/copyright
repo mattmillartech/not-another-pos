@@ -3,9 +3,18 @@ Upstream-Name: not-another-pos
 Source: https://github.com/mattmillartech/not-another-pos
 
 Files: *
-Copyright: Not Another POS contributors
-License: GPL-3.0-or-later
- On Debian systems the full text is in /usr/share/common-licenses/GPL-3.
+Copyright: Matt Millar, carrying on business as Matt Millar Technology Solutions
+License: BUSL-1.1
+ Starting with version 0.0.2, Not Another POS is licensed under the unmodified
+ Business Source License 1.1 (BUSL-1.1), a source-available license with a
+ documented Additional Use Grant for up to two (2) active sales tills per
+ business group and automatic conversion to GPL-3.0-or-later on each version's
+ fixed Change Date (at most 4 years from first public distribution).
+ .
+ The full unmodified BUSL-1.1 text and parameters are installed at
+ /opt/napos/LICENSE, and the version-specific Change Date ledger is installed
+ at /opt/napos/CHANGE_DATES.md. Legacy 0.0.1 commits remain permanently under
+ GPL-3.0-or-later.
 Comment:
  The package also carries CPython and Python packages, among them Qt for Python
  (pruned to an allowlisted LGPL-3.0-only runtime subset). Complete unmodified
